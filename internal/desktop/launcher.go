@@ -68,6 +68,71 @@ func (l *Launcher) Close() {
 // even if cancellation or timeout is reported. Never retry it or fall back to Exec.
 // The caller must validate the current catalog generation before submission.
 func (l *Launcher) Launch(ctx context.Context, entry Entry) error {
+	return l.withHandoff(ctx, entry, func(ctx context.Context) error {
+		if !entry.DBusActivatable {
+			return launchExec(ctx, entry, l.environment)
+		}
+		return l.callApplication(ctx, entry, "Activate", map[string]dbus.Variant{})
+	})
+}
+
+// OpenURL uses Exec URL substitution or org.freedesktop.Application.Open.
+// A failed D-Bus request never falls back to Exec.
+func (l *Launcher) OpenURL(ctx context.Context, entry Entry, rawURL string) error {
+	return l.withHandoff(ctx, entry, func(ctx context.Context) error {
+		if entry.DBusActivatable {
+			return l.callApplication(ctx, entry, "Open", []string{rawURL}, map[string]dbus.Variant{})
+		}
+		argv, err := CompileURLExec(entry, rawURL)
+		if err != nil {
+			return err
+		}
+		return startExecArgv(ctx, entry, l.environment, argv)
+	})
+}
+
+// OpenPrivateURL starts only the explicitly selected action Exec, even for a
+// D-Bus application. The caller validates the declared action against the catalog.
+func (l *Launcher) OpenPrivateURL(ctx context.Context, entry Entry, actionExec ExecValue, rawURL string) error {
+	entry.Exec = actionExec
+	entry.DBusActivatable = false
+	return l.OpenURL(ctx, entry, rawURL)
+}
+
+func (l *Launcher) callApplication(ctx context.Context, entry Entry, method string, args ...interface{}) error {
+	name, path, err := applicationBusTarget(entry.Source.ID)
+	if err != nil {
+		return err
+	}
+	if l.conn == nil || l.conn.Context().Err() != nil {
+		if l.conn != nil {
+			_ = l.conn.Close()
+		}
+		l.conn, err = connectSession(ctx, l.address)
+		if err != nil {
+			return fmt.Errorf("cannot connect to session D-Bus: %w", err)
+		}
+	}
+	socket := l.conn.socket
+	interrupt := context.AfterFunc(ctx, func() { _ = socket.Close() })
+	// Normal flags permit service activation; platform data never reuses tokens.
+	err = l.conn.Object(name, path).CallWithContext(ctx,
+		"org.freedesktop.Application."+method, 0, args...).Err
+	stopped := interrupt()
+	if !stopped || ctx.Err() != nil {
+		_ = socket.Close()
+		_ = l.conn.Close()
+		return fmt.Errorf("D-Bus %s canceled (application may already have handled the request): %w",
+			method, ctx.Err())
+	}
+	if err != nil {
+		return fmt.Errorf("D-Bus %s failed for %q (application may already have handled the request): %w",
+			method, name, err)
+	}
+	return nil
+}
+
+func (l *Launcher) withHandoff(ctx context.Context, entry Entry, operation func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, HandoffTimeout)
 	defer cancel()
 	stop := context.AfterFunc(l.ctx, cancel)
@@ -87,37 +152,7 @@ func (l *Launcher) Launch(ctx context.Context, entry Entry) error {
 	if entry.Disposition != Visible || entry.Type != "Application" {
 		return fmt.Errorf("selected desktop entry is not a visible application")
 	}
-	if !entry.DBusActivatable {
-		return launchExec(ctx, entry, l.environment)
-	}
-	name, path, err := applicationBusTarget(entry.Source.ID)
-	if err != nil {
-		return err
-	}
-	if l.conn == nil || l.conn.Context().Err() != nil {
-		if l.conn != nil {
-			_ = l.conn.Close()
-		}
-		l.conn, err = connectSession(ctx, l.address)
-		if err != nil {
-			return fmt.Errorf("cannot connect to session D-Bus: %w", err)
-		}
-	}
-	socket := l.conn.socket
-	interrupt := context.AfterFunc(ctx, func() { _ = socket.Close() })
-	// Normal flags permit bus service activation; platform data never reuses tokens.
-	err = l.conn.Object(name, path).CallWithContext(ctx,
-		"org.freedesktop.Application.Activate", 0, map[string]dbus.Variant{}).Err
-	stopped := interrupt()
-	if !stopped || ctx.Err() != nil {
-		_ = socket.Close()
-		_ = l.conn.Close()
-		return fmt.Errorf("D-Bus activation canceled (application may already have started): %w", ctx.Err())
-	}
-	if err != nil {
-		return fmt.Errorf("cannot activate D-Bus application %q (it may already have started): %w", name, err)
-	}
-	return nil
+	return operation(ctx)
 }
 
 func applicationBusTarget(id string) (string, dbus.ObjectPath, error) {

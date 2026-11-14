@@ -48,6 +48,14 @@ const (
 	Invisible
 )
 
+// Action is a declared Desktop Action with its undecoded command-line grammar.
+type Action struct {
+	ID   string
+	Name Text
+	Icon Text
+	Exec ExecValue
+}
+
 // Entry contains metadata and launch inputs. No executable availability checks occur here.
 type Entry struct {
 	Source          Source
@@ -58,6 +66,8 @@ type Entry struct {
 	Comment         Text
 	Keywords        TextList
 	Categories      []string
+	MimeTypes       []string
+	Actions         []Action
 	Icon            Text
 	Hidden          bool
 	NoDisplay       bool
@@ -100,7 +110,7 @@ type fields map[string]field
 // Parse consumes complete desktop file bytes. On error the returned Entry is zero;
 // callers must still reserve a readable candidate's ID before parsing it.
 func Parse(data []byte, source Source, environment Environment) (Entry, error) {
-	values, err := parseFields(data, source)
+	values, groups, err := parseFields(data, source)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -108,18 +118,19 @@ func Parse(data []byte, source Source, environment Environment) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
+	entry.Actions = parseActions(values, groups, environment.locales())
 	return entry, nil
 }
 
-func parseFields(data []byte, source Source) (fields, error) {
+func parseFields(data []byte, source Source) (fields, map[string]fields, error) {
 	fail := func(line int, key, message string) error {
 		return &ParseError{Source: source, Line: line, Key: key, Message: message}
 	}
 	if len(data) > MaxFileSize {
-		return nil, fail(0, "", "desktop file exceeds the 1 MiB size limit")
+		return nil, nil, fail(0, "", "desktop file exceeds the 1 MiB size limit")
 	}
 	if !utf8.Valid(data) {
-		return nil, fail(0, "", "desktop file is not valid UTF-8")
+		return nil, nil, fail(0, "", "desktop file is not valid UTF-8")
 	}
 	values := make(fields)
 	groups := make(map[string]fields)
@@ -133,14 +144,14 @@ func parseFields(data []byte, source Source) (fields, error) {
 		}
 		if strings.HasPrefix(text, "[") {
 			if !strings.HasSuffix(text, "]") || !validGroup(text[1:len(text)-1]) {
-				return nil, fail(line, "", "invalid group header")
+				return nil, nil, fail(line, "", "invalid group header")
 			}
 			group = text[1 : len(text)-1]
 			if _, exists := groups[group]; exists {
-				return nil, fail(line, "", "duplicate group: "+group)
+				return nil, nil, fail(line, "", "duplicate group: "+group)
 			}
 			if len(groups) == 0 && group != "Desktop Entry" {
-				return nil, fail(line, "", "Desktop Entry must be the first group")
+				return nil, nil, fail(line, "", "Desktop Entry must be the first group")
 			}
 			groups[group] = make(fields)
 			continue
@@ -148,7 +159,7 @@ func parseFields(data []byte, source Source) (fields, error) {
 		key, value, found := strings.Cut(text, "=")
 		key = strings.Trim(key, " \t")
 		if !found || !validKey(key) || group == "" {
-			return nil, fail(line, key, "expected a key=value pair inside a group")
+			return nil, nil, fail(line, key, "expected a key=value pair inside a group")
 		}
 		if base, locale, localized := splitKey(key); localized {
 			key = base + "[" + stripEncoding(locale) + "]"
@@ -162,7 +173,7 @@ func parseFields(data []byte, source Source) (fields, error) {
 		}
 		if previous, exists := groups[group][key]; exists {
 			if previous.value != value {
-				return nil, fail(line, key, "duplicate key with conflicting values")
+				return nil, nil, fail(line, key, "duplicate key with conflicting values")
 			}
 			continue
 		}
@@ -173,9 +184,60 @@ func parseFields(data []byte, source Source) (fields, error) {
 		}
 	}
 	if _, exists := groups["Desktop Entry"]; !exists {
-		return nil, fail(0, "", "missing Desktop Entry group")
+		return nil, nil, fail(0, "", "missing Desktop Entry group")
 	}
-	return values, nil
+	return values, groups, nil
+}
+
+func parseActions(values fields, groups map[string]fields, locales []string) []Action {
+	declared, err := decodeValue(values["Actions"].value, true, false)
+	if err != nil {
+		return nil
+	}
+	actions := make([]Action, 0, len(declared))
+	for _, id := range declared {
+		if id == "" || slices.ContainsFunc(actions, func(action Action) bool { return action.ID == id }) {
+			continue
+		}
+		group, exists := groups["Desktop Action "+id]
+		if !exists {
+			continue
+		}
+		action, valid := parseAction(id, group, locales)
+		if valid {
+			actions = append(actions, action)
+		}
+	}
+	return actions
+}
+
+func parseAction(id string, group fields, locales []string) (Action, bool) {
+	decoded := make(map[string][]string)
+	for key, item := range group {
+		base, _, localized := splitKey(key)
+		if base != "Name" && base != "Icon" && base != "Exec" {
+			continue
+		}
+		if localized {
+			if _, exists := group[base]; base == "Exec" || !exists {
+				return Action{}, false
+			}
+		}
+		parts, err := decodeValue(item.value, false, base != "Exec")
+		if err != nil {
+			return Action{}, false
+		}
+		decoded[key] = parts
+	}
+	name := localizedText(decoded, "Name", locales)
+	command := scalar(decoded, "Exec")
+	if strings.TrimSpace(name.Base) == "" || strings.TrimSpace(command) == "" {
+		return Action{}, false
+	}
+	return Action{
+		ID: id, Name: name, Icon: localizedText(decoded, "Icon", locales),
+		Exec: ExecValue{Raw: group["Exec"].value, Decoded: command},
+	}, true
 }
 
 func validGroup(group string) bool {
@@ -219,8 +281,8 @@ func parseEntry(values fields, source Source, environment Environment) (Entry, e
 	fail := func(key, message string) error {
 		return &ParseError{Source: source, Line: values[key].line, Key: key, Message: message}
 	}
-	// Validate every supported value, including unselected translations. Unknown
-	// extension keys and action groups are deliberately not interpreted.
+	// Validate every supported value, including unselected translations.
+	// Unknown extension keys are deliberately not interpreted.
 	decoded := make(map[string][]string)
 	for key, item := range values {
 		base, _, localized := splitKey(key)
@@ -232,6 +294,24 @@ func parseEntry(values fields, source Source, environment Environment) (Entry, e
 			if item.value != "true" && item.value != "false" {
 				return Entry{}, fail(key, "expected true or false")
 			}
+		case "MimeType":
+			if localized {
+				return Entry{}, fail(key, "this key cannot be localized")
+			}
+			parts, decodeErr := decodeValue(item.value, true, false)
+			if decodeErr != nil {
+				return Entry{}, fail(key, decodeErr.Error())
+			}
+			decoded[key] = parts
+		case "Actions":
+			if localized {
+				return Entry{}, fail(key, "this key cannot be localized")
+			}
+			parts, decodeErr := decodeValue(item.value, true, false)
+			if decodeErr != nil {
+				return Entry{}, fail(key, decodeErr.Error())
+			}
+			decoded[key] = parts
 		case "Name", "GenericName", "Comment", "Keywords", "Icon",
 			"Type", "Exec", "TryExec", "Path", "OnlyShowIn", "NotShowIn", "Categories":
 			canLocalize := slices.Contains([]string{"Name", "GenericName", "Comment", "Keywords", "Icon"}, base)
@@ -267,6 +347,7 @@ func parseEntry(values fields, source Source, environment Environment) (Entry, e
 	entry.Icon = localizedText(decoded, "Icon", locales)
 	entry.Keywords = TextList{Base: decoded["Keywords"], Selected: selectValue(decoded, "Keywords", locales)}
 	entry.Categories = decoded["Categories"]
+	entry.MimeTypes = decoded["MimeType"]
 	entry.Exec = ExecValue{Raw: values["Exec"].value, Decoded: scalar(decoded, "Exec")}
 	entry.DBusActivatable = values["DBusActivatable"].value == "true"
 	entry.NoDisplay = values["NoDisplay"].value == "true"

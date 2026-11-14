@@ -91,6 +91,42 @@ func (s *EntrySuite) TestLocalizedMetadataAndEscapes() {
 	s.Empty(entry.Exec.Decoded)
 }
 
+func (s *EntrySuite) TestMimeTypesAndDeclaredActions() {
+	data := application + "MimeType=x-scheme-handler/http;x-scheme-handler/https;\n" +
+		"Actions=new-private-window;missing;broken;\n" +
+		"[Desktop Action new-private-window]\nName=Private\\sWindow\nName[de]=Privat\n" +
+		"Icon=private-icon\nExec=browser\\s--private\\s%u\n" +
+		"[Desktop Action broken]\nName=Broken\nExec=bad\\q\n" +
+		"[Desktop Action undeclared]\nName=Unused\nExec=browser\n"
+	entry := s.parse(data, Environment{Lang: "de"})
+	s.Equal([]string{"x-scheme-handler/http", "x-scheme-handler/https"}, entry.MimeTypes)
+	s.Equal([]Action{{
+		ID: "new-private-window", Name: Text{Base: "Private Window", Selected: "Privat"},
+		Icon: Text{Base: "private-icon", Selected: "private-icon"},
+		Exec: ExecValue{Raw: `browser\s--private\s%u`, Decoded: "browser --private %u"},
+	}}, entry.Actions)
+}
+
+func (s *EntrySuite) TestInvalidActionDoesNotInvalidateApplication() {
+	entry := s.parse(application+"Actions=missing;empty;bad;\n"+
+		"[Desktop Action empty]\nName= \nExec=browser\n"+
+		"[Desktop Action bad]\nName=Bad\nExec=browser\\q\n", Environment{})
+	s.Empty(entry.Actions)
+	s.Equal(Visible, entry.Disposition)
+}
+
+func (s *EntrySuite) TestCloneRecordCopiesMimeTypesAndActions() {
+	original := Record{Entry: Entry{
+		MimeTypes: []string{"text/plain"},
+		Actions:   []Action{{ID: "new-private-window", Exec: ExecValue{Decoded: "browser"}}},
+	}}
+	cloned := cloneRecord(original)
+	cloned.Entry.MimeTypes[0] = "changed"
+	cloned.Entry.Actions[0] = Action{ID: "changed"}
+	s.Equal([]string{"text/plain"}, original.Entry.MimeTypes)
+	s.Equal("new-private-window", original.Entry.Actions[0].ID)
+}
+
 func (s *EntrySuite) TestExecRetainsBothEscapingLayersWithoutInterpretation() {
 	raw := `/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=example ` +
 		`--file-forwarding org.example.App @@u %U @@ "\\$HOME" "a\\\\b" %i %c %k`

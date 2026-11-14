@@ -16,6 +16,7 @@ type Provider struct {
 	mu        sync.Mutex
 	config    CatalogConfig
 	launcher  *Launcher
+	browsers  *Browsers
 	live      *Live
 	current   *Snapshot
 	projected *launchable.Snapshot
@@ -29,10 +30,15 @@ type Provider struct {
 func NewProvider(config CatalogConfig, environment []string) *Provider {
 	config.Roots = append([]string(nil), config.Roots...)
 	config.Diagnostics = append([]Diagnostic(nil), config.Diagnostics...)
-	return &Provider{config: config, launcher: NewLauncher(environment)}
+	launcher := NewLauncher(environment)
+	return &Provider{config: config, launcher: launcher, browsers: newBrowsers(environment, launcher)}
 }
 
 func (p *Provider) ID() string { return "desktop" }
+
+// Browsers shares this provider's live desktop sources and handoff lifetime.
+// Read choices after provider updates; no second discovery service is needed.
+func (p *Provider) Browsers() *Browsers { return p.browsers }
 
 // Start starts asynchronous discovery and live observation.
 func (p *Provider) Start(ctx context.Context, publish func(launchable.ProviderUpdate)) error {
@@ -132,6 +138,7 @@ func (p *Provider) install(snapshot *Snapshot, invalidated []string) error {
 		p.mu.Unlock()
 		return fmt.Errorf("desktop provider is closed")
 	}
+	p.browsers.Update(snapshot)
 	p.current = snapshot
 	p.projected = immutable
 	publish := p.publish
@@ -169,7 +176,7 @@ func (p *Provider) Close() {
 		if live != nil {
 			live.Close()
 		}
-		p.launcher.Close()
+		p.browsers.Close()
 	})
 }
 

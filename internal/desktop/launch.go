@@ -24,6 +24,13 @@ func launchExec(ctx context.Context, entry Entry, environment []string) error {
 	if err != nil {
 		return err
 	}
+	return startExecArgv(ctx, entry, environment, argv)
+}
+
+func startExecArgv(ctx context.Context, entry Entry, environment, argv []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	childEnvironment := make([]string, 0, len(environment))
 	path := ""
 	for _, variable := range environment {

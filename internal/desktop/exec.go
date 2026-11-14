@@ -8,6 +8,15 @@ import (
 // CompileExec consumes the already desktop-decoded value. Substitutions never
 // become command syntax. The caller must use the selected catalog entry.
 func CompileExec(entry Entry) ([]string, error) {
+	return compileExec(entry, "", false)
+}
+
+// CompileURLExec compiles Exec with a single URL field-code substitution.
+func CompileURLExec(entry Entry, rawURL string) ([]string, error) {
+	return compileExec(entry, rawURL, true)
+}
+
+func compileExec(entry Entry, rawURL string, urlRoute bool) ([]string, error) {
 	command := entry.Exec.Decoded
 	var argv []string
 	fileCodes := 0
@@ -65,7 +74,7 @@ func CompileExec(entry Entry) ([]string, error) {
 			argv = append(argv, value)
 			continue
 		}
-		expanded, keep, err := expandExecArgument(value, quoted, entry, &fileCodes)
+		expanded, keep, err := expandExecArgument(value, quoted, entry, &fileCodes, rawURL, urlRoute)
 		if err != nil {
 			return nil, err
 		}
@@ -73,13 +82,18 @@ func CompileExec(entry Entry) ([]string, error) {
 			argv = append(argv, expanded...)
 		}
 	}
+	if urlRoute && fileCodes != 1 {
+		return nil, fmt.Errorf("URL Exec must contain exactly one URL field code")
+	}
 	if len(argv) == 0 {
 		return nil, fmt.Errorf("no executable in Exec")
 	}
 	return argv, nil
 }
 
-func expandExecArgument(value string, quoted bool, entry Entry, fileCodes *int) ([]string, bool, error) {
+func expandExecArgument(value string, quoted bool, entry Entry, fileCodes *int,
+	rawURL string, urlRoute bool,
+) ([]string, bool, error) {
 	var result strings.Builder
 	removed := false
 	for position := 0; position < len(value); position++ {
@@ -110,8 +124,21 @@ func expandExecArgument(value string, quoted bool, entry Entry, fileCodes *int) 
 				return nil, false, nil
 			}
 			return []string{"--icon", entry.Icon.Selected}, true, nil
-		case 'f', 'F', 'u', 'U':
+		case 'u', 'U':
 			*fileCodes++
+			if *fileCodes > 1 {
+				return nil, false, fmt.Errorf("use at most one file or URL field code in Exec")
+			}
+			if urlRoute {
+				result.WriteString(rawURL)
+			} else {
+				removed = true
+			}
+		case 'f', 'F':
+			*fileCodes++
+			if urlRoute {
+				return nil, false, fmt.Errorf("file field codes are not valid for URL Exec")
+			}
 			if *fileCodes > 1 {
 				return nil, false, fmt.Errorf("use at most one file or URL field code in Exec")
 			}
