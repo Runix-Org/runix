@@ -41,6 +41,9 @@ var appearanceDocument []byte
 //go:embed BrowserSettings.qml
 var browserDocument []byte
 
+//go:embed ShortcutForm.qml
+var shortcutFormDocument []byte
+
 // Options contains the product's explicit window and activation integrations.
 type Options struct {
 	DebugOptions
@@ -123,6 +126,18 @@ func Run(args []string, options Options) error {
 		return componentErr
 	}
 	engine.RootContext().SetContextProperty("runixBrowserSettingsComponent", browserComponent.QObject)
+	formComponent := qml.NewQQmlComponent2(engine.QQmlEngine)
+	formComponent.SetParent(engine.QObject)
+	formURL := qt.NewQUrl3("qrc:/runix/product/ShortcutForm.qml")
+	formComponent.SetData(shortcutFormDocument, formURL)
+	formURL.Delete()
+	if !formComponent.IsReady() {
+		stopNotificationUI()
+		componentErr := fmt.Errorf("load shortcut form: %s", formComponent.ErrorString())
+		engine.Delete()
+		return componentErr
+	}
+	engine.RootContext().SetContextProperty("runixShortcutFormComponent", formComponent.QObject)
 	ctx, cancel := context.WithCancel(context.Background())
 	var catalog atomic.Pointer[launchable.Catalog]
 	var deliveryMu sync.Mutex
@@ -131,17 +146,19 @@ func Run(args []string, options Options) error {
 	pendingIcons := false
 	var browserPreferences *browserSettings
 	desktopProvider := desktop.NewProvider(desktop.ReadCatalogConfig(os.Getenv), os.Environ())
+	defaultBrowserID := func() string {
+		if browserPreferences == nil || browserPreferences.preference == nil {
+			return ""
+		}
+		return browserPreferences.preference.ID()
+	}
+	shortcutProvider := shortcuts.NewProvider(shortcuts.Environment{
+		DataHome: os.Getenv("XDG_DATA_HOME"), Home: os.Getenv("HOME"),
+	}, desktopProvider.Browsers(), defaultBrowserID)
 	registry, registryErr := launchable.NewRegistry(
 		desktopProvider,
 		runixcommands.NewProvider(),
-		shortcuts.NewProvider(shortcuts.Environment{
-			DataHome: os.Getenv("XDG_DATA_HOME"), Home: os.Getenv("HOME"),
-		}, desktopProvider.Browsers(), func() string {
-			if browserPreferences == nil || browserPreferences.preference == nil {
-				return ""
-			}
-			return browserPreferences.preference.ID()
-		}),
+		shortcutProvider,
 	)
 	if registryErr != nil {
 		cancel()
@@ -245,12 +262,17 @@ func Run(args []string, options Options) error {
 	var launches *launchAdapter
 	var integration *integrationAdapter
 	var shortcuts *shortcutAdapter
+	var shortcutForm *shortcutFormAdapter
+	iconSource := icons.New(nil, nil)
+	formIcon := qt.NewQVariant14(iconSource.URL("runix-shortcut", ""))
+	engine.RootContext().SetContextProperty2("shortcutFormIcon", formIcon)
+	formIcon.Delete()
 	results, err := searchview.Install(engine, find, func(id string, generation uint64) {
 		deliveryMu.Lock()
 		defer deliveryMu.Unlock()
 		launches.controller.SetCatalog(catalog.Load())
 		launches.controller.Submit(id, generation)
-	}, icons.New(nil, nil))
+	}, iconSource)
 	if err != nil {
 		cancel()
 		stopNotificationUI()
@@ -274,6 +296,9 @@ func Run(args []string, options Options) error {
 		cancel()
 		if launches != nil {
 			launches.stop()
+		}
+		if shortcutForm != nil {
+			shortcutForm.stop()
 		}
 		if registry != nil {
 			registry.Close()
@@ -312,6 +337,9 @@ func Run(args []string, options Options) error {
 	integration = installIntegration(ctx, engine, options.WindowControl, notificationService)
 	shortcuts = installShortcuts(ctx, app, engine, integration, options.WindowControl, notificationService)
 	browserPreferences = installBrowserSettings(engine, desktopProvider.Browsers(), notificationService)
+	shortcutForm = installShortcutForm(engine, shortcutProvider, desktopProvider.Browsers(),
+		defaultBrowserID, func() bool { return browserPreferences.preference != nil }, notificationService)
+	browserPreferences.changed = shortcutForm.refresh
 	lifecycle.SetErrorHandler(func(err error) {
 		notificationService.Publish(notifications.Message{
 			Severity: notifications.Error,
@@ -332,10 +360,19 @@ func Run(args []string, options Options) error {
 	}
 	stopDebug = debugCleanup
 	launches.controller.SetNavigationHandler(func(destination string) bool {
-		if destination != "settings" || stopped {
+		navigation := ""
+		switch destination {
+		case "settings":
+			navigation = "openSettingsFromCommand()"
+		case "create-shortcut":
+			navigation = "openShortcutFormFromCommand()"
+		default:
 			return false
 		}
-		expression := qml.NewQQmlExpression2(engine.RootContext(), root, "openSettingsFromCommand()")
+		if stopped {
+			return false
+		}
+		expression := qml.NewQQmlExpression2(engine.RootContext(), root, navigation)
 		defer expression.Delete()
 		value := expression.Evaluate()
 		runtime.SetFinalizer(value, nil)
@@ -344,7 +381,7 @@ func Run(args []string, options Options) error {
 			qmlError := expression.Error()
 			runtime.SetFinalizer(qmlError, nil)
 			defer qmlError.Delete()
-			fmt.Fprintf(os.Stderr, "open settings navigation failed: %s\n", qmlError.ToString())
+			fmt.Fprintf(os.Stderr, "internal command navigation failed: %s\n", qmlError.ToString())
 			return false
 		}
 		return value.ToBool()

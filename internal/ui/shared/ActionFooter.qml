@@ -9,6 +9,8 @@ Item {
     property bool allowed: true
     property bool toggleAllowed: true
     property string primaryObjectName: "context-primary-action"
+    property string contextLabel: ""
+    property string contextIcon: ""
     readonly property var primaryAction: actions.length ? actions[0] : null
     property string primaryShortcut: primaryAction ? primaryAction.shortcut || "" : ""
     readonly property alias primaryControl: primaryButton
@@ -114,6 +116,23 @@ Item {
     RowLayout {
         anchors.fill: parent
         spacing: runixControlStyle.spacing
+        Image {
+            visible: root.contextIcon.length > 0
+            source: root.contextIcon
+            sourceSize: Qt.size(20, 20)
+            Layout.preferredWidth: 20
+            Layout.preferredHeight: 20
+        }
+        Label {
+            visible: root.contextLabel.length > 0
+            text: root.contextLabel
+            textFormat: Text.PlainText
+            color: runixControlStyle.secondary
+            elide: Text.ElideRight
+            Layout.minimumWidth: 0
+            Layout.maximumWidth: Math.max(0, root.width - primaryButton.implicitWidth
+                - actionsButton.implicitWidth - 20 - 4 * parent.spacing)
+        }
         Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
         Target {
             id: primaryButton

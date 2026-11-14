@@ -58,8 +58,41 @@ ApplicationWindow {
     readonly property var searchInfo: searchContext ? searchContext.info : ({})
     readonly property var integrationContext: integrationPanel.count ? integrationPanel.itemAt(0) : null
     readonly property var shortcutContext: shortcutPanel.count ? shortcutPanel.itemAt(0) : null
+    readonly property var shortcutFormInfo: shortcutForm.item ? shortcutForm.item.info : ({active: false})
+    readonly property bool shortcutFormOpen: !!shortcutFormInfo.active
+    property var pendingFormNavigation: null
+    property Item discardInvokingFocus: null
+    function openShortcutFormFromCommand() {
+        if (!window.visible || settingsOpen || integrationOpen || onboarding || shortcutFormOpen
+                || !shortcutForm.item) return false
+        shortcutForm.item.request("open")
+        return shortcutFormOpen
+    }
+    function leaveShortcutForm(next) {
+        if (!shortcutFormOpen) { if (next) next(); return true }
+        if (shortcutFormInfo.busy) return false
+        if (shortcutFormInfo.dirty) {
+            if (discardDialog.item.opened) return false
+            pendingFormNavigation = next || null
+            discardInvokingFocus = window.activeFocusItem
+            discardDialog.item.open()
+            return true
+        }
+        shortcutForm.item.request("discard")
+        if (next) next()
+        return true
+    }
+    function restoreFormOrSearchFocus() {
+        launcher.query = shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
+            : searchContext ? searchContext.queryControl : null
+        if (window.visible && launcher.query) launcher.query.forceActiveFocus()
+    }
+    onShortcutFormOpenChanged: {
+        actionEpoch++
+        Qt.callLater(window.restoreFormOrSearchFocus)
+    }
     property int actionEpoch: 0
-    readonly property string actionSurface: integrationOpen ? "integration"
+    readonly property string actionSurface: shortcutFormOpen ? "create-shortcut" : integrationOpen ? "integration"
         : settingsOpen ? (onboarding || settingsTab === "shortcut" ? "shortcut" : settingsTab) : "search"
     // Modal scrims opt into the guard; they remain above this nonmodal overlay.
     Overlay.modal: Rectangle {
@@ -83,6 +116,8 @@ ApplicationWindow {
     readonly property string actionContextKey: actionSurface + ":" + actionEpoch + ":" + (actionSurface === "search"
         ? JSON.stringify([searchInfo.selected_id, searchInfo.generation, searchInfo.applied_generation,
                           searchInfo.loading])
+        : actionSurface === "create-shortcut" ? JSON.stringify([shortcutFormInfo.instance,
+            shortcutFormInfo.revision, shortcutFormInfo.busy, shortcutFormInfo.private_supported])
         : actionSurface === "appearance" ? (appearanceSettings.item ? appearanceSettings.item.actionRevision : "")
         : actionSurface === "shortcut" ? JSON.stringify([onboarding, shortcutInfo.saved, shortcutInfo.candidate,
                                                          shortcutInfo.can_save, shortcutInfo.recording])
@@ -95,6 +130,10 @@ ApplicationWindow {
                 busyLabel: actionSurface === "search" ? "Opening…" : "Working…"}
     }
     readonly property var contextActions: {
+        if (actionSurface === "create-shortcut")
+            return [action("submit", "Submit", !shortcutFormInfo.busy
+                && (!shortcutFormInfo.private || shortcutFormInfo.private_supported),
+                shortcutFormInfo.busy, false, "Shift+Enter")]
         if (actionSurface === "search") {
             return searchInfo.selected_id ? [action("primary", searchInfo.primary_action || "Open item",
                 searchInfo.activation_enabled && !searchInfo.loading, launchInfo.busy, false, "↵")] : []
@@ -133,6 +172,8 @@ ApplicationWindow {
         if (actionSurface === "search") {
             if (onboarding || integrationOpen || !searchContext) return false
             searchContext.activatePrimary({id: searchInfo.selected_id, generation: searchInfo.applied_generation})
+        } else if (actionSurface === "create-shortcut" && shortcutForm.item) {
+            shortcutForm.item.submit()
         } else if (actionSurface === "appearance" && appearanceSettings.item) {
             return appearanceSettings.item.dispatchAction(current.id)
         } else if (actionSurface === "shortcut") {
@@ -166,6 +207,14 @@ ApplicationWindow {
         enabled: window.actionInputAllowed && !window.onboarding && window.contextActions.length > 0
         onActivated: window.toggleActions()
     }
+    Shortcut {
+        sequences: ["Shift+Return", "Shift+Enter"]
+        context: Qt.WindowShortcut
+        autoRepeat: false
+        enabled: window.shortcutFormOpen && window.actionInputAllowed
+            && !(actionPanel.item && actionPanel.item.opened)
+        onActivated: window.dispatchContextAction(window.contextActions[0], window.actionContextKey)
+    }
     function shortcutRequest(action) {
         const panel = shortcutPanel.itemAt(0)
         if (panel) panel.request(action)
@@ -181,6 +230,7 @@ ApplicationWindow {
         integrationPanel.itemAt(0).request("refresh")
     }
     function openSettingsFromCommand() {
+        if (shortcutFormOpen) return false
         if (!window.visible || window.settingsOpen || window.integrationOpen || window.onboarding) return false
         window.settingsOpen = true
         integrationPanel.itemAt(0).request("refresh")
@@ -193,6 +243,7 @@ ApplicationWindow {
         if (!["settings", "appearance", "shortcut"].includes(section) || window.shortcutInfo.recording)
             return false
         if (window.shortcutStartupResolved && (window.onboarding || window.integrationOpen)) return false
+        if (shortcutFormOpen) return leaveShortcutForm(function() { window.requestSettingsRoute(section) })
         pendingSettingsRoute = section === "settings" ? "appearance" : section
         applySettingsRoute()
         return true
@@ -280,6 +331,7 @@ ApplicationWindow {
             if (window.shortcutInfo.recording) return
             if (notifications.item && notifications.item.closeFocusedDetails()) return
             if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return }
+            if (window.shortcutFormOpen) { window.leaveShortcutForm(null); return }
             if (window.settingsOpen && !window.onboarding) {
                 if (window.integrationOpen) {
                     window.integrationOpen = false
@@ -344,9 +396,11 @@ ApplicationWindow {
         anchors.margins: 16
         spacing: 8
         RowLayout {
-            visible: window.settingsOpen || window.integrationOpen || window.onboarding
+            visible: window.shortcutFormOpen || window.settingsOpen || window.integrationOpen || window.onboarding
+            // Shortcut forms keep their own return semantics; ordinary Settings still resets search.
             Label {
-                text: window.onboarding ? "Shortcut setup" : window.settingsOpen ? "Settings" : "Integration"
+                text: window.shortcutFormOpen ? "Create shortcut"
+                    : window.onboarding ? "Shortcut setup" : window.settingsOpen ? "Settings" : "Integration"
                 font.pixelSize: 20
                 Layout.fillWidth: true
                 MouseArea { anchors.fill: parent; onPressed: windowPolicy.startMove() }
@@ -355,8 +409,9 @@ ApplicationWindow {
                 text: "Back"
                 id: backButton
                 objectName: "settings-back"
-                visible: window.settingsOpen && !window.integrationOpen && !window.onboarding
-                onClicked: window.backFromSettings()
+                visible: window.shortcutFormOpen || (window.settingsOpen && !window.integrationOpen && !window.onboarding)
+                enabled: !window.shortcutFormOpen || !window.shortcutFormInfo.busy
+                onClicked: window.shortcutFormOpen ? window.leaveShortcutForm(null) : window.backFromSettings()
             }
             Action {
                 id: integrationButton
@@ -430,6 +485,20 @@ ApplicationWindow {
             Layout.fillHeight: true
             visible: window.settingsOpen && !window.onboarding && !window.integrationOpen && window.settingsTab === "browser"
             sourceComponent: visible ? runixBrowserSettingsComponent : null
+        }
+        Loader {
+            id: shortcutForm
+            objectName: "shortcut-form-panel"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: window.shortcutFormOpen
+            sourceComponent: runixShortcutFormComponent
+            onLoaded: item.footerControl = Qt.binding(function() {
+                return contextFooter.item ? contextFooter.item.primaryControl : null
+            })
+            onVisibleChanged: {
+                if (visible && item) Qt.callLater(window.restoreFormOrSearchFocus)
+            }
         }
         Repeater {
             id: integrationPanel
@@ -782,7 +851,8 @@ ApplicationWindow {
             model: catalogState
             delegate: ColumnLayout {
                 id: catalog
-                visible: !window.integrationOpen && !window.settingsOpen && window.shortcutStartupResolved
+                visible: !window.shortcutFormOpen && !window.integrationOpen && !window.settingsOpen
+                    && window.shortcutStartupResolved
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 readonly property bool loading: model.loading
@@ -798,6 +868,7 @@ ApplicationWindow {
                         Component.onCompleted: window.searchContext = search
                         Component.onDestruction: { if (window.searchContext === search) window.searchContext = null }
                         function activatePrimary(target) { if (results.item) results.item.activate(target) }
+                        readonly property Item queryControl: query.item
                         Item {
                             Layout.fillWidth: true
                             implicitHeight: runixControlStyle.spacing
@@ -844,7 +915,8 @@ ApplicationWindow {
                                 updateFocus()
                             }
                             function updateFocus() {
-                                launcher.query = window.integrationOpen ? integrationButton.item
+                                launcher.query = window.shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
+                                    : window.integrationOpen ? integrationButton.item
                                     : window.settingsOpen ? (window.onboarding && shortcutPanel.itemAt(0)
                                         ? shortcutPanel.itemAt(0).focusControl : backButton.item) : item
                                 if (window.visible && launcher.query) launcher.query.forceActiveFocus()
@@ -881,6 +953,12 @@ ApplicationWindow {
             visible: !window.onboarding && window.contextActions.length > 0
             sourceComponent: runixActionFooterComponent
             onLoaded: {
+                item.contextLabel = Qt.binding(function() {
+                    return window.shortcutFormOpen ? "Create shortcut" : ""
+                })
+                item.contextIcon = Qt.binding(function() {
+                    return window.shortcutFormOpen ? shortcutFormIcon : ""
+                })
                 item.actions = Qt.binding(function() { return window.contextActions })
                 item.allowed = Qt.binding(function() { return window.actionInputAllowed })
                 item.toggleAllowed = Qt.binding(function() { return window.actionInputAllowed && !window.onboarding })
@@ -908,6 +986,76 @@ ApplicationWindow {
             })
             item.bottomInset = Qt.binding(function() { return contextFooter.height + 16 })
             item.triggered.connect(window.dispatchContextAction)
+        }
+    }
+    Loader {
+        id: discardDialog
+        objectName: "shortcut-discard-dialog"
+        sourceComponent: runixPopupComponent
+        onLoaded: {
+            item.parent = window.Overlay.overlay
+            item.modalScrim = true
+            item.width = Qt.binding(function() { return Math.min(360, window.width - 32) })
+            item.x = Qt.binding(function() { return (window.width - item.width) / 2 })
+            item.y = Qt.binding(function() { return (window.height - item.height) / 2 })
+            item.contentItem = discardContent.createObject(item)
+        }
+        Connections {
+            target: discardDialog.item
+            function onOpened() {
+                Qt.callLater(function() {
+                    if (discardDialog.item.opened) discardDialog.item.contentItem.focusKeep()
+                })
+            }
+            function onClosed() {
+                window.pendingFormNavigation = null
+                if (window.shortcutFormOpen && window.discardInvokingFocus)
+                    window.discardInvokingFocus.forceActiveFocus()
+                window.discardInvokingFocus = null
+            }
+        }
+    }
+    Component {
+        id: discardContent
+        ColumnLayout {
+            function focusKeep() { if (discardKeep.item) discardKeep.item.forceActiveFocus() }
+            readonly property Item keepControl: discardKeep.item
+            readonly property Item discardControl: discardButton.item
+            spacing: runixControlStyle.formRowSpacing
+            Label {
+                text: "Discard changes?"
+                font.pixelSize: runixControlStyle.headingSize
+                font.bold: true
+            }
+            Label {
+                Layout.fillWidth: true
+                text: "Your shortcut has not been saved."
+                wrapMode: Text.Wrap
+                color: runixControlStyle.secondary
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Action {
+                    id: discardKeep
+                    objectName: "shortcut-keep-editing"
+                    text: "Keep editing"
+                    primary: true
+                    onClicked: discardDialog.item.close()
+                }
+                Item { Layout.fillWidth: true }
+                Action {
+                    id: discardButton
+                    objectName: "shortcut-discard"
+                    text: "Discard"
+                    destructive: true
+                    onClicked: {
+                        const next = window.pendingFormNavigation
+                        discardDialog.item.close()
+                        shortcutForm.item.request("discard")
+                        if (next) next()
+                    }
+                }
+            }
         }
     }
     Loader {

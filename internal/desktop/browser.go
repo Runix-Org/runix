@@ -168,10 +168,85 @@ func (b *Browsers) Open(ctx context.Context, request URLRequest) (URLResult, err
 	defer cancel()
 	stop := context.AfterFunc(b.ctx, cancel)
 	defer stop()
+	result, selected, privateExec, chosen := b.resolveChoice(ctx, request, parsed, snapshot, choices)
+	// Association lookup and preflight may take time. Validate again atomically
+	// with capture; later publications cannot redirect the accepted route.
+	b.mu.Lock()
+	current := !b.closed && b.current != nil && b.current.Generation() == request.Generation
+	b.mu.Unlock()
+	if !current {
+		return result, fmt.Errorf("browser selection changed; refresh browser choices and try again")
+	}
+	if err = ctx.Err(); err != nil {
+		return result, err
+	}
+	if !chosen {
+		if request.Private {
+			return result, fmt.Errorf("no browser supports a URL-capable new-private-window action; " +
+				"choose another browser or turn off Private")
+		}
+		return result, fmt.Errorf("no available browser can open this URL scheme; " +
+			"install a browser with HTTP or HTTPS support")
+	}
+	if request.Private {
+		err = b.launcher.OpenPrivateURL(ctx, selected, privateExec, request.URL)
+	} else {
+		err = b.launcher.OpenURL(ctx, selected, request.URL)
+	}
+	return result, err
+}
+
+// Preview resolves the browser Open would use for a URL without handing it off.
+// It may query xdg-mime, so callers must run it outside the UI thread.
+func (b *Browsers) Preview(ctx context.Context, request URLRequest) (URLResult, error) {
+	parsed, err := url.Parse(request.URL)
+	if err != nil || parsed == nil || parsed.Hostname() == "" ||
+		(parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		strings.IndexFunc(request.URL, unicode.IsControl) >= 0 {
+		return URLResult{}, fmt.Errorf("use an absolute HTTP or HTTPS URL with a host and no control characters")
+	}
+	b.mu.Lock()
+	if b.closed || b.current == nil || b.current.Generation() != request.Generation {
+		b.mu.Unlock()
+		return URLResult{}, fmt.Errorf("browser selection is stale; refresh browser choices and try again")
+	}
+	snapshot := b.current
+	choices := slices.Clone(b.choices)
+	b.work.Add(1)
+	b.mu.Unlock()
+	defer b.work.Done()
+	ctx, cancel := context.WithTimeout(ctx, HandoffTimeout)
+	defer cancel()
+	stop := context.AfterFunc(b.ctx, cancel)
+	defer stop()
+	result, _, _, chosen := b.resolveChoice(ctx, request, parsed, snapshot, choices)
+	b.mu.Lock()
+	current := !b.closed && b.current != nil && b.current.Generation() == request.Generation
+	b.mu.Unlock()
+	if !current {
+		return result, fmt.Errorf("browser selection changed; refresh browser choices and try again")
+	}
+	if err = ctx.Err(); err != nil {
+		return result, err
+	}
+	if !chosen {
+		if request.Private {
+			return result, fmt.Errorf("no browser supports a URL-capable new-private-window action; " +
+				"choose another browser or turn off Private")
+		}
+		return result, fmt.Errorf("no available browser can open this URL scheme; " +
+			"install a browser with HTTP or HTTPS support")
+	}
+	return result, nil
+}
+
+func (b *Browsers) resolveChoice(ctx context.Context, request URLRequest, parsed *url.URL,
+	snapshot *Snapshot, choices []Browser,
+) (URLResult, Entry, ExecValue, bool) {
 	var result URLResult
-	seen := make(map[string]bool, len(choices))
 	var selected Entry
 	var privateExec ExecValue
+	seen := make(map[string]bool, len(choices))
 	choose := func(id string) bool {
 		if id == "" || seen[id] {
 			return false
@@ -210,31 +285,7 @@ func (b *Browsers) Open(ctx context.Context, request URLRequest) (URLResult, err
 			}
 		}
 	}
-	// Association lookup and preflight may take time. Validate again atomically
-	// with capture; later publications cannot redirect the accepted route.
-	b.mu.Lock()
-	current := !b.closed && b.current != nil && b.current.Generation() == request.Generation
-	b.mu.Unlock()
-	if !current {
-		return result, fmt.Errorf("browser selection changed; refresh browser choices and try again")
-	}
-	if err = ctx.Err(); err != nil {
-		return result, err
-	}
-	if !chosen {
-		if request.Private {
-			return result, fmt.Errorf("no browser supports a URL-capable new-private-window action; " +
-				"choose another browser or turn off Private")
-		}
-		return result, fmt.Errorf("no available browser can open this URL scheme; " +
-			"install a browser with HTTP or HTTPS support")
-	}
-	if request.Private {
-		err = b.launcher.OpenPrivateURL(ctx, selected, privateExec, request.URL)
-	} else {
-		err = b.launcher.OpenURL(ctx, selected, request.URL)
-	}
-	return result, err
+	return result, selected, privateExec, chosen
 }
 
 // systemDefault has a separate short bound so a hung optional lookup does not

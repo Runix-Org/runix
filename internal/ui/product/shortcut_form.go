@@ -1,0 +1,309 @@
+package product
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"runix/internal/desktop"
+	"runix/internal/notifications"
+	"runix/internal/shortcutform"
+	"runix/internal/shortcuts"
+
+	qt "github.com/mappu/miqt/qt6"
+	"github.com/mappu/miqt/qt6/mainthread"
+	"github.com/mappu/miqt/qt6/qml"
+)
+
+type shortcutFormAdapter struct {
+	model              *qt.QAbstractListModel
+	state              *shortcutform.State
+	provider           *shortcuts.Provider
+	browsers           *desktop.Browsers
+	defaultID          func() string
+	defaultReady       func() bool
+	publisher          notifications.Publisher
+	ctx                context.Context
+	cancel             context.CancelFunc
+	previewCancel      context.CancelFunc
+	previewKey         browserPreviewKey
+	previewInstance    uint64
+	previewReady       bool
+	previewPending     bool
+	previewSupported   bool
+	previewHint        string
+	previewDefaultName string
+	workers            sync.WaitGroup
+	stopped            bool
+}
+
+// Browser capabilities depend on routing inputs, not the draft's name or description.
+type browserPreviewKey struct {
+	url, browserID, defaultID string
+	generation                uint64
+	defaultReady              bool
+}
+
+type shortcutFormCommand struct {
+	Action   string `json:"action"`
+	Instance uint64 `json:"instance"`
+	Revision uint64 `json:"revision"`
+	shortcutform.Draft
+}
+
+func installShortcutForm(engine *qml.QQmlApplicationEngine, provider *shortcuts.Provider,
+	browsers *desktop.Browsers, defaultID func() string, defaultReady func() bool,
+	publisher notifications.Publisher,
+) *shortcutFormAdapter {
+	ctx, cancel := context.WithCancel(context.Background())
+	a := &shortcutFormAdapter{
+		state: shortcutform.New(), provider: provider, browsers: browsers,
+		defaultID: defaultID, defaultReady: defaultReady, publisher: publisher, ctx: ctx, cancel: cancel,
+	}
+	const snapshotRole = int(qt.UserRole) + 1
+	const commandRole = snapshotRole + 1
+	a.model = qt.NewQAbstractListModel2(engine.QObject)
+	a.model.OnRowCount(func(parent *qt.QModelIndex) int {
+		if parent.IsValid() {
+			return 0
+		}
+		return 1
+	})
+	a.model.OnRoleNames(func(_ func() map[int][]byte) map[int][]byte {
+		return map[int][]byte{snapshotRole: []byte("snapshot"), commandRole: []byte("command")}
+	})
+	a.model.OnFlags(func(super func(*qt.QModelIndex) qt.ItemFlag, index *qt.QModelIndex) qt.ItemFlag {
+		return super(index) | qt.ItemIsEditable
+	})
+	a.model.OnData(func(index *qt.QModelIndex, role int) *qt.QVariant {
+		if !index.IsValid() || index.Row() != 0 || role != snapshotRole {
+			return qt.NewQVariant()
+		}
+		encoded, _ := json.Marshal(a.state.Snapshot())
+		return qt.NewQVariant14(string(encoded))
+	})
+	a.model.OnSetData(func(_ func(*qt.QModelIndex, *qt.QVariant, int) bool,
+		index *qt.QModelIndex, value *qt.QVariant, role int,
+	) bool {
+		if a.stopped || !index.IsValid() || index.Row() != 0 || role != commandRole {
+			return false
+		}
+		var command shortcutFormCommand
+		if err := json.Unmarshal([]byte(value.ToString()), &command); err != nil {
+			return false
+		}
+		a.command(command)
+		return true
+	})
+	engine.RootContext().SetContextProperty("shortcutFormState", a.model.QObject)
+	return a
+}
+
+func (a *shortcutFormAdapter) refresh() {
+	if a.stopped {
+		return
+	}
+	snapshot := a.state.Snapshot()
+	if snapshot.Active {
+		a.state.SetCapabilities(a.capabilities(snapshot.BrowserID, snapshot.URL, snapshot.Private))
+		a.schedulePreview(snapshot)
+	}
+	a.publish()
+}
+
+func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
+	capabilities := a.capabilities(command.BrowserID, command.URL, command.Private)
+	switch command.Action {
+	case "open":
+		a.state.Open(capabilities)
+	case "edit":
+		a.state.Edit(command.Instance, command.Revision, command.Draft, capabilities)
+	case "discard":
+		a.state.Discard(command.Instance, command.Revision)
+	case "submit":
+		draft, ok := a.state.BeginSubmit(command.Instance, command.Revision, capabilities)
+		if ok {
+			a.submit(command.Instance, command.Revision, draft)
+		}
+	default:
+		return
+	}
+	snapshot := a.state.Snapshot()
+	if snapshot.Active && (command.Action == "open" || command.Action == "edit") {
+		a.schedulePreview(snapshot)
+	}
+	a.publish()
+}
+
+func (a *shortcutFormAdapter) submit(instance, revision uint64, draft shortcutform.Draft) {
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		_, err := a.provider.Create(a.ctx, shortcuts.Shortcut{
+			Name: draft.Name, URL: draft.URL, Description: draft.Description,
+			BrowserID: draft.BrowserID, Private: draft.Private,
+		})
+		mainthread.Start(func() {
+			if a.stopped || !a.state.Complete(instance, revision, err, errors.Is(err, shortcuts.ErrDuplicateName)) {
+				return
+			}
+			if err == nil {
+				a.publisher.Publish(notifications.Message{Severity: notifications.Success, Summary: "Shortcut created"})
+			} else {
+				a.publisher.Publish(notifications.Message{
+					Severity: notifications.Error, Summary: "Could not create shortcut", Details: err.Error(),
+					Key: "shortcut:create",
+				})
+			}
+			a.publish()
+		})
+	}()
+}
+
+func (a *shortcutFormAdapter) capabilities(browserID, rawURL string, _ bool) shortcutform.Capabilities {
+	snapshot := a.browsers.Snapshot()
+	key := a.browserPreviewContext(browserID, rawURL, snapshot.Generation)
+	choices := make([]shortcutform.Choice, 1, len(snapshot.Choices)+2)
+	choices[0] = shortcutform.Choice{Label: "Default browser — checking…"}
+	if !key.defaultReady {
+		choices[0].Label = "Default browser — unavailable"
+		choices[0].Unavailable = true
+	}
+	found := browserID == ""
+	for _, browser := range snapshot.Choices {
+		choices = append(choices, shortcutform.Choice{ID: browser.ID, Label: browser.Name})
+		found = found || browser.ID == browserID
+	}
+	if !found {
+		choices = append(choices, shortcutform.Choice{
+			ID: browserID, Label: "Unavailable — " + browserID, Unavailable: true,
+		})
+	}
+	hint := "Checking browser support…"
+	if !key.defaultReady && browserID == "" {
+		hint = "The default browser preference is unavailable. Choose an available browser."
+	}
+	if a.previewReady && a.previewKey == key {
+		if key.defaultReady {
+			choices[0].Unavailable = a.previewDefaultName == ""
+			choices[0].Label = "Default browser — unavailable"
+			if a.previewDefaultName != "" {
+				choices[0].Label = "Default browser — " + a.previewDefaultName
+			}
+		}
+		return shortcutform.Capabilities{
+			Choices: choices, PrivateSupported: a.previewSupported, PrivateHint: a.previewHint,
+		}
+	}
+	return shortcutform.Capabilities{Choices: choices, PrivateHint: hint}
+}
+
+func (a *shortcutFormAdapter) schedulePreview(draft shortcutform.Snapshot) {
+	if !draft.Active || a.stopped {
+		return
+	}
+	browsers := a.browsers.Snapshot()
+	key := a.browserPreviewContext(draft.BrowserID, draft.URL, browsers.Generation)
+	if a.previewInstance == draft.Instance && a.previewKey == key && (a.previewReady || a.previewPending) {
+		return
+	}
+	if a.previewCancel != nil {
+		a.previewCancel()
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.previewCancel = cancel
+	a.previewKey, a.previewInstance = key, draft.Instance
+	a.previewReady, a.previewPending = false, true
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		timer := time.NewTimer(150 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		request := desktop.URLRequest{
+			URL: key.url, DefaultBrowserID: key.defaultID, Generation: key.generation,
+		}
+		var inherited desktop.URLResult
+		var inheritErr error
+		if key.defaultReady {
+			inherited, inheritErr = a.browsers.Preview(ctx, request)
+		}
+		selected, selectedErr := inherited, inheritErr
+		if key.browserID != "" {
+			request.BrowserID = key.browserID
+			selected, selectedErr = a.browsers.Preview(ctx, request)
+		}
+		var effective desktop.Browser
+		defaultName := ""
+		for _, browser := range browsers.Choices {
+			if browser.ID == selected.BrowserID {
+				effective = browser
+			}
+			if key.defaultReady && inheritErr == nil && browser.ID == inherited.BrowserID {
+				defaultName = browser.Name
+			}
+		}
+		mainthread.Start(func() {
+			if a.stopped || ctx.Err() != nil {
+				return
+			}
+			current := a.state.Snapshot()
+			live := a.browserPreviewContext(current.BrowserID, current.URL, a.browsers.Snapshot().Generation)
+			if !current.Active || current.Instance != draft.Instance || live != key || a.previewKey != key {
+				return
+			}
+			a.previewReady, a.previewPending = true, false
+			a.previewDefaultName = defaultName
+			a.previewSupported = selectedErr == nil && effective.ID != "" && effective.Private
+			a.previewHint = "This browser has no supported Private action. Choose another browser or turn off Private."
+			if a.previewSupported {
+				a.previewHint = ""
+			} else if selectedErr != nil || effective.ID == "" {
+				a.previewHint = "No available browser supports this URL. Choose another browser or turn off Private."
+			}
+			a.state.SetCapabilities(a.capabilities(current.BrowserID, current.URL, current.Private))
+			a.publish()
+		})
+	}()
+}
+
+func (a *shortcutFormAdapter) browserPreviewContext(browserID, rawURL string, generation uint64) browserPreviewKey {
+	key := browserPreviewKey{
+		url: "https://runix.invalid/", browserID: browserID, generation: generation,
+		defaultReady: a.defaultReady == nil || a.defaultReady(),
+	}
+	// Before a valid URL is entered, HTTPS gives the default choice a useful preview.
+	if scheme, _, _ := strings.Cut(strings.TrimSpace(rawURL), ":"); strings.EqualFold(scheme, "http") {
+		key.url = "http://runix.invalid/"
+	}
+	if a.defaultID != nil && key.defaultReady {
+		key.defaultID = a.defaultID()
+	}
+	return key
+}
+
+func (a *shortcutFormAdapter) publish() {
+	parent := qt.NewQModelIndex()
+	defer parent.Delete()
+	index := a.model.Index(0, 0, parent)
+	runtime.SetFinalizer(index, nil)
+	defer index.Delete()
+	a.model.DataChanged(index, index)
+}
+
+func (a *shortcutFormAdapter) stop() {
+	a.stopped = true
+	if a.previewCancel != nil {
+		a.previewCancel()
+	}
+	a.cancel()
+	a.workers.Wait()
+}

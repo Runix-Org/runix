@@ -33,13 +33,16 @@ Item {
         return semanticDebug.controls[name]
     }
     function registerFooterControls() {
-        for (const id of ["search-primary-action", "integration-continue", "settings-scale-apply"])
+        for (const id of ["search-primary-action", "integration-continue", "settings-scale-apply", "shortcut-submit"])
             delete semanticDebug.controls[id]
         const footer = control("context-footer")
         if (!footer) return
         if (window.actionSurface === "search") {
             semanticDebug.registerControl("search-primary-action", footer.primaryControl,
                                           "button", "Primary action", [], null, false)
+        } else if (window.actionSurface === "create-shortcut") {
+            semanticDebug.registerControl("shortcut-submit", footer.primaryControl,
+                                          "button", "Submit", ["focus"], null, false)
         } else if (window.actionSurface === "integration") {
             semanticDebug.registerControl("integration-continue", footer.primaryControl,
                 "button", "Continue without changing integration", ["focus", "activate"], function() {
@@ -72,6 +75,14 @@ Item {
         const browser = register("settings-default-browser", "combobox", "Default browser", ["focus"])
         browser.readValue = function() { return control("settings-default-browser").displayText }
     }
+    function registerShortcutFormControls() {
+        for (const suffix of ["name", "url", "description"])
+            register("shortcut-form-" + suffix, "textbox", suffix, ["focus", "replace", "select"])
+        const browser = register("shortcut-form-browser", "combobox", "Open with", ["focus"])
+        browser.readValue = function() { return control("shortcut-form-browser").displayText }
+        register("shortcut-private-guidance", "text", "Private guidance", [])
+        register("shortcut-form-private", "checkbox", "Private", ["focus"])
+    }
     Connections {
         id: browserChanges
         target: debug.find("settings-browser-panel", window.contentItem)
@@ -101,11 +112,13 @@ Item {
             const results = control("search-results")
             const appearance = control("settings-appearance-panel")
             const browser = control("settings-browser-panel")
-            return {screen: window.integrationOpen ? "integration" : window.onboarding ? "onboarding"
+            return {screen: window.shortcutFormOpen ? "create-shortcut"
+                        : window.integrationOpen ? "integration" : window.onboarding ? "onboarding"
                         : window.settingsOpen ? "settings" : "search",
                     ready: window.integrationStartupResolved && window.shortcutStartupResolved,
                     search: results ? results.inspect() : null,
                     actions: control("context-actions-panel") ? control("context-actions-panel").inspect() : null,
+                    shortcut_form: window.shortcutFormInfo,
                     action_context: {surface: window.actionSurface, key: window.actionContextKey,
                         allowed: window.actionInputAllowed, modal: window.modalActive,
                         recording: !!window.shortcutInfo.recording, descriptors: window.contextActions},
@@ -123,6 +136,12 @@ Item {
             return control("search-results").select(Number(text))
         }
         registerFooterControls()
+        registerShortcutFormControls()
+        const discard = control("shortcut-discard-dialog")
+        semanticDebug.registerControl("shortcut-keep-editing", discard.contentItem.keepControl,
+                                      "button", "Keep editing", ["focus"], null, false)
+        semanticDebug.registerControl("shortcut-discard", discard.contentItem.discardControl,
+                                      "button", "Discard", ["focus"], null, false)
         semanticDebug.registerControl("context-actions-toggle", control("context-footer").actionsControl,
                                       "button", "Actions", ["focus", "activate"], window.toggleActions, false)
         register("actions-search", "textbox", "Search actions", ["focus", "replace", "select"])

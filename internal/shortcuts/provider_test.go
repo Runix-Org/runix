@@ -163,7 +163,7 @@ func (s *ProviderSuite) TestLoadFailureDoesNotDisableOtherProviders() {
 	for {
 		select {
 		case update := <-updates:
-			if update.Catalog == nil || update.Catalog.Count() != 1 || !update.Catalog.Unavailable() {
+			if update.Catalog == nil || !update.Catalog.Unavailable() {
 				continue
 			}
 			results := update.Catalog.Search(context.Background(), "Settings", nil)

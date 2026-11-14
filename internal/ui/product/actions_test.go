@@ -48,12 +48,21 @@ const actionsDriver = `
         property var captured: null
         property var dialog: null
         property var previousInfo: null
-        function fail(message) { console.error("Actions guard regression: " + message); Qt.exit(7) }
+        function fail(message) { console.error("Actions guard regression at stage " + stage + ": " + message); Qt.exit(20 + stage) }
         function importEditor(item) {
             if (item.objectName === "appearance-import-json") return item.item
             for (const child of item.children || []) {
                 const found = importEditor(child)
                 if (found) return found
+            }
+            return null
+        }
+        function formField(name) {
+            const children = [shortcutForm.item]
+            while (children.length) {
+                const item = children.pop()
+                if (item.objectName === name) return item.item || item
+                children.push(...(item.children || []))
             }
             return null
         }
@@ -135,6 +144,67 @@ const actionsDriver = `
                 window.shortcutInfo = previousInfo
                 if (!window.settingsOpen) { fail("dismissal navigated away from Settings"); return }
                 dialog.destroy()
+                window.backFromSettings()
+                stage++
+                break
+            case 6:
+                if (window.searchInfo.loading) return
+                if (!window.openShortcutFormFromCommand()) { fail("creation form did not open"); return }
+                captured = window.contextActions[0]
+                formField("shortcut-form-name").text = "Draft"
+                if (window.dispatchContextAction(captured, captured.context)) {
+                    fail("stale form action executed after editing"); return
+                }
+                shortcutForm.item.submit()
+                stage++
+                break
+            case 7:
+                if (window.shortcutFormInfo.first_invalid !== "url"
+                        || !formField("shortcut-form-url").activeFocus) {
+                    fail("invalid submission did not reveal and focus URL"); return
+                }
+                window.requestSettingsRoute("appearance")
+                stage++
+                break
+            case 8:
+                if (!discardDialog.item.opened) return
+                if (!window.modalActive || !window.shortcutFormOpen || window.settingsOpen
+                        || !discardDialog.item.contentItem.keepControl.activeFocus
+                        || window.shortcutFormInfo.name !== "Draft") {
+                    fail("dirty explicit navigation replaced the draft"); return
+                }
+                discardDialog.item.close()
+                stage++
+                break
+            case 9:
+                if (window.nativePopupActive) return
+                if (!window.shortcutFormOpen || !formField("shortcut-form-url").activeFocus) {
+                    fail("cancel did not restore draft focus"); return
+                }
+                formField("shortcut-form-name").text = ""
+                window.leaveShortcutForm(null)
+                if (window.shortcutFormOpen || window.settingsOpen || window.nativePopupActive) {
+                    fail("unchanged draft did not return directly to search"); return
+                }
+                window.width = 480
+                window.height = 360
+                if (!window.openShortcutFormFromCommand()) { fail("creation form did not reopen"); return }
+                stage++
+                break
+            case 10:
+                if (!window.shortcutFormOpen || window.shortcutFormInfo.private_hint.indexOf("Checking") >= 0) return
+                formField("shortcut-form-private").checked = true
+                formField("shortcut-form-private").forceActiveFocus()
+                stage++
+                break
+            case 11:
+                const hint = formField("shortcut-private-guidance")
+                const point = hint.mapToItem(shortcutForm.item, 0, 0)
+                if (!window.shortcutFormInfo.private || !hint.visible || point.y < 0
+                        || point.y + hint.height > shortcutForm.item.height + 0.5
+                        || point.x + hint.width > shortcutForm.item.width - shortcutForm.item.effectiveScrollBarWidth + 0.5) {
+                    fail("focused Private guidance was clipped by the form viewport"); return
+                }
                 Qt.quit()
             }
         }

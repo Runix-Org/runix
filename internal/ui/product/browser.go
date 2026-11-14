@@ -31,6 +31,7 @@ type browserSettings struct {
 	worker     sync.WaitGroup
 	refresh    func()
 	stopped    bool
+	changed    func()
 }
 
 func installBrowserSettings(engine *qml.QQmlApplicationEngine, browsers *desktop.Browsers,
@@ -105,6 +106,9 @@ func installBrowserSettings(engine *qml.QQmlApplicationEngine, browsers *desktop
 		runtime.SetFinalizer(index, nil)
 		defer index.Delete()
 		model.DataChanged(index, index)
+		if b.changed != nil {
+			b.changed()
+		}
 	}
 	model.OnSetData(func(_ func(*qt.QModelIndex, *qt.QVariant, int) bool,
 		index *qt.QModelIndex, value *qt.QVariant, role int,

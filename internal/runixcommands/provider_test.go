@@ -44,6 +44,18 @@ func (s *ProviderSuite) TestAliasesRankingAndValidatedNavigation() {
 	target.Generation++
 	_, err = registry.Execute(context.Background(), target)
 	s.Error(err)
+	createID := launchable.Identity{ProviderID: "runix", ItemID: "create-shortcut"}
+	created := catalog.Search(context.Background(), "Create shortcut", counts)
+	s.Require().NotEmpty(created)
+	s.Equal(createID.String(), created[0].ID)
+	_, createTarget, found := catalog.Lookup(createID.String())
+	s.Require().True(found)
+	createdNavigation, createErr := registry.Execute(context.Background(), createTarget)
+	s.Require().NoError(createErr)
+	s.Equal("create-shortcut", createdNavigation.Navigation)
+	createTarget.Generation++
+	_, createErr = registry.Execute(context.Background(), createTarget)
+	s.Error(createErr)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err = provider.Execute(ctx, "settings", 1)

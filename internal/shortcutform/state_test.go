@@ -1,0 +1,101 @@
+package shortcutform
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type StateSuite struct{ suite.Suite }
+
+func TestStateSuite(t *testing.T) { suite.Run(t, new(StateSuite)) }
+
+func (s *StateSuite) TestLifecycleAndStaleCompletion() {
+	state := New()
+	cap := Capabilities{PrivateSupported: true}
+	s.True(state.Open(cap))
+	before := state.Snapshot()
+	draft := Draft{Name: "Example", URL: "https://example.test"}
+	s.True(state.Edit(before.Instance, before.Revision, draft, cap))
+	snapshot := state.Snapshot()
+	draftValue, ok := state.BeginSubmit(snapshot.Instance, snapshot.Revision, cap)
+	s.True(ok)
+	s.Equal(draft, draftValue)
+	s.False(state.Discard(snapshot.Instance, snapshot.Revision))
+	_, ok = state.BeginSubmit(snapshot.Instance, snapshot.Revision, cap)
+	s.False(ok)
+	s.False(state.Complete(snapshot.Instance, snapshot.Revision-1, nil, false))
+	s.True(state.Complete(snapshot.Instance, snapshot.Revision, errors.New("write failed"), false))
+	snapshot = state.Snapshot()
+	s.True(snapshot.Active)
+	s.Equal(draft.Name, snapshot.Name)
+	s.Equal("Could not save the shortcut.", snapshot.Errors["storage"])
+}
+
+func (s *StateSuite) TestUnsupportedPrivateRetainsIntentAndCanBeCleared() {
+	state := New()
+	cap := Capabilities{PrivateSupported: true}
+	s.True(state.Open(cap))
+	draft := Draft{Name: "Example", URL: "https://example.test", Private: true}
+	s.True(state.Edit(1, 1, draft, cap))
+	unsupported := Capabilities{PrivateSupported: false, PrivateHint: "Private mode is not available."}
+	_, ok := state.BeginSubmit(1, 2, unsupported)
+	s.False(ok)
+	snapshot := state.Snapshot()
+	s.True(snapshot.Private)
+	s.Equal("private", snapshot.FirstInvalid)
+	s.Equal(unsupported.PrivateHint, snapshot.Errors["private"])
+	draft.Private = false
+	s.True(state.Edit(1, 2, draft, unsupported))
+	_, ok = state.BeginSubmit(1, 3, unsupported)
+	s.True(ok)
+}
+
+func (s *StateSuite) TestSharedValidationAndDuplicateFocus() {
+	state := New()
+	s.True(state.Open(Capabilities{}))
+	draft := Draft{Name: " ", URL: "not a URL"}
+	s.True(state.Edit(1, 1, draft, Capabilities{}))
+	_, ok := state.BeginSubmit(1, 2, Capabilities{})
+	s.False(ok)
+	snapshot := state.Snapshot()
+	s.Equal("name", snapshot.FirstInvalid)
+	s.NotEmpty(snapshot.Errors["name"])
+	draft = Draft{Name: "Example", URL: "https://example.test"}
+	s.True(state.Edit(1, 2, draft, Capabilities{}))
+	_, ok = state.BeginSubmit(1, 3, Capabilities{})
+	s.True(ok)
+	s.True(state.Complete(1, 3, errors.New("duplicate"), true))
+	snapshot = state.Snapshot()
+	s.Equal("name", snapshot.FirstInvalid)
+	s.True(snapshot.Active)
+}
+
+func (s *StateSuite) TestURLPrecedesDescriptionInSharedValidation() {
+	state := New()
+	s.True(state.Open(Capabilities{}))
+	draft := Draft{Name: "Example", URL: "ftp://example.test", Description: "two\nlines"}
+	s.True(state.Edit(1, 1, draft, Capabilities{}))
+	snapshot := state.Snapshot()
+	_, ok := state.BeginSubmit(snapshot.Instance, snapshot.Revision, Capabilities{})
+	s.False(ok)
+	snapshot = state.Snapshot()
+	s.Equal("url", snapshot.FirstInvalid)
+	s.NotEmpty(snapshot.Errors["url"])
+	s.NotEmpty(snapshot.Errors["description"])
+}
+
+func (s *StateSuite) TestSuccessCountsOnlyCommittedCreates() {
+	state := New()
+	cap := Capabilities{}
+	s.True(state.Open(cap))
+	draft := Draft{Name: "Example", URL: "https://example.test"}
+	s.True(state.Edit(1, 1, draft, cap))
+	_, ok := state.BeginSubmit(1, 2, cap)
+	s.True(ok)
+	s.True(state.Complete(1, 2, nil, false))
+	snapshot := state.Snapshot()
+	s.False(snapshot.Active)
+	s.Equal(uint64(1), snapshot.Completed)
+}

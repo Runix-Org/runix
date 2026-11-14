@@ -101,6 +101,22 @@ func (s *BrowserSuite) TestOrderedSchemeAwareFallbackAndExactURL() {
 	}
 }
 
+func (s *BrowserSuite) TestPreviewResolvesWithoutLaunching() {
+	_, environment, reportPath, _ := s.fixture()
+	path := strings.TrimPrefix(environment[0], "PATH=")
+	root := filepath.Join(path, "applications")
+	s.writeBrowser(root, "browser.desktop", "app ordinary %u", browserMIME)
+	b := NewBrowsers(environment)
+	defer b.Close()
+	b.Update(s.catalog(root, path, 7))
+	result, err := b.Preview(context.Background(), URLRequest{
+		URL: "https://example.invalid/", BrowserID: "browser.desktop", Generation: 7,
+	})
+	s.Require().NoError(err)
+	s.Equal("browser.desktop", result.BrowserID)
+	s.NoFileExists(reportPath)
+}
+
 func (s *BrowserSuite) TestPrivateUsesOnlyDeclaredURLActionAndPreservesWrapper() {
 	_, environment, reportPath, release := s.fixture()
 	path := strings.TrimPrefix(environment[0], "PATH=")

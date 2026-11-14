@@ -251,26 +251,72 @@ func load(ctx context.Context, db queryer) (items []Shortcut, err error) {
 	return items, rows.Err()
 }
 
+// Validate returns field-oriented feedback using the persistent mutation rules.
+// It does not change the supplied value.
+func Validate(item Shortcut) map[string]string {
+	fields := validationFields(item)
+	if fields == 0 {
+		return nil
+	}
+	result := make(map[string]string, 4)
+	if fields&invalidName != 0 {
+		result["name"] = "Enter a valid name."
+	}
+	if fields&invalidURL != 0 {
+		result["url"] = "Enter a valid HTTP or HTTPS URL."
+	}
+	if fields&invalidDescription != 0 {
+		result["description"] = "Description must be one line."
+	}
+	if fields&invalidBrowser != 0 {
+		result["storage"] = "The selected browser is not valid."
+	}
+	return result
+}
+
+type validationField uint8
+
+const (
+	invalidName validationField = 1 << iota
+	invalidURL
+	invalidDescription
+	invalidBrowser
+)
+
 func validate(item Shortcut) (Shortcut, string, error) {
 	item.Name = strings.TrimSpace(item.Name)
 	item.URL = strings.TrimSpace(item.URL)
 	item.Description = strings.TrimSpace(item.Description)
-	if item.Name == "" || hasLineOrControl(item.Name) || hasLineOrControl(item.Description) {
-		return item, "", ErrValidation
-	}
-	if !utf8.ValidString(item.Name) || !utf8.ValidString(item.Description) || !utf8.ValidString(item.URL) ||
-		!utf8.ValidString(item.BrowserID) || strings.TrimSpace(item.BrowserID) != item.BrowserID ||
-		hasLineOrControl(item.BrowserID) {
-		return item, "", ErrValidation
-	}
-	parsed, err := url.Parse(item.URL)
-	if err != nil || (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) ||
-		parsed.Host == "" || parsed.Hostname() == "" || hasLineOrControl(item.URL) ||
-		strings.ContainsFunc(item.URL, unicode.IsSpace) {
+	if validationFields(item) != 0 {
 		return item, "", ErrValidation
 	}
 	folded := norm.NFC.String(cases.Fold().String(norm.NFC.String(item.Name)))
 	return item, folded, nil
+}
+
+func validationFields(item Shortcut) validationField {
+	item.Name = strings.TrimSpace(item.Name)
+	item.URL = strings.TrimSpace(item.URL)
+	item.Description = strings.TrimSpace(item.Description)
+	var fields validationField
+	if item.Name == "" || !utf8.ValidString(item.Name) || hasLineOrControl(item.Name) {
+		fields |= invalidName
+	}
+	parsed, err := url.Parse(item.URL)
+	if !utf8.ValidString(item.URL) || err != nil || parsed == nil ||
+		(!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) ||
+		parsed.Host == "" || parsed.Hostname() == "" || hasLineOrControl(item.URL) ||
+		strings.ContainsFunc(item.URL, unicode.IsSpace) {
+		fields |= invalidURL
+	}
+	if !utf8.ValidString(item.Description) || hasLineOrControl(item.Description) {
+		fields |= invalidDescription
+	}
+	if !utf8.ValidString(item.BrowserID) || strings.TrimSpace(item.BrowserID) != item.BrowserID ||
+		hasLineOrControl(item.BrowserID) {
+		fields |= invalidBrowser
+	}
+	return fields
 }
 
 func hasLineOrControl(value string) bool {

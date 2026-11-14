@@ -40,6 +40,10 @@ func (p *Provider) Start(ctx context.Context, publish func(launchable.ProviderUp
 			{Kind: search.FieldKeyword, Value: "Preferences"},
 			{Kind: search.FieldKeyword, Value: "Настройки"},
 		},
+	}, {
+		ID: "create-shortcut", Title: "Create shortcut", IconName: "runix-shortcut",
+		Type: "Command", PrimaryAction: "Create shortcut",
+		Fields: []search.Field{{Kind: search.FieldName, Value: "Create shortcut"}},
 	}}, nil)
 	if err != nil {
 		return err
@@ -54,10 +58,10 @@ func (p *Provider) Execute(ctx context.Context, id string, generation uint64) (l
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.started || p.closed || id != "settings" || generation != 1 {
+	if !p.started || p.closed || (id != "settings" && id != "create-shortcut") || generation != 1 {
 		return launchable.ExecutionResult{}, errors.New("internal command selection is stale")
 	}
-	return launchable.ExecutionResult{Navigation: "settings"}, nil
+	return launchable.ExecutionResult{Navigation: id}, nil
 }
 
 func (p *Provider) Close() {
