@@ -222,7 +222,7 @@ func (s *StoreSuite) TestLegacyMigrationPreservesCounts() {
 	s.Equal(int64(7), counts[launchable.Identity{ProviderID: "links", ItemID: "missing.desktop"}])
 	var version int
 	s.Require().NoError(store.db.QueryRowContext(context.Background(), "PRAGMA user_version").Scan(&version))
-	s.Equal(2, version)
+	s.Equal(3, version)
 	s.Require().NoError(store.Increment(context.Background(), launchable.Identity{
 		ProviderID: "desktop", ItemID: "missing.desktop",
 	}))
@@ -236,7 +236,7 @@ func (s *StoreSuite) TestRejectedDatabasesRemainUnchanged() {
 			switch kind {
 			case "newer":
 				s.exec(db, createUsage+`; INSERT INTO launch_usage VALUES ('desktop', 'app', 9);
-					PRAGMA user_version = 3`)
+					PRAGMA user_version = 4`)
 			case "negative version":
 				s.exec(db, "PRAGMA user_version = -1")
 			case "foreign":

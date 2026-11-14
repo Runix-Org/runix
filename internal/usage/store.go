@@ -1,4 +1,4 @@
-// Package usage stores launch counts and window state without depending on Qt or the product lifecycle.
+// Package usage stores launch counts, window state and browser preference without Qt or product lifecycle dependencies.
 package usage
 
 import (
@@ -131,13 +131,14 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version < 0 || version > 2 {
-		return fmt.Errorf("unsupported history schema version %d; this build supports version 2", version)
+	if version < 0 || version > 3 {
+		return fmt.Errorf("unsupported history schema version %d; this build supports version 3", version)
 	}
 	var unexpected, tables int
 	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema
 		WHERE name NOT LIKE 'sqlite_%'
-		AND ((name != 'launch_usage' AND name != 'window_geometry') OR type != 'table')`).Scan(&unexpected)
+		AND (name NOT IN ('launch_usage', 'window_geometry', 'browser_preference')
+		OR type != 'table')`).Scan(&unexpected)
 	if err != nil {
 		return err
 	}
@@ -185,10 +186,21 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 			return err
 		}
 	}
+	if version < 3 {
+		if _, err = tx.ExecContext(ctx, createBrowserPreference); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 3"); err != nil {
+			return err
+		}
+	}
 	if err = validateSchema(ctx, tx, true); err != nil {
 		return err
 	}
 	if err = validateGeometrySchema(ctx, tx); err != nil {
+		return err
+	}
+	if err = validateBrowserSchema(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit()

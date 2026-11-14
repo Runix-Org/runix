@@ -72,11 +72,12 @@ local function initialize(options)
         error("on_ready must be a function")
     end
 
+    -- Even "0 0" fullscreen_state clears the workspace's existing fullscreen window on map.
+    -- Normalize only the owned window after mapping, in the product geometry backend.
     hl.window_rule({
         name = "runix-window",
         match = { class = "^runix$" },
         float = true,
-        fullscreen_state = "0 0",
         suppress_event = "fullscreen maximize",
     })
 
