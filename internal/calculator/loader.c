@@ -1,0 +1,72 @@
+#include "loader.h"
+#include <dlfcn.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct runix_calculator_module {
+    void *handle;
+    const char *(*version)(void);
+    void (*close)(void);
+};
+
+static int fail(char **error, int status, const char *message) {
+    *error = strdup(message ? message : "Native calculator failed without details.");
+    return status;
+}
+
+int runix_loader_open(const char *path, runix_calculator_module **module, char **error) {
+    *module = NULL;
+    *error = NULL;
+    void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!handle) return fail(error, 1, dlerror());
+
+    uint32_t (*abi)(void) = (uint32_t (*)(void))dlsym(handle, "runix_calculator_abi");
+    const char *(*version)(void) = (const char *(*)(void))dlsym(handle, "runix_calculator_version");
+    int (*open)(char **) = (int (*)(char **))dlsym(handle, "runix_calculator_open");
+    void (*close)(void) = (void (*)(void))dlsym(handle, "runix_calculator_close");
+    void (*release)(char *) = (void (*)(char *))dlsym(handle, "runix_calculator_release");
+    if (!abi || !version || !open || !close || !release) {
+        dlclose(handle);
+        return fail(error, 2, "The calculator bridge is missing required ABI symbols. Rebuild runix.");
+    }
+    if (abi() != 1) {
+        dlclose(handle);
+        return fail(error, 2, "The calculator bridge ABI is not supported. Rebuild runix.");
+    }
+    runix_calculator_module *loaded = calloc(1, sizeof(*loaded));
+    if (!loaded) {
+        dlclose(handle);
+        return fail(error, 3, "Not enough memory to load the calculator bridge.");
+    }
+    char *native_error = NULL;
+    int status = open(&native_error);
+    if (status != 0) {
+        int result = fail(error, status == 2 ? 4 : status == 3 ? 5 : 3, native_error);
+        release(native_error);
+        free(loaded);
+        dlclose(handle);
+        return result;
+    }
+    release(native_error);
+    loaded->handle = handle;
+    loaded->version = version;
+    loaded->close = close;
+    *module = loaded;
+    return 0;
+}
+
+const char *runix_loader_version(runix_calculator_module *module) {
+    return module->version();
+}
+
+void runix_loader_close(runix_calculator_module *module) {
+    if (!module) return;
+    module->close();
+    dlclose(module->handle);
+    free(module);
+}
+
+void runix_loader_release(char *message) {
+    free(message);
+}

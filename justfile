@@ -16,31 +16,35 @@ fmt-check:
     GOFLAGS="-tags=devtools" golangci-lint fmt --diff ./...
 
 # Run Go's static checks.
-vet:
+vet: native-payload
     GOFLAGS="-tags=devtools" go vet ./...
 
 # Run pinned linters and format checks without changing source or module files.
-lint:
+lint: native-payload
     GOFLAGS="-tags=devtools" golangci-lint run ./...
 
 # Apply supported linter fixes; source files may change.
-lint-fix:
+lint-fix: native-payload
     GOFLAGS="-tags=devtools" golangci-lint run --fix ./...
 
 # Run all project tests.
-test:
+test: native-payload
     GOFLAGS="-tags=devtools" go test ./...
 
 # Check module files without rewriting go.mod or go.sum.
 mod-check:
     go mod tidy -diff
 
+# Build the optional calculator bridge for embedding in the executable.
+native-payload:
+    ./scripts/prepare-calculator.sh
+
 # Build a local binary without installing it.
-build:
+build: native-payload
     GOFLAGS="-tags=devtools" go build .
 
 # Build a local release binary without debugger symbols or DWARF information.
-build-release:
+build-release: native-payload
     go build -tags='' -ldflags="-s -w" .
 
 # Build and replace the user-local executable and desktop entry.
@@ -67,7 +71,7 @@ install: build-release
     ' data/runix.desktop > "$HOME/.local/share/applications/runix.desktop"
 
 # Run the CLI, forwarding arguments.
-run *args:
+run *args: native-payload
     GOFLAGS="-tags=devtools" go run . {{args}}
 
 # Run the checks required before committing; never rewrite source files.

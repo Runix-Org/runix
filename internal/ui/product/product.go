@@ -14,6 +14,7 @@ import (
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
 	"runix/internal/activation"
+	"runix/internal/calculator"
 	"runix/internal/commands"
 	"runix/internal/desktop"
 	"runix/internal/launchable"
@@ -61,6 +62,8 @@ func Run(args []string, options Options) error {
 	}
 	notificationService := notifications.New()
 	defer notificationService.Close()
+	calculatorRuntime := calculator.Shared()
+	defer calculatorRuntime.Close()
 	geometry := newGeometryState(options.WindowControl, notificationService)
 	defer geometry.close()
 	runtime.LockOSThread()

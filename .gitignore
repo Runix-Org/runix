@@ -1,2 +1,4 @@
 __pycache__
 /runix
+/data/calculator/*.so
+/data/calculator/*.so.tmp.*
