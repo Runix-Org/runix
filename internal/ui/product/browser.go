@@ -1,0 +1,161 @@
+package product
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"runtime"
+	"sync"
+
+	qt "github.com/mappu/miqt/qt6"
+	"github.com/mappu/miqt/qt6/mainthread"
+	"github.com/mappu/miqt/qt6/qml"
+	"runix/internal/browserpreference"
+	"runix/internal/desktop"
+	"runix/internal/notifications"
+	"runix/internal/usage"
+)
+
+type browserChoice struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Unavailable bool   `json:"unavailable"`
+}
+
+type browserSettings struct {
+	preference *browserpreference.Preference
+	browsers   *desktop.Browsers
+	publisher  notifications.Publisher
+	cancel     context.CancelFunc
+	worker     sync.WaitGroup
+	refresh    func()
+	stopped    bool
+}
+
+func installBrowserSettings(engine *qml.QQmlApplicationEngine, browsers *desktop.Browsers,
+	publisher notifications.Publisher,
+) *browserSettings {
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &browserSettings{browsers: browsers, publisher: publisher, cancel: cancel}
+	var err error
+	b.preference, err = browserpreference.Open(ctx, usage.Environment{
+		StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME"),
+	})
+	state := struct {
+		ID      string          `json:"id"`
+		Choices []browserChoice `json:"choices"`
+		Busy    bool            `json:"busy"`
+		Ready   bool            `json:"ready"`
+		Error   string          `json:"error"`
+	}{Ready: err == nil}
+	report := func(summary string, failure error) {
+		state.Error = failure.Error()
+		fmt.Fprintf(os.Stderr, "%s: %v\n", summary, failure)
+		publisher.Publish(notifications.Message{
+			Severity: notifications.Error, Summary: summary, Details: failure.Error(), Key: "settings:default-browser",
+		})
+	}
+	if err != nil {
+		report("Could not load the default browser", err)
+	}
+	const snapshotRole = int(qt.UserRole) + 1
+	const commandRole = snapshotRole + 1
+	model := qt.NewQAbstractListModel2(engine.QObject)
+	model.OnRowCount(func(parent *qt.QModelIndex) int {
+		if parent.IsValid() {
+			return 0
+		}
+		return 1
+	})
+	model.OnRoleNames(func(_ func() map[int][]byte) map[int][]byte {
+		return map[int][]byte{snapshotRole: []byte("snapshot"), commandRole: []byte("command")}
+	})
+	model.OnFlags(func(super func(*qt.QModelIndex) qt.ItemFlag, index *qt.QModelIndex) qt.ItemFlag {
+		return super(index) | qt.ItemIsEditable
+	})
+	model.OnData(func(index *qt.QModelIndex, role int) *qt.QVariant {
+		if !index.IsValid() || index.Row() != 0 || role != snapshotRole {
+			return qt.NewQVariant()
+		}
+		encoded, _ := json.Marshal(state)
+		return qt.NewQVariant14(string(encoded))
+	})
+	b.refresh = func() {
+		if b.stopped {
+			return
+		}
+		if b.preference != nil {
+			state.ID = b.preference.ID()
+		}
+		state.Choices = []browserChoice{{Label: "System default"}}
+		found := state.ID == ""
+		for _, browser := range b.browsers.Snapshot().Choices {
+			state.Choices = append(state.Choices, browserChoice{ID: browser.ID, Label: browser.Name})
+			found = found || browser.ID == state.ID
+		}
+		if !found {
+			state.Choices = append(state.Choices, browserChoice{
+				ID: state.ID, Label: "Unavailable — " + state.ID, Unavailable: true,
+			})
+		}
+		parent := qt.NewQModelIndex()
+		defer parent.Delete()
+		index := model.Index(0, 0, parent)
+		runtime.SetFinalizer(index, nil)
+		defer index.Delete()
+		model.DataChanged(index, index)
+	}
+	model.OnSetData(func(_ func(*qt.QModelIndex, *qt.QVariant, int) bool,
+		index *qt.QModelIndex, value *qt.QVariant, role int,
+	) bool {
+		if b.stopped || state.Busy || !state.Ready || !index.IsValid() || index.Row() != 0 || role != commandRole {
+			return false
+		}
+		id := value.ToString()
+		valid := id == ""
+		for _, browser := range b.browsers.Snapshot().Choices {
+			valid = valid || browser.ID == id
+		}
+		if !valid || id == state.ID {
+			b.refresh()
+			return false
+		}
+		state.Busy = true
+		b.refresh()
+		b.worker.Add(1)
+		go func() {
+			defer b.worker.Done()
+			saveErr := b.preference.Save(ctx, id)
+			mainthread.Start(func() {
+				if b.stopped {
+					return
+				}
+				state.Busy = false
+				state.Error = ""
+				if saveErr != nil {
+					report("Could not save the default browser", saveErr)
+				}
+				b.refresh()
+			})
+		}()
+		return true
+	})
+	b.refresh()
+	engine.RootContext().SetContextProperty("defaultBrowserState", model.QObject)
+	return b
+}
+
+func (b *browserSettings) stop() {
+	b.stopped = true
+	b.cancel()
+	b.worker.Wait()
+	if b.preference != nil {
+		if err := b.preference.Close(context.Background()); err != nil {
+			b.publisher.Publish(notifications.Message{
+				Severity: notifications.Error, Summary: "Could not close browser settings",
+				Details: err.Error(), Key: "settings:default-browser",
+			})
+		}
+	}
+}

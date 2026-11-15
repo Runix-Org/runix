@@ -55,6 +55,8 @@ ComboBox {
             color: !row.enabled ? runixControlStyle.disabled : runixControlStyle.text
             verticalAlignment: Text.AlignVCenter
             leftPadding: 24
+            rightPadding: 8
+            elide: Text.ElideRight
         }
         background: Item {
             Rectangle {

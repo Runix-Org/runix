@@ -41,6 +41,19 @@ Item {
             control("settings-scale-apply").clicked()
         })
     }
+    function registerBrowserControls() {
+        if (!control("settings-default-browser")) return
+        const browser = register("settings-default-browser", "combobox", "Default browser", ["focus"])
+        browser.readValue = function() { return control("settings-default-browser").displayText }
+    }
+    Connections {
+        id: browserChanges
+        target: debug.find("settings-browser-panel", window.contentItem)
+        function onLoaded() { debug.registerBrowserControls() }
+        function onItemChanged() {
+            if (!browserChanges.target.item) delete semanticDebug.controls["settings-default-browser"]
+        }
+    }
     Connections {
         id: appearanceChanges
         target: debug.find("settings-appearance-panel", window.contentItem)
@@ -59,6 +72,7 @@ Item {
         semanticDebug.inspectWindow = function() {
             const results = control("search-results")
             const appearance = control("settings-appearance-panel")
+            const browser = control("settings-browser-panel")
             return {screen: window.integrationOpen ? "integration" : window.onboarding ? "onboarding"
                         : window.settingsOpen ? "settings" : "search",
                     ready: window.integrationStartupResolved && window.shortcutStartupResolved,
@@ -66,7 +80,8 @@ Item {
                     rendering: {frames: frames, frame_swapped: frames > 0, requests: frameRequests,
                                 renderer_api: debug.GraphicsInfo.api},
                     settings: {tab: window.settingsTab,
-                               interface_scale: appearance && appearance.scaleInfo ? appearance.scaleInfo : null}}
+                               interface_scale: appearance && appearance.scaleInfo ? appearance.scaleInfo : null,
+                               default_browser: browser && browser.browserInfo ? browser.browserInfo : null}}
         }
         register("search-query", "textbox", "Search applications and commands", ["focus", "replace", "select"])
         register("integration-continue", "button", "Continue without changing integration", ["focus", "activate"], function() {
@@ -88,6 +103,9 @@ Item {
         })
         register("settings-shortcut", "button", "Keyboard shortcut", ["focus", "activate"], function() {
             control("settings-shortcut").clicked()
+        })
+        register("settings-browser", "button", "Browser", ["focus", "activate"], function() {
+            control("settings-browser").clicked()
         })
         register("settings-window-reset", "button", "Reset window layout", ["focus", "activate"], function() {
             control("settings-window-reset").clicked()

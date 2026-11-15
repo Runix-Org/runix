@@ -258,24 +258,35 @@ ApplicationWindow {
                 }
             }
         }
-        RowLayout {
+        GridLayout {
             visible: window.settingsOpen && !window.onboarding && !window.integrationOpen
             Layout.fillWidth: true
-            Action {
-                objectName: "settings-appearance"
-                text: "Appearance"
-                primary: window.settingsTab === "appearance"
-                onClicked: window.settingsTab = "appearance"
+            columns: width >= 600 ? 2 : 1
+            RowLayout {
+                Layout.fillWidth: true
+                Action {
+                    objectName: "settings-appearance"
+                    text: "Appearance"
+                    primary: window.settingsTab === "appearance"
+                    onClicked: window.settingsTab = "appearance"
+                }
+                Action {
+                    objectName: "settings-shortcut"
+                    text: "Keyboard shortcut"
+                    primary: window.settingsTab === "shortcut"
+                    onClicked: window.settingsTab = "shortcut"
+                }
+                Action {
+                    objectName: "settings-browser"
+                    text: "Browser"
+                    primary: window.settingsTab === "browser"
+                    onClicked: window.settingsTab = "browser"
+                }
+                Item { Layout.fillWidth: true }
             }
-            Action {
-                objectName: "settings-shortcut"
-                text: "Keyboard shortcut"
-                primary: window.settingsTab === "shortcut"
-                onClicked: window.settingsTab = "shortcut"
-            }
-            Item { Layout.fillWidth: true }
             Action {
                 objectName: "settings-window-reset"
+                Layout.alignment: Qt.AlignRight
                 text: "Reset window layout"
                 onClicked: geometryCommands.itemAt(0).request("reset")
             }
@@ -293,6 +304,14 @@ ApplicationWindow {
                     Qt.callLater(function() { if (appearanceSettings.item) appearanceSettings.item.focusScale() })
                 }
             }
+        }
+        Loader {
+            id: browserSettings
+            objectName: "settings-browser-panel"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: window.settingsOpen && !window.onboarding && !window.integrationOpen && window.settingsTab === "browser"
+            sourceComponent: visible ? runixBrowserSettingsComponent : null
         }
         Repeater {
             id: integrationPanel

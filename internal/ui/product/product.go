@@ -37,6 +37,9 @@ var document []byte
 //go:embed AppearanceSettings.qml
 var appearanceDocument []byte
 
+//go:embed BrowserSettings.qml
+var browserDocument []byte
+
 // Options contains the product's explicit window and activation integrations.
 type Options struct {
 	DebugOptions
@@ -107,14 +110,27 @@ func Run(args []string, options Options) error {
 		return componentErr
 	}
 	engine.RootContext().SetContextProperty("runixAppearanceSettingsComponent", appearanceComponent.QObject)
+	browserComponent := qml.NewQQmlComponent2(engine.QQmlEngine)
+	browserComponent.SetParent(engine.QObject)
+	browserURL := qt.NewQUrl3("qrc:/runix/product/BrowserSettings.qml")
+	browserComponent.SetData(browserDocument, browserURL)
+	browserURL.Delete()
+	if !browserComponent.IsReady() {
+		stopNotificationUI()
+		componentErr := fmt.Errorf("load browser settings: %s", browserComponent.ErrorString())
+		engine.Delete()
+		return componentErr
+	}
+	engine.RootContext().SetContextProperty("runixBrowserSettingsComponent", browserComponent.QObject)
 	ctx, cancel := context.WithCancel(context.Background())
 	var catalog atomic.Pointer[launchable.Catalog]
 	var deliveryMu sync.Mutex
 	deliveryScheduled := false
 	pendingCatalog := false
 	pendingIcons := false
+	desktopProvider := desktop.NewProvider(desktop.ReadCatalogConfig(os.Getenv), os.Environ())
 	registry, registryErr := launchable.NewRegistry(
-		desktop.NewProvider(desktop.ReadCatalogConfig(os.Getenv), os.Environ()),
+		desktopProvider,
 		runixcommands.NewProvider(),
 	)
 	if registryErr != nil {
@@ -219,6 +235,7 @@ func Run(args []string, options Options) error {
 	var launches *launchAdapter
 	var integration *integrationAdapter
 	var shortcuts *shortcutAdapter
+	var browserPreferences *browserSettings
 	results, err := searchview.Install(engine, find, func(id string, generation uint64) {
 		deliveryMu.Lock()
 		defer deliveryMu.Unlock()
@@ -242,6 +259,9 @@ func Run(args []string, options Options) error {
 		}
 		stopped = true
 		geometry.close()
+		if browserPreferences != nil {
+			browserPreferences.stop()
+		}
 		stopDebug()
 		stopNotificationUI()
 		stopTray()
@@ -282,6 +302,7 @@ func Run(args []string, options Options) error {
 	launches = installLaunch(engine, results, lifecycle, registry, notificationService)
 	integration = installIntegration(ctx, engine, options.WindowControl, notificationService)
 	shortcuts = installShortcuts(ctx, app, engine, integration, options.WindowControl, notificationService)
+	browserPreferences = installBrowserSettings(engine, desktopProvider.Browsers(), notificationService)
 	lifecycle.SetErrorHandler(func(err error) {
 		notificationService.Publish(notifications.Message{
 			Severity: notifications.Error,
@@ -412,6 +433,7 @@ func Run(args []string, options Options) error {
 			loading = current.Loading()
 			unavailable = current.Unavailable()
 			launches.controller.SetCatalog(current)
+			browserPreferences.refresh()
 			if catalogChanged {
 				results.RefreshCatalog(iconsChanged)
 			} else if iconsChanged {
