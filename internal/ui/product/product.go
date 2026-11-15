@@ -20,6 +20,7 @@ import (
 	"runix/internal/notifications"
 	"runix/internal/runixcommands"
 	"runix/internal/search"
+	"runix/internal/shortcuts"
 	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/icons"
 	"runix/internal/ui/launcher"
@@ -128,10 +129,19 @@ func Run(args []string, options Options) error {
 	deliveryScheduled := false
 	pendingCatalog := false
 	pendingIcons := false
+	var browserPreferences *browserSettings
 	desktopProvider := desktop.NewProvider(desktop.ReadCatalogConfig(os.Getenv), os.Environ())
 	registry, registryErr := launchable.NewRegistry(
 		desktopProvider,
 		runixcommands.NewProvider(),
+		shortcuts.NewProvider(shortcuts.Environment{
+			DataHome: os.Getenv("XDG_DATA_HOME"), Home: os.Getenv("HOME"),
+		}, desktopProvider.Browsers(), func() string {
+			if browserPreferences == nil || browserPreferences.preference == nil {
+				return ""
+			}
+			return browserPreferences.preference.ID()
+		}),
 	)
 	if registryErr != nil {
 		cancel()
@@ -235,7 +245,6 @@ func Run(args []string, options Options) error {
 	var launches *launchAdapter
 	var integration *integrationAdapter
 	var shortcuts *shortcutAdapter
-	var browserPreferences *browserSettings
 	results, err := searchview.Install(engine, find, func(id string, generation uint64) {
 		deliveryMu.Lock()
 		defer deliveryMu.Unlock()
@@ -259,9 +268,6 @@ func Run(args []string, options Options) error {
 		}
 		stopped = true
 		geometry.close()
-		if browserPreferences != nil {
-			browserPreferences.stop()
-		}
 		stopDebug()
 		stopNotificationUI()
 		stopTray()
@@ -271,6 +277,9 @@ func Run(args []string, options Options) error {
 		}
 		if registry != nil {
 			registry.Close()
+		}
+		if browserPreferences != nil {
+			browserPreferences.stop()
 		}
 		if integration != nil {
 			integration.stop()

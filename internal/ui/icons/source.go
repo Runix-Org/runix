@@ -21,6 +21,9 @@ const Capacity = 64
 //go:embed runix-settings.svg
 var settingsIcon []byte
 
+//go:embed runix-shortcut.svg
+var shortcutIcon []byte
+
 // Stats describes the adapter cache, not Qt's internal caches or GPU memory.
 type Stats struct {
 	Entries   int    `json:"entries"`
@@ -124,6 +127,13 @@ func (s *Source) resolve(name, path string) string {
 		pixmap = qt.NewQPixmap()
 		runtime.SetFinalizer(pixmap, nil)
 		if !pixmap.LoadFromData4(settingsIcon, "SVG") {
+			pixmap.Delete()
+			return ""
+		}
+	case name == "runix-shortcut" && path == "":
+		pixmap = qt.NewQPixmap()
+		runtime.SetFinalizer(pixmap, nil)
+		if !pixmap.LoadFromData4(shortcutIcon, "SVG") {
 			pixmap.Delete()
 			return ""
 		}

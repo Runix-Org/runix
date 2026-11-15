@@ -385,9 +385,6 @@ func buildCatalog(snaps map[string]*Snapshot, prev *Catalog) *Catalog {
 				Type: it.Type, PrimaryAction: it.PrimaryAction,
 				Fields: append([]search.Field{}, it.Fields...),
 			}
-			if !hasFieldID(rec.Fields, it.ID) {
-				rec.Fields = append(rec.Fields, search.Field{Kind: search.FieldID, Value: it.ID})
-			}
 			c.records = append(c.records, rec)
 			c.byID[id] = rec
 			c.targets[id] = Target{Identity{pid, it.ID}, s.Generation()}
@@ -402,15 +399,6 @@ func buildCatalog(snaps map[string]*Snapshot, prev *Catalog) *Catalog {
 		c.index = search.NewIndex(c.records, search.DefaultPolicy())
 	}
 	return c
-}
-
-func hasFieldID(fs []search.Field, id string) bool {
-	for _, f := range fs {
-		if f.Kind == search.FieldID && f.Value == id {
-			return true
-		}
-	}
-	return false
 }
 
 func sameSearchable(a, b []search.Record) bool {

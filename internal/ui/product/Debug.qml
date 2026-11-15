@@ -83,7 +83,7 @@ Item {
                                interface_scale: appearance && appearance.scaleInfo ? appearance.scaleInfo : null,
                                default_browser: browser && browser.browserInfo ? browser.browserInfo : null}}
         }
-        register("search-query", "textbox", "Search applications and commands", ["focus", "replace", "select"])
+        register("search-query", "textbox", "Search applications, shortcuts and commands", ["focus", "replace", "select"])
         register("integration-continue", "button", "Continue without changing integration", ["focus", "activate"], function() {
             control("integration-continue").clicked()
         })

@@ -319,3 +319,19 @@ func (s *LaunchableSuite) TestPendingProviderDoesNotHideUsableCommands() {
 	s.False(ready.Unavailable())
 	s.Equal(results, ready.Search(context.Background(), "settings", nil))
 }
+
+func (s *LaunchableSuite) TestProviderFieldsDoNotExposeOpaqueIdentity() {
+	snapshot, err := NewSnapshot(1, []Item{{
+		ID: "opaqueidentity", Title: "Documentation", Subtitle: "Engineering reference",
+		Fields: []search.Field{
+			{Kind: search.FieldName, Value: "Documentation"},
+			{Kind: search.FieldComment, Value: "Engineering reference"},
+		},
+	}}, nil)
+	s.Require().NoError(err)
+	catalog := buildCatalog(map[string]*Snapshot{"shortcut": snapshot}, nil)
+	s.Len(catalog.Search(context.Background(), "reference", nil), 1)
+	s.Empty(catalog.Search(context.Background(), "opaqueidentity", nil))
+	_, _, exists := catalog.Lookup((Identity{"shortcut", "opaqueidentity"}).String())
+	s.True(exists, "nonsearchable identity must remain available for activation")
+}

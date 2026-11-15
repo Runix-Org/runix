@@ -734,8 +734,8 @@ ApplicationWindow {
                             sourceComponent: runixTextFieldComponent
                             onLoaded: {
                                 item.search = true
-                                item.placeholderText = "Search applications and commands…"
-                                item.Accessible.name = "Search applications and commands"
+                                item.placeholderText = "Search applications, shortcuts and commands…"
+                                item.Accessible.name = "Search applications, shortcuts and commands"
                                 item.text = Qt.binding(function() { return search.info.query || "" })
                                 item.textEdited.connect(function() {
                                     model.command = JSON.stringify({op: "query", text: item.text})
