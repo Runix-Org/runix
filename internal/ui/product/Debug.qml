@@ -32,14 +32,40 @@ Item {
         semanticDebug.registerControl(name, item, role, label, actions, activate, false)
         return semanticDebug.controls[name]
     }
+    function registerFooterControls() {
+        for (const id of ["search-primary-action", "integration-continue", "settings-scale-apply"])
+            delete semanticDebug.controls[id]
+        const footer = control("context-footer")
+        if (!footer) return
+        if (window.actionSurface === "search") {
+            semanticDebug.registerControl("search-primary-action", footer.primaryControl,
+                                          "button", "Primary action", [], null, false)
+        } else if (window.actionSurface === "integration") {
+            semanticDebug.registerControl("integration-continue", footer.primaryControl,
+                "button", "Continue without changing integration", ["focus", "activate"], function() {
+                    const action = window.contextActions.find(function(value) { return value.id === "continue" })
+                    window.dispatchContextAction(action, window.actionContextKey)
+                }, false)
+        } else if (window.actionSurface === "appearance") {
+            semanticDebug.registerControl("settings-scale-apply", footer.primaryControl,
+                "button", "Apply and restart", ["focus", "activate"], function() {
+                    const action = window.contextActions.find(function(value) { return value.id === "settings-scale-apply" })
+                    window.dispatchContextAction(action, window.actionContextKey)
+                }, false)
+        }
+    }
+    Connections {
+        target: debug.window
+        function onActionSurfaceChanged() { Qt.callLater(debug.registerFooterControls) }
+    }
 
     function registerScaleControls() {
         if (!control("settings-interface-scale")) return
         const scale = register("settings-interface-scale", "combobox", "Interface scale", ["focus"])
         scale.readValue = function() { return control("settings-interface-scale").displayText }
-        register("settings-scale-apply", "button", "Apply and restart", ["focus", "activate"], function() {
-            control("settings-scale-apply").clicked()
-        })
+        registerFooterControls()
+        register("appearance-import-json", "textbox", "Original JSON", ["focus", "replace", "select"])
+        register("appearance-import-file", "textbox", "Local JSON file path", ["focus", "replace", "select"])
     }
     function registerBrowserControls() {
         if (!control("settings-default-browser")) return
@@ -62,6 +88,8 @@ Item {
             if (!appearanceChanges.target.item) {
                 delete semanticDebug.controls["settings-interface-scale"]
                 delete semanticDebug.controls["settings-scale-apply"]
+                delete semanticDebug.controls["appearance-import-json"]
+                delete semanticDebug.controls["appearance-import-file"]
             }
         }
     }
@@ -77,6 +105,10 @@ Item {
                         : window.settingsOpen ? "settings" : "search",
                     ready: window.integrationStartupResolved && window.shortcutStartupResolved,
                     search: results ? results.inspect() : null,
+                    actions: control("context-actions-panel") ? control("context-actions-panel").inspect() : null,
+                    action_context: {surface: window.actionSurface, key: window.actionContextKey,
+                        allowed: window.actionInputAllowed, modal: window.modalActive,
+                        recording: !!window.shortcutInfo.recording, descriptors: window.contextActions},
                     rendering: {frames: frames, frame_swapped: frames > 0, requests: frameRequests,
                                 renderer_api: debug.GraphicsInfo.api},
                     settings: {tab: window.settingsTab,
@@ -84,16 +116,19 @@ Item {
                                default_browser: browser && browser.browserInfo ? browser.browserInfo : null}}
         }
         register("search-query", "textbox", "Search applications, shortcuts and commands", ["focus", "replace", "select"])
-        register("integration-continue", "button", "Continue without changing integration", ["focus", "activate"], function() {
-            control("integration-continue").clicked()
-        })
         const results = register("search-results", "list", "Search results", ["focus", "select"])
         results.inspect = function() { return control("search-results").inspect() }
         results.select = function(text) {
             if (!/^[0-9]+$/.test(text)) return false
             return control("search-results").select(Number(text))
         }
-        register("search-primary-action", "button", "Primary action", [])
+        registerFooterControls()
+        semanticDebug.registerControl("context-actions-toggle", control("context-footer").actionsControl,
+                                      "button", "Actions", ["focus", "activate"], window.toggleActions, false)
+        register("actions-search", "textbox", "Search actions", ["focus", "replace", "select"])
+        register("shortcut-record", "button", "Record shortcut", ["focus", "activate"], function() {
+            control("shortcut-record").clicked()
+        })
         register("settings-back", "button", "Back", ["focus", "activate"], function() {
             control("settings-back").clicked()
         })

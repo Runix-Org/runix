@@ -15,7 +15,7 @@ type ControlsSuite struct{ suite.Suite }
 
 func TestControlsSuite(t *testing.T) { suite.Run(t, new(ControlsSuite)) }
 
-func (s *ControlsSuite) TestComboBoxRestoresInvokingFocus() {
+func (s *ControlsSuite) TestPopupAndActionPanelFocusAndDispatch() {
 	s.T().Setenv("XDG_CONFIG_HOME", s.T().TempDir())
 	s.T().Setenv("QT_QUICK_BACKEND", "software")
 	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
@@ -38,12 +38,30 @@ ApplicationWindow {
     height: 300
     property string outcome: "pending"
     property int stage: 0
+    property int actionCount: 0
     Loader { id: field; sourceComponent: runixTextFieldComponent; width: 220 }
+    Loader { id: fallback; x: 240; sourceComponent: runixTextFieldComponent; width: 120 }
+    Loader { id: modalField; x: 240; y: 40; sourceComponent: runixTextFieldComponent; width: 120 }
     Loader {
         id: choice
         y: 60
         sourceComponent: runixComboBoxComponent
         onLoaded: item.model = ["First theme", "Second theme"]
+    }
+    Loader {
+        id: actionPanel
+        anchors.fill: parent
+        sourceComponent: runixActionPanelComponent
+        onLoaded: {
+            item.actions = [
+                { id: "disabled", label: "Disabled", enabled: false, busy: false },
+                { id: "busy", label: "Busy", enabled: true, busy: true },
+                { id: "apply", label: "Apply", enabled: true, busy: false }
+            ]
+            item.contextKey = "first"
+            item.fallbackFocus = Qt.binding(function() { return fallback.item })
+            item.triggered.connect(() => window.actionCount++)
+        }
     }
     function finish(result) { outcome = result; Qt.quit() }
     Timer {
@@ -73,6 +91,43 @@ ApplicationWindow {
                 if (choice.item.invokingFocusItem !== null) {
                     window.finish("closed popup retained the invoking item"); return
                 }
+                actionPanel.item.open()
+                actionPanel.item.contextKey = "replacement"
+                if (actionPanel.item.opened || !field.item.activeFocus) {
+                    window.finish("stale context did not close and restore focus"); return
+                }
+                break
+            case 4:
+                field.item.forceActiveFocus()
+                actionPanel.item.contextKey = "first"
+                actionPanel.item.open()
+                if (actionPanel.item.invoke(actionPanel.item.actions[0])) { window.finish("disabled action invoked"); return }
+                if (actionPanel.item.invoke(actionPanel.item.actions[1])) { window.finish("busy action invoked"); return }
+                if (!actionPanel.item.invoke(actionPanel.item.actions[2])) { window.finish("enabled action did not invoke"); return }
+                if (actionPanel.item.invoke(actionPanel.item.actions[2])) { window.finish("duplicate action invoked"); return }
+                break
+            case 5:
+                if (window.actionCount !== 1 || !field.item.activeFocus) {
+                    window.finish("action dispatch or focus restore failed"); return
+                }
+                actionPanel.item.open()
+                modalField.item.forceActiveFocus()
+                actionPanel.item.allowed = false
+                if (actionPanel.item.opened || !modalField.item.activeFocus) {
+                    window.finish("modal focus was stolen by close"); return
+                }
+                actionPanel.item.allowed = true
+                break
+            case 6:
+                field.item.forceActiveFocus()
+                actionPanel.item.open()
+                field.sourceComponent = null
+                break
+            case 7:
+                actionPanel.item.close()
+                break
+            case 8:
+                if (!fallback.item.activeFocus) { window.finish("fallback focus was not restored"); return }
                 window.finish("ok")
             }
         }

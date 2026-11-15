@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 
 ScrollView {
     id: gallery
@@ -16,6 +17,34 @@ ScrollView {
     property string selectedRole: "primary"
     readonly property var selectedControl: controls[selectedID]
     property int activationCount: 0
+    function closeContextActions() {
+        if (!contextActions.item || !contextActions.item.opened) return false
+        contextActions.item.close()
+        return true
+    }
+    Loader {
+        id: contextActions
+        parent: gallery.Window.window ? gallery.Window.window.contentItem : gallery
+        anchors.fill: parent
+        z: 50
+        sourceComponent: runixActionPanelComponent
+        onLoaded: {
+            item.allowed = Qt.binding(function() { return gallery.visible })
+            item.contextKey = "gallery-context-actions"
+            item.fallbackFocus = Qt.binding(function() { return gallery.firstInput })
+            item.bottomInset = 16
+            item.actions = [
+                {id: "long", label: "Open an action with a long label that must not overlap its shortcut or popup border",
+                    shortcut: "Enter", enabled: true},
+                {id: "disabled", label: "Unavailable action", enabled: false},
+                {id: "busy", label: "Saving changes…", enabled: true, busy: true},
+                {id: "delete", label: "Delete item", enabled: true, destructive: true}
+            ].concat(Array.from({length: 12}, function(_, index) {
+                return {id: "extra-" + index, label: "Additional action " + (index + 1), enabled: true}
+            }))
+            item.triggered.connect(function() { gallery.activationCount++ })
+        }
+    }
     function clearPassword() {
         if (passwordField.item) passwordField.item.clear()
     }
@@ -35,6 +64,7 @@ ScrollView {
             opened: control.opened === undefined ? null : control.opened,
             popup_open: control.popup && control.popup.visible !== undefined ? control.popup.visible
                 : control === actionMenuButton.item ? actionMenu.item.opened
+                : control === contextActionsButton.item ? !!contextActions.item && contextActions.item.opened
                 : control === dialogButton.item ? dialogPopup.item.opened
                 : control === popoverButton.item ? popoverPopup.item.opened
                 : control === tooltipButton.item ? tooltipPopup.item.visible : null,
@@ -55,6 +85,7 @@ ScrollView {
             result.shortcut = control.sequence
         }
         if (control === actionMenuButton.item) result.menu_index = actionMenu.item.currentIndex
+        if (control === contextActionsButton.item && contextActions.item) result.panel = contextActions.item.inspect()
         return result
     }
     ButtonGroup { id: radioChoices }
@@ -253,6 +284,17 @@ ScrollView {
             }
         }
         Loader {
+            id: contextActionsButton
+            sourceComponent: runixButtonComponent
+            onLoaded: {
+                item.text = "Open contextual Actions"
+                item.clicked.connect(function() {
+                    item.forceActiveFocus(Qt.TabFocusReason)
+                    contextActions.item.open()
+                })
+            }
+        }
+        Loader {
             id: actionMenu
             sourceComponent: runixMenuComponent
             onLoaded: {
@@ -446,6 +488,7 @@ ScrollView {
             ["gallery-selection", selectionBox, "combobox", "Selection", false],
             ["gallery-selection-disabled", disabledSelectionBox, "combobox", "Disabled selection", false],
             ["gallery-menu", actionMenuButton, "button", "Action menu", false],
+            ["gallery-context-actions", contextActionsButton, "button", "Contextual Actions", false],
             ["gallery-dialog", dialogButton, "button", "Dialog", false],
             ["gallery-popover", popoverButton, "button", "Popover", false],
             ["gallery-tooltip", tooltipButton, "button", "Tooltip", false],

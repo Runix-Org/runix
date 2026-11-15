@@ -96,7 +96,14 @@ ApplicationWindow {
         model: launcherCommands
         delegate: Item { function request(command) { model.command = command } }
     }
-    Shortcut { sequence: "Escape"; onActivated: window.requestVisibility("hide") }
+    Shortcut {
+        sequence: "Escape"
+        autoRepeat: false
+        onActivated: {
+            if (controlsGallery.item && controlsGallery.item.closeContextActions()) return
+            window.requestVisibility("hide")
+        }
+    }
     Timer { id: showAgain; interval: 1000; onTriggered: window.requestVisibility("show") }
 
     ColumnLayout {

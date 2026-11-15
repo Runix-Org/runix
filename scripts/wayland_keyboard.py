@@ -15,6 +15,7 @@ from wayland_input import Connection
 LETTERS = dict(zip("qwertyuiop", range(16, 26)))
 LETTERS.update(zip("asdfghjkl", range(30, 39)))
 LETTERS.update(zip("zxcvbnm", range(44, 51)))
+KEYS = {"Escape": 1, "Backspace": 14, "Tab": 15, "Return": 28, "Up": 103, "Down": 108, "Space": 57}
 
 
 def us_keymap():
@@ -87,9 +88,10 @@ class Keyboard(Connection):
             self.close()
             raise
 
-    def press(self, key, ctrl=False):
-        code = 28 if key == "Return" else LETTERS[key]
-        self._send(self.keyboard, 2, struct.pack("=IIII", 4 if ctrl else 0, 0, 0, 0))
+    def press(self, key, ctrl=False, alt=False, shift=False):
+        code = KEYS[key] if key in KEYS else LETTERS[key]
+        modifiers = (4 if ctrl else 0) | (8 if alt else 0) | (1 if shift else 0)
+        self._send(self.keyboard, 2, struct.pack("=IIII", modifiers, 0, 0, 0))
         self.held = code
         self._send(self.keyboard, 1, struct.pack("=III", self._time(), code, 1))
         self._send(self.keyboard, 1, struct.pack("=III", self._time(), code, 0))

@@ -8,6 +8,33 @@ ScrollView {
     property var scaleInfo: ({percent: 100, error: "", busy: false})
     property real selectedScale: scaleInfo.percent
     readonly property var scaleChoices: Array.from({length: 26}, function(_, index) { return 75 + index * 5 })
+    readonly property var contextActions: [
+        ({id: "settings-scale-apply", label: "Apply and restart", enabled: !scaleInfo.busy
+            && scaleChoices.includes(selectedScale) && selectedScale !== scaleInfo.percent,
+            busy: scaleInfo.busy, destructive: false}),
+        ({id: "appearance-import-json", label: "Import JSON", enabled: !!jsonInput.item && jsonInput.item.text.length > 0,
+            busy: false, destructive: false}),
+        ({id: "appearance-import-file", label: "Import file", enabled: !!filePath.item && filePath.item.text.length > 0,
+            busy: false, destructive: false})
+    ]
+    property int actionRevision: 0
+    onSelectedScaleChanged: actionRevision++
+    onScaleInfoChanged: actionRevision++
+    Connections {
+        target: root.appearance
+        function onRevisionChanged() { root.actionRevision++ }
+    }
+    readonly property Item actionFocusControl: scaleBox.item
+    property Item footerControl: null
+    function dispatchAction(id) {
+        const action = contextActions.find(function(candidate) { return candidate.id === id })
+        if (!action || !action.enabled || action.busy) return false
+        if (id === "settings-scale-apply") scaleCommands.itemAt(0).apply(selectedScale)
+        else if (id === "appearance-import-json") importResult(appearance.importJSON(jsonInput.item.text))
+        else if (id === "appearance-import-file") appearance.importFile(filePath.item.text)
+        else return false
+        return true
+    }
     Repeater {
         id: scaleCommands
         model: interfaceScaleState
@@ -121,14 +148,15 @@ ScrollView {
         })
     }
     Component.onCompleted: {
-        const order = [scaleBox.item, scaleApply.item, modeBox.item, lightBox.item, darkBox.item, improveBox.item,
-            jsonInput.item, pasteButton.item, filePath.item, fileButton.item]
+        const order = [scaleBox.item, modeBox.item, lightBox.item, darkBox.item, improveBox.item,
+            jsonInput.item, filePath.item]
         for (let i = 0; i < order.length; ++i) {
             const control = order[i]
             prepare(control, [scaleBox.item, modeBox.item, lightBox.item, darkBox.item].includes(control))
             control.KeyNavigation.priority = KeyNavigation.BeforeItem
-            control.KeyNavigation.tab = order[(i + 1) % order.length]
-            control.KeyNavigation.backtab = order[(i + order.length - 1) % order.length]
+            if (i + 1 < order.length) control.KeyNavigation.tab = order[i + 1]
+            else control.KeyNavigation.tab = Qt.binding(function() { return root.footerControl })
+            if (i > 0) control.KeyNavigation.backtab = order[i - 1]
         }
     }
 
@@ -166,19 +194,6 @@ ScrollView {
             text: "Changes the window and interface size. Apply restarts runix and returns to Appearance."
             color: runixControlStyle.secondary
             wrapMode: Text.Wrap
-        }
-        Loader {
-            id: scaleApply
-            objectName: "settings-scale-apply"
-            sourceComponent: runixButtonComponent
-            onLoaded: {
-                item.text = "Apply and restart"
-                item.enabled = Qt.binding(function() {
-                    return !root.scaleInfo.busy && root.scaleChoices.includes(root.selectedScale)
-                        && root.selectedScale !== root.scaleInfo.percent
-                })
-                item.clicked.connect(function() { scaleCommands.itemAt(0).apply(root.selectedScale) })
-            }
         }
         Label {
             Layout.fillWidth: true
@@ -337,21 +352,14 @@ ScrollView {
             label: "Original JSON"
         Loader {
             id: jsonInput
+            objectName: "appearance-import-json"
             Layout.fillWidth: true
             Layout.preferredHeight: runixControlStyle.textAreaHeight
             sourceComponent: runixTextAreaComponent
-            onLoaded: { item.Accessible.name = "Original JSON"; item.placeholderText = "Paste original theme JSON" }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Loader {
-                id: pasteButton; sourceComponent: runixButtonComponent
-                onLoaded: {
-                    item.text = "Import JSON"
-                    item.clicked.connect(function() {
-                        root.importResult(root.appearance.importJSON(jsonInput.item.text))
-                    })
-                }
+            onLoaded: {
+                item.Accessible.name = "Original JSON"
+                item.placeholderText = "Paste original theme JSON"
+                item.textChanged.connect(function() { root.actionRevision++ })
             }
         }
         }
@@ -359,15 +367,13 @@ ScrollView {
             label: "Local JSON file path"
         Loader {
             id: filePath
+            objectName: "appearance-import-file"
             Layout.fillWidth: true
             sourceComponent: runixTextFieldComponent
-            onLoaded: { item.Accessible.name = "Local JSON file path"; item.placeholderText = "Local absolute file path" }
-        }
-        Loader {
-            id: fileButton; sourceComponent: runixButtonComponent
             onLoaded: {
-                item.text = "Import file"
-                item.clicked.connect(function() { root.appearance.importFile(filePath.item.text) })
+                item.Accessible.name = "Local JSON file path"
+                item.placeholderText = "Local absolute file path"
+                item.textChanged.connect(function() { root.actionRevision++ })
             }
         }
         }

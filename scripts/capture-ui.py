@@ -35,6 +35,7 @@ STATES = {
     "checked": "gallery-checked", "error": "gallery-error", "busy": "gallery-busy",
     "popup": "gallery-selection", "menu": "gallery-menu", "dialog": "gallery-dialog",
     "popover": "gallery-popover", "tooltip": "gallery-tooltip", "notes": "gallery-notes",
+    "actions-panel": "gallery-context-actions",
     "radio": "gallery-radio-selected", "switch": "gallery-switch-on", "slider": "gallery-slider",
     "status": "gallery-status", "loading": "gallery-loading", "empty": "gallery-empty",
     "recorder": "gallery-recorder", "tags": "gallery-tag",
@@ -93,7 +94,7 @@ def prepare(lab, state, pointer, monitors):
     if target:
         lab.action("gallery-scroll", "scroll", target)
         lab.frame()
-        if state in ("hover", "pressed", "popup", "menu", "dialog", "popover", "tooltip"):
+        if state in ("hover", "pressed", "popup", "menu", "dialog", "popover", "tooltip", "actions-panel"):
             lab.point(pointer, monitors, target)
             if state != "hover":
                 lab.focused()
@@ -211,7 +212,7 @@ def capture(args):
                         required = "pressed" if args.state == "pressed" else "hovered" if args.state == "hover" else "focused"
                         if not model[required]:
                             raise RuntimeError("Real input did not reach the requested state: " + required)
-                    if args.state in ("popup", "menu", "dialog", "popover", "tooltip"):
+                    if args.state in ("popup", "menu", "dialog", "popover", "tooltip", "actions-panel"):
                         if not controls[target]["model"]["popup_open"]:
                             raise RuntimeError("Real input did not open the requested overlay")
                     if args.state == "focus" and not controls[target]["model"]["visual_focus"]:
@@ -239,7 +240,7 @@ def capture(args):
                         correction=effective["preferences"]["improve_contrast"],
                         toggle_correction=args.toggle_correction, screenshot=str(image),
                         evidence="native-wayland-real-input" if args.state in
-                        ("hover", "pressed", "focus", "error", "popup", "menu", "dialog", "popover", "tooltip", "selected", "virtualized", "table")
+                        ("hover", "pressed", "focus", "error", "popup", "menu", "dialog", "popover", "tooltip", "actions-panel", "selected", "virtualized", "table")
                         else "native-wayland-semantic-fixture-supplementary",
                         renderer=controls["capture-status"]["model"], window=snapshot["window"],
                         appearance=controls["appearance-status"]["model"],

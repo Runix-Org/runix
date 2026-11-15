@@ -160,7 +160,9 @@ class ProductSession:
     def _geometry(self):
         width, height = GEOMETRIES[self.geometry]
         selector = json.dumps(self.selector)
-        command("hyprctl", "dispatch", "hl.dsp.window.float({window=" + selector + ",action='set'})")
+        if not self.window.client()["floating"]:
+            command("hyprctl", "dispatch", "hl.dsp.window.float({window=" + selector + "})")
+            wait_for(lambda: self.window.client()["floating"], "the owned floating window")
         command("hyprctl", "dispatch", "hl.dsp.window.resize({window=" + selector
                 + f",x={width},y={height},relative=false" + "})")
         command("hyprctl", "dispatch", "hl.dsp.window.center({window=" + selector + "})")
@@ -209,9 +211,9 @@ class ProductSession:
         else:
             self.report["checks"].append(result)
 
-    def key(self, key, ctrl=False):
+    def key(self, key, ctrl=False, alt=False, shift=False):
         self.window.focused()
-        self.keyboard.press(key, ctrl=ctrl)
+        self.keyboard.press(key, ctrl=ctrl, alt=alt, shift=shift)
 
     def search(self, query="nativeproof", count=3):
         self.stage = "native keyboard search"

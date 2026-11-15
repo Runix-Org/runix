@@ -54,6 +54,118 @@ ApplicationWindow {
     property bool settingsOpen: false
     property bool onboarding: false
     property var shortcutInfo: ({busy: true, onboarding: false, available: false})
+    property var searchContext: null
+    readonly property var searchInfo: searchContext ? searchContext.info : ({})
+    readonly property var integrationContext: integrationPanel.count ? integrationPanel.itemAt(0) : null
+    readonly property var shortcutContext: shortcutPanel.count ? shortcutPanel.itemAt(0) : null
+    property int actionEpoch: 0
+    readonly property string actionSurface: integrationOpen ? "integration"
+        : settingsOpen ? (onboarding || settingsTab === "shortcut" ? "shortcut" : settingsTab) : "search"
+    // Modal scrims opt into the guard; they remain above this nonmodal overlay.
+    Overlay.modal: Rectangle {
+        property bool runixModalGuard: true
+        color: runixControlStyle.scrim
+    }
+    readonly property bool modalActive: {
+        const children = Overlay.overlay ? Overlay.overlay.children : []
+        for (const child of children) if (child.visible && child.runixModalGuard) return true
+        return false
+    }
+    readonly property bool nativePopupActive: {
+        const children = Overlay.overlay ? Overlay.overlay.children : []
+        for (const child of children) if (child.visible) return true
+        return false
+    }
+    readonly property bool notificationFocused: !!notifications.item
+        && !!notifications.item.expanded && notifications.item.containsFocus(notifications.item)
+    readonly property bool actionInputAllowed: window.visible && !nativePopupActive && !notificationFocused
+        && !shortcutInfo.recording
+    readonly property string actionContextKey: actionSurface + ":" + actionEpoch + ":" + (actionSurface === "search"
+        ? JSON.stringify([searchInfo.selected_id, searchInfo.generation, searchInfo.applied_generation,
+                          searchInfo.loading])
+        : actionSurface === "appearance" ? (appearanceSettings.item ? appearanceSettings.item.actionRevision : "")
+        : actionSurface === "shortcut" ? JSON.stringify([onboarding, shortcutInfo.saved, shortcutInfo.candidate,
+                                                         shortcutInfo.can_save, shortcutInfo.recording])
+        : actionSurface === "integration" && integrationContext
+            ? JSON.stringify([integrationContext.info.phase, integrationContext.info.module_state,
+                              integrationContext.info.available, integrationContext.info.automatic]) : "")
+    function action(id, label, enabled, busy, destructive, shortcut) {
+        return {id: id, label: label, enabled: !!enabled, busy: !!busy, destructive: !!destructive,
+                shortcut: shortcut || "", context: actionContextKey,
+                busyLabel: actionSurface === "search" ? "Opening…" : "Working…"}
+    }
+    readonly property var contextActions: {
+        if (actionSurface === "search") {
+            return searchInfo.selected_id ? [action("primary", searchInfo.primary_action || "Open item",
+                searchInfo.activation_enabled && !searchInfo.loading, launchInfo.busy, false, "↵")] : []
+        }
+        if (actionSurface === "appearance" && appearanceSettings.item)
+            return appearanceSettings.item.contextActions.map(function(value) {
+                return Object.assign({}, value, {context: actionContextKey})
+            })
+        if (actionSurface === "shortcut" && shortcutContext) {
+            const info = shortcutInfo, ready = !info.busy && !info.recording
+            const values = [action("apply", onboarding ? "Save and continue" : "Save",
+                ready && info.can_save, info.busy)]
+            if (info.saved) values.push(action("remove", "Remove", ready && info.available, info.busy, true))
+            values.push(action("refresh", "Check again", ready, info.busy))
+            values.push(action("integration", "Integration", ready, false))
+            values.push(action("leave", onboarding ? "Not now" : "Back to applications", ready, false))
+            return values
+        }
+        if (actionSurface === "integration" && integrationContext) {
+            const setup = integrationContext, info = setup.info
+            const values = [action("continue", info.available ? "Continue" : "Not now", !info.busy, info.busy)]
+            if (setup.needsInstall && info.path)
+                values.push(action("install", info.module_state === "missing" ? "Install" : "Update",
+                    !info.busy, info.busy))
+            if (info.require && !info.available)
+                values.push(action("confirm", "Reload and check", !info.busy && info.module_state === "current", info.busy))
+            values.push(action("refresh", "Check again", !info.busy, info.busy))
+            return values
+        }
+        return [] // Browser settings commit immediately; there is no Submit transaction.
+    }
+    function dispatchContextAction(captured, key) {
+        if (!captured || !actionInputAllowed || key !== actionContextKey || captured.context !== key) return false
+        const current = contextActions.find(function(value) { return value.id === captured.id })
+        if (!current || !current.enabled || current.busy) return false
+        if (actionSurface === "search") {
+            if (onboarding || integrationOpen || !searchContext) return false
+            searchContext.activatePrimary({id: searchInfo.selected_id, generation: searchInfo.applied_generation})
+        } else if (actionSurface === "appearance" && appearanceSettings.item) {
+            return appearanceSettings.item.dispatchAction(current.id)
+        } else if (actionSurface === "shortcut") {
+            if (current.id === "integration") openIntegration()
+            else if (current.id === "leave") {
+                shortcutRequest("cancel")
+                if (onboarding) shortcutRequest("skip")
+                else settingsOpen = false
+            } else {
+                if (current.id === "refresh") integrationContext.request("refresh")
+                shortcutRequest(current.id)
+            }
+        } else if (actionSurface === "integration") {
+            if (current.id === "continue") {
+                integrationStartupResolved = true
+                integrationOpen = false
+                startShortcutSetup()
+                if (shortcutStarted) shortcutRequest("refresh")
+            } else integrationContext.request(current.id)
+        } else return false
+        return true
+    }
+    function toggleActions() {
+        if (actionPanel.item && actionInputAllowed && !onboarding && contextActions.length)
+            actionPanel.item.toggle()
+    }
+    Shortcut {
+        sequence: "Alt+A"
+        context: Qt.WindowShortcut
+        autoRepeat: false
+        enabled: window.actionInputAllowed && !window.onboarding && window.contextActions.length > 0
+        onActivated: window.toggleActions()
+    }
     function shortcutRequest(action) {
         const panel = shortcutPanel.itemAt(0)
         if (panel) panel.request(action)
@@ -105,15 +217,15 @@ ApplicationWindow {
     }
     onIntegrationStartupResolvedChanged: Qt.callLater(window.applySettingsRoute)
     onShortcutStartupResolvedChanged: Qt.callLater(window.applySettingsRoute)
-    onIntegrationOpenChanged: Qt.callLater(window.applySettingsRoute)
-    onOnboardingChanged: Qt.callLater(window.applySettingsRoute)
+    onIntegrationOpenChanged: { actionEpoch++; Qt.callLater(window.applySettingsRoute) }
+    onOnboardingChanged: { actionEpoch++; Qt.callLater(window.applySettingsRoute) }
     function backFromSettings() {
         if (!window.onboarding) window.searchResetSignal++
         window.settingsOpen = false
     }
     property string settingsTab: "appearance"
-    onSettingsOpenChanged: { if (!settingsOpen) shortcutRequest("cancel") }
-    onSettingsTabChanged: { if (settingsTab !== "shortcut") shortcutRequest("cancel") }
+    onSettingsOpenChanged: { actionEpoch++; if (!settingsOpen) shortcutRequest("cancel") }
+    onSettingsTabChanged: { actionEpoch++; if (settingsTab !== "shortcut") shortcutRequest("cancel") }
     onVisibleChanged: { if (!visible) shortcutRequest("cancel") }
     Repeater {
         id: launchRepeater
@@ -162,10 +274,12 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Escape"
-        enabled: !window.shortcutInfo.recording
+        autoRepeat: false
+        enabled: !window.shortcutInfo.recording && !window.nativePopupActive
         onActivated: {
             if (window.shortcutInfo.recording) return
             if (notifications.item && notifications.item.closeFocusedDetails()) return
+            if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return }
             if (window.settingsOpen && !window.onboarding) {
                 if (window.integrationOpen) {
                     window.integrationOpen = false
@@ -298,7 +412,11 @@ ApplicationWindow {
             Layout.fillHeight: true
             visible: window.settingsOpen && !window.onboarding && !window.integrationOpen && window.settingsTab === "appearance"
             sourceComponent: visible ? runixAppearanceSettingsComponent : null
+            onItemChanged: window.actionEpoch++
             onLoaded: {
+                item.footerControl = Qt.binding(function() {
+                    return contextFooter.item ? contextFooter.item.primaryControl : null
+                })
                 if (window.focusScaleOnLoad) {
                     window.focusScaleOnLoad = false
                     Qt.callLater(function() { if (appearanceSettings.item) appearanceSettings.item.focusScale() })
@@ -390,14 +508,6 @@ ApplicationWindow {
                                         text: "Current version installed"
                                         color: runixControlStyle.hueText("green")
                                     }
-                                    Action {
-                                        objectName: "installIntegration"
-                                        text: setup.info.module_state === "missing" ? "Install" : "Update"
-                                        visible: setup.needsInstall
-                                        enabled: !setup.info.busy
-                                        busy: setup.info.busy
-                                        onClicked: setup.request("install")
-                                    }
                                 }
                                 Label {
                                     Layout.fillWidth: true
@@ -458,11 +568,6 @@ ApplicationWindow {
                                         item.textChanged.connect(function() { setup.copied = false })
                                     }
                                 }
-                                Action {
-                                    text: "Reload and check"
-                                    enabled: !setup.info.busy && setup.info.module_state === "current"
-                                    onClicked: setup.request("confirm")
-                                }
                             }
                         }
                         Loader {
@@ -487,26 +592,6 @@ ApplicationWindow {
                         }
                     }
                 }
-                RowLayout {
-                    Layout.fillWidth: true
-                    Action {
-                        text: "Check again"
-                        enabled: !setup.info.busy
-                        onClicked: setup.request("refresh")
-                    }
-                    Item { Layout.fillWidth: true }
-                    Action {
-                        objectName: "integration-continue"
-                        text: setup.info.available ? "Continue" : "Not now"
-                        primary: true
-                        onClicked: {
-                            window.integrationStartupResolved = true
-                            window.integrationOpen = false
-                            window.startShortcutSetup()
-                            if (window.shortcutStarted) window.shortcutRequest("refresh")
-                        }
-                    }
-                }
                 Timer {
                     id: copiedTimer
                     interval: 2000
@@ -524,7 +609,8 @@ ApplicationWindow {
                 spacing: runixControlStyle.spacing
                 visible: window.settingsOpen && !window.integrationOpen && (window.onboarding || window.settingsTab === "shortcut")
                 readonly property var info: JSON.parse(model.snapshot)
-                readonly property var focusControl: skipShortcut.item
+                readonly property var focusControl: window.onboarding ? onboardingSkip.item : backButton.item
+                function record() { request(info.recording ? "cancel" : "record") }
                 function request(action) { model.command = JSON.stringify({action: action}) }
                 function combination(value) {
                     if (!value) return "Not assigned"
@@ -639,6 +725,19 @@ ApplicationWindow {
                             wrapMode: Text.Wrap
                         }
                     }
+                    Action {
+                        objectName: "shortcut-record"
+                        text: shortcuts.info.recording ? "Cancel recording" : "Record shortcut"
+                        enabled: shortcuts.info.recording || (!shortcuts.info.busy && shortcuts.info.available)
+                        onClicked: shortcuts.record()
+                        onLoaded: item.activeFocusChanged.connect(function() {
+                            if (!item.activeFocus) return
+                            const view = shortcutScroll.contentItem
+                            const point = item.mapToItem(view.contentItem, 0, 0)
+                            view.contentY = Math.max(0, Math.min(point.y,
+                                Math.max(0, view.contentHeight - view.height)))
+                        })
+                    }
                     Notice {
                         text: shortcuts.info.recorder_error || shortcuts.info.candidate_error || ""
                         hue: "red"
@@ -656,49 +755,27 @@ ApplicationWindow {
                     }
                 }
                 }
-                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: runixControlStyle.separator }
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: runixControlStyle.spacing
-                        Action {
-                            text: shortcuts.info.recording ? "Cancel recording" : "Record shortcut"
-                            enabled: shortcuts.info.recording || (!shortcuts.info.busy && shortcuts.info.available)
-                            onClicked: shortcuts.request(shortcuts.info.recording ? "cancel" : "record")
-                        }
-                        Action {
-                            text: window.onboarding ? "Save and continue" : "Save"
-                            primary: true
-                            busy: shortcuts.info.busy
-                            enabled: !shortcuts.info.busy && !shortcuts.info.recording && shortcuts.info.can_save
-                            onClicked: shortcuts.request("apply")
-                        }
-                        Action {
-                            text: "Remove"
-                            destructive: true
-                            visible: !!shortcuts.info.saved
-                            enabled: !shortcuts.info.busy && !shortcuts.info.recording && shortcuts.info.available
-                            onClicked: shortcuts.request("remove")
-                        }
-                        Action {
-                            text: "Check again"
-                            enabled: !shortcuts.info.busy && !shortcuts.info.recording
-                            onClicked: {
-                                integrationPanel.itemAt(0).request("refresh")
-                                shortcuts.request("refresh")
-                            }
-                        }
-                        Action { text: "Integration"; onClicked: window.openIntegration() }
-                        Action {
-                            id: skipShortcut
-                            text: window.onboarding ? "Not now" : "Back to applications"
-                            enabled: !window.onboarding || !shortcuts.info.busy
-                            onClicked: {
-                                shortcuts.request("cancel")
-                                if (window.onboarding) shortcuts.request("skip")
-                                else window.settingsOpen = false
-                            }
+                // Onboarding owns its input guard; it is not a background form Actions context.
+                RowLayout {
+                    visible: window.onboarding
+                    Layout.fillWidth: true
+                    Action {
+                        text: "Save and continue"
+                        busy: shortcuts.info.busy
+                        enabled: !shortcuts.info.busy && !shortcuts.info.recording && shortcuts.info.can_save
+                        onClicked: window.dispatchContextAction(window.contextActions[0], window.actionContextKey)
+                    }
+                    Item { Layout.fillWidth: true }
+                    Action {
+                        id: onboardingSkip
+                        text: "Not now"
+                        enabled: !shortcuts.info.busy && !shortcuts.info.recording
+                        onClicked: {
+                            const action = window.contextActions.find(function(value) { return value.id === "leave" })
+                            window.dispatchContextAction(action, window.actionContextKey)
                         }
                     }
+                }
             }
         }
         Repeater {
@@ -718,6 +795,9 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         readonly property var info: JSON.parse(model.snapshot)
+                        Component.onCompleted: window.searchContext = search
+                        Component.onDestruction: { if (window.searchContext === search) window.searchContext = null }
+                        function activatePrimary(target) { if (results.item) results.item.activate(target) }
                         Item {
                             Layout.fillWidth: true
                             implicitHeight: runixControlStyle.spacing
@@ -789,78 +869,45 @@ ApplicationWindow {
                                 item.providerUnavailable = Qt.binding(function() { return catalog.unavailable })
                             }
                         }
-                        Rectangle {
-                            Layout.fillWidth: true
-                            implicitHeight: 1
-                            color: runixControlStyle.separator
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            implicitHeight: 36
-                            Label {
-                                text: window.launchInfo.busy ? "Opening…" : ""
-                                color: runixControlStyle.loader
-                                textFormat: Text.PlainText
-                                Layout.fillWidth: true
-                            }
-                            Button {
-                                id: primaryAction
-                                objectName: "search-primary-action"
-                                text: search.info.primary_action || "Open item"
-                                Accessible.name: text
-                                enabled: !!search.info.activation_enabled && !search.info.loading && search.info.selected_index >= 0
-                                focusPolicy: Qt.StrongFocus
-                                hoverEnabled: true
-                                padding: runixControlStyle.spacing
-                                contentItem: Row {
-                                    spacing: runixControlStyle.spacing
-                                    Label {
-                                        text: primaryAction.text
-                                        textFormat: Text.PlainText
-                                        font.bold: true
-                                        color: runixControlStyle.foreground(primaryAction)
-                                        anchors.verticalCenter: parent.verticalCenter
-                                    }
-                                    Rectangle {
-                                        width: 24
-                                        height: 22
-                                        radius: runixControlStyle.radius
-                                        color: runixControlStyle.button
-                                        Label {
-                                            anchors.centerIn: parent
-                                            text: "↵"
-                                            color: runixControlStyle.foreground(primaryAction)
-                                        }
-                                    }
-                                }
-                                background: Rectangle {
-                                    radius: runixControlStyle.radius
-                                    color: runixControlStyle.wash(actionPointer)
-                                    border.width: primaryAction.visualFocus ? 2 : 0
-                                    border.color: runixControlStyle.focus
-                                }
-                                onClicked: { if (results.item) results.item.activate() }
-                                Keys.onReturnPressed: function(event) {
-                                    if (!event.isAutoRepeat && results.item) results.item.activate()
-                                }
-                                Keys.onEnterPressed: function(event) {
-                                    if (!event.isAutoRepeat && results.item) results.item.activate()
-                                }
-                                MouseArea {
-                                    id: actionPointer
-                                    anchors.fill: parent
-                                    acceptedButtons: Qt.LeftButton
-                                    hoverEnabled: true
-                                    property var target: null
-                                    onPressed: target = results.item ? results.item.activationTarget() : null
-                                    onClicked: { if (results.item && target) results.item.activate(target) }
-                                    onDoubleClicked: function(event) { event.accepted = true }
-                                }
-                            }
-                        }
                     }
                 }
             }
+        }
+        Loader {
+            id: contextFooter
+            objectName: "context-footer"
+            Layout.fillWidth: true
+            Layout.preferredHeight: item ? item.implicitHeight : 44
+            visible: !window.onboarding && window.contextActions.length > 0
+            sourceComponent: runixActionFooterComponent
+            onLoaded: {
+                item.actions = Qt.binding(function() { return window.contextActions })
+                item.allowed = Qt.binding(function() { return window.actionInputAllowed })
+                item.toggleAllowed = Qt.binding(function() { return window.actionInputAllowed && !window.onboarding })
+                item.primaryObjectName = Qt.binding(function() {
+                    return window.actionSurface === "search" ? "search-primary-action" : "context-primary-action"
+                })
+                item.triggered.connect(function(action) { window.dispatchContextAction(action, action.context) })
+                item.toggleRequested.connect(window.toggleActions)
+            }
+        }
+    }
+    Loader {
+        id: actionPanel
+        objectName: "context-actions-panel"
+        anchors.fill: parent
+        z: 50
+        sourceComponent: runixActionPanelComponent
+        onLoaded: {
+            item.actions = Qt.binding(function() { return window.contextActions })
+            item.contextKey = Qt.binding(function() { return window.actionContextKey })
+            item.allowed = Qt.binding(function() { return window.actionInputAllowed && !window.onboarding })
+            item.fallbackFocus = Qt.binding(function() {
+                return window.actionSurface === "appearance" && appearanceSettings.item
+                    ? appearanceSettings.item.actionFocusControl : launcher.query
+            })
+            item.bottomInset = Qt.binding(function() { return contextFooter.height + 16 })
+            item.triggered.connect(window.dispatchContextAction)
         }
     }
     Loader {

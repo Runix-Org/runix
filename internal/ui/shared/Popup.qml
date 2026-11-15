@@ -8,7 +8,7 @@ Popup {
     property Item invokingFocusItem: null
     focus: true
     padding: 12
-    Overlay.modal: Rectangle { color: runixControlStyle.scrim }
+    Overlay.modal: Rectangle { property bool runixModalGuard: true; color: runixControlStyle.scrim }
     modal: modalScrim
     background: Rectangle {
         color: runixControlStyle.popup
