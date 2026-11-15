@@ -145,6 +145,23 @@ func (p *Provider) Execute(ctx context.Context, id string, generation uint64) (l
 	return launchable.ExecutionResult{}, err
 }
 
+// Capture returns the owned shortcut represented by the current provider source generation.
+// Refuse a busy owner instead of making GUI callers wait for a storage transaction.
+func (p *Provider) Capture(id string, generation uint64) (Shortcut, error) {
+	if !p.mu.TryLock() {
+		return Shortcut{}, errors.New("shortcut storage is busy; try again")
+	}
+	defer p.mu.Unlock()
+	if p.closed || generation != p.generation {
+		return Shortcut{}, errors.New("shortcut selection is stale")
+	}
+	item, ok := p.current[id]
+	if !ok {
+		return Shortcut{}, errors.New("shortcut is no longer available")
+	}
+	return item, nil
+}
+
 func (p *Provider) mutate(ctx context.Context, operation string, item Shortcut) (Shortcut, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

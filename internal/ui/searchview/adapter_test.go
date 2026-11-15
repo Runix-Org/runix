@@ -32,6 +32,55 @@ func (s *ActivationSuite) TestExactClickedIdentityAndBusyRejection() {
 	s.Equal([]search.Record{{ID: "clicked", CatalogGeneration: 20}}, calls)
 }
 
+func (s *ActivationSuite) TestCaptureTargetRequiresCurrentSelectedDisplayedRecord() {
+	targetID := "selected"
+	a := &Adapter{
+		value: snapshot{
+			Generation: 8, AppliedGeneration: 8, SelectedID: targetID,
+			SelectedIndex: 1, ActivationEnabled: true,
+		},
+		records: []search.Record{{ID: "other"}, {ID: targetID, CatalogGeneration: 21}},
+	}
+	record, ok := a.CaptureTarget(targetID, 8)
+	s.True(ok)
+	s.Equal(search.Record{ID: targetID, CatalogGeneration: 21}, record)
+
+	for _, scenario := range []string{
+		"stale generation", "loading", "disabled", "different selection", "missing id", "removed record",
+	} {
+		s.Run(scenario, func() {
+			candidate := *a
+			candidate.records = append([]search.Record(nil), a.records...)
+			id, generation := targetID, uint64(8)
+			switch scenario {
+			case "stale generation":
+				generation = 7
+			case "loading":
+				candidate.value.Loading = true
+			case "disabled":
+				candidate.value.ActivationEnabled = false
+			case "different selection":
+				candidate.value.SelectedID = "other"
+			case "missing id":
+				id = ""
+			case "removed record":
+				candidate.records = candidate.records[:1]
+			}
+			captured, ok := candidate.CaptureTarget(id, generation)
+			s.False(ok)
+			s.Empty(captured)
+		})
+	}
+}
+
+func (s *ActivationSuite) TestRefreshFallsBackToNearestPreviousPosition() {
+	records := []search.Record{{ID: "first"}, {ID: "next"}, {ID: "last"}}
+	s.Equal(1, refreshIndex(records, "removed", 1))
+	s.Equal(2, refreshIndex(records, "removed", 8))
+	s.Equal(0, refreshIndex(records, "removed", -1))
+	s.Equal(-1, refreshIndex(nil, "removed", 1))
+}
+
 func (s *ActivationSuite) TestStalePressNeverActivatesReplacement() {
 	for _, scenario := range []string{"replaced query", "loading", "removed identity", "missing identity"} {
 		s.Run(scenario, func() {

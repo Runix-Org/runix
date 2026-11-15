@@ -2,11 +2,14 @@ package product
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/shortcuts"
 )
 
 type actionsSuite struct{ suite.Suite }
@@ -24,6 +27,14 @@ func (s *actionsSuite) TestRootDispatchPreservesInputPriority() {
 	s.T().Setenv("XDG_CONFIG_DIRS", root)
 	s.T().Setenv("QT_QUICK_BACKEND", "software")
 	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
+	ctx := context.Background()
+	content, err := shortcuts.Open(ctx, shortcuts.Environment{DataHome: filepath.Join(root, "DATA")})
+	s.Require().NoError(err)
+	_, err = content.Create(ctx, shortcuts.Shortcut{
+		Name: "Aaa Deletefixture " + strings.Repeat("long shortcut name ", 20), URL: "https://example.test/",
+	})
+	s.Require().NoError(err)
+	s.Require().NoError(content.Close(ctx))
 	// Run the real product composition. This in-window driver has no production hook,
 	// fake provider or duplicate implementation of the dispatch/guard policy.
 	original := document
@@ -48,7 +59,10 @@ const actionsDriver = `
         property var captured: null
         property var dialog: null
         property var previousInfo: null
-        function fail(message) { console.error("Actions guard regression at stage " + stage + ": " + message); Qt.exit(20 + stage) }
+        function fail(message) {
+            console.error("Actions guard regression at stage " + stage + ": " + message)
+            Qt.exit(20 + stage)
+        }
         function importEditor(item) {
             if (item.objectName === "appearance-import-json") return item.item
             for (const child of item.children || []) {
@@ -202,8 +216,49 @@ const actionsDriver = `
                 const point = hint.mapToItem(shortcutForm.item, 0, 0)
                 if (!window.shortcutFormInfo.private || !hint.visible || point.y < 0
                         || point.y + hint.height > shortcutForm.item.height + 0.5
-                        || point.x + hint.width > shortcutForm.item.width - shortcutForm.item.effectiveScrollBarWidth + 0.5) {
+                        || point.x + hint.width > shortcutForm.item.width
+                            - shortcutForm.item.effectiveScrollBarWidth + 0.5) {
                     fail("focused Private guidance was clipped by the form viewport"); return
+                }
+                shortcutForm.item.request("discard")
+                stage++
+                break
+            case 12:
+                if (window.searchInfo.loading || window.searchInfo.selected_provider !== "shortcut") return
+                captured = window.contextActions.find(function(value) { return value.id === "edit-shortcut" })
+                if (!window.dispatchContextAction(captured, captured.context)
+                        || !window.shortcutFormInfo.editing || window.shortcutFormInfo.dirty
+                        || window.shortcutFormInfo.name.indexOf("Aaa Deletefixture") !== 0) {
+                    fail("Edit did not open the exact saved unchanged record"); return
+                }
+                window.leaveShortcutForm(null)
+                stage++
+                break
+            case 13:
+                if (window.shortcutFormOpen || window.searchInfo.loading) return
+                captured = window.contextActions.find(function(value) { return value.id === "delete-shortcut" })
+                if (!window.dispatchContextAction(captured, captured.context)) {
+                    fail("Delete did not open confirmation"); return
+                }
+                stage++
+                break
+            case 14:
+                if (!deleteDialog.item.opened) return
+                const buttons = deleteDialog.item.contentItem
+                const cancelPoint = buttons.cancelControl.mapToItem(window.contentItem, 0, 0)
+                if (!buttons.cancelControl.activeFocus || !window.modalActive
+                        || cancelPoint.y < 0 || cancelPoint.y + buttons.cancelControl.height > window.height
+                        || window.dispatchContextAction(captured, captured.context)) {
+                    fail("long-name delete confirmation lost safe focus, bounds or modal priority"); return
+                }
+                buttons.cancelControl.clicked()
+                stage++
+                break
+            case 15:
+                if (deleteDialog.item.opened) return
+                if (window.shortcutDeletion.active || window.shortcutFormOpen
+                        || window.searchInfo.selected_provider !== "shortcut") {
+                    fail("Cancel did not retain the shortcut search context"); return
                 }
                 Qt.quit()
             }

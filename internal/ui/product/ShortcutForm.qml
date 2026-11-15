@@ -43,9 +43,9 @@ ScrollView {
         observedRevision = newRevision
         applyingSnapshot = false
     }
-    function request(action) {
+    function request(action, values) {
         if (!commands.itemAt(0)) return false
-        commands.itemAt(0).send(action, {})
+        commands.itemAt(0).send(action, values || ({}))
         return true
     }
     function submit() {
@@ -263,6 +263,15 @@ ScrollView {
                     item.displayText = item.currentIndex >= 0 ? item.model[item.currentIndex] : "Unavailable"
                 }
                 Connections { target: root; function onInfoChanged() { browserBox.refresh() } }
+            }
+            Label {
+                objectName: "shortcut-browser-guidance"
+                Layout.fillWidth: true
+                visible: !!root.info.browser_hint
+                text: root.info.browser_hint || ""
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: runixControlStyle.secondary
             }
         }
         FieldRow {

@@ -60,6 +60,14 @@ ApplicationWindow {
     readonly property var shortcutContext: shortcutPanel.count ? shortcutPanel.itemAt(0) : null
     readonly property var shortcutFormInfo: shortcutForm.item ? shortcutForm.item.info : ({active: false})
     readonly property bool shortcutFormOpen: !!shortcutFormInfo.active
+    readonly property var shortcutDeletion: shortcutFormInfo.deletion || ({active: false, busy: false})
+    readonly property string shortcutFormLabel: shortcutFormInfo.editing ? "Edit shortcut" : "Create shortcut"
+    property Item deleteInvokingFocus: null
+    onShortcutDeletionChanged: {
+        if (!deleteDialog.item) return
+        if (shortcutDeletion.active && !deleteDialog.item.opened) deleteDialog.item.open()
+        else if (!shortcutDeletion.active && deleteDialog.item.opened) deleteDialog.item.close()
+    }
     property var pendingFormNavigation: null
     property Item discardInvokingFocus: null
     function openShortcutFormFromCommand() {
@@ -135,8 +143,15 @@ ApplicationWindow {
                 && (!shortcutFormInfo.private || shortcutFormInfo.private_supported),
                 shortcutFormInfo.busy, false, "Shift+Enter")]
         if (actionSurface === "search") {
-            return searchInfo.selected_id ? [action("primary", searchInfo.primary_action || "Open item",
-                searchInfo.activation_enabled && !searchInfo.loading, launchInfo.busy, false, "↵")] : []
+            if (!searchInfo.selected_id) return []
+            const ready = searchInfo.activation_enabled && !searchInfo.loading
+            const values = [action("primary", searchInfo.primary_action || "Open item",
+                ready, launchInfo.busy, false, "↵")]
+            if (searchInfo.selected_provider === "shortcut") {
+                values.push(action("edit-shortcut", "Edit shortcut", ready, launchInfo.busy))
+                values.push(action("delete-shortcut", "Delete shortcut…", ready, launchInfo.busy, true))
+            }
+            return values
         }
         if (actionSurface === "appearance" && appearanceSettings.item)
             return appearanceSettings.item.contextActions.map(function(value) {
@@ -171,7 +186,13 @@ ApplicationWindow {
         if (!current || !current.enabled || current.busy) return false
         if (actionSurface === "search") {
             if (onboarding || integrationOpen || !searchContext) return false
-            searchContext.activatePrimary({id: searchInfo.selected_id, generation: searchInfo.applied_generation})
+            if (current.id === "primary")
+                searchContext.activatePrimary({id: searchInfo.selected_id, generation: searchInfo.applied_generation})
+            else if (shortcutForm.item && (current.id === "edit-shortcut" || current.id === "delete-shortcut")) {
+                if (current.id === "delete-shortcut") deleteInvokingFocus = window.activeFocusItem
+                shortcutForm.item.request(current.id === "edit-shortcut" ? "open-edit" : "open-delete",
+                    {target_id: searchInfo.selected_id, generation: searchInfo.applied_generation})
+            } else return false
         } else if (actionSurface === "create-shortcut" && shortcutForm.item) {
             shortcutForm.item.submit()
         } else if (actionSurface === "appearance" && appearanceSettings.item) {
@@ -399,7 +420,7 @@ ApplicationWindow {
             visible: window.shortcutFormOpen || window.settingsOpen || window.integrationOpen || window.onboarding
             // Shortcut forms keep their own return semantics; ordinary Settings still resets search.
             Label {
-                text: window.shortcutFormOpen ? "Create shortcut"
+                text: window.shortcutFormOpen ? window.shortcutFormLabel
                     : window.onboarding ? "Shortcut setup" : window.settingsOpen ? "Settings" : "Integration"
                 font.pixelSize: 20
                 Layout.fillWidth: true
@@ -954,7 +975,7 @@ ApplicationWindow {
             sourceComponent: runixActionFooterComponent
             onLoaded: {
                 item.contextLabel = Qt.binding(function() {
-                    return window.shortcutFormOpen ? "Create shortcut" : ""
+                    return window.shortcutFormOpen ? window.shortcutFormLabel : ""
                 })
                 item.contextIcon = Qt.binding(function() {
                     return window.shortcutFormOpen ? shortcutFormIcon : ""
@@ -1054,6 +1075,108 @@ ApplicationWindow {
                         shortcutForm.item.request("discard")
                         if (next) next()
                     }
+                }
+            }
+        }
+    }
+    Loader {
+        id: deleteDialog
+        objectName: "shortcut-delete-dialog"
+        sourceComponent: runixPopupComponent
+        onLoaded: {
+            item.parent = window.Overlay.overlay
+            item.modalScrim = true
+            item.closePolicy = Qt.binding(function() {
+                return window.shortcutDeletion.busy ? Popup.NoAutoClose : Popup.CloseOnEscape
+            })
+            item.width = Qt.binding(function() { return Math.min(400, window.width - 32) })
+            item.x = Qt.binding(function() { return (window.width - item.width) / 2 })
+            item.y = Qt.binding(function() { return (window.height - item.height) / 2 })
+            item.contentItem = deleteContent.createObject(item)
+        }
+        Connections {
+            target: deleteDialog.item
+            function onOpened() {
+                Qt.callLater(function() {
+                    if (deleteDialog.item.opened) deleteDialog.item.contentItem.cancelControl.forceActiveFocus()
+                })
+            }
+            function onClosed() {
+                const cancelled = !!window.shortcutDeletion.active
+                if (cancelled) shortcutForm.item.request("delete-cancel", {instance: window.shortcutDeletion.instance})
+                if (cancelled && window.deleteInvokingFocus) window.deleteInvokingFocus.forceActiveFocus()
+                else window.restoreFormOrSearchFocus()
+                window.deleteInvokingFocus = null
+            }
+        }
+    }
+    Component {
+        id: deleteContent
+        ColumnLayout {
+            readonly property Item cancelControl: deleteCancel.item
+            readonly property Item confirmControl: deleteConfirm.item
+            spacing: runixControlStyle.formRowSpacing
+            Label {
+                text: "Delete shortcut?"
+                font.pixelSize: runixControlStyle.headingSize
+                font.bold: true
+            }
+            ScrollView {
+                id: deletionScroll
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(deleteMessage.implicitHeight + 8, Math.max(40, window.height - 180))
+                contentWidth: availableWidth
+                contentHeight: deleteMessage.implicitHeight + 8
+                clip: true
+                background: Item {}
+                ScrollBar.vertical: runixScrollBarComponent.createObject(null)
+                ColumnLayout {
+                    id: deleteMessage
+                    x: 4; y: 4
+                    width: Math.max(0, deletionScroll.availableWidth - deletionScroll.effectiveScrollBarWidth - 8)
+                    spacing: runixControlStyle.spacing
+                    Label {
+                        Layout.fillWidth: true
+                        text: window.shortcutDeletion.name || ""
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: "This shortcut will be deleted. You cannot undo this."
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: runixControlStyle.secondary
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: !!window.shortcutDeletion.error
+                        text: window.shortcutDeletion.error || ""
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: runixControlStyle.error
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Action {
+                    id: deleteCancel
+                    objectName: "shortcut-delete-cancel"
+                    text: "Cancel"
+                    primary: true
+                    enabled: !window.shortcutDeletion.busy
+                    onClicked: deleteDialog.item.close()
+                }
+                Item { Layout.fillWidth: true }
+                Action {
+                    id: deleteConfirm
+                    objectName: "shortcut-delete-confirm"
+                    text: "Delete"
+                    destructive: true
+                    busy: !!window.shortcutDeletion.busy
+                    enabled: !window.shortcutDeletion.busy
+                    onClicked: shortcutForm.item.request("delete-confirm", {instance: window.shortcutDeletion.instance})
                 }
             }
         }

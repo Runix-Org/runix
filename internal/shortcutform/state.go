@@ -1,6 +1,10 @@
 package shortcutform
 
-import "runix/internal/shortcuts"
+import (
+	"errors"
+
+	"runix/internal/shortcuts"
+)
 
 type Choice struct {
 	ID          string `json:"id"`
@@ -12,6 +16,7 @@ type Capabilities struct {
 	Choices          []Choice
 	PrivateSupported bool
 	PrivateHint      string
+	BrowserHint      string
 }
 
 type Draft struct {
@@ -22,12 +27,22 @@ type Draft struct {
 	Private     bool   `json:"private"`
 }
 
+type DeletionSnapshot struct {
+	Active    bool   `json:"active"`
+	Instance  uint64 `json:"instance"`
+	Busy      bool   `json:"busy"`
+	Name      string `json:"name"`
+	Error     string `json:"error"`
+	Completed uint64 `json:"completed"`
+}
+
 type Snapshot struct {
 	Active           bool              `json:"active"`
 	Instance         uint64            `json:"instance"`
 	Revision         uint64            `json:"revision"`
 	Dirty            bool              `json:"dirty"`
 	Busy             bool              `json:"busy"`
+	Editing          bool              `json:"editing"`
 	Name             string            `json:"name"`
 	URL              string            `json:"url"`
 	Description      string            `json:"description"`
@@ -36,14 +51,17 @@ type Snapshot struct {
 	Choices          []Choice          `json:"choices"`
 	PrivateSupported bool              `json:"private_supported"`
 	PrivateHint      string            `json:"private_hint"`
+	BrowserHint      string            `json:"browser_hint"`
 	Errors           map[string]string `json:"errors"`
 	FirstInvalid     string            `json:"first_invalid"`
 	Completed        uint64            `json:"completed"`
+	Deletion         DeletionSnapshot  `json:"deletion"`
 }
 
 type State struct {
-	snapshot Snapshot
-	baseline Draft
+	snapshot   Snapshot
+	baseline   Draft
+	editTarget shortcuts.Shortcut
 }
 
 func New() *State { return &State{} }
@@ -59,20 +77,104 @@ func (s *State) Snapshot() Snapshot {
 }
 
 func (s *State) Open(cap Capabilities) bool {
-	if s.snapshot.Active {
+	if s.snapshot.Active || s.snapshot.Deletion.Active {
 		return false
 	}
 	s.snapshot.Instance++
 	if s.snapshot.Instance == 0 {
 		s.snapshot.Instance++
 	}
-	s.snapshot.Active = true
-	s.snapshot.Revision = 1
-	s.snapshot.Busy = false
+	s.snapshot.Active, s.snapshot.Editing = true, false
+	s.snapshot.Revision, s.snapshot.Busy = 1, false
+	s.baseline, s.editTarget = Draft{}, shortcuts.Shortcut{}
 	s.snapshot.Errors = make(map[string]string)
 	s.snapshot.FirstInvalid = ""
 	s.applyDraft(s.baseline)
 	s.applyCapabilities(cap)
+	return true
+}
+
+func (s *State) OpenEdit(item shortcuts.Shortcut, cap Capabilities) bool {
+	if s.snapshot.Active || s.snapshot.Deletion.Active {
+		return false
+	}
+	s.snapshot.Instance++
+	if s.snapshot.Instance == 0 {
+		s.snapshot.Instance++
+	}
+	s.snapshot.Active, s.snapshot.Editing = true, true
+	s.snapshot.Revision, s.snapshot.Busy = 1, false
+	s.editTarget = item
+	s.baseline = Draft{
+		Name: item.Name, URL: item.URL, Description: item.Description, BrowserID: item.BrowserID, Private: item.Private,
+	}
+	s.snapshot.Errors, s.snapshot.FirstInvalid = nil, ""
+	s.applyDraft(s.baseline)
+	s.applyCapabilities(cap)
+	return true
+}
+
+func (s *State) EditTarget() (shortcuts.Shortcut, bool) {
+	if !s.snapshot.Active || !s.snapshot.Editing {
+		return shortcuts.Shortcut{}, false
+	}
+	return s.editTarget, true
+}
+
+func (s *State) OpenDelete(item shortcuts.Shortcut) bool {
+	if s.snapshot.Deletion.Active || s.snapshot.Active {
+		return false
+	}
+	d := &s.snapshot.Deletion
+	d.Instance++
+	if d.Instance == 0 {
+		d.Instance++
+	}
+	d.Active, d.Busy, d.Name, d.Error = true, false, item.Name, ""
+	s.editTarget = item
+	return true
+}
+
+func (s *State) DeleteTarget(instance uint64) (shortcuts.Shortcut, bool) {
+	if !s.snapshot.Deletion.Active || s.snapshot.Deletion.Instance != instance || s.snapshot.Deletion.Busy {
+		return shortcuts.Shortcut{}, false
+	}
+	return s.editTarget, true
+}
+
+func (s *State) BeginDelete(instance uint64) (shortcuts.Shortcut, bool) {
+	target, ok := s.DeleteTarget(instance)
+	if !ok {
+		return shortcuts.Shortcut{}, false
+	}
+	s.snapshot.Deletion.Busy = true
+	return target, true
+}
+
+func (s *State) CompleteDelete(instance uint64, err error) bool {
+	d := &s.snapshot.Deletion
+	if !d.Active || d.Instance != instance || !d.Busy {
+		return false
+	}
+	d.Busy = false
+	if err != nil {
+		d.Error = "Could not delete the shortcut. Try again."
+		if errors.Is(err, shortcuts.ErrConflict) {
+			d.Error = "This shortcut changed or was deleted. Cancel and open Actions again."
+		}
+		return true
+	}
+	d.Active, d.Error = false, ""
+	d.Completed++
+	return true
+}
+
+func (s *State) CancelDelete(instance uint64) bool {
+	d := &s.snapshot.Deletion
+	if !d.Active || d.Instance != instance || d.Busy {
+		return false
+	}
+	d.Active, d.Error, d.Name = false, "", ""
 	return true
 }
 
@@ -125,6 +227,10 @@ func (s *State) Complete(instance, revision uint64, err error, duplicate bool) b
 		if duplicate {
 			field, message = "name", "A shortcut with this name already exists."
 		}
+		if errors.Is(err, shortcuts.ErrConflict) {
+			message = "This shortcut changed or was deleted. Your changes have not been saved. " +
+				"Go back and open the shortcut again."
+		}
 		s.snapshot.Errors = map[string]string{field: message}
 		s.snapshot.FirstInvalid = field
 		return true
@@ -172,6 +278,7 @@ func (s *State) applyDraft(d Draft) {
 func (s *State) applyCapabilities(cap Capabilities) {
 	s.snapshot.Choices = append([]Choice(nil), cap.Choices...)
 	s.snapshot.PrivateSupported, s.snapshot.PrivateHint = cap.PrivateSupported, cap.PrivateHint
+	s.snapshot.BrowserHint = cap.BrowserHint
 }
 
 func firstField(errors map[string]string) string {

@@ -27,6 +27,7 @@ type shortcutFormAdapter struct {
 	defaultID          func() string
 	defaultReady       func() bool
 	publisher          notifications.Publisher
+	capture            func(string, uint64) (shortcuts.Shortcut, error)
 	ctx                context.Context
 	cancel             context.CancelFunc
 	previewCancel      context.CancelFunc
@@ -37,6 +38,7 @@ type shortcutFormAdapter struct {
 	previewSupported   bool
 	previewHint        string
 	previewDefaultName string
+	previewBrowserHint string
 	workers            sync.WaitGroup
 	stopped            bool
 }
@@ -53,6 +55,8 @@ type shortcutFormCommand struct {
 	Instance uint64 `json:"instance"`
 	Revision uint64 `json:"revision"`
 	shortcutform.Draft
+	TargetID   string `json:"target_id"`
+	Generation uint64 `json:"generation"`
 }
 
 func installShortcutForm(engine *qml.QQmlApplicationEngine, provider *shortcuts.Provider,
@@ -120,6 +124,28 @@ func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
 	switch command.Action {
 	case "open":
 		a.state.Open(capabilities)
+	case "open-edit", "open-delete":
+		if a.capture == nil {
+			return
+		}
+		item, err := a.capture(command.TargetID, command.Generation)
+		if err != nil {
+			a.publisher.Publish(notifications.Message{
+				Severity: notifications.Error, Summary: "Could not open shortcut", Details: err.Error(),
+			})
+			return
+		}
+		if command.Action == "open-edit" {
+			a.state.OpenEdit(item, a.capabilities(item.BrowserID, item.URL, item.Private))
+		} else {
+			a.state.OpenDelete(item)
+		}
+	case "delete-cancel":
+		a.state.CancelDelete(command.Instance)
+	case "delete-confirm":
+		if item, ok := a.state.BeginDelete(command.Instance); ok {
+			a.delete(command.Instance, item)
+		}
 	case "edit":
 		a.state.Edit(command.Instance, command.Revision, command.Draft, capabilities)
 	case "discard":
@@ -133,30 +159,60 @@ func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
 		return
 	}
 	snapshot := a.state.Snapshot()
-	if snapshot.Active && (command.Action == "open" || command.Action == "edit") {
+	if snapshot.Active && (command.Action == "open" || command.Action == "open-edit" || command.Action == "edit") {
 		a.schedulePreview(snapshot)
 	}
 	a.publish()
 }
 
 func (a *shortcutFormAdapter) submit(instance, revision uint64, draft shortcutform.Draft) {
+	item, editing := a.state.EditTarget()
+	item.Name, item.URL, item.Description = draft.Name, draft.URL, draft.Description
+	item.BrowserID, item.Private = draft.BrowserID, draft.Private
 	a.workers.Add(1)
 	go func() {
 		defer a.workers.Done()
-		_, err := a.provider.Create(a.ctx, shortcuts.Shortcut{
-			Name: draft.Name, URL: draft.URL, Description: draft.Description,
-			BrowserID: draft.BrowserID, Private: draft.Private,
-		})
+		var err error
+		if editing {
+			_, err = a.provider.Update(a.ctx, item)
+		} else {
+			_, err = a.provider.Create(a.ctx, item)
+		}
 		mainthread.Start(func() {
 			if a.stopped || !a.state.Complete(instance, revision, err, errors.Is(err, shortcuts.ErrDuplicateName)) {
 				return
 			}
+			summary, failure, key := "Shortcut created", "Could not create shortcut", "shortcut:create"
+			if editing {
+				summary, failure, key = "Shortcut updated", "Could not update shortcut", "shortcut:update"
+			}
 			if err == nil {
-				a.publisher.Publish(notifications.Message{Severity: notifications.Success, Summary: "Shortcut created"})
+				a.publisher.Publish(notifications.Message{Severity: notifications.Success, Summary: summary})
 			} else {
 				a.publisher.Publish(notifications.Message{
-					Severity: notifications.Error, Summary: "Could not create shortcut", Details: err.Error(),
-					Key: "shortcut:create",
+					Severity: notifications.Error, Summary: failure, Details: err.Error(), Key: key,
+				})
+			}
+			a.publish()
+		})
+	}()
+}
+
+func (a *shortcutFormAdapter) delete(instance uint64, item shortcuts.Shortcut) {
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		err := a.provider.Delete(a.ctx, item.ID, item.Revision)
+		mainthread.Start(func() {
+			if a.stopped || !a.state.CompleteDelete(instance, err) {
+				return
+			}
+			if err == nil {
+				a.publisher.Publish(notifications.Message{Severity: notifications.Success, Summary: "Shortcut deleted"})
+			} else {
+				a.publisher.Publish(notifications.Message{
+					Severity: notifications.Error, Summary: "Could not delete shortcut",
+					Details: err.Error(), Key: "shortcut:delete",
 				})
 			}
 			a.publish()
@@ -197,6 +253,7 @@ func (a *shortcutFormAdapter) capabilities(browserID, rawURL string, _ bool) sho
 		}
 		return shortcutform.Capabilities{
 			Choices: choices, PrivateSupported: a.previewSupported, PrivateHint: a.previewHint,
+			BrowserHint: a.previewBrowserHint,
 		}
 	}
 	return shortcutform.Capabilities{Choices: choices, PrivateHint: hint}
@@ -262,6 +319,17 @@ func (a *shortcutFormAdapter) schedulePreview(draft shortcutform.Snapshot) {
 			}
 			a.previewReady, a.previewPending = true, false
 			a.previewDefaultName = defaultName
+			a.previewBrowserHint = ""
+			pinnedAvailable := key.browserID == ""
+			for _, browser := range browsers.Choices {
+				pinnedAvailable = pinnedAvailable || browser.ID == key.browserID
+			}
+			if !pinnedAvailable {
+				a.previewBrowserHint = "The saved browser is unavailable. No fallback browser is available."
+				if selectedErr == nil && effective.ID != "" {
+					a.previewBrowserHint = "The saved browser is unavailable. Runix will use " + effective.Name + "."
+				}
+			}
 			a.previewSupported = selectedErr == nil && effective.ID != "" && effective.Private
 			a.previewHint = "This browser has no supported Private action. Choose another browser or turn off Private."
 			if a.previewSupported {

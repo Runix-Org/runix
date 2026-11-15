@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"time"
 
+	"runix/internal/launchable"
 	"runix/internal/search"
 	"runix/internal/ui/icons"
 
@@ -38,6 +39,7 @@ type snapshot struct {
 	Count             int          `json:"count"`
 	SelectedIndex     int          `json:"selected_index"`
 	SelectedID        string       `json:"selected_id"`
+	SelectedProvider  string       `json:"selected_provider"`
 	SelectedLabel     string       `json:"selected_label"`
 	PrimaryAction     string       `json:"primary_action"`
 	ActivatedID       string       `json:"activated_id"`
@@ -205,14 +207,33 @@ func (a *Adapter) selectRow(index int) {
 	a.value.SelectedID = ""
 	a.value.SelectedLabel = ""
 	a.value.PrimaryAction = ""
+	a.value.SelectedProvider = ""
 	if index >= 0 {
 		a.value.SelectedID = a.records[index].ID
 		a.value.SelectedLabel = displayID(a.records[index])
 		a.value.PrimaryAction = a.records[index].PrimaryAction
+		if identity, err := launchable.ParseIdentity(a.records[index].ID); err == nil {
+			a.value.SelectedProvider = identity.ProviderID
+		}
 	}
 	if a.selected != nil {
 		a.selected(a.value.SelectedID)
 	}
+}
+
+func refreshIndex(records []search.Record, selected string, previous int) int {
+	for row, record := range records {
+		if record.ID == selected {
+			return row
+		}
+	}
+	if previous >= len(records) {
+		previous = len(records) - 1
+	}
+	if previous < 0 && len(records) > 0 {
+		return 0
+	}
+	return previous
 }
 
 func (a *Adapter) apply(update search.Update) {
@@ -220,19 +241,11 @@ func (a *Adapter) apply(update search.Update) {
 		return
 	}
 	selected := a.value.SelectedID
+	previous := a.value.SelectedIndex
 	a.rows.BeginResetModel()
 	a.records = update.Records
 	a.rows.EndResetModel()
-	index := -1
-	for row, record := range a.records {
-		if record.ID == selected {
-			index = row
-			break
-		}
-	}
-	if index < 0 && len(a.records) > 0 {
-		index = 0
-	}
+	index := refreshIndex(a.records, selected, previous)
 	a.selectRow(index)
 	a.value.Loading = false
 	a.value.Count = len(a.records)
@@ -241,6 +254,20 @@ func (a *Adapter) apply(update search.Update) {
 	a.value.AppliedMS = time.Now().UnixMilli()
 	a.value.LatencyMS = float64(time.Since(update.Received)) / float64(time.Millisecond)
 	a.publish()
+}
+
+// CaptureTarget returns the exact currently selected displayed record without activating it.
+func (a *Adapter) CaptureTarget(id string, generation uint64) (search.Record, bool) {
+	if !a.value.ActivationEnabled || a.value.Loading || id == "" || id != a.value.SelectedID ||
+		generation != a.value.AppliedGeneration || generation != a.value.Generation {
+		return search.Record{}, false
+	}
+	for _, record := range a.records {
+		if record.ID == id {
+			return record, true
+		}
+	}
+	return search.Record{}, false
 }
 
 func (a *Adapter) publish() {

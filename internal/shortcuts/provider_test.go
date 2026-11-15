@@ -139,6 +139,34 @@ func (s *ProviderSuite) TestStaleMutationsDoNotPublishAndDeleteRemovesRecord() {
 	s.Equal(snapshot.Generation()+1, removed.Generation())
 }
 
+func (s *ProviderSuite) TestCaptureRejectsBusyStaleAndDeletedSources() {
+	p, updates := s.start(Environment{DataHome: filepath.Join(s.T().TempDir(), "data")})
+	s.initial(updates)
+	item, err := p.Create(context.Background(), Shortcut{Name: "One", URL: "https://one.invalid/"})
+	s.Require().NoError(err)
+	before := s.initial(updates)
+	captured, err := p.Capture(item.ID, before.Generation())
+	s.Require().NoError(err)
+	s.Equal(item, captured)
+	p.mu.Lock()
+	_, err = p.Capture(item.ID, before.Generation())
+	p.mu.Unlock()
+	s.Error(err, "capture must not wait behind an active storage operation")
+	item.Name = "Renamed"
+	updated, err := p.Update(context.Background(), item)
+	s.Require().NoError(err)
+	after := s.initial(updates)
+	_, err = p.Capture(item.ID, before.Generation())
+	s.Error(err)
+	captured, err = p.Capture(item.ID, after.Generation())
+	s.Require().NoError(err)
+	s.Equal(updated, captured)
+	s.Require().NoError(p.Delete(context.Background(), updated.ID, updated.Revision))
+	removed := s.initial(updates)
+	_, err = p.Capture(item.ID, removed.Generation())
+	s.Error(err)
+}
+
 func (s *ProviderSuite) TestLoadFailurePublishesIsolatedDiagnostic() {
 	env := Environment{DataHome: "relative", Home: "relative"}
 	p, updates := s.start(env)

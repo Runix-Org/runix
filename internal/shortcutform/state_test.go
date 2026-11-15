@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	"runix/internal/shortcuts"
+
 	"github.com/stretchr/testify/suite"
 )
 
@@ -98,4 +100,69 @@ func (s *StateSuite) TestSuccessCountsOnlyCommittedCreates() {
 	snapshot := state.Snapshot()
 	s.False(snapshot.Active)
 	s.Equal(uint64(1), snapshot.Completed)
+}
+
+func (s *StateSuite) TestEditRetainsCapturedIdentityAndConflictDraft() {
+	state := New()
+	item := shortcuts.Shortcut{
+		ID: "opaque", Revision: 9, Name: "Original", URL: "https://example.test",
+		BrowserID: "missing.desktop", Private: true,
+	}
+	cap := Capabilities{PrivateSupported: true}
+	s.Require().True(state.OpenEdit(item, cap))
+	s.False(state.Snapshot().Dirty)
+	draft := Draft{Name: "Renamed", URL: "https://example.test/changed", BrowserID: item.BrowserID, Private: true}
+	s.Require().True(state.Edit(1, 1, draft, cap))
+	target, ok := state.EditTarget()
+	s.Require().True(ok)
+	s.Equal(item, target)
+	_, ok = state.BeginSubmit(1, 2, cap)
+	s.Require().True(ok)
+	s.True(state.Complete(1, 2, shortcuts.ErrConflict, false))
+	current := state.Snapshot()
+	s.True(current.Active)
+	s.Equal(draft.Name, current.Name)
+	s.Equal(item.BrowserID, current.BrowserID)
+	s.True(current.Private)
+	s.Contains(current.Errors["storage"], "changed or was deleted")
+	s.True(state.Discard(1, 2))
+	s.True(state.Open(Capabilities{}))
+	current = state.Snapshot()
+	s.False(current.Editing)
+	s.Empty(current.Name)
+	s.Empty(current.BrowserID)
+	s.False(current.Private)
+	s.False(current.Dirty)
+}
+
+func (s *StateSuite) TestDeleteKeepsCapturedRecordThroughFailureAndRejectsStaleCompletion() {
+	state := New()
+	item := shortcuts.Shortcut{ID: "captured", Revision: 4, Name: "Original"}
+	s.Require().True(state.OpenDelete(item))
+	target, ok := state.BeginDelete(1)
+	s.Require().True(ok)
+	s.Equal(item, target)
+	s.False(state.CancelDelete(1))
+	_, ok = state.BeginDelete(1)
+	s.False(ok)
+	s.False(state.CompleteDelete(0, nil))
+	s.True(state.CompleteDelete(1, errors.New("write failed")))
+	s.True(state.Snapshot().Deletion.Active)
+	s.NotEmpty(state.Snapshot().Deletion.Error)
+	target, ok = state.BeginDelete(1)
+	s.Require().True(ok)
+	s.Equal(item, target)
+	s.True(state.CompleteDelete(1, shortcuts.ErrConflict))
+	s.Contains(state.Snapshot().Deletion.Error, "changed or was deleted")
+	s.True(state.CancelDelete(1))
+	replacement := shortcuts.Shortcut{ID: "replacement", Revision: 8, Name: "Other"}
+	s.True(state.OpenDelete(replacement))
+	s.False(state.CompleteDelete(1, nil))
+	s.False(state.CancelDelete(1))
+	target, ok = state.BeginDelete(2)
+	s.Require().True(ok)
+	s.Equal(replacement, target)
+	s.True(state.CompleteDelete(2, nil))
+	s.False(state.Snapshot().Deletion.Active)
+	s.Equal(uint64(1), state.Snapshot().Deletion.Completed)
 }

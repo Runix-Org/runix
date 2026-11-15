@@ -81,6 +81,7 @@ Item {
         const browser = register("shortcut-form-browser", "combobox", "Open with", ["focus"])
         browser.readValue = function() { return control("shortcut-form-browser").displayText }
         register("shortcut-private-guidance", "text", "Private guidance", [])
+        register("shortcut-browser-guidance", "text", "Browser guidance", [])
         register("shortcut-form-private", "checkbox", "Private", ["focus"])
     }
     Connections {
@@ -112,13 +113,14 @@ Item {
             const results = control("search-results")
             const appearance = control("settings-appearance-panel")
             const browser = control("settings-browser-panel")
-            return {screen: window.shortcutFormOpen ? "create-shortcut"
+            return {screen: window.shortcutFormOpen ? (window.shortcutFormInfo.editing ? "edit-shortcut" : "create-shortcut")
                         : window.integrationOpen ? "integration" : window.onboarding ? "onboarding"
                         : window.settingsOpen ? "settings" : "search",
                     ready: window.integrationStartupResolved && window.shortcutStartupResolved,
                     search: results ? results.inspect() : null,
                     actions: control("context-actions-panel") ? control("context-actions-panel").inspect() : null,
                     shortcut_form: window.shortcutFormInfo,
+                    shortcut_deletion: window.shortcutDeletion,
                     action_context: {surface: window.actionSurface, key: window.actionContextKey,
                         allowed: window.actionInputAllowed, modal: window.modalActive,
                         recording: !!window.shortcutInfo.recording, descriptors: window.contextActions},
@@ -142,6 +144,11 @@ Item {
                                       "button", "Keep editing", ["focus"], null, false)
         semanticDebug.registerControl("shortcut-discard", discard.contentItem.discardControl,
                                       "button", "Discard", ["focus"], null, false)
+        const deletion = control("shortcut-delete-dialog")
+        semanticDebug.registerControl("shortcut-delete-cancel", deletion.contentItem.cancelControl,
+                                      "button", "Cancel", ["focus"], null, false)
+        semanticDebug.registerControl("shortcut-delete-confirm", deletion.contentItem.confirmControl,
+                                      "button", "Delete", ["focus"], null, false)
         semanticDebug.registerControl("context-actions-toggle", control("context-footer").actionsControl,
                                       "button", "Actions", ["focus", "activate"], window.toggleActions, false)
         register("actions-search", "textbox", "Search actions", ["focus", "replace", "select"])

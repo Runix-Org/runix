@@ -261,7 +261,7 @@ func Run(args []string, options Options) error {
 	}
 	var launches *launchAdapter
 	var integration *integrationAdapter
-	var shortcuts *shortcutAdapter
+	var shortcutSetup *shortcutAdapter
 	var shortcutForm *shortcutFormAdapter
 	iconSource := icons.New(nil, nil)
 	formIcon := qt.NewQVariant14(iconSource.URL("runix-shortcut", ""))
@@ -309,8 +309,8 @@ func Run(args []string, options Options) error {
 		if integration != nil {
 			integration.stop()
 		}
-		if shortcuts != nil {
-			shortcuts.stop(app)
+		if shortcutSetup != nil {
+			shortcutSetup.stop(app)
 		}
 		stopSocket()
 		if lifecycle != nil {
@@ -335,10 +335,22 @@ func Run(args []string, options Options) error {
 	}
 	launches = installLaunch(engine, results, lifecycle, registry, notificationService)
 	integration = installIntegration(ctx, engine, options.WindowControl, notificationService)
-	shortcuts = installShortcuts(ctx, app, engine, integration, options.WindowControl, notificationService)
+	shortcutSetup = installShortcuts(ctx, app, engine, integration, options.WindowControl, notificationService)
 	browserPreferences = installBrowserSettings(engine, desktopProvider.Browsers(), notificationService)
 	shortcutForm = installShortcutForm(engine, shortcutProvider, desktopProvider.Browsers(),
 		defaultBrowserID, func() bool { return browserPreferences.preference != nil }, notificationService)
+	shortcutForm.capture = func(id string, generation uint64) (shortcuts.Shortcut, error) {
+		displayed, ok := results.CaptureTarget(id, generation)
+		if !ok {
+			return shortcuts.Shortcut{}, fmt.Errorf("shortcut selection is stale")
+		}
+		current := registry.Catalog()
+		record, target, ok := current.Lookup(id)
+		if !ok || record.CatalogGeneration != displayed.CatalogGeneration || target.Identity.ProviderID != "shortcut" {
+			return shortcuts.Shortcut{}, fmt.Errorf("shortcut selection changed; select it again")
+		}
+		return shortcutProvider.Capture(target.Identity.ItemID, target.Generation)
+	}
 	browserPreferences.changed = shortcutForm.refresh
 	lifecycle.SetErrorHandler(func(err error) {
 		notificationService.Publish(notifications.Message{
