@@ -18,6 +18,14 @@ enum runix_calculator_outcome {
     RUNIX_INPUT_LIMIT, RUNIX_OUTPUT_LIMIT, RUNIX_UNAVAILABLE, RUNIX_INTERNAL
 };
 
+enum runix_calculator_syntax {
+    RUNIX_SYNTAX_OPERATION = 1, RUNIX_SYNTAX_FUNCTION = 2,
+    RUNIX_SYNTAX_CONVERSION = 4, RUNIX_SYNTAX_VECTOR = 8,
+    RUNIX_SYNTAX_UNKNOWN_WORD = 16, RUNIX_SYNTAX_INCOMPLETE = 32,
+    RUNIX_SYNTAX_REPAIRED = 64, RUNIX_SYNTAX_CURRENCY = 128,
+    RUNIX_SYNTAX_MISSING_RATES = 256
+};
+
 typedef struct {
     char *message;
     int category;
@@ -34,6 +42,7 @@ typedef struct {
     int outcome;
     int approximate;
     int currency_used;
+    uint32_t syntax;
     char *expression;
     char *answer;
     runix_calculator_diagnostic *diagnostics;

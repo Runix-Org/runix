@@ -94,9 +94,9 @@ void runix_calculator_release(char *error) { free(error); }
 	}{
 		{"abi", "#define ABI 1\n#define STATUS 0\n" + symbols, IncompatibleABI},
 		{"symbols", "int unrelated(void) { return 0; }", IncompatibleABI},
-		{"initialization", "#define ABI 2\n#define STATUS 1\n" + symbols, Initialization},
-		{"version", "#define ABI 2\n#define STATUS 2\n" + symbols, VersionMismatch},
-		{"definitions", "#define ABI 2\n#define STATUS 3\n" + symbols, Definitions},
+		{"initialization", "#define ABI 3\n#define STATUS 1\n" + symbols, Initialization},
+		{"version", "#define ABI 3\n#define STATUS 2\n" + symbols, VersionMismatch},
+		{"definitions", "#define ABI 3\n#define STATUS 3\n" + symbols, Definitions},
 	}
 	for _, item := range cases {
 		s.Run(item.name, func() {

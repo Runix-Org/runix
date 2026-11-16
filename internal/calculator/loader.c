@@ -34,7 +34,7 @@ int runix_loader_open(const char *path, runix_calculator_module **module, char *
         dlclose(handle);
         return fail(error, 2, "The calculator bridge is missing required ABI symbols. Rebuild runix.");
     }
-    if (abi() != 2) {
+    if (abi() != 3) {
         dlclose(handle);
         return fail(error, 2, "The calculator bridge ABI is not supported. Rebuild runix.");
     }

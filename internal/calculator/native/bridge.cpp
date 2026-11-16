@@ -10,6 +10,7 @@
 #define RUNIX_VERSION_PART(value) RUNIX_STRINGIFY(RUNIX_UNPAREN value)
 
 #include <chrono>
+#include <cctype>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +19,7 @@
 #include <new>
 #include <stdexcept>
 #include "policy.h"
+#include "intent.h"
 
 namespace {
 std::unique_ptr<Calculator> instance_owner;
@@ -93,6 +95,10 @@ void evaluate_expression(const std::string &input, runix_calculator_result &resu
     evaluation.parse_options.read_precision = DONT_READ_PRECISION;
     evaluation.parse_options.dot_as_separator = false;
     evaluation.parse_options.comma_as_separator = false;
+    evaluation.parse_options.limit_implicit_multiplication = true;
+    evaluation.parse_options.preserve_format = true;
+    MathStructure unfinished;
+    evaluation.parse_options.unended_function = &unfinished;
     evaluation.local_currency_conversion = false;
     evaluation.mixed_units_conversion = MIXED_UNITS_CONVERSION_NONE;
     std::string expression = input, target_text;
@@ -100,6 +106,7 @@ void evaluate_expression(const std::string &input, runix_calculator_result &resu
     MathStructure parsed, target;
     calculator.parse(&parsed, expression, evaluation.parse_options);
     if (!target_text.empty()) calculator.parse(&target, target_text, evaluation.parse_options);
+    if (!complete_delimiters(input) || unfinished.isFunction()) result.syntax |= RUNIX_SYNTAX_INCOMPLETE;
     if (stopped()) return;
     size_t count = 0;
     if (!printable(parsed, count)) { result.outcome = RUNIX_INPUT_LIMIT; return; }
@@ -112,11 +119,18 @@ void evaluate_expression(const std::string &input, runix_calculator_result &resu
         if (!policy.validate(target, count)) { result.outcome = RUNIX_UNSAFE; return; }
         evaluation.auto_post_conversion = POST_CONVERSION_NONE;
     }
+    const bool explicit_operator = explicit_math_operator(expression);
+    inspect_syntax(parsed, result.syntax, explicit_operator);
+    if (!target_text.empty()) {
+        result.syntax |= RUNIX_SYNTAX_CONVERSION;
+        inspect_syntax(target, result.syntax, false);
+    }
     for (auto *message = calculator.message(); message; message = calculator.nextMessage()) {
         if (result.diagnostic_count >= 32) { result.outcome = RUNIX_OUTPUT_LIMIT; return; }
         diagnostic(result, message->c_message(), message->category(),
                    MESSAGE_STAGE_PARSING, message->type());
         if (message->type() == MESSAGE_ERROR) result.outcome = RUNIX_INVALID;
+        if (message->type() >= MESSAGE_WARNING) result.syntax |= RUNIX_SYNTAX_REPAIRED;
     }
     if (result.outcome != RUNIX_OK) return;
 
@@ -128,9 +142,15 @@ void evaluate_expression(const std::string &input, runix_calculator_result &resu
         answer = calculator.convert(answer, target_text, evaluation);
     }
     if (stopped()) return;
+    if (answer.isUndefined() && (result.syntax & RUNIX_SYNTAX_CURRENCY))
+        result.syntax |= RUNIX_SYNTAX_MISSING_RATES;
     if (answer.isUndefined() || answer.isAborted()) { result.outcome = RUNIX_INVALID; return; }
     count = 0;
     if (!printable(answer, count)) { result.outcome = RUNIX_OUTPUT_LIMIT; return; }
+    if ((result.syntax & RUNIX_SYNTAX_CURRENCY) &&
+        ((!target_text.empty() && target.isUnit() && target.unit()->isCurrency() &&
+          contains_currency(answer, target.unit())) || answer.containsType(STRUCT_UNDEFINED)))
+        result.syntax |= RUNIX_SYNTAX_MISSING_RATES;
 
     bool approximate = answer.isApproximate();
     PrintOptions print;
@@ -184,7 +204,7 @@ void collect_messages(runix_calculator_result &result) {
 }
 }
 
-extern "C" uint32_t runix_calculator_abi(void) { return 2; }
+extern "C" uint32_t runix_calculator_abi(void) { return 3; }
 
 extern "C" const char *runix_calculator_version(void) {
     return RUNIX_VERSION_PART(QALCULATE_MAJOR_VERSION) "."

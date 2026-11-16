@@ -5,12 +5,12 @@
 
 namespace {
 bool expect(uint64_t token, const char *input, int outcome, const char *answer = nullptr,
-            uint64_t late_cancel = 0) {
+            uint64_t late_cancel = 0, uint32_t syntax = 0) {
     runix_calculator_begin(token);
     if (late_cancel) runix_calculator_cancel(late_cancel);
     runix_calculator_result result{};
     runix_calculator_evaluate(token, input, &result);
-    const bool correct = result.outcome == outcome &&
+    const bool correct = result.outcome == outcome && (result.syntax & syntax) == syntax &&
         (!answer || (result.answer && std::strcmp(result.answer, answer) == 0));
     if (!correct) std::cerr << input << ": outcome=" << result.outcome << ", answer="
                             << (result.answer ? result.answer : "<empty>") << '\n';
@@ -56,6 +56,10 @@ int main() {
                                      "2", 1, "save(7,native_written)", false));
     calculator.addFunction(new UserFunction("", "nativesafe", "\\x+1", false, 1));
     calculator.addUnit(new AliasUnit("", "nativesafeunit", "", "", "", meter, "2", 1, "", false));
+    // A recognized currency whose relation has no usable rate must not become
+    // a numeric card merely because native parsing/evaluation succeeded.
+    calculator.addUnit(new AliasUnit("", "nativemissingrate", "", "", "",
+        calculator.getActiveUnit("EUR"), "undefined", 1, "", false));
     policy.build(calculator);
     bool correct = true;
     uint64_t token = 1;
@@ -67,6 +71,10 @@ int main() {
     }
     correct = expect(token++, "nativesafe(4)", RUNIX_OK, "5") && correct;
     correct = expect(token++, "1 nativesafeunit to m", RUNIX_OK, "2 m") && correct;
+    correct = expect(token++, "1 nativemissingrate to EUR", RUNIX_OK, "EUR * undefined", 0,
+        RUNIX_SYNTAX_CURRENCY | RUNIX_SYNTAX_MISSING_RATES) && correct;
+    correct = expect(token++, "1 EUR to nativemissingrate", RUNIX_OK, "nativemissingrate 1 / undefined", 0,
+        RUNIX_SYNTAX_CURRENCY | RUNIX_SYNTAX_MISSING_RATES) && correct;
     if (calculator.getActiveVariable("native_written")) {
         std::cerr << "A rejected expression changed calculator definitions\n";
         correct = false;

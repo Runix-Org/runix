@@ -48,7 +48,7 @@ type CurrencySource struct {
 }
 
 // Result contains owned plain text, never a native object. CopyAnswer has exactly
-// the displayed precision. Input preparation is identity at this engine boundary.
+// the displayed precision. Syntax retains native evidence before simplification.
 type Result struct {
 	Input           string
 	PreparedInput   string
@@ -60,6 +60,7 @@ type Result struct {
 	Diagnostics     []Diagnostic
 	CurrencyUsed    bool
 	CurrencySources []CurrencySource
+	Syntax          Syntax
 }
 
 var evaluationSequence atomic.Uint64
@@ -68,7 +69,12 @@ var evaluationSequence atomic.Uint64
 // cooperative budget. Cancellation joins the native call before returning. Waiting
 // callers check ctx before entering native code; no request queue is created here.
 func (r *Runtime) Evaluate(ctx context.Context, input string) Result {
-	result := Result{Input: input, PreparedInput: input}
+	return r.evaluatePrepared(ctx, PrepareQuery(input))
+}
+
+func (r *Runtime) evaluatePrepared(ctx context.Context, query PreparedQuery) Result {
+	input := query.Engine
+	result := Result{Input: query.Original, PreparedInput: input}
 	if !utf8.ValidString(input) || strings.IndexByte(input, 0) >= 0 {
 		result.Outcome = Invalid
 		result.Diagnostics = []Diagnostic{{
@@ -130,6 +136,14 @@ func (r *Runtime) Evaluate(ctx context.Context, input string) Result {
 	result.CopyAnswer = result.Answer
 	result.Approximate = native.approximate != 0
 	result.CurrencyUsed = native.currency_used != 0
+	flags := native.syntax
+	result.Syntax = Syntax{
+		Operation: flags&C.RUNIX_SYNTAX_OPERATION != 0, Function: flags&C.RUNIX_SYNTAX_FUNCTION != 0,
+		Conversion: flags&C.RUNIX_SYNTAX_CONVERSION != 0, Vector: flags&C.RUNIX_SYNTAX_VECTOR != 0,
+		UnknownWord: flags&C.RUNIX_SYNTAX_UNKNOWN_WORD != 0, Incomplete: flags&C.RUNIX_SYNTAX_INCOMPLETE != 0,
+		Repaired: flags&C.RUNIX_SYNTAX_REPAIRED != 0, Currency: flags&C.RUNIX_SYNTAX_CURRENCY != 0,
+		MissingRates: flags&C.RUNIX_SYNTAX_MISSING_RATES != 0,
+	}
 	if native.diagnostic_count != 0 {
 		result.Diagnostics = make([]Diagnostic, int(native.diagnostic_count))
 		for index, diagnostic := range unsafe.Slice(native.diagnostics, len(result.Diagnostics)) {
