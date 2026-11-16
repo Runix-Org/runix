@@ -68,6 +68,10 @@ func (r *Runtime) State() Availability {
 func (r *Runtime) Probe() Availability {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.probeLocked()
+}
+
+func (r *Runtime) probeLocked() Availability {
 	path, err := extractPayload(r.payload)
 	if err != nil {
 		r.state = Availability{Status: CacheFailure, Detail: err.Error(), Path: path}

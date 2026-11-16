@@ -8,6 +8,10 @@ struct runix_calculator_module {
     void *handle;
     const char *(*version)(void);
     void (*close)(void);
+    void (*begin)(uint64_t);
+    void (*evaluate)(uint64_t, const char *, runix_calculator_result *);
+    void (*cancel)(uint64_t);
+    void (*result_release)(runix_calculator_result *);
 };
 
 static int fail(char **error, int status, const char *message) {
@@ -30,7 +34,7 @@ int runix_loader_open(const char *path, runix_calculator_module **module, char *
         dlclose(handle);
         return fail(error, 2, "The calculator bridge is missing required ABI symbols. Rebuild runix.");
     }
-    if (abi() != 1) {
+    if (abi() != 2) {
         dlclose(handle);
         return fail(error, 2, "The calculator bridge ABI is not supported. Rebuild runix.");
     }
@@ -49,6 +53,18 @@ int runix_loader_open(const char *path, runix_calculator_module **module, char *
         return result;
     }
     release(native_error);
+    loaded->begin = (void (*)(uint64_t))dlsym(handle, "runix_calculator_begin");
+    loaded->evaluate = (void (*)(uint64_t, const char *, runix_calculator_result *))
+        dlsym(handle, "runix_calculator_evaluate");
+    loaded->cancel = (void (*)(uint64_t))dlsym(handle, "runix_calculator_cancel");
+    loaded->result_release = (void (*)(runix_calculator_result *))
+        dlsym(handle, "runix_calculator_result_release");
+    if (!loaded->begin || !loaded->evaluate || !loaded->cancel || !loaded->result_release) {
+        close();
+        free(loaded);
+        dlclose(handle);
+        return fail(error, 2, "The calculator bridge is missing evaluation symbols. Rebuild runix.");
+    }
     loaded->handle = handle;
     loaded->version = version;
     loaded->close = close;
@@ -58,6 +74,23 @@ int runix_loader_open(const char *path, runix_calculator_module **module, char *
 
 const char *runix_loader_version(runix_calculator_module *module) {
     return module->version();
+}
+
+void runix_loader_begin(runix_calculator_module *module, uint64_t token) {
+    module->begin(token);
+}
+
+void runix_loader_evaluate(runix_calculator_module *module, uint64_t token,
+                           const char *input, runix_calculator_result *result) {
+    module->evaluate(token, input, result);
+}
+
+void runix_loader_cancel(runix_calculator_module *module, uint64_t token) {
+    module->cancel(token);
+}
+
+void runix_loader_result_release(runix_calculator_module *module, runix_calculator_result *result) {
+    module->result_release(result);
 }
 
 void runix_loader_close(runix_calculator_module *module) {

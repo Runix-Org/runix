@@ -9,32 +9,182 @@
 #define RUNIX_UNPAREN(...) __VA_ARGS__
 #define RUNIX_VERSION_PART(value) RUNIX_STRINGIFY(RUNIX_UNPAREN value)
 
+#include <chrono>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <new>
+#include <stdexcept>
+#include "policy.h"
 
 namespace {
 std::unique_ptr<Calculator> instance_owner;
+ReadOnlyPolicy policy;
+std::mutex control_mutex;
+uint64_t active_token = 0;
+bool cancelled = false;
+std::atomic<bool> poisoned{false};
+std::chrono::steady_clock::time_point deadline;
+
+char *owned(const std::string &text) {
+    auto *copy = static_cast<char *>(std::malloc(text.size() + 1));
+    if (!copy) throw std::bad_alloc();
+    std::memcpy(copy, text.c_str(), text.size() + 1);
+    return copy;
+}
 
 void set_error(char **error, const char *message) noexcept {
-    if (error == nullptr) return;
+    if (!error) return;
     *error = nullptr;
-    try {
-        const auto length = std::strlen(message);
-        auto *copy = static_cast<char *>(std::malloc(length + 1));
-        if (copy != nullptr) {
-            std::memcpy(copy, message, length + 1);
-            *error = copy;
+    try { *error = owned(message); } catch (...) {}
+}
+
+bool stopped() {
+    return instance_owner->aborted() || std::chrono::steady_clock::now() >= deadline;
+}
+
+void diagnostic(runix_calculator_result &result, const char *message, int category, int stage, int severity) {
+    auto *entry = result.diagnostics + result.diagnostic_count;
+    entry->message = owned(message);
+    entry->category = category;
+    entry->stage = stage;
+    entry->severity = severity;
+    ++result.diagnostic_count;
+}
+
+bool input_bounded(const std::string &input) {
+    size_t points = 0, depth = 0;
+    for (size_t position = 0; position < input.size(); ++position) {
+        const auto c = static_cast<unsigned char>(input[position]);
+        if ((c & 0xc0) != 0x80 && ++points > 4096) return false;
+        // Number::set constructs scientific-notation powers with an uninterruptible
+        // GMP call. Bound the exponent token before that allocation/computation.
+        // Quotes also denote native feet/inches/primes. Scan quoted text too;
+        // exempting it would let prime syntax bypass this resource guard.
+        if (c == 'e' || c == 'E' || c == 'p' || c == 'P') {
+            size_t exponent = 0;
+            for (size_t next = position + 1; next < input.size(); ++next) {
+                const auto digit = static_cast<unsigned char>(input[next]);
+                if (digit >= '0' && digit <= '9') {
+                    exponent = exponent * 10 + digit - '0';
+                    if (exponent > payload_limit) return false;
+                } else if (digit != '+' && digit != '-' && digit != '_' &&
+                           digit != ' ' && digit != '\t' && digit < 128) break;
+            }
         }
-    } catch (...) {
+        if (c == '(' || c == '[' || c == '{') { if (++depth > depth_limit) return false; }
+        if ((c == ')' || c == ']' || c == '}') && depth) --depth;
     }
+    return true;
+}
+
+void evaluate_expression(const std::string &input, runix_calculator_result &result) {
+    auto &calculator = *instance_owner;
+    if (!input_bounded(input)) { result.outcome = RUNIX_INPUT_LIMIT; return; }
+    if (!parser_safe(input)) { result.outcome = RUNIX_UNSAFE; return; }
+    if (input.find_first_not_of(" \t\r\n") == std::string::npos) {
+        result.outcome = RUNIX_INVALID;
+        return;
+    }
+    if (stopped()) return;
+    EvaluationOptions evaluation;
+    evaluation.parse_options.read_precision = DONT_READ_PRECISION;
+    evaluation.parse_options.dot_as_separator = false;
+    evaluation.parse_options.comma_as_separator = false;
+    evaluation.local_currency_conversion = false;
+    evaluation.mixed_units_conversion = MIXED_UNITS_CONVERSION_NONE;
+    std::string expression = input, target_text;
+    calculator.separateToExpression(expression, target_text, evaluation, true);
+    MathStructure parsed, target;
+    calculator.parse(&parsed, expression, evaluation.parse_options);
+    if (!target_text.empty()) calculator.parse(&target, target_text, evaluation.parse_options);
+    if (stopped()) return;
+    size_t count = 0;
+    if (!printable(parsed, count)) { result.outcome = RUNIX_INPUT_LIMIT; return; }
+    count = 0;
+    if (!policy.validate(parsed, count)) { result.outcome = RUNIX_UNSAFE; return; }
+    if (!target_text.empty()) {
+        count = 0;
+        if (!printable(target, count)) { result.outcome = RUNIX_INPUT_LIMIT; return; }
+        count = 0;
+        if (!policy.validate(target, count)) { result.outcome = RUNIX_UNSAFE; return; }
+        evaluation.auto_post_conversion = POST_CONVERSION_NONE;
+    }
+    for (auto *message = calculator.message(); message; message = calculator.nextMessage()) {
+        if (result.diagnostic_count >= 32) { result.outcome = RUNIX_OUTPUT_LIMIT; return; }
+        diagnostic(result, message->c_message(), message->category(),
+                   MESSAGE_STAGE_PARSING, message->type());
+        if (message->type() == MESSAGE_ERROR) result.outcome = RUNIX_INVALID;
+    }
+    if (result.outcome != RUNIX_OK) return;
+
+    auto answer = calculator.calculate(parsed, evaluation);
+    if (stopped()) return;
+    if (!target_text.empty()) {
+        // This native conversion helper preserves target prefixes/composite units.
+        // Its repeated parse sees the same immutable, already validated target.
+        answer = calculator.convert(answer, target_text, evaluation);
+    }
+    if (stopped()) return;
+    if (answer.isUndefined() || answer.isAborted()) { result.outcome = RUNIX_INVALID; return; }
+    count = 0;
+    if (!printable(answer, count)) { result.outcome = RUNIX_OUTPUT_LIMIT; return; }
+
+    bool approximate = answer.isApproximate();
+    PrintOptions print;
+    print.base = 10;
+    print.decimalpoint_sign = ".";
+    print.comma_sign = ",";
+    print.digit_grouping = DIGIT_GROUPING_NONE;
+    print.interval_display = INTERVAL_DISPLAY_SIGNIFICANT_DIGITS;
+    print.use_reference_names = true;
+    print.number_fraction_format = approximate ? FRACTION_DECIMAL : FRACTION_FRACTIONAL;
+    print.is_approximate = &approximate;
+    // Formatting is synchronous inside the original control scope; Calculator::print
+    // would restart control and erase cancellation/the remaining deadline.
+    answer.format(print);
+    if (stopped()) return;
+    count = 0;
+    if (!printable(answer, count)) { result.outcome = RUNIX_OUTPUT_LIMIT; return; }
+    const auto text = answer.print(print);
+    if (stopped()) return;
+    if (text.size() > payload_limit) { result.outcome = RUNIX_OUTPUT_LIMIT; return; }
+    print.is_approximate = nullptr;
+    print.preserve_format = true;
+    const auto display = parsed.print(print);
+    std::string target_display;
+    if (!target_text.empty()) target_display = " to " + target.print(print);
+    if (text.size() + display.size() + target_display.size() > payload_limit) {
+        result.outcome = RUNIX_OUTPUT_LIMIT;
+        return;
+    }
+    result.answer = owned(text);
+    result.expression = owned(display + target_display);
+    result.approximate = approximate;
+}
+
+void collect_messages(runix_calculator_result &result) {
+    size_t bytes = (result.answer ? std::strlen(result.answer) : 0) +
+        (result.expression ? std::strlen(result.expression) : 0);
+    for (uint32_t i = 0; i < result.diagnostic_count; ++i)
+        bytes += std::strlen(result.diagnostics[i].message);
+    for (auto *message = instance_owner->message(); message; message = instance_owner->nextMessage()) {
+        bytes += std::strlen(message->c_message());
+        if (bytes > payload_limit || result.diagnostic_count >= 32) {
+            result.outcome = RUNIX_OUTPUT_LIMIT;
+            break;
+        }
+        diagnostic(result, message->c_message(), message->category(), message->stage(), message->type());
+        if (message->type() == MESSAGE_ERROR && result.outcome == RUNIX_OK) result.outcome = RUNIX_INVALID;
+    }
+    if (bytes > payload_limit) result.outcome = RUNIX_OUTPUT_LIMIT;
+    instance_owner->clearMessages();
 }
 }
 
-extern "C" uint32_t runix_calculator_abi(void) {
-    try { return 1; } catch (...) { return 0; }
-}
+extern "C" uint32_t runix_calculator_abi(void) { return 2; }
 
 extern "C" const char *runix_calculator_version(void) {
     return RUNIX_VERSION_PART(QALCULATE_MAJOR_VERSION) "."
@@ -50,11 +200,18 @@ extern "C" int runix_calculator_open(char **error) {
     try {
         if (instance_owner) return 0;
         auto instance = std::make_unique<Calculator>();
+        instance->useDecimalPoint(false);
+        instance->setPrecision(16);
+        instance->setExchangeRatesWarningEnabled(false);
+        instance->loadExchangeRates(); // Local data only, before currency definitions.
         if (!instance->loadGlobalDefinitions()) {
             set_error(error, "libqalculate could not load system global definitions");
             return 3;
         }
+        disable_parse_time_latex(*instance);
+        policy.build(*instance);
         instance_owner = std::move(instance);
+        poisoned = false;
         return 0;
     } catch (const std::exception &exception) {
         set_error(error, exception.what());
@@ -65,10 +222,111 @@ extern "C" int runix_calculator_open(char **error) {
     }
 }
 
-extern "C" void runix_calculator_release(char *message) {
-    try { std::free(message); } catch (...) {}
+extern "C" void runix_calculator_begin(uint64_t token) {
+    try {
+        std::lock_guard<std::mutex> lock(control_mutex);
+        if (!instance_owner || poisoned) return;
+        instance_owner->clearMessages();
+        instance_owner->resetExchangeRatesUsed();
+        instance_owner->setPrecision(16);
+        cancelled = false;
+        deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+        instance_owner->startControl(150);
+        active_token = token;
+    } catch (...) {}
 }
 
+extern "C" void runix_calculator_cancel(uint64_t token) {
+    try {
+        std::lock_guard<std::mutex> lock(control_mutex);
+        if (!active_token || active_token != token) return;
+        cancelled = true;
+        // Synchronous work never sets busy(), so abort cannot force-terminate a
+        // library thread. Fail closed if that invariant changes in upstream code.
+        if (!instance_owner->abort()) poisoned = true;
+    } catch (...) { poisoned = true; }
+}
+
+extern "C" void runix_calculator_evaluate(uint64_t token, const char *input,
+                                          runix_calculator_result *result) {
+    *result = {};
+    result->outcome = RUNIX_UNAVAILABLE;
+    try {
+        if (!instance_owner) return;
+        if (poisoned) throw std::runtime_error("The calculator must be reopened after native abort failure.");
+        result->diagnostics = static_cast<runix_calculator_diagnostic *>(
+            std::calloc(32, sizeof(runix_calculator_diagnostic)));
+        if (!result->diagnostics) throw std::bad_alloc();
+        result->outcome = RUNIX_OK;
+        evaluate_expression(input, *result);
+        collect_messages(*result);
+        const int used = instance_owner->exchangeRatesUsed();
+        result->currency_used = used != 0;
+        if (used) {
+            result->sources = static_cast<runix_calculator_currency_source *>(
+                std::calloc(4, sizeof(runix_calculator_currency_source)));
+            if (!result->sources) throw std::bad_alloc();
+            // Normal tracking selects one source (or 5 for 3+4). The internal
+            // toggle exposes combined bits but folds BYN into bit 4; retain the
+            // normal value to distinguish sources 3 and 4.
+            instance_owner->setExchangeRatesUsed(-100);
+            const int mask = instance_owner->exchangeRatesUsed();
+            for (int index = 1; index <= 4; ++index) {
+                const bool selected = index < 3 ? (mask & (1 << (index - 1))) != 0 :
+                    index == 3 ? (mask & 4) && (used == 3 || used == 5) : used >= 4;
+                if (selected) result->sources[result->source_count++] =
+                    {index, instance_owner->getExchangeRatesTime(index)};
+            }
+        }
+    } catch (...) { result->outcome = RUNIX_INTERNAL; }
+    try {
+        std::lock_guard<std::mutex> lock(control_mutex);
+        if (active_token == token) {
+            if (cancelled) result->outcome = RUNIX_CANCELLED;
+            else if (stopped()) result->outcome = RUNIX_TIMEOUT;
+            if (poisoned) result->outcome = RUNIX_UNAVAILABLE;
+            instance_owner->stopControl();
+            active_token = 0;
+        }
+    } catch (...) { result->outcome = RUNIX_INTERNAL; }
+    if (result->outcome != RUNIX_OK) {
+        std::free(result->answer); result->answer = nullptr;
+        std::free(result->expression); result->expression = nullptr;
+        if (result->outcome == RUNIX_OUTPUT_LIMIT) {
+            for (uint32_t i = 0; i < result->diagnostic_count; ++i) std::free(result->diagnostics[i].message);
+            result->diagnostic_count = 0;
+        }
+        if (result->diagnostic_count == 0 && result->diagnostics) {
+            const char *message = "The calculation could not be completed.";
+            switch (result->outcome) {
+            case RUNIX_UNSAFE: message = "This operation is not allowed in read-only calculations."; break;
+            case RUNIX_TIMEOUT: message = "The calculation took too long."; break;
+            case RUNIX_CANCELLED: message = "The calculation was cancelled."; break;
+            case RUNIX_INPUT_LIMIT: message = "The expression exceeds the interactive input limit."; break;
+            case RUNIX_OUTPUT_LIMIT: message = "The complete result exceeds the output limit."; break;
+            case RUNIX_UNAVAILABLE: message = "Close and reopen the calculator runtime before trying again."; break;
+            default: break;
+            }
+            try { diagnostic(*result, message, -1, MESSAGE_STAGE_UNSET, MESSAGE_ERROR); } catch (...) {}
+        }
+    }
+}
+
+extern "C" void runix_calculator_result_release(runix_calculator_result *result) {
+    std::free(result->expression);
+    std::free(result->answer);
+    for (uint32_t i = 0; i < result->diagnostic_count; ++i) std::free(result->diagnostics[i].message);
+    std::free(result->diagnostics);
+    std::free(result->sources);
+    *result = {};
+}
+
+extern "C" void runix_calculator_release(char *message) { std::free(message); }
+
 extern "C" void runix_calculator_close(void) {
-    try { instance_owner.reset(); } catch (...) {}
+    try {
+        std::lock_guard<std::mutex> lock(control_mutex);
+        instance_owner.reset();
+        active_token = 0;
+    } catch (...) {}
 }

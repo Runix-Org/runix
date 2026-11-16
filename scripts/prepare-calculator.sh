@@ -11,16 +11,16 @@ for tool in g++ pkg-config strip; do
         exit 1
     fi
 done
-if ! pkg-config --exists libqalculate; then
-    printf 'calculator native build requires libqalculate development headers and pkg-config metadata (libqalculate.pc).\n' >&2
+if ! pkg-config --exists libqalculate gmp; then
+    printf 'calculator native build requires libqalculate and GMP development headers and pkg-config metadata.\n' >&2
     exit 1
 fi
 mkdir -p "$(dirname -- "$output")"
 tmp="$output.tmp.$$"
 trap 'rm -f "$tmp"' EXIT HUP INT TERM
 if ! g++ -std=c++17 -O2 -fPIC -fvisibility=hidden -shared \
-    $(pkg-config --cflags libqalculate) "$source" -o "$tmp" \
-    $(pkg-config --libs libqalculate); then
+    $(pkg-config --cflags libqalculate gmp) "$source" -o "$tmp" \
+    $(pkg-config --libs libqalculate gmp); then
     printf 'calculator native build failed; check that libqalculate headers and library are installed.\n' >&2
     exit 1
 fi

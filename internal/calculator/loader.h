@@ -1,10 +1,17 @@
 #ifndef RUNIX_CALCULATOR_LOADER_H
 #define RUNIX_CALCULATOR_LOADER_H
 
+#include "native/bridge.h"
+
 typedef struct runix_calculator_module runix_calculator_module;
 /* Loader-owned messages must be released with runix_loader_release. */
 int runix_loader_open(const char *path, runix_calculator_module **module, char **error);
 const char *runix_loader_version(runix_calculator_module *module);
+void runix_loader_begin(runix_calculator_module *module, uint64_t token);
+void runix_loader_evaluate(runix_calculator_module *module, uint64_t token,
+                           const char *input, runix_calculator_result *result);
+void runix_loader_cancel(runix_calculator_module *module, uint64_t token);
+void runix_loader_result_release(runix_calculator_module *module, runix_calculator_result *result);
 void runix_loader_close(runix_calculator_module *module);
 void runix_loader_release(char *message);
 
