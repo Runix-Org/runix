@@ -113,7 +113,7 @@ void runix_calculator_release(char *error) { free(error); }
 func (s *runtimeSuite) TestMissingDependency() {
 	if os.Getenv("RUNIX_CALCULATOR_AUDIT_CHILD") == "1" {
 		state := Shared().Probe()
-		s.Equal(LoadFailure, state.Status, state.Detail)
+		s.Equal(MissingDependency, state.Status, state.Detail)
 		s.Contains(state.Detail, "libqalculate")
 		s.Contains(state.Detail, "Other runix features remain available")
 		return
@@ -125,7 +125,7 @@ func (s *runtimeSuite) TestMissingDependency() {
 #include <string.h>
 unsigned int la_version(unsigned int version) { return LAV_CURRENT; }
 char *la_objsearch(const char *name, uintptr_t *cookie, unsigned int flag) {
-    if (strstr(name, "libqalculate.so")) return NULL;
+    if (strstr(name, "libqalculate.so")) return "/runix-missing-dependency/libqalculate.so";
     return (char *)name;
 }
 `)
@@ -137,4 +137,43 @@ char *la_objsearch(const char *name, uintptr_t *cookie, unsigned int flag) {
 	s.Require().NoError(err, "%s", output)
 	s.Contains(string(output), "--- PASS: TestRuntimeSuite/TestMissingDependency")
 	s.T().Log(strings.TrimSpace(string(output)))
+}
+
+func (s *runtimeSuite) TestAvailabilityGuidanceClassification() {
+	cases := []struct {
+		state      Availability
+		statusText string
+		guidance   []string
+	}{
+		{Availability{Status: MissingDependency}, "libqalculate is missing", []string{
+			"Arch Linux: libqalculate", "Debian 13: libqalculate23 and libqalculate-data",
+			"Ubuntu 26.04: libqalculate23 and libqalculate-data",
+			"No separate runix bridge package",
+		}},
+		{
+			Availability{Status: CacheFailure, Path: "/managed/cache/bridge.so"},
+			"cache problem",
+			[]string{"writable", "/managed/cache/bridge.so"},
+		},
+		{
+			Availability{Status: LoadFailure, Path: "/managed/cache/bridge.so"},
+			"could not be loaded",
+			[]string{"noexec", "/managed/cache/bridge.so"},
+		},
+		{Availability{Status: IncompatibleABI}, "bridge is incompatible", []string{"ABI"}},
+		{Availability{Status: VersionMismatch}, "version is incompatible", []string{"compatible"}},
+		{Availability{Status: Definitions}, "definitions are missing", []string{"data package"}},
+		{Availability{Status: Initialization}, "initialization failed", []string{"could not initialize"}},
+	}
+	for _, item := range cases {
+		s.Run(item.statusText, func() {
+			status, guidance := DescribeAvailability(item.state)
+			s.Contains(status, item.statusText)
+			for _, phrase := range item.guidance {
+				s.Contains(guidance, phrase)
+			}
+		})
+	}
+	_, guidance := DescribeAvailability(Availability{Status: Available, BuildVersion: "5.5"})
+	s.Contains(guidance, "remain available after its system package is removed")
 }

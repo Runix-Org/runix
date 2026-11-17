@@ -351,3 +351,28 @@ func (s *currencyServiceSuite) TestPolicySaveFailureKeepsPreviousPolicy() {
 	s.Error(service.SetInterval(Currency1Hour))
 	s.Equal(CurrencyOff, service.State().Interval)
 }
+
+func (s *currencyServiceSuite) TestOnChangeRunsOutsideLockForPolicyAndFailureTransitions() {
+	var service *CurrencyService
+	var changes atomic.Int32
+	options := CurrencyOptions{
+		OnChange: func() {
+			changes.Add(1)
+			if service != nil {
+				_ = service.State()
+			}
+		},
+		sources: func() ([]RateSource, error) { return nil, errors.New("fixture source failure") },
+	}
+	var err error
+	service, err = NewCurrencyService(&Runtime{}, preferences.New(s.T().TempDir()), options)
+	s.Require().NoError(err)
+	defer service.Close()
+	before := changes.Load()
+	s.Require().NoError(service.SetInterval(Currency1Hour))
+	s.Greater(changes.Load(), before)
+	before = changes.Load()
+	s.Error(service.Refresh(context.Background()))
+	s.Greater(changes.Load(), before)
+	s.Contains(service.State().LastError, "fixture source failure")
+}

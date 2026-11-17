@@ -45,3 +45,21 @@ func (s *calculatorViewSuite) TestStaleWarningKeepsUnknownDatesAndAvailableDataS
 	s.NotContains(warning, "0001")
 	s.Empty(currencyWarning([]calculator.CurrencyFreshness{{Fresh: true, AvailableAt: available}}))
 }
+
+func (s *calculatorViewSuite) TestSettingsRejectsStaleHiddenAndBusyCommands() {
+	v := &calculatorView{settingsActive: true}
+	v.value.Settings.Revision = 8
+	for _, action := range []string{"probe", "interval", "settings-refresh-rates"} {
+		s.Run(action, func() {
+			command := calculatorCommand{Action: action, SettingsRevision: 7}
+			s.False(v.settingsCommand(command), "replaced form state cannot execute an old action")
+			command.SettingsRevision = 8
+			v.settingsActive = false
+			s.False(v.settingsCommand(command), "leaving Settings invalidates captured work")
+			v.settingsActive = true
+			v.value.Settings.Busy = true
+			s.False(v.settingsCommand(command), "a second action cannot overlap the current operation")
+			v.value.Settings.Busy = false
+		})
+	}
+}

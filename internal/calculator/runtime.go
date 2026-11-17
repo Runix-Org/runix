@@ -12,6 +12,7 @@ import "C"
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"unsafe"
 
@@ -22,24 +23,83 @@ import (
 type Status string
 
 const (
-	NotLoaded       Status = "not-loaded"
-	Available       Status = "available"
-	CacheFailure    Status = "cache-failure"
-	LoadFailure     Status = "load-failure"
-	IncompatibleABI Status = "incompatible-abi"
-	Initialization  Status = "initialization-failure"
-	VersionMismatch Status = "incompatible-version"
-	Definitions     Status = "missing-definitions"
+	NotLoaded         Status = "not-loaded"
+	Available         Status = "available"
+	MissingDependency Status = "missing-dependency"
+	CacheFailure      Status = "cache-failure"
+	LoadFailure       Status = "load-failure"
+	IncompatibleABI   Status = "incompatible-abi"
+	Initialization    Status = "initialization-failure"
+	VersionMismatch   Status = "incompatible-version"
+	Definitions       Status = "missing-definitions"
 )
 
-// Availability is an owned snapshot; Detail is simplified English loader guidance.
-// Available reports an already loaded library, not whether its package is still installed.
-// BuildVersion is the bridge's libqalculate header version, not a runtime version probe.
+// Availability is an owned snapshot. BuildVersion is the bridge's header version,
+// not a runtime version probe. An available loaded engine does not prove its package
+// is still installed after a package is removed.
 type Availability struct {
 	Status       Status
 	Detail       string
 	Path         string
 	BuildVersion string
+}
+
+// DescribeAvailability returns concise Settings text without filesystem, package-manager,
+// or network access.
+func DescribeAvailability(state Availability) (string, string) {
+	status := "Calculator status unknown"
+	guidance := "Check again to inspect the optional calculator library. Other runix features remain available."
+	switch state.Status {
+	case NotLoaded:
+		status = "Calculator not checked"
+	case Available:
+		status = "Calculator available"
+		guidance = "The calculator engine is loaded. A loaded engine can remain available " +
+			"after its system package is removed."
+	case MissingDependency:
+		status = "libqalculate is missing"
+		guidance = "Install the system libqalculate runtime and data packages, then check again. " +
+			"Arch Linux: libqalculate. Debian 13: libqalculate23 and libqalculate-data. " +
+			"Ubuntu 26.04: libqalculate23 and libqalculate-data. Ubuntu 24.04 uses " +
+			"libqalculate22t64 and libqalculate-data; its SONAME does not match this build. " +
+			"Other Ubuntu releases may use a different SONAME package; check the package " +
+			"for your release. No separate runix bridge package is needed. Other runix " +
+			"features remain available."
+	case CacheFailure:
+		status = "Calculator library cache problem"
+		guidance = "Runix could not write or verify its managed calculator library. " +
+			"Check that the path is writable and readable, has free space, and is not " +
+			"blocked by permissions. Then check again."
+	case LoadFailure:
+		status = "Calculator library could not be loaded"
+		guidance = "Check read access to the managed library and allow executable shared-library mappings " +
+			"on its filesystem (a noexec mount can block this). The file does not need execute permission. " +
+			"Check system libqalculate dependencies, then check again."
+	case IncompatibleABI:
+		status = "Calculator bridge is incompatible"
+		guidance = "The bundled bridge ABI or required symbols are incompatible. " +
+			"Install a matching runix build."
+	case VersionMismatch:
+		status = "libqalculate version is incompatible"
+		guidance = "The installed libqalculate version is not supported by this runix build. " +
+			"Install a compatible system libqalculate package."
+	case Definitions:
+		status = "Calculator definitions are missing"
+		guidance = "The calculator engine could not load its definitions. " +
+			"Install the matching libqalculate data package and check again."
+	case Initialization:
+		status = "Calculator initialization failed"
+		guidance = "The system library was found, but the calculator engine could not " +
+			"initialize. Check the system libqalculate packages and their data files."
+	}
+	if (state.Status == CacheFailure || state.Status == LoadFailure) && state.Path != "" &&
+		!strings.Contains(state.Detail, state.Path) {
+		guidance += " Path: " + state.Path + "."
+	}
+	if state.Detail != "" && state.Status != Available && state.Status != NotLoaded {
+		guidance += " Details: " + state.Detail
+	}
+	return status, guidance
 }
 
 // Runtime serializes the lifetime of the process-wide Calculator instance.
@@ -121,10 +181,25 @@ func loadModule(path string) (*C.runix_calculator_module, Status, string) {
 	case 5:
 		status = Definitions
 	}
+	messageText := C.GoString(message)
+	if code == 1 {
+		status = libraryLoadStatus(messageText)
+	}
 	detail := fmt.Sprintf(
 		"Calculator is not available: %s. Check the system libqalculate package and access to %s "+
 			"(the cache must allow shared-library loading). Other runix features remain available.",
-		C.GoString(message), path,
+		messageText, path,
 	)
 	return nil, status, detail
+}
+
+func libraryLoadStatus(detail string) Status {
+	if strings.Contains(detail, "libqalculate.so") && strings.Contains(detail, "cannot open shared object file") {
+		return MissingDependency
+	}
+	if strings.Contains(detail, "undefined symbol") ||
+		(strings.Contains(detail, "version") && strings.Contains(detail, "not found")) {
+		return VersionMismatch
+	}
+	return LoadFailure
 }

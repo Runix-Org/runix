@@ -75,6 +75,19 @@ Item {
         const browser = register("settings-default-browser", "combobox", "Default browser", ["focus"])
         browser.readValue = function() { return control("settings-default-browser").displayText }
     }
+    function registerCalculatorControls() {
+        if (!control("settings-calculator-interval")) return
+        const interval = register("settings-calculator-interval", "combobox", "Automatic rate updates", ["focus"])
+        interval.readValue = function() { return control("settings-calculator-interval").displayText }
+    }
+    Connections {
+        id: calculatorChanges
+        target: debug.find("settings-calculator-panel", window.contentItem)
+        function onLoaded() { debug.registerCalculatorControls() }
+        function onItemChanged() {
+            if (!calculatorChanges.target.item) delete semanticDebug.controls["settings-calculator-interval"]
+        }
+    }
     function registerShortcutFormControls() {
         for (const suffix of ["name", "url", "description"])
             register("shortcut-form-" + suffix, "textbox", suffix, ["focus", "replace", "select"])
@@ -130,7 +143,8 @@ Item {
                                 renderer_api: debug.GraphicsInfo.api},
                     settings: {tab: window.settingsTab,
                                interface_scale: appearance && appearance.scaleInfo ? appearance.scaleInfo : null,
-                               default_browser: browser && browser.browserInfo ? browser.browserInfo : null}}
+                               default_browser: browser && browser.browserInfo ? browser.browserInfo : null},
+                    calculator_settings: window.calculatorInfo.settings}
         }
         register("search-query", "textbox", "Search applications, shortcuts and commands", ["focus", "replace", "select"])
         register("calculator-card", "button", "Calculator answer", [])
@@ -170,6 +184,9 @@ Item {
         })
         register("settings-browser", "button", "Browser", ["focus", "activate"], function() {
             control("settings-browser").clicked()
+        })
+        register("settings-calculator", "button", "Calculator", ["focus", "activate"], function() {
+            control("settings-calculator").clicked()
         })
         register("settings-window-reset", "button", "Reset window layout", ["focus", "activate"], function() {
             control("settings-window-reset").clicked()

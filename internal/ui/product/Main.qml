@@ -133,6 +133,7 @@ ApplicationWindow {
         : actionSurface === "create-shortcut" ? JSON.stringify([shortcutFormInfo.instance,
             shortcutFormInfo.revision, shortcutFormInfo.busy, shortcutFormInfo.private_supported])
         : actionSurface === "appearance" ? (appearanceSettings.item ? appearanceSettings.item.actionRevision : "")
+        : actionSurface === "calculator" ? (calculatorSettings.item ? calculatorSettings.item.actionRevision : "")
         : actionSurface === "shortcut" ? JSON.stringify([onboarding, shortcutInfo.saved, shortcutInfo.candidate,
                                                          shortcutInfo.can_save, shortcutInfo.recording])
         : actionSurface === "integration" && integrationContext
@@ -171,6 +172,10 @@ ApplicationWindow {
         }
         if (actionSurface === "appearance" && appearanceSettings.item)
             return appearanceSettings.item.contextActions.map(function(value) {
+                return Object.assign({}, value, {context: actionContextKey})
+            })
+        if (actionSurface === "calculator" && calculatorSettings.item)
+            return calculatorSettings.item.contextActions.map(function(value) {
                 return Object.assign({}, value, {context: actionContextKey})
             })
         if (actionSurface === "shortcut" && shortcutContext) {
@@ -221,6 +226,8 @@ ApplicationWindow {
             shortcutForm.item.submit()
         } else if (actionSurface === "appearance" && appearanceSettings.item) {
             return appearanceSettings.item.dispatchAction(current.id)
+        } else if (actionSurface === "calculator" && calculatorSettings.item) {
+            return calculatorSettings.item.dispatchAction(current.id)
         } else if (actionSurface === "shortcut") {
             if (current.id === "integration") openIntegration()
             else if (current.id === "leave") {
@@ -475,7 +482,7 @@ ApplicationWindow {
         GridLayout {
             visible: window.settingsOpen && !window.onboarding && !window.integrationOpen
             Layout.fillWidth: true
-            columns: width >= 600 ? 2 : 1
+            columns: width >= 800 ? 2 : 1
             RowLayout {
                 Layout.fillWidth: true
                 Action {
@@ -496,7 +503,12 @@ ApplicationWindow {
                     primary: window.settingsTab === "browser"
                     onClicked: window.settingsTab = "browser"
                 }
-                Item { Layout.fillWidth: true }
+                Action {
+                    objectName: "settings-calculator"
+                    text: "Calculator"
+                    primary: window.settingsTab === "calculator"
+                    onClicked: window.settingsTab = "calculator"
+                }
             }
             Action {
                 objectName: "settings-window-reset"
@@ -530,6 +542,36 @@ ApplicationWindow {
             Layout.fillHeight: true
             visible: window.settingsOpen && !window.onboarding && !window.integrationOpen && window.settingsTab === "browser"
             sourceComponent: visible ? runixBrowserSettingsComponent : null
+        }
+        Loader {
+            id: calculatorSettings
+            objectName: "settings-calculator-panel"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: window.settingsOpen && !window.onboarding && !window.integrationOpen
+                && window.settingsTab === "calculator"
+            sourceComponent: visible ? runixCalculatorSettingsComponent : null
+            onLoaded: {
+                item.calculatorInfo = Qt.binding(function() { return window.calculatorInfo.settings })
+                item.footerControl = Qt.binding(function() {
+                    return contextFooter.item ? contextFooter.item.primaryControl : null
+                })
+                item.request.connect(function(operation, interval) {
+                    calculatorContext.state.command = JSON.stringify({
+                        action: operation === "refresh-rates" ? "settings-refresh-rates" : operation,
+                        interval: interval, settings_revision: window.calculatorInfo.settings.revision})
+                })
+            }
+            onVisibleChanged: updateActive()
+            function updateActive() {
+                if (calculatorContext && calculatorContext.state)
+                    calculatorContext.state.command = JSON.stringify({action: "settings-active",
+                        active: visible && window.visible})
+            }
+            Connections {
+                target: window
+                function onVisibleChanged() { calculatorSettings.updateActive() }
+            }
         }
         Loader {
             id: shortcutForm
@@ -1160,7 +1202,9 @@ ApplicationWindow {
             item.allowed = Qt.binding(function() { return window.actionInputAllowed && !window.onboarding })
             item.fallbackFocus = Qt.binding(function() {
                 return window.actionSurface === "appearance" && appearanceSettings.item
-                    ? appearanceSettings.item.actionFocusControl : launcher.query
+                    ? appearanceSettings.item.actionFocusControl
+                    : window.actionSurface === "calculator" && calculatorSettings.item
+                        ? calculatorSettings.item.actionFocusControl : launcher.query
             })
             item.bottomInset = Qt.binding(function() { return contextFooter.height + 16 })
             item.triggered.connect(window.dispatchContextAction)

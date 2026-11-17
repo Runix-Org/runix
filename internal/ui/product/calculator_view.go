@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	qt "github.com/mappu/miqt/qt6"
@@ -16,45 +17,53 @@ import (
 )
 
 type calculatorCommand struct {
-	Action         string `json:"action"`
-	Text           string `json:"text"`
-	Active         bool   `json:"active"`
-	InputRevision  uint64 `json:"input_revision"`
-	ResultRevision uint64 `json:"result_revision"`
+	Action           string                      `json:"action"`
+	Text             string                      `json:"text"`
+	Active           bool                        `json:"active"`
+	InputRevision    uint64                      `json:"input_revision"`
+	ResultRevision   uint64                      `json:"result_revision"`
+	SettingsRevision uint64                      `json:"settings_revision"`
+	Interval         calculator.CurrencyInterval `json:"interval"`
 }
 
 type calculatorSnapshot struct {
-	InputRevision       uint64                  `json:"input_revision"`
-	ResultRevision      uint64                  `json:"result_revision"`
-	Status              calculator.QueryStatus  `json:"status"`
-	Visible             bool                    `json:"visible"`
-	Copyable            bool                    `json:"copyable"`
-	Expression          string                  `json:"expression"`
-	Answer              string                  `json:"answer"`
-	Approximate         bool                    `json:"approximate"`
-	Currency            bool                    `json:"currency"`
-	Warning             string                  `json:"warning"`
-	InitialSelection    bool                    `json:"initial_selection"`
-	Availability        calculator.Availability `json:"availability"`
-	ReplacementRevision uint64                  `json:"replacement_revision"`
-	ReplacementText     string                  `json:"replacement_text"`
-	RefreshBusy         bool                    `json:"refresh_busy"`
-	RefreshError        string                  `json:"refresh_error"`
+	InputRevision       uint64                     `json:"input_revision"`
+	ResultRevision      uint64                     `json:"result_revision"`
+	Status              calculator.QueryStatus     `json:"status"`
+	Visible             bool                       `json:"visible"`
+	Copyable            bool                       `json:"copyable"`
+	Expression          string                     `json:"expression"`
+	Answer              string                     `json:"answer"`
+	Approximate         bool                       `json:"approximate"`
+	Currency            bool                       `json:"currency"`
+	Warning             string                     `json:"warning"`
+	InitialSelection    bool                       `json:"initial_selection"`
+	Availability        calculator.Availability    `json:"availability"`
+	ReplacementRevision uint64                     `json:"replacement_revision"`
+	ReplacementText     string                     `json:"replacement_text"`
+	RefreshBusy         bool                       `json:"refresh_busy"`
+	RefreshError        string                     `json:"refresh_error"`
+	Settings            calculatorSettingsSnapshot `json:"settings"`
 }
 
 // calculatorView owns GUI adaptation only; calculation and rate policy stay in calculator.
 type calculatorView struct {
-	model         *qt.QAbstractListModel
-	runtime       *calculator.Runtime
-	currency      *calculator.CurrencyService
-	publisher     notifications.Publisher
-	controller    *calculator.Controller
-	value         calculatorSnapshot
-	encoded       string
-	active        bool
-	stopped       bool
-	refreshCancel context.CancelFunc
-	refreshDone   chan struct{}
+	model             *qt.QAbstractListModel
+	runtime           *calculator.Runtime
+	currency          *calculator.CurrencyService
+	publisher         notifications.Publisher
+	controller        *calculator.Controller
+	value             calculatorSnapshot
+	encoded           string
+	active            bool
+	stopped           bool
+	refreshCancel     context.CancelFunc
+	refreshDone       chan struct{}
+	settingsActive    bool
+	settingsWorker    sync.WaitGroup
+	rateSources       []calculator.CurrencySource
+	lastCurrencyError string
+	settingsFailure   string
 }
 
 const (
@@ -69,6 +78,7 @@ func installCalculatorView(
 	v := &calculatorView{
 		model: qt.NewQAbstractListModel(), runtime: native, currency: currency, publisher: publisher,
 	}
+	v.value.Availability.Status = calculator.NotLoaded
 	v.model.OnRowCount(func(parent *qt.QModelIndex) int {
 		if parent.IsValid() {
 			return 0
@@ -109,6 +119,7 @@ func installCalculatorView(
 	v.controller = calculator.NewController(evaluate, mainthread.Start, v.apply)
 	v.controller.SetActive(false)
 	engine.RootContext().SetContextProperty("calculatorState", v.model.QObject)
+	v.settingsPublish()
 	return v
 }
 
@@ -117,6 +128,8 @@ func (v *calculatorView) command(c calculatorCommand) bool {
 		return false
 	}
 	switch c.Action {
+	case "settings-active", "probe", "interval", "settings-refresh-rates":
+		return v.settingsCommand(c)
 	case "query":
 		v.controller.Submit(c.InputRevision, c.Text)
 	case "active":
@@ -164,7 +177,7 @@ func (v *calculatorView) apply(s calculator.Snapshot) {
 	} else if s.CurrencyUsed && v.currency != nil {
 		v.value.Warning = currencyWarning(v.currency.StateForSources(s.CurrencySources))
 	}
-	v.publish()
+	v.settingsPublish()
 }
 
 func currencyWarning(sources []calculator.CurrencyFreshness) string {
@@ -239,7 +252,7 @@ func (v *calculatorView) refresh() {
 	done := make(chan struct{})
 	v.refreshCancel, v.refreshDone = cancel, done
 	v.value.RefreshBusy, v.value.RefreshError = true, ""
-	v.publish()
+	v.settingsPublish()
 	go func() {
 		defer close(done)
 		err := v.currency.Refresh(ctx)
@@ -252,13 +265,8 @@ func (v *calculatorView) refresh() {
 			v.value.RefreshBusy = false
 			if err != nil {
 				v.value.RefreshError = err.Error()
-				if v.publisher != nil {
-					v.publisher.Publish(notifications.Message{
-						Severity: notifications.Error, Summary: "Could not update all exchange rates",
-						Details: err.Error(), Key: "calculator:rates",
-					})
-				}
 			}
+			v.currencyChanged()
 			v.apply(v.controller.State())
 		})
 	}()
@@ -273,6 +281,7 @@ func (v *calculatorView) stop() {
 		v.refreshCancel()
 		<-v.refreshDone
 	}
+	v.settingsWorker.Wait()
 	v.controller.Close()
 }
 

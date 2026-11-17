@@ -12,13 +12,13 @@ import (
 // startCurrencyService keeps enabled updates alive while the window is hidden.
 // Default-Off construction does not probe the optional calculator runtime.
 func startCurrencyService(
-	runtime *calculator.Runtime, publisher notifications.Publisher, onCommit func(uint64),
+	runtime *calculator.Runtime, publisher notifications.Publisher, onCommit func(uint64), onChange func(),
 ) *calculator.CurrencyService {
 	root, err := os.UserConfigDir()
 	var service *calculator.CurrencyService
 	if err == nil {
 		service, err = calculator.NewCurrencyService(runtime, preferences.New(root), calculator.CurrencyOptions{
-			OnCommit: onCommit,
+			OnCommit: onCommit, OnChange: onChange,
 		})
 	}
 	if err != nil {

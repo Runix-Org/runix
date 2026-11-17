@@ -44,13 +44,13 @@ func (i CurrencyInterval) valid() bool {
 }
 
 // CurrencyOptions injects transfer and time behavior for deterministic embedding.
-// OnCommit runs after native commit and must only enqueue work; it must not synchronously
-// touch the search controller, usage store, or other owner-thread state.
+// Callbacks must only enqueue work; they must not synchronously touch owner-thread state.
 type CurrencyOptions struct {
 	Client   *http.Client
 	Now      func() time.Time
 	After    func(time.Duration) <-chan time.Time
 	OnCommit func(uint64)
+	OnChange func()
 	sources  func() ([]RateSource, error)
 	commit   func(context.Context, []RateDownload) ([]RateCommit, error)
 }
@@ -92,6 +92,7 @@ type CurrencyService struct {
 	now           func() time.Time
 	after         func(time.Duration) <-chan time.Time
 	onCommit      func(uint64)
+	onChange      func()
 	sources       func() ([]RateSource, error)
 	commit        func(context.Context, []RateDownload) ([]RateCommit, error)
 	mu            sync.Mutex
@@ -135,7 +136,7 @@ func NewCurrencyService(runtime *Runtime, store *preferences.Store, options Curr
 	}
 	s := &CurrencyService{
 		runtime: runtime, store: store, client: options.Client, now: options.Now, after: options.After,
-		onCommit: options.OnCommit, sources: sources, commit: commit,
+		onCommit: options.OnCommit, onChange: options.OnChange, sources: sources, commit: commit,
 		metadata: make(map[int]currencyMetadata), sourceErrors: make(map[int]string), sourcePending: make(map[int]bool),
 	}
 	values, err := store.Read()
@@ -279,6 +280,7 @@ func (s *CurrencyService) SetInterval(interval CurrencyInterval) error {
 	if interval != CurrencyOff {
 		s.startScheduler()
 	}
+	s.notifyChange()
 	return nil
 }
 
@@ -306,6 +308,7 @@ func (s *CurrencyService) refresh(parent context.Context) error {
 	s.wg.Add(1)
 	s.lastError = ""
 	s.mu.Unlock()
+	s.notifyChange()
 	defer func() {
 		cancel()
 		timeoutCancel()
@@ -314,6 +317,7 @@ func (s *CurrencyService) refresh(parent context.Context) error {
 		clear(s.sourcePending)
 		s.activeCancel = nil
 		s.mu.Unlock()
+		s.notifyChange()
 		s.wg.Done()
 	}()
 	attempt := s.now().UTC()
@@ -336,6 +340,7 @@ func (s *CurrencyService) refresh(parent context.Context) error {
 	}
 	clear(s.sourceErrors)
 	s.mu.Unlock()
+	s.notifyChange()
 	type result struct {
 		source   int
 		download RateDownload
@@ -368,6 +373,7 @@ func (s *CurrencyService) refresh(parent context.Context) error {
 			s.mu.Lock()
 			s.sourceErrors[item.source] = item.err.Error()
 			s.mu.Unlock()
+			s.notifyChange()
 		} else {
 			downloads = append(downloads, item.download)
 		}
@@ -418,6 +424,7 @@ func (s *CurrencyService) refresh(parent context.Context) error {
 			s.revision++
 			revision := s.revision
 			s.mu.Unlock()
+			s.notifyChange()
 			if s.onCommit != nil {
 				s.onCommit(revision)
 			}
@@ -500,7 +507,14 @@ func (s *CurrencyService) setError(err error) error {
 	s.mu.Lock()
 	s.lastError = err.Error()
 	s.mu.Unlock()
+	s.notifyChange()
 	return err
+}
+
+func (s *CurrencyService) notifyChange() {
+	if s.onChange != nil {
+		s.onChange()
+	}
 }
 
 // State returns an owned service snapshot. No network activity is started by a query.

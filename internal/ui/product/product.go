@@ -42,6 +42,9 @@ var appearanceDocument []byte
 //go:embed BrowserSettings.qml
 var browserDocument []byte
 
+//go:embed CalculatorSettings.qml
+var calculatorSettingsDocument []byte
+
 //go:embed ShortcutForm.qml
 var shortcutFormDocument []byte
 
@@ -66,10 +69,21 @@ func Run(args []string, options Options) error {
 	defer calculatorRuntime.Close()
 	var calculatorUI *calculatorView
 	stopped := false
+	var currencyDelivery atomic.Bool
 	currencyService := startCurrencyService(calculatorRuntime, notificationService, func(revision uint64) {
 		mainthread.Start(func() {
 			if !stopped && calculatorUI != nil {
 				calculatorUI.currencyCommitted(revision)
+			}
+		})
+	}, func() {
+		if currencyDelivery.Swap(true) {
+			return
+		}
+		mainthread.Start(func() {
+			currencyDelivery.Store(false)
+			if !stopped && calculatorUI != nil {
+				calculatorUI.currencyChanged()
 			}
 		})
 	})
@@ -141,6 +155,18 @@ func Run(args []string, options Options) error {
 		return componentErr
 	}
 	engine.RootContext().SetContextProperty("runixBrowserSettingsComponent", browserComponent.QObject)
+	calculatorComponent := qml.NewQQmlComponent2(engine.QQmlEngine)
+	calculatorComponent.SetParent(engine.QObject)
+	calculatorURL := qt.NewQUrl3("qrc:/runix/product/CalculatorSettings.qml")
+	calculatorComponent.SetData(calculatorSettingsDocument, calculatorURL)
+	calculatorURL.Delete()
+	if !calculatorComponent.IsReady() {
+		stopNotificationUI()
+		componentErr := fmt.Errorf("load calculator settings: %s", calculatorComponent.ErrorString())
+		engine.Delete()
+		return componentErr
+	}
+	engine.RootContext().SetContextProperty("runixCalculatorSettingsComponent", calculatorComponent.QObject)
 	formComponent := qml.NewQQmlComponent2(engine.QQmlEngine)
 	formComponent.SetParent(engine.QObject)
 	formURL := qt.NewQUrl3("qrc:/runix/product/ShortcutForm.qml")
