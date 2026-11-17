@@ -12,6 +12,9 @@ struct runix_calculator_module {
     void (*evaluate)(uint64_t, const char *, runix_calculator_result *);
     void (*cancel)(uint64_t);
     void (*result_release)(runix_calculator_result *);
+    void (*currency_sources_release)(runix_calculator_currency_source_info *, uint32_t);
+    int (*currency_sources)(runix_calculator_currency_source_info *, uint32_t, uint32_t *);
+    int (*reload_currency_rates)(void);
 };
 
 static int fail(char **error, int status, const char *message) {
@@ -34,7 +37,7 @@ int runix_loader_open(const char *path, runix_calculator_module **module, char *
         dlclose(handle);
         return fail(error, 2, "The calculator bridge is missing required ABI symbols. Rebuild runix.");
     }
-    if (abi() != 3) {
+    if (abi() != 4) {
         dlclose(handle);
         return fail(error, 2, "The calculator bridge ABI is not supported. Rebuild runix.");
     }
@@ -59,6 +62,17 @@ int runix_loader_open(const char *path, runix_calculator_module **module, char *
     loaded->cancel = (void (*)(uint64_t))dlsym(handle, "runix_calculator_cancel");
     loaded->result_release = (void (*)(runix_calculator_result *))
         dlsym(handle, "runix_calculator_result_release");
+    loaded->currency_sources = (int (*)(runix_calculator_currency_source_info *, uint32_t, uint32_t *))
+        dlsym(handle, "runix_calculator_currency_sources");
+    loaded->currency_sources_release = (void (*)(runix_calculator_currency_source_info *, uint32_t))
+        dlsym(handle, "runix_calculator_currency_sources_release");
+    loaded->reload_currency_rates = (int (*)(void))dlsym(handle, "runix_calculator_reload_currency_rates");
+    if (!loaded->currency_sources || !loaded->currency_sources_release || !loaded->reload_currency_rates) {
+        close();
+        free(loaded);
+        dlclose(handle);
+        return fail(error, 2, "The calculator bridge is missing currency symbols. Rebuild runix.");
+    }
     if (!loaded->begin || !loaded->evaluate || !loaded->cancel || !loaded->result_release) {
         close();
         free(loaded);
@@ -91,6 +105,19 @@ void runix_loader_cancel(runix_calculator_module *module, uint64_t token) {
 
 void runix_loader_result_release(runix_calculator_module *module, runix_calculator_result *result) {
     module->result_release(result);
+}
+int runix_loader_currency_sources(runix_calculator_module *module,
+    runix_calculator_currency_source_info *sources, uint32_t capacity, uint32_t *count) {
+    return module->currency_sources(sources, capacity, count);
+}
+
+int runix_loader_reload_currency_rates(runix_calculator_module *module) {
+    return module->reload_currency_rates();
+}
+
+void runix_loader_currency_sources_release(runix_calculator_module *module,
+    runix_calculator_currency_source_info *sources, uint32_t count) {
+    module->currency_sources_release(sources, count);
 }
 
 void runix_loader_close(runix_calculator_module *module) {

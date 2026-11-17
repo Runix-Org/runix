@@ -37,6 +37,20 @@ typedef struct {
     int index;
     int64_t timestamp;
 } runix_calculator_currency_source;
+typedef struct {
+    int index;
+    int64_t timestamp;
+    char *url;
+    char *path;
+} runix_calculator_currency_source_info;
+
+
+RUNIX_CALCULATOR_API int runix_calculator_currency_sources(
+    runix_calculator_currency_source_info *sources, uint32_t capacity, uint32_t *count);
+RUNIX_CALCULATOR_API int runix_calculator_reload_currency_rates(void);
+RUNIX_CALCULATOR_API void runix_calculator_currency_sources_release(
+    runix_calculator_currency_source_info *sources, uint32_t count);
+
 
 typedef struct {
     int outcome;

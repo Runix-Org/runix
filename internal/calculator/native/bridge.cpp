@@ -204,7 +204,7 @@ void collect_messages(runix_calculator_result &result) {
 }
 }
 
-extern "C" uint32_t runix_calculator_abi(void) { return 3; }
+extern "C" uint32_t runix_calculator_abi(void) { return 4; }
 
 extern "C" const char *runix_calculator_version(void) {
     return RUNIX_VERSION_PART(QALCULATE_MAJOR_VERSION) "."
@@ -342,6 +342,47 @@ extern "C" void runix_calculator_result_release(runix_calculator_result *result)
 }
 
 extern "C" void runix_calculator_release(char *message) { std::free(message); }
+extern "C" int runix_calculator_currency_sources(
+    runix_calculator_currency_source_info *sources, uint32_t capacity, uint32_t *count) {
+    if (!sources || !count || !instance_owner || capacity < 4) return 1;
+    *count = 0;
+    try {
+        for (int index = 1; index <= 4; ++index) {
+            const auto url = instance_owner->getExchangeRatesUrl(index);
+            const auto path = instance_owner->getExchangeRatesFileName(index);
+            if (url.empty() || path.empty()) continue;
+            auto &source = sources[(*count)++];
+            source.index = index;
+            source.timestamp = instance_owner->getExchangeRatesTime(index);
+            source.url = owned(url);
+            source.path = owned(path);
+        }
+        return 0;
+    } catch (...) {
+        runix_calculator_currency_sources_release(sources, *count);
+        *count = 0;
+        return 1;
+    }
+}
+
+extern "C" void runix_calculator_currency_sources_release(
+    runix_calculator_currency_source_info *sources, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        std::free(sources[i].url);
+        std::free(sources[i].path);
+        sources[i] = {};
+    }
+}
+
+extern "C" int runix_calculator_reload_currency_rates(void) {
+    try {
+        if (!instance_owner || active_token) return 1;
+        if (!instance_owner->loadExchangeRates()) return 1;
+        policy.build(*instance_owner);
+        return 0;
+    } catch (...) { return 1; }
+}
+
 
 extern "C" void runix_calculator_close(void) {
     try {

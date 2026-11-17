@@ -64,6 +64,10 @@ func Run(args []string, options Options) error {
 	defer notificationService.Close()
 	calculatorRuntime := calculator.Shared()
 	defer calculatorRuntime.Close()
+	currencyService := startCurrencyService(calculatorRuntime, notificationService)
+	if currencyService != nil {
+		defer currencyService.Close()
+	}
 	geometry := newGeometryState(options.WindowControl, notificationService)
 	defer geometry.close()
 	runtime.LockOSThread()

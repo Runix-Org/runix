@@ -2,6 +2,7 @@ package calculator
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,6 +177,95 @@ func (s *runtimeSuite) TestCurrencyMetadataIsPerEvaluation() {
 	ordinary := s.eval("2+3")
 	s.False(ordinary.CurrencyUsed)
 	s.Empty(ordinary.CurrencySources)
+}
+
+func (s *runtimeSuite) TestNativeCurrencySourceSnapshot() {
+	sources, err := Shared().CurrencySources()
+	s.Require().NoError(err)
+	s.NotEmpty(sources)
+	for _, source := range sources {
+		s.GreaterOrEqual(source.Index, 1)
+		s.LessOrEqual(source.Index, 4)
+		s.True(strings.HasPrefix(source.URL, "https://"))
+		s.True(filepath.IsAbs(source.Path))
+	}
+}
+
+func (s *runtimeSuite) TestMalformedCurrencyPayloadPreservesLastGoodRates() {
+	sources, err := Shared().CurrencySources()
+	s.Require().NoError(err)
+	var ecb RateSource
+	for _, source := range sources {
+		if source.Index == 1 {
+			ecb = source
+			break
+		}
+	}
+	s.Require().NotEmpty(ecb.Path)
+	valid := []byte(`<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" ` +
+		`xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><Cube><Cube time="2026-11-27">` +
+		`<Cube currency="USD" rate="2"/></Cube></Cube></gesmes:Envelope>`)
+	commits, err := Shared().CommitCurrency(context.Background(), []RateDownload{{Source: ecb, Data: valid}})
+	s.Require().NoError(err)
+	s.Require().Len(commits, 1)
+	lastGood, err := os.ReadFile(ecb.Path)
+	s.Require().NoError(err)
+	badXML := []byte(`<Envelope><Cube><Cube/></Cube></Envelope>`)
+	commits, err = Shared().CommitCurrency(context.Background(), []RateDownload{{Source: ecb, Data: badXML}})
+	s.Error(err)
+	s.Empty(commits)
+	current, err := os.ReadFile(ecb.Path)
+	s.Require().NoError(err)
+	s.Equal(lastGood, current)
+	s.Equal("EUR 2.50", s.eval("5 USD to EUR").Answer)
+}
+
+func (s *runtimeSuite) TestCurrencyPayloadRequiresUsableNativeRateData() {
+	invalid := []struct {
+		index int
+		data  string
+	}{
+		{1, `<Envelope><Cube><Cube/></Cube></Envelope>`},
+		{2, `{"data":{"amount":null,"currency":null}}`},
+		{3, `{"eur":null}`},
+		{3, `{"date":"2026-11-27","eur":{"eur":1,"usd":2,"byn":null}}`},
+		{3, `{"currency_code":"ZZZ","rate":2}`},
+		{4, `[{"Cur_Abbreviation":"BYN","Cur_OfficialRate":null}]`},
+	}
+	for _, item := range invalid {
+		s.Run(fmt.Sprintf("source-%d-%s", item.index, item.data), func() {
+			s.Error(validateRatePayload(item.index, []byte(item.data)))
+		})
+	}
+	validBelarus := []byte(`[{"Cur_Abbreviation":"EUR","Cur_OfficialRate":3.5,"Date":"2026-11-27T00:00:00"}]`)
+	s.NoError(validateRatePayload(4, validBelarus))
+	s.Equal(time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC), rateQuoteDate(4, validBelarus))
+}
+
+func (s *runtimeSuite) TestSupplementaryBYNRefreshTracksItsActualSource() {
+	sources, err := Shared().CurrencySources()
+	s.Require().NoError(err)
+	var supplementary RateSource
+	for _, source := range sources {
+		if source.Index == 3 {
+			supplementary = source
+			break
+		}
+	}
+	s.Require().NotEmpty(supplementary.Path)
+	data := []byte(`{"date":"2026-11-27","eur":{"eur":1,"byn":3.5}}`)
+	commits, err := Shared().CommitCurrency(context.Background(), []RateDownload{{Source: supplementary, Data: data}})
+	s.Require().NoError(err)
+	s.Require().Len(commits, 2)
+	s.Equal(3, commits[0].Index)
+	s.Equal(4, commits[1].Index)
+	s.Equal(commits[0].QuoteTime, commits[1].QuoteTime)
+	s.Equal("EUR 2.00", s.eval("7 BYN to EUR").Answer)
+	sources, err = Shared().CurrencySources()
+	s.Require().NoError(err)
+	for _, source := range sources {
+		s.NotEqual(4, source.Index, "Do not fetch the NBRB file while native BYN rates come from source 3")
+	}
 }
 
 func (s *runtimeSuite) TestNativeDefinitionClosureAndTokenIsolation() {
