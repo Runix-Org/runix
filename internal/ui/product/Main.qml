@@ -55,7 +55,11 @@ ApplicationWindow {
     property bool onboarding: false
     property var shortcutInfo: ({busy: true, onboarding: false, available: false})
     property var searchContext: null
+    property var calculatorContext: null
+    property var selectedTarget: ({kind: "launchable"})
     readonly property var searchInfo: searchContext ? searchContext.info : ({})
+    readonly property var calculatorInfo: calculatorContext && calculatorContext.state
+        ? JSON.parse(calculatorContext.state.snapshot) : ({visible: false})
     readonly property var integrationContext: integrationPanel.count ? integrationPanel.itemAt(0) : null
     readonly property var shortcutContext: shortcutPanel.count ? shortcutPanel.itemAt(0) : null
     readonly property var shortcutFormInfo: shortcutForm.item ? shortcutForm.item.info : ({active: false})
@@ -122,8 +126,10 @@ ApplicationWindow {
     readonly property bool actionInputAllowed: window.visible && !nativePopupActive && !notificationFocused
         && !shortcutInfo.recording
     readonly property string actionContextKey: actionSurface + ":" + actionEpoch + ":" + (actionSurface === "search"
-        ? JSON.stringify([searchInfo.selected_id, searchInfo.generation, searchInfo.applied_generation,
-                          searchInfo.loading])
+        ? JSON.stringify(selectedTarget.kind === "calculator"
+            ? ["calculator", calculatorInfo.input_revision, calculatorInfo.result_revision]
+            : ["launchable", searchInfo.selected_id, searchInfo.generation,
+                searchInfo.applied_generation, searchInfo.loading])
         : actionSurface === "create-shortcut" ? JSON.stringify([shortcutFormInfo.instance,
             shortcutFormInfo.revision, shortcutFormInfo.busy, shortcutFormInfo.private_supported])
         : actionSurface === "appearance" ? (appearanceSettings.item ? appearanceSettings.item.actionRevision : "")
@@ -135,7 +141,8 @@ ApplicationWindow {
     function action(id, label, enabled, busy, destructive, shortcut) {
         return {id: id, label: label, enabled: !!enabled, busy: !!busy, destructive: !!destructive,
                 shortcut: shortcut || "", context: actionContextKey,
-                busyLabel: actionSurface === "search" ? "Opening…" : "Working…"}
+                busyLabel: actionSurface !== "search" ? "Working…"
+                    : selectedTarget.kind === "calculator" ? "Updating…" : "Opening…"}
     }
     readonly property var contextActions: {
         if (actionSurface === "create-shortcut")
@@ -143,6 +150,15 @@ ApplicationWindow {
                 && (!shortcutFormInfo.private || shortcutFormInfo.private_supported),
                 shortcutFormInfo.busy, false, "Shift+Enter")]
         if (actionSurface === "search") {
+            if (selectedTarget.kind === "calculator" && calculatorInfo.visible) {
+                const eligible = calculatorInfo.copyable && calculatorContext
+                const values = eligible ? [action("copy", "Copy answer", true, false, false, "↵"),
+                    action("copy-expression", "Copy expression and answer", true),
+                    action("put-answer", "Put answer in search", true)] : []
+                if (calculatorInfo.currency) values.push(action("refresh-rates", "Update exchange rates",
+                    !calculatorInfo.refresh_busy, !!calculatorInfo.refresh_busy))
+                return values
+            }
             if (!searchInfo.selected_id) return []
             const ready = searchInfo.activation_enabled && !searchInfo.loading
             const values = [action("primary", searchInfo.primary_action || "Open item",
@@ -184,7 +200,15 @@ ApplicationWindow {
         if (!captured || !actionInputAllowed || key !== actionContextKey || captured.context !== key) return false
         const current = contextActions.find(function(value) { return value.id === captured.id })
         if (!current || !current.enabled || current.busy) return false
-        if (actionSurface === "search") {
+        if (actionSurface === "search" && selectedTarget.kind === "calculator") {
+            if (onboarding || integrationOpen || settingsOpen || !searchContext || !calculatorContext
+                    || !calculatorInfo.visible) return false
+            const operation = ({copy: "copy", "copy-expression": "copy-expression",
+                "put-answer": "put-answer", "refresh-rates": "refresh-rates"})[current.id]
+            if (!operation) return false
+            calculatorContext.state.command = JSON.stringify({action: operation,
+                input_revision: calculatorInfo.input_revision, result_revision: calculatorInfo.result_revision})
+        } else if (actionSurface === "search") {
             if (onboarding || integrationOpen || !searchContext) return false
             if (current.id === "primary")
                 searchContext.activatePrimary({id: searchInfo.selected_id, generation: searchInfo.applied_generation})
@@ -888,7 +912,91 @@ ApplicationWindow {
                         readonly property var info: JSON.parse(model.snapshot)
                         Component.onCompleted: window.searchContext = search
                         Component.onDestruction: { if (window.searchContext === search) window.searchContext = null }
-                        function activatePrimary(target) { if (results.item) results.item.activate(target) }
+                        property int consumedReplacementRevision: 0
+                        property int consumedInitialResultRevision: -1
+                        property int deliberateMoveRevision: -1
+                        function observeCalculator() {
+                            const info = window.calculatorInfo
+                            if (info.replacement_revision > consumedReplacementRevision) {
+                                consumedReplacementRevision = info.replacement_revision
+                                const replacement = info.replacement_text || ""
+                                search.submitQuery(replacement)
+                                if (query.item) query.item.cursorPosition = replacement.length
+                                return
+                            }
+                            if (info.visible && info.initial_selection
+                                    && consumedInitialResultRevision !== info.result_revision) {
+                                consumedInitialResultRevision = info.result_revision
+                                if (deliberateMoveRevision !== calculatorInputRevision)
+                                    window.selectedTarget = {kind: "calculator"}
+                            } else if (!info.visible && info.status !== "loading"
+                                    && window.selectedTarget.kind === "calculator") {
+                                window.selectedTarget = {kind: "launchable"}
+                                if (results.item && results.item.info.selected_index < 0) results.item.select(0)
+                            }
+                        }
+                        property int calculatorInputRevision: 0
+                        readonly property bool calculatorActive: window.visible && catalog.visible
+                            && window.actionSurface === "search" && !window.onboarding
+                        onCalculatorActiveChanged: updateCalculatorActive()
+                        function submitQuery(text) {
+                            calculatorInputRevision++
+                            window.selectedTarget = {kind: "launchable"}
+                            if (calculatorContext && calculatorContext.state)
+                                calculatorContext.state.command = JSON.stringify({action: "query", text: text,
+                                    input_revision: calculatorInputRevision})
+                            model.command = JSON.stringify({op: "query", text: text})
+                        }
+                        function moveSelection(delta) {
+                            deliberateMoveRevision = calculatorInputRevision
+                            markSelectionMoved()
+                            if (selectedTarget.kind === "calculator") {
+                                if (delta > 0) {
+                                    window.selectedTarget = {kind: "launchable"}
+                                    if (results.item) results.item.select(0)
+                                }
+                            } else if (results.item) results.item.move(delta)
+                        }
+                        function markSelectionMoved() {
+                            if (!calculatorContext || !calculatorContext.state) return
+                            calculatorContext.state.command = JSON.stringify({action: "selection-moved",
+                                input_revision: calculatorInputRevision,
+                                result_revision: calculatorInfo.result_revision})
+                        }
+                        function updateCalculatorActive() {
+                            if (!calculatorContext || !calculatorContext.state) return
+                            calculatorContext.state.command = JSON.stringify({action: "active",
+                                active: calculatorActive})
+                        }
+                        Connections {
+                            target: window
+                            function onCalculatorInfoChanged() { search.observeCalculator() }
+                            function onCalculatorContextChanged() { search.updateCalculatorActive() }
+                            function onVisibleChanged() { search.updateCalculatorActive() }
+                            function onActionSurfaceChanged() { search.updateCalculatorActive() }
+                            function onOnboardingChanged() { search.updateCalculatorActive() }
+                        }
+                        function activatePrimary(target) {
+                            if (selectedTarget.kind === "calculator") {
+                                if (actionInputAllowed && calculatorContext && calculatorInfo.copyable
+                                        && calculatorInfo.input_revision === calculatorInputRevision)
+                                    calculatorContext.state.command = JSON.stringify({action: "copy",
+                                        input_revision: calculatorInfo.input_revision,
+                                        result_revision: calculatorInfo.result_revision})
+                                else if (actionInputAllowed && calculatorInfo.visible && !calculatorInfo.copyable
+                                        && contextActions.length)
+                                    window.dispatchContextAction(contextActions[0], actionContextKey)
+                            } else if (results.item) results.item.activate(target)
+                        }
+                        function activateCalculator(captured) {
+                            if (!captured || !actionInputAllowed || selectedTarget.kind !== "calculator" || !calculatorContext
+                                    || !calculatorInfo.visible || !calculatorInfo.copyable
+                                    || captured.input_revision !== calculatorInfo.input_revision
+                                    || captured.input_revision !== calculatorInputRevision
+                                    || captured.result_revision !== calculatorInfo.result_revision) return
+                            calculatorContext.state.command = JSON.stringify({action: "copy",
+                                input_revision: captured.input_revision, result_revision: captured.result_revision})
+                        }
                         readonly property Item queryControl: query.item
                         Item {
                             Layout.fillWidth: true
@@ -898,7 +1006,14 @@ ApplicationWindow {
                                 onPressed: windowPolicy.startMove()
                             }
                         }
-                        function resetSearch() { model.command = JSON.stringify({op: "reset"}) }
+                        function resetSearch() {
+                            model.command = JSON.stringify({op: "reset"})
+                            calculatorInputRevision++
+                            window.selectedTarget = {kind: "launchable"}
+                            if (calculatorContext && calculatorContext.state)
+                                calculatorContext.state.command = JSON.stringify({action: "query", text: "",
+                                    input_revision: calculatorInputRevision})
+                        }
                         Loader {
                             id: query
                             objectName: "search-query"
@@ -909,19 +1024,17 @@ ApplicationWindow {
                                 item.placeholderText = "Search applications, shortcuts and commands…"
                                 item.Accessible.name = "Search applications, shortcuts and commands"
                                 item.text = Qt.binding(function() { return search.info.query || "" })
-                                item.textEdited.connect(function() {
-                                    model.command = JSON.stringify({op: "query", text: item.text})
-                                })
+                                item.textEdited.connect(function() { search.submitQuery(item.text) })
                                 item.Keys.upPressed.connect(function(event) {
-                                    if (results.item) results.item.move(-1)
+                                    search.moveSelection(-1)
                                     event.accepted = true
                                 })
                                 item.Keys.downPressed.connect(function(event) {
-                                    if (results.item) results.item.move(1)
+                                    search.moveSelection(1)
                                     event.accepted = true
                                 })
                                 function activate(event) {
-                                    if (!event.isAutoRepeat && results.item) results.item.activate()
+                                    if (!event.isAutoRepeat) search.activatePrimary()
                                     event.accepted = true
                                 }
                                 item.Keys.returnPressed.connect(activate)
@@ -929,7 +1042,7 @@ ApplicationWindow {
                                 item.Keys.pressed.connect(function(event) {
                                     if (!results.item) return
                                     if (event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp) {
-                                        results.item.move(event.key === Qt.Key_PageDown ? 6 : -6)
+                                        search.moveSelection(event.key === Qt.Key_PageDown ? 6 : -6)
                                         event.accepted = true
                                     }
                                 })
@@ -950,6 +1063,33 @@ ApplicationWindow {
                                 function onOnboardingChanged() { query.updateFocus() }
                             }
                         }
+                        Repeater {
+                            model: calculatorState
+                            delegate: Loader {
+                                id: calculatorCard
+                                objectName: "calculator-card"
+                                Layout.fillWidth: true
+                                visible: !!window.calculatorInfo.visible
+                                sourceComponent: runixCalculatorCardComponent
+                                onLoaded: {
+                                    item.state = model
+                                    item.selected = Qt.binding(function() { return window.selectedTarget.kind === "calculator" })
+                                    item.moved.connect(search.moveSelection)
+                                    item.activated.connect(search.activateCalculator)
+                                    item.selectionRequested.connect(function() {
+                                        search.deliberateMoveRevision = search.calculatorInputRevision
+                                        search.markSelectionMoved()
+                                        window.selectedTarget = {kind: "calculator"}
+                                    })
+                                    window.calculatorContext = {state: model}
+                                    search.updateCalculatorActive()
+                                }
+                                Component.onDestruction: {
+                                    if (window.calculatorContext && window.calculatorContext.state === model)
+                                        window.calculatorContext = null
+                                }
+                            }
+                        }
                         Loader {
                             id: results
                             objectName: "search-results"
@@ -960,6 +1100,23 @@ ApplicationWindow {
                                 item.state = model
                                 item.providerLoading = Qt.binding(function() { return catalog.loading })
                                 item.providerUnavailable = Qt.binding(function() { return catalog.unavailable })
+                                item.selectionVisible = Qt.binding(function() {
+                                    return window.selectedTarget.kind === "launchable"
+                                })
+                                item.onMoveBoundary = function(delta) {
+                                    if (delta < 0 && calculatorInfo.visible) {
+                                        search.deliberateMoveRevision = search.calculatorInputRevision
+                                        search.markSelectionMoved()
+                                        window.selectedTarget = {kind: "calculator"}
+                                        return true
+                                    }
+                                    return false
+                                }
+                                item.onPointerSelection = function() {
+                                    search.deliberateMoveRevision = search.calculatorInputRevision
+                                    search.markSelectionMoved()
+                                    window.selectedTarget = {kind: "launchable"}
+                                }
                             }
                         }
                     }

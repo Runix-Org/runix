@@ -14,19 +14,25 @@ FocusScope {
     readonly property alias view: list
     property bool providerLoading: false
     property bool providerUnavailable: false
+    property bool selectionVisible: true
 
+    property var onMoveBoundary: null
+    property var onPointerSelection: null
     function command(op, text, index) {
         if (state) state.command = JSON.stringify({op: op, text: text || "", index: index || 0})
     }
     function select(index) {
-        if (info.loading || index < 0 || index >= list.count) return false
+        if (index < 0 || index >= list.count || info.loading) return false
         list.cancelFlick()
         command("select", "", index)
         list.positionViewAtIndex(index, ListView.Contain)
         return true
     }
     function move(delta) {
-        select(Math.max(0, Math.min(list.count - 1, info.selected_index + delta)))
+        const boundary = delta < 0 && info.selected_index <= 0
+            || delta > 0 && info.selected_index >= list.count - 1
+        if (boundary && onMoveBoundary && onMoveBoundary(delta)) return true
+        return select(Math.max(0, Math.min(list.count - 1, info.selected_index + delta)))
     }
     function activationTarget() {
         return {id: info.selected_id || "", generation: info.applied_generation}
@@ -90,7 +96,7 @@ FocusScope {
             padding: root.rowPadding
             Accessible.name: title
             Accessible.description: subtitle ? subtitle + ", " + type : type
-            highlighted: index === root.info.selected_index
+            highlighted: root.selectionVisible && index === root.info.selected_index
             enabled: !root.info.loading
             focusPolicy: Qt.NoFocus
             hoverEnabled: true
@@ -155,7 +161,10 @@ FocusScope {
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }
-            onClicked: root.activate({id: recordID, generation: root.info.applied_generation})
+            onClicked: {
+                if (root.onPointerSelection) root.onPointerSelection()
+                root.activate({id: recordID, generation: root.info.applied_generation})
+            }
             MouseArea {
                 id: pointer
                 anchors.fill: parent
@@ -163,7 +172,10 @@ FocusScope {
                 hoverEnabled: true
                 property var target: null
                 onPressed: target = {id: row.recordID, generation: root.info.applied_generation}
-                onClicked: root.activate(target)
+                onClicked: {
+                    if (root.onPointerSelection) root.onPointerSelection()
+                    root.activate(target)
+                }
                 // Accept the second press without sending a second activation.
                 onDoubleClicked: function(event) { event.accepted = true }
             }

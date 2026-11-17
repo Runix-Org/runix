@@ -11,11 +11,15 @@ import (
 
 // startCurrencyService keeps enabled updates alive while the window is hidden.
 // Default-Off construction does not probe the optional calculator runtime.
-func startCurrencyService(runtime *calculator.Runtime, publisher notifications.Publisher) *calculator.CurrencyService {
+func startCurrencyService(
+	runtime *calculator.Runtime, publisher notifications.Publisher, onCommit func(uint64),
+) *calculator.CurrencyService {
 	root, err := os.UserConfigDir()
 	var service *calculator.CurrencyService
 	if err == nil {
-		service, err = calculator.NewCurrencyService(runtime, preferences.New(root), calculator.CurrencyOptions{})
+		service, err = calculator.NewCurrencyService(runtime, preferences.New(root), calculator.CurrencyOptions{
+			OnCommit: onCommit,
+		})
 	}
 	if err != nil {
 		const summary = "Could not load currency update settings"

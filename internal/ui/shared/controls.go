@@ -31,6 +31,7 @@ func Install(engine *qml.QQmlApplicationEngine) error {
 		{"ScrollBar", "runixScrollBarComponent"},
 		{"ActionPanel", "runixActionPanelComponent"},
 		{"ActionFooter", "runixActionFooterComponent"},
+		{"CalculatorCard", "runixCalculatorCardComponent"},
 	}
 	for _, resource := range resources {
 		document, err := controls.ReadFile(resource.name + ".qml")

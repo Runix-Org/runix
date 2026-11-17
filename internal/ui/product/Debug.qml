@@ -118,6 +118,8 @@ Item {
                         : window.settingsOpen ? "settings" : "search",
                     ready: window.integrationStartupResolved && window.shortcutStartupResolved,
                     search: results ? results.inspect() : null,
+                    calculator: window.calculatorInfo,
+                    selected_target: window.selectedTarget,
                     actions: control("context-actions-panel") ? control("context-actions-panel").inspect() : null,
                     shortcut_form: window.shortcutFormInfo,
                     shortcut_deletion: window.shortcutDeletion,
@@ -131,6 +133,7 @@ Item {
                                default_browser: browser && browser.browserInfo ? browser.browserInfo : null}}
         }
         register("search-query", "textbox", "Search applications, shortcuts and commands", ["focus", "replace", "select"])
+        register("calculator-card", "button", "Calculator answer", [])
         const results = register("search-results", "list", "Search results", ["focus", "select"])
         results.inspect = function() { return control("search-results").inspect() }
         results.select = function(text) {

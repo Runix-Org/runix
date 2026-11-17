@@ -64,7 +64,15 @@ func Run(args []string, options Options) error {
 	defer notificationService.Close()
 	calculatorRuntime := calculator.Shared()
 	defer calculatorRuntime.Close()
-	currencyService := startCurrencyService(calculatorRuntime, notificationService)
+	var calculatorUI *calculatorView
+	stopped := false
+	currencyService := startCurrencyService(calculatorRuntime, notificationService, func(revision uint64) {
+		mainthread.Start(func() {
+			if !stopped && calculatorUI != nil {
+				calculatorUI.currencyCommitted(revision)
+			}
+		})
+	})
 	if currencyService != nil {
 		defer currencyService.Close()
 	}
@@ -174,7 +182,6 @@ func Run(args []string, options Options) error {
 		return registryErr
 	}
 	defer registry.Close()
-	stopped := false
 	loading := true
 	unavailable := false
 	state := qt.NewQAbstractListModel()
@@ -296,6 +303,13 @@ func Run(args []string, options Options) error {
 			return
 		}
 		stopped = true
+		if calculatorUI != nil {
+			calculatorUI.stop()
+		}
+		if currencyService != nil {
+			currencyService.Close()
+		}
+		calculatorRuntime.Close()
 		geometry.close()
 		stopDebug()
 		stopNotificationUI()
@@ -331,6 +345,9 @@ func Run(args []string, options Options) error {
 		stop()
 		engine.Delete()
 		results.Delete()
+		if calculatorUI != nil {
+			calculatorUI.delete()
+		}
 		state.Delete()
 	}()
 	if err = windowpolicy.Install(engine); err != nil {
@@ -340,6 +357,7 @@ func Run(args []string, options Options) error {
 	if err != nil {
 		return err
 	}
+	calculatorUI = installCalculatorView(engine, calculatorRuntime, currencyService, notificationService)
 	launches = installLaunch(engine, results, lifecycle, registry, notificationService)
 	integration = installIntegration(ctx, engine, options.WindowControl, notificationService)
 	shortcutSetup = installShortcuts(ctx, app, engine, integration, options.WindowControl, notificationService)

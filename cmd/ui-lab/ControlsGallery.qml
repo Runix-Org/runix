@@ -109,6 +109,25 @@ ScrollView {
             sourceComponent: runixTextFieldComponent
             onLoaded: { item.search = true; item.placeholderText = "Search text" }
         }
+        Label { text: "Calculator result card"; font.bold: true }
+        Loader {
+            id: calculatorFixture
+            Layout.fillWidth: true
+            sourceComponent: runixCalculatorCardComponent
+            onLoaded: {
+                item.state = calculatorFixtureState
+                item.selected = true
+            }
+        }
+        QtObject {
+            id: calculatorFixtureState
+            property string command: ""
+            property string snapshot: JSON.stringify({input_revision: 1, result_revision: 1,
+                status: "ready", visible: true, copyable: true, expression: "(18.5 km) / (2 h)",
+                answer: "9.25 km/h", approximate: false, currency: "", warning: "",
+                initial_selection: false, availability: "available", replacement_revision: 0,
+                replacement_text: ""})
+        }
         Label { text: "Text" }
         Loader {
             id: plainField
