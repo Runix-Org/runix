@@ -107,9 +107,9 @@ func validateControl(request Request) (string, error) {
 		return "", errors.New("control action does not accept arguments")
 	}
 	switch request.Name {
-	case "show", "hide", "toggle", "quit":
+	case "show", "hide", "toggle", "quit", "noop":
 		return request.Name, nil
 	default:
-		return "", errors.New("control action must be show, hide, toggle, or quit")
+		return "", errors.New("control action must be show, hide, toggle, quit, or noop")
 	}
 }

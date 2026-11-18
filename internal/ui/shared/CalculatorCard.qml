@@ -20,7 +20,7 @@ FocusScope {
     signal selectionRequested()
     signal activated(var captured)
     visible: !!info.visible
-    implicitHeight: visible ? content.implicitHeight + 16 : 0
+    implicitHeight: visible ? 176 : 0
     Keys.onUpPressed: function(event) { moved(-1); event.accepted = true }
     Keys.onDownPressed: function(event) { moved(1); event.accepted = true }
     Keys.onReturnPressed: function(event) {
@@ -33,6 +33,7 @@ FocusScope {
     }
     Rectangle {
         anchors.fill: parent
+        anchors.topMargin: 24
         radius: runixControlStyle.radius
         color: root.selected ? activeAppearance.surfaces.selected
             : tap.pressed ? runixControlStyle.press : hover.hovered ? runixControlStyle.hover : "transparent"
@@ -45,7 +46,10 @@ FocusScope {
     }
     Rectangle {
         anchors.fill: parent
-        anchors.margins: -2
+        anchors.topMargin: 24
+        anchors.leftMargin: -2
+        anchors.rightMargin: -2
+        anchors.bottomMargin: -2
         color: "transparent"
         border.width: 2
         border.color: runixControlStyle.focus
@@ -63,76 +67,137 @@ FocusScope {
         }
         onTapped: if (tapCount === 1) root.activated(root.pressedRevision)
     }
+    Label {
+        text: "Calculator"
+        textFormat: Text.PlainText
+        color: runixControlStyle.secondary
+        font.pixelSize: 12
+        leftPadding: runixControlStyle.spacing
+    }
     RowLayout {
-        id: content
+        id: panel
         anchors.fill: parent
-        anchors.margins: runixControlStyle.spacing
-        spacing: runixControlStyle.spacing
-        ScrollView {
-            id: expressionScroll
+        anchors.topMargin: 24 + runixControlStyle.contentInset
+        anchors.leftMargin: runixControlStyle.contentInset
+        anchors.rightMargin: runixControlStyle.contentInset
+        anchors.bottomMargin: runixControlStyle.contentInset
+        spacing: runixControlStyle.contentInset
+        ColumnLayout {
             Layout.fillWidth: true
+            Layout.preferredWidth: 1
             Layout.minimumWidth: 0
-            Layout.preferredHeight: Math.min(88, Math.max(36, expressionContent.implicitHeight))
-            implicitHeight: Layout.preferredHeight
-            contentWidth: availableWidth
-            contentHeight: expressionContent.implicitHeight
-            clip: true
-            ScrollBar.vertical: runixScrollBarComponent.createObject(null)
-            ColumnLayout {
-                id: expressionContent
-                width: Math.max(0, expressionScroll.availableWidth - expressionScroll.effectiveScrollBarWidth)
-                Label {
-                    Layout.fillWidth: true
-                    text: root.info.expression || ""
-                    textFormat: Text.PlainText
-                    wrapMode: Text.WrapAnywhere
-                    color: runixControlStyle.secondary
-                }
-                Label {
-                    visible: !!root.info.warning || !!root.info.refresh_error
-                    Layout.fillWidth: true
-                    text: [root.info.warning || "", root.info.refresh_error || ""].filter(Boolean).join(" · ")
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    color: runixControlStyle.hueText("yellow")
-                    font.pixelSize: 12
+            Layout.fillHeight: true
+            spacing: runixControlStyle.spacing
+            Flickable {
+                id: expressionScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: width
+                contentHeight: expressionContent.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: runixScrollBarComponent.createObject(null, {
+                    visible: Qt.binding(function() {
+                        return expressionScroll.contentHeight > expressionScroll.height
+                    })
+                })
+                Column {
+                    id: expressionContent
+                    height: implicitHeight
+                    width: expressionScroll.width - (expressionScroll.ScrollBar.vertical.visible ? 10 : 0)
+                    y: Math.max(0, (expressionScroll.height - implicitHeight) / 2)
+                    spacing: runixControlStyle.spacing
+                    Label {
+                        width: parent.width
+                        text: root.info.expression || ""
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        horizontalAlignment: Text.AlignHCenter
+                        color: runixControlStyle.text
+                        font.pixelSize: 24
+                        font.weight: Font.DemiBold
+                    }
+                    Label {
+                        visible: !!root.info.warning || !!root.info.refresh_error
+                        width: parent.width
+                        text: [root.info.warning || "", root.info.refresh_error || ""].filter(Boolean).join(" · ")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        horizontalAlignment: Text.AlignHCenter
+                        color: runixControlStyle.hueText("yellow")
+                        font.pixelSize: 12
+                    }
                 }
             }
+            Label {
+                Layout.alignment: Qt.AlignHCenter
+                text: "Expression"
+                color: runixControlStyle.secondary
+                font.pixelSize: 12
+            }
         }
-        Rectangle { Layout.fillHeight: true; width: 1; color: runixControlStyle.separator }
-        ScrollView {
-            id: answerScroll
+        ColumnLayout {
+            Layout.fillHeight: true
+            spacing: runixControlStyle.spacing
+            Rectangle {
+                Layout.fillHeight: true
+                Layout.alignment: Qt.AlignHCenter
+                implicitWidth: 1
+                color: runixControlStyle.separator
+            }
+            Label {
+                text: "→"
+                color: runixControlStyle.secondary
+                font.pixelSize: 24
+            }
+            Rectangle {
+                Layout.fillHeight: true
+                Layout.alignment: Qt.AlignHCenter
+                implicitWidth: 1
+                color: runixControlStyle.separator
+            }
+        }
+        ColumnLayout {
             Layout.fillWidth: true
+            Layout.preferredWidth: 1
             Layout.minimumWidth: 0
-            Layout.preferredHeight: Math.min(88, Math.max(36, answerContent.implicitHeight))
-            implicitHeight: Layout.preferredHeight
-            contentWidth: availableWidth
-            contentHeight: answerContent.implicitHeight
-            clip: true
-            ScrollBar.vertical: runixScrollBarComponent.createObject(null)
-            ColumnLayout {
-                id: answerContent
-                width: Math.max(0, answerScroll.availableWidth - answerScroll.effectiveScrollBarWidth)
+            Layout.fillHeight: true
+            spacing: runixControlStyle.spacing
+            Flickable {
+                id: answerScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: width
+                contentHeight: answerContent.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: runixScrollBarComponent.createObject(null, {
+                    visible: Qt.binding(function() {
+                        return answerScroll.contentHeight > answerScroll.height
+                    })
+                })
                 Label {
-                    Layout.fillWidth: true
+                    id: answerContent
+                    height: implicitHeight
+                    width: answerScroll.width - (answerScroll.ScrollBar.vertical.visible ? 10 : 0)
+                    y: Math.max(0, (answerScroll.height - implicitHeight) / 2)
                     text: root.info.answer || "Answer unavailable"
                     textFormat: Text.PlainText
                     wrapMode: root.info.copyable ? Text.WrapAnywhere : Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
                     color: runixControlStyle.text
-                    font.pixelSize: root.info.copyable ? 20 : 14
-                    font.bold: !!root.info.copyable
-                    horizontalAlignment: Text.AlignRight
+                    font.pixelSize: root.info.copyable ? 28 : 14
+                    font.weight: root.info.copyable ? Font.DemiBold : Font.Normal
                 }
-                Label {
-                    visible: !!root.info.copyable
-                    Layout.fillWidth: true
-                    text: (root.info.approximate ? "Approximate" : "Exact")
-                        + (root.info.currency ? " · Currency" : "")
-                    textFormat: Text.PlainText
-                    color: runixControlStyle.secondary
-                    font.pixelSize: 12
-                    horizontalAlignment: Text.AlignRight
-                }
+            }
+            Label {
+                Layout.alignment: Qt.AlignHCenter
+                visible: !!root.info.copyable
+                text: (root.info.approximate ? "Approximate result" : "Exact result")
+                    + (root.info.currency ? " · Currency" : "")
+                textFormat: Text.PlainText
+                color: runixControlStyle.secondary
+                font.pixelSize: 12
             }
         }
     }

@@ -46,8 +46,6 @@ ApplicationWindow {
     flags: Qt.Window | Qt.FramelessWindowHint
     onClosing: Qt.quit()
     property var launchInfo: ({busy: false})
-    property bool integrationOpen: false
-    property bool integrationStartupResolved: false
     property bool shortcutStarted: false
     property bool shortcutStartupResolved: false
     property int searchResetSignal: 0
@@ -60,7 +58,6 @@ ApplicationWindow {
     readonly property var searchInfo: searchContext ? searchContext.info : ({})
     readonly property var calculatorInfo: calculatorContext && calculatorContext.state
         ? JSON.parse(calculatorContext.state.snapshot) : ({visible: false})
-    readonly property var integrationContext: integrationPanel.count ? integrationPanel.itemAt(0) : null
     readonly property var shortcutContext: shortcutPanel.count ? shortcutPanel.itemAt(0) : null
     readonly property var shortcutFormInfo: shortcutForm.item ? shortcutForm.item.info : ({active: false})
     readonly property bool shortcutFormOpen: !!shortcutFormInfo.active
@@ -75,7 +72,7 @@ ApplicationWindow {
     property var pendingFormNavigation: null
     property Item discardInvokingFocus: null
     function openShortcutFormFromCommand() {
-        if (!window.visible || settingsOpen || integrationOpen || onboarding || shortcutFormOpen
+        if (!window.visible || settingsOpen || onboarding || shortcutFormOpen
                 || !shortcutForm.item) return false
         shortcutForm.item.request("open")
         return shortcutFormOpen
@@ -104,7 +101,7 @@ ApplicationWindow {
         Qt.callLater(window.restoreFormOrSearchFocus)
     }
     property int actionEpoch: 0
-    readonly property string actionSurface: shortcutFormOpen ? "create-shortcut" : integrationOpen ? "integration"
+    readonly property string actionSurface: shortcutFormOpen ? "create-shortcut"
         : settingsOpen ? (onboarding || settingsTab === "shortcut" ? "shortcut" : settingsTab) : "search"
     // Modal scrims opt into the guard; they remain above this nonmodal overlay.
     Overlay.modal: Rectangle {
@@ -135,10 +132,7 @@ ApplicationWindow {
         : actionSurface === "appearance" ? (appearanceSettings.item ? appearanceSettings.item.actionRevision : "")
         : actionSurface === "calculator" ? (calculatorSettings.item ? calculatorSettings.item.actionRevision : "")
         : actionSurface === "shortcut" ? JSON.stringify([onboarding, shortcutInfo.saved, shortcutInfo.candidate,
-                                                         shortcutInfo.can_save, shortcutInfo.recording])
-        : actionSurface === "integration" && integrationContext
-            ? JSON.stringify([integrationContext.info.phase, integrationContext.info.module_state,
-                              integrationContext.info.available, integrationContext.info.automatic]) : "")
+                                                         shortcutInfo.can_save, shortcutInfo.recording]) : "")
     function action(id, label, enabled, busy, destructive, shortcut) {
         return {id: id, label: label, enabled: !!enabled, busy: !!busy, destructive: !!destructive,
                 shortcut: shortcut || "", context: actionContextKey,
@@ -182,21 +176,9 @@ ApplicationWindow {
             const info = shortcutInfo, ready = !info.busy && !info.recording
             const values = [action("apply", onboarding ? "Save and continue" : "Save",
                 ready && info.can_save, info.busy)]
-            if (info.saved) values.push(action("remove", "Remove", ready && info.available, info.busy, true))
-            values.push(action("refresh", "Check again", ready, info.busy))
-            values.push(action("integration", "Integration", ready, false))
+            if (info.saved) values.push(action("remove", "Remove", ready, info.busy, true))
+            values.push(action("check", "Check again", ready && info.check_again, info.busy))
             values.push(action("leave", onboarding ? "Not now" : "Back to applications", ready, false))
-            return values
-        }
-        if (actionSurface === "integration" && integrationContext) {
-            const setup = integrationContext, info = setup.info
-            const values = [action("continue", info.available ? "Continue" : "Not now", !info.busy, info.busy)]
-            if (setup.needsInstall && info.path)
-                values.push(action("install", info.module_state === "missing" ? "Install" : "Update",
-                    !info.busy, info.busy))
-            if (info.require && !info.available)
-                values.push(action("confirm", "Reload and check", !info.busy && info.module_state === "current", info.busy))
-            values.push(action("refresh", "Check again", !info.busy, info.busy))
             return values
         }
         return [] // Browser settings commit immediately; there is no Submit transaction.
@@ -206,7 +188,7 @@ ApplicationWindow {
         const current = contextActions.find(function(value) { return value.id === captured.id })
         if (!current || !current.enabled || current.busy) return false
         if (actionSurface === "search" && selectedTarget.kind === "calculator") {
-            if (onboarding || integrationOpen || settingsOpen || !searchContext || !calculatorContext
+            if (onboarding || settingsOpen || !searchContext || !calculatorContext
                     || !calculatorInfo.visible) return false
             const operation = ({copy: "copy", "copy-expression": "copy-expression",
                 "put-answer": "put-answer", "refresh-rates": "refresh-rates"})[current.id]
@@ -214,7 +196,7 @@ ApplicationWindow {
             calculatorContext.state.command = JSON.stringify({action: operation,
                 input_revision: calculatorInfo.input_revision, result_revision: calculatorInfo.result_revision})
         } else if (actionSurface === "search") {
-            if (onboarding || integrationOpen || !searchContext) return false
+            if (onboarding || !searchContext) return false
             if (current.id === "primary")
                 searchContext.activatePrimary({id: searchInfo.selected_id, generation: searchInfo.applied_generation})
             else if (shortcutForm.item && (current.id === "edit-shortcut" || current.id === "delete-shortcut")) {
@@ -229,22 +211,11 @@ ApplicationWindow {
         } else if (actionSurface === "calculator" && calculatorSettings.item) {
             return calculatorSettings.item.dispatchAction(current.id)
         } else if (actionSurface === "shortcut") {
-            if (current.id === "integration") openIntegration()
-            else if (current.id === "leave") {
+            if (current.id === "leave") {
                 shortcutRequest("cancel")
                 if (onboarding) shortcutRequest("skip")
                 else settingsOpen = false
-            } else {
-                if (current.id === "refresh") integrationContext.request("refresh")
-                shortcutRequest(current.id)
-            }
-        } else if (actionSurface === "integration") {
-            if (current.id === "continue") {
-                integrationStartupResolved = true
-                integrationOpen = false
-                startShortcutSetup()
-                if (shortcutStarted) shortcutRequest("refresh")
-            } else integrationContext.request(current.id)
+            } else shortcutRequest(current.id)
         } else return false
         return true
     }
@@ -272,20 +243,14 @@ ApplicationWindow {
         if (panel) panel.request(action)
     }
     function startShortcutSetup() {
-        if (!integrationStartupResolved || integrationOpen || shortcutStarted) return
+        if (shortcutStarted) return
         shortcutStarted = true
         shortcutRequest("startup")
     }
-    function openIntegration() {
-        shortcutRequest("cancel")
-        integrationOpen = true
-        integrationPanel.itemAt(0).request("refresh")
-    }
     function openSettingsFromCommand() {
         if (shortcutFormOpen) return false
-        if (!window.visible || window.settingsOpen || window.integrationOpen || window.onboarding) return false
+        if (!window.visible || window.settingsOpen || window.onboarding) return false
         window.settingsOpen = true
-        integrationPanel.itemAt(0).request("refresh")
         window.shortcutRequest("refresh")
         return true
     }
@@ -294,22 +259,20 @@ ApplicationWindow {
     function requestSettingsRoute(section) {
         if (!["settings", "appearance", "shortcut"].includes(section) || window.shortcutInfo.recording)
             return false
-        if (window.shortcutStartupResolved && (window.onboarding || window.integrationOpen)) return false
+        if (window.shortcutStartupResolved && window.onboarding) return false
         if (shortcutFormOpen) return leaveShortcutForm(function() { window.requestSettingsRoute(section) })
         pendingSettingsRoute = section === "settings" ? "appearance" : section
         applySettingsRoute()
         return true
     }
     function applySettingsRoute() {
-        if (!pendingSettingsRoute || !integrationStartupResolved || !shortcutStartupResolved
-                || integrationOpen || onboarding) return
+        if (!pendingSettingsRoute || !shortcutStartupResolved || onboarding) return
         const section = pendingSettingsRoute
         pendingSettingsRoute = ""
         shortcutRequest("cancel")
         settingsTab = section
         focusScaleOnLoad = section === "appearance"
         settingsOpen = true
-        integrationPanel.itemAt(0).request("refresh")
         shortcutRequest("refresh")
         Qt.callLater(function() {
             if (section === "appearance" && appearanceSettings.item) {
@@ -318,9 +281,7 @@ ApplicationWindow {
             }
         })
     }
-    onIntegrationStartupResolvedChanged: Qt.callLater(window.applySettingsRoute)
     onShortcutStartupResolvedChanged: Qt.callLater(window.applySettingsRoute)
-    onIntegrationOpenChanged: { actionEpoch++; Qt.callLater(window.applySettingsRoute) }
     onOnboardingChanged: { actionEpoch++; Qt.callLater(window.applySettingsRoute) }
     function backFromSettings() {
         if (!window.onboarding) window.searchResetSignal++
@@ -385,11 +346,7 @@ ApplicationWindow {
             if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return }
             if (window.shortcutFormOpen) { window.leaveShortcutForm(null); return }
             if (window.settingsOpen && !window.onboarding) {
-                if (window.integrationOpen) {
-                    window.integrationOpen = false
-                    window.integrationStartupResolved = true
-                    window.startShortcutSetup()
-                } else window.backFromSettings()
+                window.backFromSettings()
                 return
             }
             window.requestVisibility("hide")
@@ -448,11 +405,11 @@ ApplicationWindow {
         anchors.margins: 16
         spacing: 8
         RowLayout {
-            visible: window.shortcutFormOpen || window.settingsOpen || window.integrationOpen || window.onboarding
+            visible: window.shortcutFormOpen || window.settingsOpen || window.onboarding
             // Shortcut forms keep their own return semantics; ordinary Settings still resets search.
             Label {
                 text: window.shortcutFormOpen ? window.shortcutFormLabel
-                    : window.onboarding ? "Shortcut setup" : window.settingsOpen ? "Settings" : "Integration"
+                    : window.onboarding ? "Shortcut setup" : "Settings"
                 font.pixelSize: 20
                 Layout.fillWidth: true
                 MouseArea { anchors.fill: parent; onPressed: windowPolicy.startMove() }
@@ -461,26 +418,13 @@ ApplicationWindow {
                 text: "Back"
                 id: backButton
                 objectName: "settings-back"
-                visible: window.shortcutFormOpen || (window.settingsOpen && !window.integrationOpen && !window.onboarding)
+                visible: window.shortcutFormOpen || (window.settingsOpen && !window.onboarding)
                 enabled: !window.shortcutFormOpen || !window.shortcutFormInfo.busy
                 onClicked: window.shortcutFormOpen ? window.leaveShortcutForm(null) : window.backFromSettings()
             }
-            Action {
-                id: integrationButton
-                objectName: "settings-integration"
-                text: window.integrationOpen ? "Back" : "Integration"
-                visible: window.integrationOpen || window.settingsOpen || window.onboarding
-                onClicked: {
-                    if (window.integrationOpen) {
-                        window.integrationOpen = false
-                        window.integrationStartupResolved = true
-                        window.startShortcutSetup()
-                    } else window.openIntegration()
-                }
-            }
         }
         GridLayout {
-            visible: window.settingsOpen && !window.onboarding && !window.integrationOpen
+            visible: window.settingsOpen && !window.onboarding
             Layout.fillWidth: true
             columns: width >= 800 ? 2 : 1
             RowLayout {
@@ -522,7 +466,7 @@ ApplicationWindow {
             objectName: "settings-appearance-panel"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: window.settingsOpen && !window.onboarding && !window.integrationOpen && window.settingsTab === "appearance"
+            visible: window.settingsOpen && !window.onboarding && window.settingsTab === "appearance"
             sourceComponent: visible ? runixAppearanceSettingsComponent : null
             onItemChanged: window.actionEpoch++
             onLoaded: {
@@ -540,7 +484,7 @@ ApplicationWindow {
             objectName: "settings-browser-panel"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: window.settingsOpen && !window.onboarding && !window.integrationOpen && window.settingsTab === "browser"
+            visible: window.settingsOpen && !window.onboarding && window.settingsTab === "browser"
             sourceComponent: visible ? runixBrowserSettingsComponent : null
         }
         Loader {
@@ -548,8 +492,7 @@ ApplicationWindow {
             objectName: "settings-calculator-panel"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: window.settingsOpen && !window.onboarding && !window.integrationOpen
-                && window.settingsTab === "calculator"
+            visible: window.settingsOpen && !window.onboarding && window.settingsTab === "calculator"
             sourceComponent: visible ? runixCalculatorSettingsComponent : null
             onLoaded: {
                 item.calculatorInfo = Qt.binding(function() { return window.calculatorInfo.settings })
@@ -588,174 +531,6 @@ ApplicationWindow {
             }
         }
         Repeater {
-            id: integrationPanel
-            model: integrationState
-            delegate: ColumnLayout {
-                id: setup
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                visible: window.integrationOpen
-                readonly property var info: JSON.parse(model.snapshot)
-                property bool copied: false
-                readonly property bool needsInstall: info.module_state === "missing" || info.module_state === "stale"
-                function request(action) {
-                    model.command = JSON.stringify({action: action, automatic: automatic.item ? automatic.item.checked : false})
-                }
-                onInfoChanged: {
-                    if (!window.integrationStartupResolved) {
-                        window.integrationOpen = info.phase !== "ready" && info.phase !== "unavailable"
-                        if (!info.busy && !window.integrationOpen) {
-                            window.integrationStartupResolved = true
-                            Qt.callLater(window.startShortcutSetup)
-                        }
-                    }
-                    if (window.shortcutStarted && !info.busy) window.shortcutRequest("refresh")
-                }
-                ScrollView {
-                    id: setupScroll
-                    ScrollBar.vertical: runixScrollBarComponent.createObject(null)
-                    background: Item {}
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    contentWidth: availableWidth
-                    contentHeight: setupContent.implicitHeight + 8
-                    ColumnLayout {
-                        id: setupContent
-                        x: 4
-                        y: 4
-                        width: Math.max(0, setupScroll.availableWidth - 8)
-                        spacing: runixControlStyle.formRowSpacing
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Label {
-                                text: "Hyprland integration"
-                                font.pixelSize: runixControlStyle.headingSize
-                                Layout.fillWidth: true
-                            }
-                            Label {
-                                text: setup.info.busy ? "Checking…" : setup.info.available ? "Connected" : "Not connected"
-                                color: setup.info.busy ? runixControlStyle.loader : setup.info.available
-                                    ? runixControlStyle.hueText("green") : runixControlStyle.secondary
-                                font.pixelSize: 12
-                            }
-                        }
-                        Notice {
-                            text: setup.info.status || ""
-                            hue: setup.info.phase === "error" ? "red" : setup.info.available ? "green" : "blue"
-                        }
-                        Pane {
-                            Layout.fillWidth: true
-                            visible: !!setup.info.path
-                            padding: 16
-                            background: Item {}
-                            ColumnLayout {
-                                anchors.fill: parent
-                                spacing: 8
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    Label {
-                                        text: "1. Install module"
-                                        font.bold: true
-                                        Layout.fillWidth: true
-                                    }
-                                    Label {
-                                        visible: setup.info.module_state === "current"
-                                        text: "Current version installed"
-                                        color: runixControlStyle.hueText("green")
-                                    }
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: setup.info.path || ""
-                                    textFormat: Text.PlainText
-                                    font.family: "monospace"
-                                    font.pixelSize: 12
-                                    color: runixControlStyle.secondary
-                                    wrapMode: Text.WrapAnywhere
-                                }
-                            }
-                        }
-                        Pane {
-                            Layout.fillWidth: true
-                            visible: !!setup.info.require && !setup.info.available
-                            padding: 16
-                            background: Item {}
-                            ColumnLayout {
-                                anchors.fill: parent
-                                spacing: 10
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    Label {
-                                        text: "2. Connect to Hyprland"
-                                        font.bold: true
-                                        Layout.fillWidth: true
-                                    }
-                                    Action {
-                                        objectName: "copyIntegration"
-                                        text: setup.copied ? "Copied" : "Copy"
-                                        onClicked: {
-                                            requireCode.item.selectAll()
-                                            requireCode.item.copy()
-                                            requireCode.item.deselect()
-                                            setup.copied = true
-                                            copiedTimer.restart()
-                                        }
-                                    }
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: "Add this line to hyprland.lua. Then click Reload and check."
-                                    color: runixControlStyle.secondary
-                                    wrapMode: Text.Wrap
-                                }
-                                Loader {
-                                    id: requireCode
-                                    Layout.fillWidth: true
-                                    sourceComponent: runixTextAreaComponent
-                                    onLoaded: {
-                                        item.objectName = "integrationCode"
-                                        item.text = Qt.binding(function() { return setup.info.require || "" })
-                                        item.textFormat = TextEdit.PlainText
-                                        item.font.family = "monospace"
-                                        item.font.pixelSize = 12
-                                        item.readOnly = true
-                                        item.wrapMode = TextEdit.WrapAnywhere
-                                        item.textChanged.connect(function() { setup.copied = false })
-                                    }
-                                }
-                            }
-                        }
-                        Loader {
-                            id: automatic
-                            Layout.fillWidth: true
-                            visible: setup.info.phase !== "unavailable"
-                            enabled: !setup.info.busy
-                            sourceComponent: runixCheckBoxComponent
-                            onLoaded: {
-                                item.text = "Install and update the module at startup"
-                                item.checked = Qt.binding(function() { return !!setup.info.automatic })
-                                item.toggled.connect(function() { setup.request("preference") })
-                            }
-                        }
-                        Label {
-                            Layout.fillWidth: true
-                            visible: setup.info.phase !== "unavailable"
-                            text: "Updates and connection checks reload Hyprland. Runix never changes your Hyprland configuration."
-                            font.pixelSize: 12
-                            color: runixControlStyle.secondary
-                            wrapMode: Text.Wrap
-                        }
-                    }
-                }
-                Timer {
-                    id: copiedTimer
-                    interval: 2000
-                    onTriggered: setup.copied = false
-                }
-            }
-        }
-        Repeater {
             id: shortcutPanel
             model: shortcutState
             delegate: ColumnLayout {
@@ -763,21 +538,11 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: runixControlStyle.spacing
-                visible: window.settingsOpen && !window.integrationOpen && (window.onboarding || window.settingsTab === "shortcut")
+                visible: window.settingsOpen && (window.onboarding || window.settingsTab === "shortcut")
                 readonly property var info: JSON.parse(model.snapshot)
                 readonly property var focusControl: window.onboarding ? onboardingSkip.item : backButton.item
                 function record() { request(info.recording ? "cancel" : "record") }
                 function request(action) { model.command = JSON.stringify({action: action}) }
-                function combination(value) {
-                    if (!value) return "Not assigned"
-                    let parts = []
-                    if (value.modifiers & 4) parts.push("Ctrl")
-                    if (value.modifiers & 8) parts.push("Alt")
-                    if (value.modifiers & 1) parts.push("Shift")
-                    if (value.modifiers & 64) parts.push("Super")
-                    parts.push("Keycode " + value.keycode)
-                    return parts.join(" + ")
-                }
                 function savedStatus(value) {
                     switch (value) {
                     case "active": return "Ready to use"
@@ -789,13 +554,7 @@ ApplicationWindow {
                     }
                 }
                 function candidateStatus(value) {
-                    switch (value) {
-                    case "owned": return "Assigned to runix"
-                    case "free": return "Available"
-                    case "foreign":
-                    case "conflict": return "Already in use"
-                    default: return "Could not check this key combination"
-                    }
+                    return value === "owned" || value === "active" ? "Assigned to runix" : "Recorded; checked when you save"
                 }
                 onInfoChanged: {
                     const wasOnboarding = window.onboarding
@@ -833,7 +592,7 @@ ApplicationWindow {
                     }
                     Label {
                         Layout.fillWidth: true
-                        text: "Saved: " + shortcuts.combination(shortcuts.info.saved)
+                        text: "Saved: " + (shortcuts.info.saved_label || "Not assigned")
                             + " · " + shortcuts.savedStatus(shortcuts.info.status)
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
@@ -844,10 +603,36 @@ ApplicationWindow {
                     }
                     Label {
                         Layout.fillWidth: true
-                        visible: !shortcuts.info.available
-                        text: "To set a shortcut, connect the Hyprland module in Integration. "
-                            + "You can also continue without a shortcut."
+                        text: "The shortcut works while runix is running, even with the window hidden. "
+                            + "Quit disables it until you start runix again."
+                        color: runixControlStyle.secondary
                         wrapMode: Text.Wrap
+                    }
+                    Loader {
+                        objectName: "shortcut-autostart"
+                        Layout.fillWidth: true
+                        sourceComponent: runixCheckBoxComponent
+                        onLoaded: {
+                            item.text = "Start at login"
+                            item.checked = Qt.binding(function() {
+                                return !!shortcuts.info.autostart && shortcuts.info.autostart.enabled
+                            })
+                            item.enabled = Qt.binding(function() { return !shortcuts.info.busy && !shortcuts.info.recording })
+                            item.toggled.connect(function() {
+                                shortcuts.request(item.checked ? "autostart-on" : "autostart-off")
+                            })
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: "Start runix hidden through XDG autostart. Your session must run XDG autostart entries. "
+                            + "Saving a shortcut does not enable this. Remove duplicate runix startup lines yourself."
+                        color: runixControlStyle.secondary
+                        wrapMode: Text.Wrap
+                    }
+                    Notice {
+                        text: shortcuts.info.autostart ? shortcuts.info.autostart.error || "" : ""
+                        hue: "red"
                     }
                     Pane {
                         Layout.fillWidth: true
@@ -873,7 +658,7 @@ ApplicationWindow {
                         Label {
                             width: parent.width
                             text: shortcuts.info.recording ? "Press a key combination. Press Escape to cancel."
-                                : shortcuts.info.candidate ? "New shortcut: " + shortcuts.combination(shortcuts.info.candidate)
+                                : shortcuts.info.candidate ? "New shortcut: " + shortcuts.info.candidate_label
                                     + " · " + shortcuts.candidateStatus(shortcuts.info.candidate_status)
                                 : "Press Record shortcut, then press a key. You can hold Ctrl, Alt, Shift, or Super."
                             textFormat: Text.PlainText
@@ -900,7 +685,9 @@ ApplicationWindow {
                     }
                     Label {
                         Layout.fillWidth: true
-                        text: "A keycode is the number of a physical key. It stays the same when you change keyboard layouts."
+                        text: "Shortcuts use key symbols, not physical positions. The compositor decides how they match "
+                            + "across layouts. Recording uses the active layout's unshifted symbol. "
+                            + "Other apps' bindings that bypass shortcut inhibition cannot be suppressed."
                         color: runixControlStyle.secondary
                         wrapMode: Text.Wrap
                     }
@@ -938,8 +725,6 @@ ApplicationWindow {
             model: catalogState
             delegate: ColumnLayout {
                 id: catalog
-                visible: !window.shortcutFormOpen && !window.integrationOpen && !window.settingsOpen
-                    && window.shortcutStartupResolved
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 readonly property bool loading: model.loading
@@ -1092,7 +877,6 @@ ApplicationWindow {
                             }
                             function updateFocus() {
                                 launcher.query = window.shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
-                                    : window.integrationOpen ? integrationButton.item
                                     : window.settingsOpen ? (window.onboarding && shortcutPanel.itemAt(0)
                                         ? shortcutPanel.itemAt(0).focusControl : backButton.item) : item
                                 if (window.visible && launcher.query) launcher.query.forceActiveFocus()
@@ -1100,7 +884,6 @@ ApplicationWindow {
                             Connections {
                                 target: window
                                 function onSearchResetSignalChanged() { search.resetSearch() }
-                                function onIntegrationOpenChanged() { query.updateFocus() }
                                 function onSettingsOpenChanged() { query.updateFocus() }
                                 function onOnboardingChanged() { query.updateFocus() }
                             }
@@ -1140,6 +923,9 @@ ApplicationWindow {
                             sourceComponent: resultListComponent
                             onLoaded: {
                                 item.state = model
+                                item.visible = Qt.binding(function() {
+                                    return !window.calculatorInfo.visible || results.item.info.count > 0
+                                })
                                 item.providerLoading = Qt.binding(function() { return catalog.loading })
                                 item.providerUnavailable = Qt.binding(function() { return catalog.unavailable })
                                 item.selectionVisible = Qt.binding(function() {

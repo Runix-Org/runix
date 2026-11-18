@@ -63,11 +63,38 @@ func (s *cacheSuite) TestRejectsUnsafeManagedDirectoryAndPayload() {
 	s.Require().NoError(os.Symlink(s.temp, filepath.Join(root, "runix")))
 	_, err := extractPayload(payload)
 	s.Error(err)
+}
 
-	s.Require().NoError(os.Remove(filepath.Join(root, "runix")))
-	s.Require().NoError(os.Mkdir(filepath.Join(root, "runix"), 0o755))
+func (s *cacheSuite) TestRepairsOwnedManagedDirectoryModes() {
+	payload := []byte("bridge")
+	root := filepath.Join(s.temp, "cache", "runix")
+	s.Require().NoError(os.MkdirAll(root, 0o700))
+	s.Require().NoError(os.Chmod(root, 0o755))
+	qtCache := filepath.Join(root, "qtshadercache-x86_64-little_endian-lp64")
+	s.Require().NoError(os.WriteFile(qtCache, []byte("Qt cache"), 0o600))
+	path, err := extractPayload(payload)
+	s.Require().NoError(err)
+	info, err := os.Stat(root)
+	s.Require().NoError(err)
+	s.Equal(os.FileMode(0o700), info.Mode().Perm())
+
+	directories := []string{root, filepath.Dir(filepath.Dir(path)), filepath.Dir(path)}
+	for _, directory := range directories {
+		s.Require().NoError(os.Chmod(directory, 0o755))
+	}
 	_, err = extractPayload(payload)
-	s.ErrorContains(err, "mode 0700")
+	s.Require().NoError(err)
+	for _, directory := range directories {
+		info, err = os.Stat(directory)
+		s.Require().NoError(err)
+		s.Equal(os.FileMode(0o700), info.Mode().Perm(), directory)
+	}
+	contents, err := os.ReadFile(path)
+	s.Require().NoError(err)
+	s.Equal(payload, contents)
+	contents, err = os.ReadFile(qtCache)
+	s.Require().NoError(err)
+	s.Equal([]byte("Qt cache"), contents)
 }
 
 func (s *cacheSuite) TestRejectsSymlinkPayload() {

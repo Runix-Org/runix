@@ -1,9 +1,8 @@
-// Package hotkeysettings coordinates saved toggle assignments and Hyprland runtime state without Qt.
+// Package hotkeysettings stores native Wayland shortcut intent and coordinates its runtime binding.
 package hotkeysettings
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,15 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
-	"time"
 
-	"runix/internal/hyprlandhotkey"
+	"runix/internal/waylandhotkey"
 )
 
-// Assignment identifies the action explicitly; keycodes are physical XKB positions.
+// Assignment is the saved intent for the single toggle action.
 type Assignment struct {
 	Action string `json:"action"`
-	hyprlandhotkey.Combination
+	waylandhotkey.Combination
 }
 
 type document struct {
@@ -59,8 +57,9 @@ func (s store) read() (*Assignment, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	if !info.Mode().IsRegular() {
-		return nil, "", errors.New("hotkey assignments must be a regular file")
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || int(owner.Uid) != os.Getuid() {
+		return nil, "", errors.New("hotkey assignments must be an owner-only 0600 regular file")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 65537))
 	if err != nil {
@@ -69,35 +68,35 @@ func (s store) read() (*Assignment, string, error) {
 	if len(data) > 65536 {
 		return nil, "", errors.New("hotkey assignments exceed 64 KiB")
 	}
+	digest := sha256.Sum256(data)
+	token := hex.EncodeToString(digest[:])
 	var saved document
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err = decoder.Decode(&saved); err != nil {
-		return nil, "", fmt.Errorf("read hotkey assignments: %w", err)
+		return nil, token, fmt.Errorf("read hotkey assignments: %w", err)
 	}
 	if err = decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return nil, "", errors.New("hotkey assignments must contain one JSON object")
+		return nil, token, errors.New("hotkey assignments must contain one JSON object")
 	}
-	if saved.Version != 1 || saved.Assignments == nil || len(saved.Assignments) > 1 {
-		return nil, "", errors.New("unsupported hotkey assignments schema")
+	if saved.Version != 2 || saved.Assignments == nil || len(saved.Assignments) > 1 {
+		return nil, token, errors.New("unsupported hotkey assignments schema")
 	}
-	digest := sha256.Sum256(data)
-	token := hex.EncodeToString(digest[:])
 	if len(saved.Assignments) == 0 {
 		return nil, token, nil
 	}
 	assignment := saved.Assignments[0]
 	if assignment.Action != "toggle" {
-		return nil, "", errors.New("unsupported hotkey action")
+		return nil, token, errors.New("unsupported hotkey action")
 	}
 	if err = assignment.Validate(); err != nil {
-		return nil, "", err
+		return nil, token, err
 	}
 	return &assignment, token, nil
 }
 
 func (s store) save(assignment *Assignment) (bool, error) {
-	saved := document{Version: 1, Assignments: []Assignment{}}
+	saved := document{Version: 2, Assignments: []Assignment{}}
 	if assignment != nil {
 		saved.Assignments = append(saved.Assignments, *assignment)
 	}
@@ -111,19 +110,34 @@ func (s store) save(assignment *Assignment) (bool, error) {
 // The boolean marks the rename commit point. A directory fsync failure is not a
 // pre-commit failure: callers must reconcile the new file, not roll back runtime.
 func durableWrite(path string, data []byte) (bool, error) {
-	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() {
-			return false, errors.New("hotkey assignments must be a regular file")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return false, err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".hotkeys-*")
+	dirInfo, err := os.Lstat(dir)
+	if err != nil {
+		return false, err
+	}
+	dirOwner, ok := dirInfo.Sys().(*syscall.Stat_t)
+	if !ok || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 || int(dirOwner.Uid) != os.Getuid() {
+		return false, errors.New("hotkey directory must be a user-owned directory, not a symlink")
+	}
+	if info, statErr := os.Lstat(path); statErr == nil {
+		owner, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || int(owner.Uid) != os.Getuid() {
+			return false, errors.New("hotkey assignments must be an owner-only 0600 regular file")
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return false, statErr
+	}
+	f, err := os.CreateTemp(dir, ".hotkeys-*")
 	if err != nil {
 		return false, err
 	}
 	defer os.Remove(f.Name())
-	_, err = f.Write(data)
+	if err = f.Chmod(0o600); err == nil {
+		_, err = f.Write(data)
+	}
 	if err == nil {
 		err = f.Sync()
 	}
@@ -137,62 +151,10 @@ func durableWrite(path string, data []byte) (bool, error) {
 	if err = os.Rename(f.Name(), path); err != nil {
 		return false, err
 	}
-	directory, err := os.Open(filepath.Dir(path))
+	directory, err := os.Open(dir)
 	if err != nil {
 		return true, err
 	}
 	defer directory.Close()
 	return true, directory.Sync()
-}
-
-func (s store) lock(ctx context.Context) (*os.File, error) {
-	directory := filepath.Dir(s.path)
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		return nil, err
-	}
-	info, err := os.Lstat(directory)
-	if err != nil {
-		return nil, err
-	}
-	owner, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.IsDir() || int(owner.Uid) != os.Getuid() {
-		return nil, errors.New("hotkey directory must be a user-owned directory, not a symlink")
-	}
-	f, err := os.OpenFile(s.path+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	info, err = f.Stat()
-	if err == nil {
-		owner, ok = info.Sys().(*syscall.Stat_t)
-		if !ok || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || int(owner.Uid) != os.Getuid() {
-			err = errors.New("hotkey lock must be a user-owned 0600 regular file")
-		}
-	}
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	ticker := time.NewTicker(25 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if err = ctx.Err(); err != nil {
-			_ = f.Close()
-			return nil, err
-		}
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return f, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			_ = f.Close()
-			return nil, err
-		}
-		select {
-		case <-ctx.Done():
-			_ = f.Close()
-			return nil, ctx.Err()
-		case <-ticker.C:
-		}
-	}
 }

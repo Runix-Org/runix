@@ -84,7 +84,7 @@ const actionsDriver = `
             if (++ticks > 200) { fail("timed out at stage " + stage); return }
             switch (stage) {
             case 0:
-                if (!window.integrationStartupResolved || !window.shortcutStartupResolved) return
+                if (!window.shortcutStartupResolved) return
                 if (window.onboarding) {
                     window.toggleActions()
                     if (actionPanel.item.opened) { fail("onboarding opened background Actions"); return }

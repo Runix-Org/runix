@@ -2,192 +2,179 @@ package hotkeysettings
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
-	"runix/data/hyprland"
-	"runix/internal/hyprlandhotkey"
-	"runix/internal/integrationsetup"
+	"runix/internal/waylandhotkey"
 )
 
-type controllerSuite struct {
-	suite.Suite
-	controller *Controller
-	runtime    *inspectionRuntime
-	root       string
-}
+type controllerSuite struct{ suite.Suite }
 
 func TestControllerSuite(t *testing.T) { suite.Run(t, new(controllerSuite)) }
 
-func (s *controllerSuite) SetupTest() {
-	s.root = s.T().TempDir()
-	s.T().Setenv("XDG_CONFIG_HOME", s.root)
-	s.runtime = &inspectionRuntime{fakeRuntime: &fakeRuntime{state: hyprlandhotkey.State{
-		Version: 1, IntegrationID: hyprland.Identity, Epoch: "epoch-1", Revision: 1,
-		Ready: true, ToggleAvailable: true, Bindings: []hyprlandhotkey.Binding{},
-	}}}
-	s.controller = NewController(true)
-	s.Require().Nil(s.controller.initError)
-	s.controller.service.client = s.runtime
+type testBinding struct {
+	id        uint64
+	valid     bool
+	closed    int
+	activated int
 }
 
-func (s *controllerSuite) run(action string) UISnapshot {
-	return s.controller.Run(context.Background(), UICommand{Action: action}, true)
+func (b *testBinding) ID() uint64  { return b.id }
+func (b *testBinding) Valid() bool { return b.valid }
+func (b *testBinding) Activate()   { b.activated++ }
+func (b *testBinding) Close()      { b.closed++; b.valid = false }
+
+type (
+	requestResult struct {
+		binding Binding
+		err     error
+	}
+	testBackend struct {
+		results  []requestResult
+		requests []waylandhotkey.Combination
+		events   chan Event
+	}
+)
+
+func (b *testBackend) Request(ctx context.Context, combination waylandhotkey.Combination) (Binding, error) {
+	b.requests = append(b.requests, combination)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(b.results) == 0 {
+		return nil, errors.New("unexpected native request")
+	}
+	r := b.results[0]
+	b.results = b.results[1:]
+	return r.binding, r.err
+}
+func (b *testBackend) Events() <-chan Event { return b.events }
+
+func newTestController(t *testing.T) (*Controller, *testBackend) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", root)
+	backend := &testBackend{events: make(chan Event, 8)}
+	c := NewController(backend)
+	c.store = store{path: filepath.Join(root, "runix", "hotkeys.json"), write: durableWrite}
+	c.refresh()
+	return c, backend
 }
 
-func (s *controllerSuite) candidate(code uint32) UISnapshot {
-	return s.controller.Run(context.Background(), UICommand{
-		Action: "candidate", Combination: hyprlandhotkey.Combination{Keycode: code, Modifiers: 77},
-	}, true)
+func combo(key uint32) waylandhotkey.Combination {
+	return waylandhotkey.Combination{Keysym: key, Modifiers: waylandhotkey.Super}
 }
 
-func (s *controllerSuite) TestSkipSurvivesRestartAndPreservesPreferences() {
-	path := filepath.Join(s.root, "runix", "config.json")
-	s.Require().NoError(os.MkdirAll(filepath.Dir(path), 0o700))
-	s.Require().NoError(os.WriteFile(path,
-		[]byte(`{"integration_auto_update":true,"unrelated":{"kept":1}}`), 0o600))
-	s.True(s.run("startup").Onboarding)
-	snapshot := s.run("skip")
-	s.True(snapshot.Completed)
-	s.False(snapshot.Onboarding)
-	s.False(s.run("startup").Onboarding)
-	data, err := os.ReadFile(path)
+func saveCandidate(c *Controller, ctx context.Context, k uint32) UISnapshot {
+	c.Run(ctx, UICommand{Action: "candidate", Combination: combo(k)})
+	return c.Run(ctx, UICommand{Action: "apply"})
+}
+
+func (s *controllerSuite) TestReplacementRetainsOldBindingOnPersistenceFailure() {
+	c, b := newTestController(s.T())
+	old, replacement := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true}
+	b.results = append(b.results, requestResult{binding: old})
+	first := saveCandidate(c, context.Background(), 'p')
+	s.Require().True(first.Completed)
+	s.Require().NotNil(first.Saved)
+	s.Equal(1, old.activated)
+	c.store.write = func(string, []byte) (bool, error) { return false, errors.New("disk full") }
+	b.results = append(b.results, requestResult{binding: replacement})
+	failed := saveCandidate(c, context.Background(), 'q')
+	s.Require().NotNil(failed.Saved)
+	s.Equal(uint32('p'), failed.Saved.Keysym)
+	s.Same(old, c.active)
+	s.Zero(old.closed)
+	s.Equal(1, replacement.closed)
+	s.Zero(replacement.activated)
+}
+
+func (s *controllerSuite) TestBoundReplacementActivatesOnlyAfterCommit() {
+	c, b := newTestController(s.T())
+	old, replacement := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true}
+	b.results = append(b.results, requestResult{binding: old}, requestResult{binding: replacement})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	actual := saveCandidate(c, context.Background(), 'q')
+	s.True(actual.Completed)
+	s.Require().NotNil(actual.Saved)
+	s.Equal(uint32('q'), actual.Saved.Keysym)
+	s.Equal(1, old.closed)
+	s.Equal(1, replacement.activated)
+	s.Same(replacement, c.active)
+}
+
+func (s *controllerSuite) TestDeniedAndStaleBindingsPreserveSavedIntent() {
+	c, b := newTestController(s.T())
+	old := &testBinding{id: 1, valid: true}
+	b.results = append(b.results, requestResult{binding: old})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	b.results = append(b.results, requestResult{err: errors.New("conflict")})
+	actual := saveCandidate(c, context.Background(), 'q')
+	s.Require().NotNil(actual.Saved)
+	s.Equal(uint32('p'), actual.Saved.Keysym)
+	s.Same(old, c.active)
+	s.Zero(old.closed)
+	stale := &testBinding{id: 3, valid: false}
+	b.results = append(b.results, requestResult{binding: stale})
+	actual = saveCandidate(c, context.Background(), 'r')
+	s.Require().NotNil(actual.Saved)
+	s.Equal(uint32('p'), actual.Saved.Keysym)
+	s.Same(old, c.active)
+	s.Zero(old.closed)
+	s.Equal(1, stale.closed)
+}
+
+func (s *controllerSuite) TestRevocationPreservesIntentUntilExplicitCheck() {
+	c, b := newTestController(s.T())
+	first, recovered := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true}
+	b.results = append(b.results, requestResult{binding: first})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	c.Observe(context.Background(), Event{Kind: "revoked", Binding: first, Reason: 1})
+	s.Nil(c.active)
+	s.Equal(1, first.closed)
+	s.Require().NotNil(c.snapshot.Saved)
+	s.True(c.snapshot.CheckAgain)
+	before := len(b.requests)
+	c.Run(context.Background(), UICommand{Action: "refresh"})
+	s.Len(b.requests, before)
+	s.NotEmpty(c.snapshot.Error)
+	b.results = append(b.results, requestResult{binding: recovered})
+	actual := c.Run(context.Background(), UICommand{Action: "check"})
+	s.Same(recovered, c.active)
+	s.False(actual.CheckAgain)
+	s.Equal("active", actual.Status)
+}
+
+func (s *controllerSuite) TestRecorderSuspensionAndResume() {
+	c, b := newTestController(s.T())
+	first, resumed := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true}
+	b.results = append(b.results, requestResult{binding: first})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	actual := c.Run(context.Background(), UICommand{Action: "suspend"})
+	s.True(actual.Suspended)
+	s.Equal(1, first.closed)
+	b.results = append(b.results, requestResult{binding: resumed})
+	actual = c.Run(context.Background(), UICommand{Action: "resume"})
+	s.False(actual.Suspended)
+	s.Same(resumed, c.active)
+	s.Equal(1, resumed.activated)
+}
+
+func (s *controllerSuite) TestExternalFileChangeBlocksReplacement() {
+	c, b := newTestController(s.T())
+	old := &testBinding{id: 1, valid: true}
+	b.results = append(b.results, requestResult{binding: old})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	_, err := c.store.save(&Assignment{Action: "toggle", Combination: combo('x')})
 	s.Require().NoError(err)
-	var values map[string]json.RawMessage
-	s.Require().NoError(json.Unmarshal(data, &values))
-	s.Equal("true", string(values["integration_auto_update"]))
-	s.JSONEq(`{"kept":1}`, string(values["unrelated"]))
-}
-
-func (s *controllerSuite) TestUnavailableSetupCanBeSkippedWithoutIPC() {
-	s.controller.enabled = false
-	snapshot := s.controller.Run(context.Background(), UICommand{Action: "startup"}, false)
-	s.True(snapshot.Onboarding)
-	s.False(snapshot.Available)
-	s.False(snapshot.ErrorEvent)
-	snapshot = s.controller.Run(context.Background(), UICommand{
-		Action: "candidate", Combination: hyprlandhotkey.Combination{Keycode: 38},
-	}, false)
-	s.False(snapshot.CanSave)
-	s.NotEmpty(snapshot.CandidateError)
-	s.Zero(s.runtime.connects)
-	snapshot = s.controller.Run(context.Background(), UICommand{Action: "skip"}, false)
-	s.True(snapshot.Completed)
-	s.False(snapshot.Onboarding)
-	dismissed, err := integrationsetup.ShortcutSetupDismissed()
-	s.Require().NoError(err)
-	s.True(dismissed)
-}
-
-func (s *controllerSuite) TestFailedSaveStaysInOnboardingAndPreservesWorkingAssignment() {
-	s.True(s.run("startup").Onboarding)
-	s.True(s.candidate(38).CanSave)
-	s.controller.service.store.write = func(string, []byte) (bool, error) {
-		return false, errors.New("disk full")
-	}
-	snapshot := s.run("apply")
-	s.False(snapshot.Completed)
-	s.True(snapshot.Onboarding)
-	s.Nil(snapshot.Saved)
-	s.Contains(snapshot.Error, "disk full")
-	s.True(snapshot.ErrorEvent)
-	s.Empty(s.runtime.state.Bindings)
-	s.controller.service.store.write = durableWrite
-	s.candidate(38)
-	s.True(s.run("apply").Completed)
-	s.controller.service.store.write = func(string, []byte) (bool, error) {
-		return false, errors.New("disk full")
-	}
-	s.candidate(54)
-	snapshot = s.run("apply")
-	s.False(snapshot.Completed)
-	s.Require().NotNil(snapshot.Saved)
-	s.Equal(uint32(38), snapshot.Saved.Keycode)
-	s.Equal("active", snapshot.Status)
-	s.Equal(uint32(38), s.runtime.state.Bindings[0].Keycode)
-}
-
-func (s *controllerSuite) TestCandidateIsRecheckedAtSave() {
-	s.run("startup")
-	s.True(s.candidate(38).CanSave)
-	s.runtime.foreign = true
-	snapshot := s.run("apply")
-	s.False(snapshot.Completed)
-	s.False(snapshot.CanSave)
-	s.Equal("foreign", snapshot.CandidateStatus)
-	s.Nil(snapshot.Saved)
-	s.Empty(s.runtime.state.Bindings)
-}
-
-func (s *controllerSuite) TestOwnedForeignAndUnknownCandidatesAreDistinct() {
-	owned := hyprlandhotkey.Binding{Action: "toggle", Keycode: 38, Modifiers: 77, Enabled: true}
-	s.runtime.inspection = &hyprlandhotkey.Inspection{State: "owned", Owned: []hyprlandhotkey.Binding{owned}}
-	snapshot := s.candidate(38)
-	s.True(snapshot.CanSave)
-	s.Equal("owned", snapshot.CandidateStatus)
-	s.runtime.inspection.Foreign = []hyprlandhotkey.ForeignBinding{{Potential: true}}
-	snapshot = s.candidate(38)
-	s.False(snapshot.CanSave)
-	s.Equal("conflict", snapshot.CandidateStatus)
-	s.runtime.inspection = &hyprlandhotkey.Inspection{State: "unknown", Potential: true}
-	snapshot = s.candidate(38)
-	s.False(snapshot.CanSave)
-	s.Equal("unknown", snapshot.CandidateStatus)
-	s.NotEmpty(snapshot.CandidateError)
-}
-
-func (s *controllerSuite) TestDeliberateRemovalIsRememberedAndPreferenceFailureKeepsBinding() {
-	s.candidate(38)
-	s.Require().True(s.run("apply").Completed)
-	s.controller.dismiss = func() error { return errors.New("read-only preferences") }
-	snapshot := s.run("remove")
-	s.False(snapshot.Completed)
-	s.Require().NotNil(snapshot.Saved)
-	s.Len(s.runtime.state.Bindings, 1)
-	s.True(snapshot.ErrorEvent)
-	s.controller.dismiss = integrationsetup.DismissShortcutSetup
-	snapshot = s.run("remove")
-	s.True(snapshot.Completed)
-	s.Nil(snapshot.Saved)
-	s.Empty(s.runtime.state.Bindings)
-	s.False(s.run("startup").Onboarding)
-}
-
-func (s *controllerSuite) TestSavedConflictBypassesSetupAndCanBeReplaced() {
-	s.candidate(38)
-	s.Require().True(s.run("apply").Completed)
-	s.runtime.foreign = true
-	snapshot := s.run("startup")
-	s.False(snapshot.Onboarding)
-	s.Equal("conflict", snapshot.Status)
-	s.NotEmpty(snapshot.Error)
-	s.runtime.foreign = false
-	s.candidate(54)
-	snapshot = s.run("apply")
-	s.True(snapshot.Completed)
-	s.Equal(uint32(54), snapshot.Saved.Keycode)
-}
-
-type inspectionRuntime struct {
-	*fakeRuntime
-	inspection *hyprlandhotkey.Inspection
-	connects   int
-}
-
-func (r *inspectionRuntime) Connect(ctx context.Context) (hyprlandhotkey.State, error) {
-	r.connects++
-	return r.fakeRuntime.Connect(ctx)
-}
-
-func (r *inspectionRuntime) Inspect(ctx context.Context, combination hyprlandhotkey.Combination) (
-	hyprlandhotkey.Inspection, error,
-) {
-	if r.inspection != nil {
-		return *r.inspection, nil
-	}
-	return r.fakeRuntime.Inspect(ctx, combination)
+	actual := saveCandidate(c, context.Background(), 'q')
+	s.Require().NotNil(actual.Saved)
+	s.Equal(uint32('p'), actual.Saved.Keysym)
+	s.Same(old, c.active)
+	s.Zero(old.closed)
+	preserved, _, readErr := c.store.read()
+	s.Require().NoError(readErr)
+	s.Equal(&Assignment{Action: "toggle", Combination: combo('x')}, preserved)
 }

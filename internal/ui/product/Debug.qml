@@ -33,22 +33,18 @@ Item {
         return semanticDebug.controls[name]
     }
     function registerFooterControls() {
-        for (const id of ["search-primary-action", "integration-continue", "settings-scale-apply", "shortcut-submit"])
+        for (const id of ["search-primary-action", "settings-scale-apply", "shortcut-submit"])
             delete semanticDebug.controls[id]
         const footer = control("context-footer")
         if (!footer) return
+        semanticDebug.registerControl("context-primary-action", footer.primaryControl,
+                                      "button", "Primary settings action", ["focus"], null, false)
         if (window.actionSurface === "search") {
             semanticDebug.registerControl("search-primary-action", footer.primaryControl,
                                           "button", "Primary action", [], null, false)
         } else if (window.actionSurface === "create-shortcut") {
             semanticDebug.registerControl("shortcut-submit", footer.primaryControl,
                                           "button", "Submit", ["focus"], null, false)
-        } else if (window.actionSurface === "integration") {
-            semanticDebug.registerControl("integration-continue", footer.primaryControl,
-                "button", "Continue without changing integration", ["focus", "activate"], function() {
-                    const action = window.contextActions.find(function(value) { return value.id === "continue" })
-                    window.dispatchContextAction(action, window.actionContextKey)
-                }, false)
         } else if (window.actionSurface === "appearance") {
             semanticDebug.registerControl("settings-scale-apply", footer.primaryControl,
                 "button", "Apply and restart", ["focus", "activate"], function() {
@@ -127,15 +123,16 @@ Item {
             const appearance = control("settings-appearance-panel")
             const browser = control("settings-browser-panel")
             return {screen: window.shortcutFormOpen ? (window.shortcutFormInfo.editing ? "edit-shortcut" : "create-shortcut")
-                        : window.integrationOpen ? "integration" : window.onboarding ? "onboarding"
+                        : window.onboarding ? "onboarding"
                         : window.settingsOpen ? "settings" : "search",
-                    ready: window.integrationStartupResolved && window.shortcutStartupResolved,
+                    ready: window.shortcutStartupResolved,
                     search: results ? results.inspect() : null,
                     calculator: window.calculatorInfo,
                     selected_target: window.selectedTarget,
                     actions: control("context-actions-panel") ? control("context-actions-panel").inspect() : null,
                     shortcut_form: window.shortcutFormInfo,
                     shortcut_deletion: window.shortcutDeletion,
+                    shortcut_settings: window.shortcutInfo,
                     action_context: {surface: window.actionSurface, key: window.actionContextKey,
                         allowed: window.actionInputAllowed, modal: window.modalActive,
                         recording: !!window.shortcutInfo.recording, descriptors: window.contextActions},
@@ -172,10 +169,10 @@ Item {
         register("shortcut-record", "button", "Record shortcut", ["focus", "activate"], function() {
             control("shortcut-record").clicked()
         })
+        register("shortcut-autostart", "checkbox", "Start at login", ["focus"])
         register("settings-back", "button", "Back", ["focus", "activate"], function() {
             control("settings-back").clicked()
         })
-        register("settings-integration", "button", "Integration", [])
         register("settings-appearance", "button", "Appearance", ["focus", "activate"], function() {
             control("settings-appearance").clicked()
         })

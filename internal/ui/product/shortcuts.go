@@ -4,43 +4,41 @@ package product
 #cgo CXXFLAGS: -std=c++17
 #cgo pkg-config: Qt6Gui wayland-client
 #include "capture.h"
+#include "native_hotkey.h"
 */
 import "C"
 
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"runtime"
 	"runtime/cgo"
 	"unsafe"
 
+	"runix/internal/autostart"
 	"runix/internal/hotkeysettings"
-	"runix/internal/hyprlandhotkey"
-	"runix/internal/integrationsetup"
 	"runix/internal/notifications"
+	"runix/internal/waylandhotkey"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
 )
 
-type shortcutWork struct {
-	command   hotkeysettings.UICommand
-	available bool
-}
-
 type shortcutAdapter struct {
 	model          *qt.QAbstractListModel
 	filter         *qt.QObject
-	integration    *integrationAdapter
 	notifications  notifications.Publisher
 	lastError      string
-	commands       chan shortcutWork
+	commands       chan hotkeysettings.UICommand
 	done           chan struct{}
 	value          hotkeysettings.UISnapshot
+	autostart      autostart.Snapshot
 	snapshot       string
 	busy           bool
 	refreshPending bool
+	resumePending  bool
 	stopped        bool
 	recording      bool
 	captureActive  bool
@@ -48,18 +46,21 @@ type shortcutAdapter struct {
 	held           map[uint]bool
 	capture        unsafe.Pointer
 	handle         cgo.Handle
+	native         *nativeHotkeys
+	hidden         bool
 }
 
 func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQmlApplicationEngine,
-	integration *integrationAdapter, enabled bool, publisher notifications.Publisher,
+	hidden bool, toggle func(uint32), publisher notifications.Publisher,
 ) *shortcutAdapter {
 	a := &shortcutAdapter{
 		model: qt.NewQAbstractListModel2(engine.QObject), filter: qt.NewQObject2(engine.QObject),
-		integration: integration, notifications: publisher,
-		commands: make(chan shortcutWork, 1), done: make(chan struct{}), held: make(map[uint]bool),
+		notifications: publisher, commands: make(chan hotkeysettings.UICommand, 1), done: make(chan struct{}),
+		held: make(map[uint]bool), hidden: hidden,
 	}
 	a.handle = cgo.NewHandle(a)
 	a.capture = C.runix_capture_new(C.uintptr_t(a.handle))
+	a.native = newNativeHotkeys(toggle)
 	const snapshotRole = int(qt.UserRole) + 1
 	const commandRole = snapshotRole + 1
 	a.model.OnRowCount(func(parent *qt.QModelIndex) int {
@@ -95,7 +96,7 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 			a.cancelRecording("")
 			return true
 		case "record":
-			if a.busy || a.integration.busy || !a.integration.value.Available {
+			if a.busy || !a.value.Available {
 				return false
 			}
 			if len(a.held) != 0 {
@@ -103,17 +104,11 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 				a.publish()
 				return true
 			}
-			if C.runix_capture_start(a.capture) == 0 {
-				a.recorderError = "Could not record the shortcut. Focus this Wayland window and try again."
-				a.publish()
-				return true
+			return a.submit(hotkeysettings.UICommand{Action: "suspend"})
+		case "startup", "refresh", "check", "apply", "remove", "skip", "autostart-on", "autostart-off":
+			if command.Action == "startup" {
+				command.Hidden = a.hidden
 			}
-			a.captureActive = false
-			a.recording = true
-			a.recorderError = ""
-			a.publish()
-			return true
-		case "startup", "refresh", "apply", "remove", "skip":
 			return a.submit(command)
 		default:
 			return false
@@ -128,7 +123,7 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 		if event.Type() == qt.QEvent__ApplicationDeactivate || event.Type() == qt.QEvent__WindowDeactivate {
 			a.cancelRecording("")
 			clear(a.held)
-			C.runix_capture_stop(a.capture)
+			a.finishCapture()
 		}
 		if a.keyEvent(event) {
 			return true
@@ -140,38 +135,61 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 	engine.RootContext().SetContextProperty("shortcutState", a.model.QObject)
 	go func() {
 		defer close(a.done)
-		controller := hotkeysettings.NewController(enabled)
-		setup := integrationsetup.New(enabled)
+		controller := hotkeysettings.NewController(a.native)
+		executable, startupErr := os.Executable()
+		var startup *autostart.Manager
+		if startupErr == nil {
+			startup, startupErr = autostart.New(executable)
+		}
 		for {
+			var snapshot hotkeysettings.UISnapshot
+			var command hotkeysettings.UICommand
+			var startupState autostart.Snapshot
 			select {
 			case <-ctx.Done():
 				return
-			case work := <-a.commands:
-				var module integrationsetup.Snapshot
-				checkedModule := work.command.Action == "apply" || work.command.Action == "remove"
-				if checkedModule {
-					module = setup.Run(ctx, "refresh", false)
-					work.available = module.Available
+			case event := <-a.native.Events():
+				snapshot = controller.Observe(ctx, event)
+			case command = <-a.commands:
+				if command.Action == "autostart-on" || command.Action == "autostart-off" {
+					if startup != nil {
+						startupState, _ = startup.Set(command.Action == "autostart-on")
+					}
+					snapshot = controller.Run(ctx, hotkeysettings.UICommand{Action: "refresh"})
+				} else {
+					snapshot = controller.Run(ctx, command)
 				}
-				snapshot := controller.Run(ctx, work.command, work.available)
-				if ctx.Err() != nil {
+			}
+			if startup != nil && startupState.Error == "" {
+				startupState, _ = startup.Read()
+			}
+			if startupErr != nil {
+				startupState.Error = startupErr.Error()
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			mainthread.Start(func() {
+				if a.stopped {
 					return
 				}
-				mainthread.Start(func() {
-					if !a.stopped {
-						if checkedModule && !integration.busy && module.Available != integration.value.Available {
-							integration.publish(module)
-						}
-						a.busy = false
-						a.value = snapshot
-						a.publish()
-						if a.refreshPending {
-							a.refreshPending = false
-							a.submit(hotkeysettings.UICommand{Action: "refresh"})
-						}
+				// Native events do not acknowledge an unrelated in-flight command.
+				if command.Action != "" {
+					a.busy = false
+				}
+				a.value, a.autostart = snapshot, startupState
+				if command.Action == "suspend" && snapshot.Suspended {
+					if C.runix_capture_start(a.capture) == 0 {
+						a.recorderError = "Could not record the shortcut. Focus this Wayland window and try again."
+						a.resumePending = true
+					} else {
+						a.captureActive = false
+						a.recording = true
 					}
-				})
-			}
+				}
+				a.publish()
+				a.drainPending()
+			})
 		}
 	}()
 	return a
@@ -187,25 +205,32 @@ func (a *shortcutAdapter) submit(command hotkeysettings.UICommand) bool {
 	a.busy = true
 	a.recorderError = ""
 	a.value.Completed = false
-	a.commands <- shortcutWork{command, !a.integration.busy && a.integration.value.Available}
+	a.commands <- command
 	a.publish()
 	return true
 }
 
 func (a *shortcutAdapter) publish() {
-	if a.notifications != nil && !a.busy && a.value.ErrorEvent && a.value.Error != "" && a.value.Error != a.lastError {
+	message := a.value.Error
+	if a.autostart.Error != "" {
+		message = a.autostart.Error
+	}
+	if a.notifications != nil && !a.busy && (a.value.ErrorEvent || a.autostart.Error != "") &&
+		message != "" && message != a.lastError {
 		a.notifications.Publish(notifications.Message{
 			Severity: notifications.Error,
-			Summary:  "Shortcut operation failed", Details: a.value.Error, Key: "shortcut:operation",
+			Summary:  "Shortcut settings need attention", Details: message, Key: "shortcut:operation",
 		})
 	}
-	a.lastError = a.value.Error
+	a.lastError = message
 	value := struct {
 		hotkeysettings.UISnapshot
-		Busy          bool   `json:"busy"`
-		Recording     bool   `json:"recording"`
-		RecorderError string `json:"recorder_error"`
-	}{a.value, a.busy, a.recording, a.recorderError}
+		Autostart     autostart.Snapshot `json:"autostart"`
+		Busy          bool               `json:"busy"`
+		Recording     bool               `json:"recording"`
+		CaptureActive bool               `json:"capture_active"`
+		RecorderError string             `json:"recorder_error"`
+	}{a.value, a.autostart, a.busy, a.recording, a.captureActive, a.recorderError}
 	data, _ := json.Marshal(value)
 	a.snapshot = string(data)
 	parent := qt.NewQModelIndex()
@@ -216,6 +241,28 @@ func (a *shortcutAdapter) publish() {
 	a.model.DataChanged(index, index)
 }
 
+func (a *shortcutAdapter) drainPending() {
+	if a.busy || a.recording {
+		return
+	}
+	if a.resumePending && len(a.held) == 0 {
+		a.resumePending = false
+		a.submit(hotkeysettings.UICommand{Action: "resume"})
+	} else if a.refreshPending {
+		a.refreshPending = false
+		a.submit(hotkeysettings.UICommand{Action: "refresh"})
+	}
+}
+
+func (a *shortcutAdapter) finishCapture() {
+	C.runix_capture_stop(a.capture)
+	a.captureActive = false
+	if a.value.Suspended {
+		a.resumePending = true
+		a.drainPending()
+	}
+}
+
 func (a *shortcutAdapter) cancelRecording(message string) {
 	if !a.recording {
 		return
@@ -223,14 +270,9 @@ func (a *shortcutAdapter) cancelRecording(message string) {
 	a.recording = false
 	a.recorderError = message
 	if len(a.held) == 0 {
-		C.runix_capture_stop(a.capture)
-		a.captureActive = false
+		a.finishCapture()
 	}
 	a.publish()
-	if a.refreshPending {
-		a.refreshPending = false
-		a.submit(hotkeysettings.UICommand{Action: "refresh"})
-	}
 }
 
 func (a *shortcutAdapter) keyEvent(event *qt.QEvent) bool {
@@ -252,8 +294,7 @@ func (a *shortcutAdapter) keyEvent(event *qt.QEvent) bool {
 		if event.Type() == qt.QEvent__KeyRelease {
 			delete(a.held, scan)
 			if !a.recording && len(a.held) == 0 {
-				C.runix_capture_stop(a.capture)
-				a.captureActive = false
+				a.finishCapture()
 			}
 			return true
 		}
@@ -265,7 +306,11 @@ func (a *shortcutAdapter) keyEvent(event *qt.QEvent) bool {
 			a.cancelRecording("")
 			return true
 		}
-		combination, message := recordedCombination(scan, qt.Key(key.Key()), key.Modifiers())
+		var symbol uint32
+		if uint64(scan) <= uint64(^uint32(0)) {
+			symbol = uint32(C.runix_hotkey_symbol(a.native.pointer, C.uint32_t(scan)))
+		}
+		combination, message := recordedCombination(symbol, qt.Key(key.Key()), key.Modifiers())
 		if message != "" {
 			a.recorderError = message
 			a.publish()
@@ -278,30 +323,30 @@ func (a *shortcutAdapter) keyEvent(event *qt.QEvent) bool {
 	return false
 }
 
-func recordedCombination(scan uint, key qt.Key, modifiers qt.KeyboardModifier) (hyprlandhotkey.Combination, string) {
+func recordedCombination(symbol uint32, key qt.Key, modifiers qt.KeyboardModifier) (waylandhotkey.Combination, string) {
 	switch key {
 	case qt.Key_Shift, qt.Key_Control, qt.Key_Alt, qt.Key_Meta, qt.Key_Super_L, qt.Key_Super_R,
 		qt.Key_Hyper_L, qt.Key_Hyper_R, qt.Key_AltGr, qt.Key_CapsLock, qt.Key_NumLock, qt.Key_ScrollLock:
-		return hyprlandhotkey.Combination{}, "Press a regular key. Press Escape to cancel."
+		return waylandhotkey.Combination{}, "Press a regular key. Press Escape to cancel."
 	}
 	if modifiers & ^(qt.ShiftModifier|qt.ControlModifier|qt.AltModifier|qt.MetaModifier|qt.KeypadModifier) != 0 {
-		return hyprlandhotkey.Combination{}, "This modifier is not supported. Use Ctrl, Alt, Shift, or Super."
+		return waylandhotkey.Combination{}, "This modifier is not supported. Use Ctrl, Alt, Shift, or Super."
 	}
-	combination := hyprlandhotkey.Combination{Keycode: uint32(scan)}
-	if scan < 9 || scan > 255 {
-		return hyprlandhotkey.Combination{}, "This key has no supported physical XKB code. Choose another key."
-	}
+	combination := waylandhotkey.Combination{Keysym: symbol}
 	if modifiers&qt.ShiftModifier != 0 {
 		combination.Modifiers |= 1
 	}
 	if modifiers&qt.ControlModifier != 0 {
-		combination.Modifiers |= 4
+		combination.Modifiers |= 2
 	}
 	if modifiers&qt.AltModifier != 0 {
-		combination.Modifiers |= 8
+		combination.Modifiers |= 4
 	}
 	if modifiers&qt.MetaModifier != 0 {
-		combination.Modifiers |= 64
+		combination.Modifiers |= 8
+	}
+	if err := combination.Validate(); err != nil {
+		return waylandhotkey.Combination{}, err.Error()
 	}
 	return combination, ""
 }
@@ -312,20 +357,15 @@ func runixCaptureChanged(handle C.uintptr_t, active C.int) {
 	if !ok {
 		panic("invalid shortcut capture handle")
 	}
-	if mainthread.IsCurrent() {
-		a.captureChanged(active != 0)
-	} else {
-		mainthread.Start(func() { a.captureChanged(active != 0) })
-	}
-}
-
-func (a *shortcutAdapter) captureChanged(active bool) {
 	if a.stopped {
 		return
 	}
-	a.captureActive = active
-	if !active {
+	a.captureActive = active != 0
+	if active == 0 {
 		a.cancelRecording("Shortcut capture stopped. Focus the window and try again.")
+	}
+	if active != 0 {
+		a.publish()
 	}
 }
 
@@ -333,6 +373,13 @@ func (a *shortcutAdapter) stop(app *qt.QApplication) {
 	a.stopped = true
 	app.RemoveEventFilter(a.filter)
 	C.runix_capture_delete(a.capture)
+	a.native.stop()
 	a.handle.Delete()
 	<-a.done
+}
+
+func (a *shortcutAdapter) activate(serial uint32) {
+	if !a.stopped {
+		C.runix_hotkey_activate(a.native.pointer, C.uint32_t(serial))
+	}
 }

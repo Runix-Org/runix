@@ -55,3 +55,11 @@ func (s *commandSuite) TestRepeatedSectionUsesLastChoice() {
 	s.Require().NoError(err)
 	s.Equal("settings:shortcut", operation)
 }
+
+func (s *commandSuite) TestNoopControlDoesNotSelectVisibilityAction() {
+	operation, err := Resolve(Request{Kind: "control", Name: "noop"})
+	s.Require().NoError(err)
+	s.Equal("noop", operation)
+	_, err = Resolve(Request{Kind: "control", Name: "noop", Args: []string{"unexpected"}})
+	s.Error(err)
+}

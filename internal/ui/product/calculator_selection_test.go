@@ -53,7 +53,7 @@ const calculatorSelectionDriver = `
             if (++ticks > 300) { fail("timed out"); return }
             switch (stage) {
             case 0:
-                if (!window.integrationStartupResolved || !window.shortcutStartupResolved
+                if (!window.shortcutStartupResolved
                         || window.searchInfo.loading || !window.visible) return
                 window.searchContext.submitQuery("1+2*3")
                 stage++

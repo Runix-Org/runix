@@ -17,6 +17,7 @@ import (
 	"runix/internal/calculator"
 	"runix/internal/commands"
 	"runix/internal/desktop"
+	"runix/internal/desktopintegration"
 	"runix/internal/launchable"
 	"runix/internal/notifications"
 	"runix/internal/runixcommands"
@@ -65,6 +66,18 @@ func Run(args []string, options Options) error {
 	}
 	notificationService := notifications.New()
 	defer notificationService.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopWindowRules, rulesErr := desktopintegration.StartWindowRules(ctx, options.WindowControl, func(err error) {
+		notificationService.Publish(notifications.Message{
+			Severity: notifications.Error,
+			Summary:  "Could not apply window rules", Details: err.Error(), Key: "desktop:window-rules",
+		})
+	})
+	if rulesErr != nil {
+		return rulesErr
+	}
+	defer stopWindowRules()
 	calculatorRuntime := calculator.Shared()
 	defer calculatorRuntime.Close()
 	var calculatorUI *calculatorView
@@ -179,7 +192,6 @@ func Run(args []string, options Options) error {
 		return componentErr
 	}
 	engine.RootContext().SetContextProperty("runixShortcutFormComponent", formComponent.QObject)
-	ctx, cancel := context.WithCancel(context.Background())
 	var catalog atomic.Pointer[launchable.Catalog]
 	var deliveryMu sync.Mutex
 	deliveryScheduled := false
@@ -300,7 +312,6 @@ func Run(args []string, options Options) error {
 		return current.Search(queryContext, query, history.Snapshot().Counts)
 	}
 	var launches *launchAdapter
-	var integration *integrationAdapter
 	var shortcutSetup *shortcutAdapter
 	var shortcutForm *shortcutFormAdapter
 	iconSource := icons.New(nil, nil)
@@ -340,6 +351,7 @@ func Run(args []string, options Options) error {
 		stopDebug()
 		stopNotificationUI()
 		stopTray()
+		stopWindowRules()
 		cancel()
 		if launches != nil {
 			launches.stop()
@@ -352,9 +364,6 @@ func Run(args []string, options Options) error {
 		}
 		if browserPreferences != nil {
 			browserPreferences.stop()
-		}
-		if integration != nil {
-			integration.stop()
 		}
 		if shortcutSetup != nil {
 			shortcutSetup.stop(app)
@@ -385,8 +394,20 @@ func Run(args []string, options Options) error {
 	}
 	calculatorUI = installCalculatorView(engine, calculatorRuntime, currencyService, notificationService)
 	launches = installLaunch(engine, results, lifecycle, registry, notificationService)
-	integration = installIntegration(ctx, engine, options.WindowControl, notificationService)
-	shortcutSetup = installShortcuts(ctx, app, engine, integration, options.WindowControl, notificationService)
+	hiddenShortcutStartup := options.StartHidden && options.InitialOperation == ""
+	shortcutSetup = installShortcuts(ctx, app, engine, hiddenShortcutStartup, func(serial uint32) {
+		if stopped {
+			return
+		}
+		if toggleErr := lifecycle.Enqueue("toggle"); toggleErr != nil {
+			notificationService.Publish(notifications.Message{
+				Severity: notifications.Error,
+				Summary:  "Could not toggle runix", Details: toggleErr.Error(), Key: "shortcut:toggle",
+			})
+			return
+		}
+		shortcutSetup.activate(serial)
+	}, notificationService)
 	browserPreferences = installBrowserSettings(engine, desktopProvider.Browsers(), notificationService)
 	shortcutForm = installShortcutForm(engine, shortcutProvider, desktopProvider.Browsers(),
 		defaultBrowserID, func() bool { return browserPreferences.preference != nil }, notificationService)
@@ -480,6 +501,9 @@ func Run(args []string, options Options) error {
 		operation, resolveErr := commands.Resolve(request)
 		if resolveErr != nil {
 			return nil, resolveErr
+		}
+		if operation == "noop" {
+			return func() {}, nil
 		}
 		return lifecycle.EnqueueAfterReply(operation)
 	})

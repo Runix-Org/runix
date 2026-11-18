@@ -150,10 +150,15 @@ func ensurePrivateDir(parent int, name string) (int, error) {
 		unix.Close(fd)
 		return -1, err
 	}
-	if int(stat.Uid) != os.Geteuid() || stat.Mode&unix.S_IFMT != unix.S_IFDIR ||
-		stat.Mode&0o7777 != cacheDirectoryMode {
+	if int(stat.Uid) != os.Geteuid() || stat.Mode&unix.S_IFMT != unix.S_IFDIR {
 		unix.Close(fd)
-		return -1, fmt.Errorf("directory %q is not owned by this user with mode 0700", name)
+		return -1, fmt.Errorf("directory %q is not owned by this user", name)
+	}
+	if stat.Mode&0o7777 != cacheDirectoryMode {
+		if err := unix.Fchmod(fd, cacheDirectoryMode); err != nil {
+			unix.Close(fd)
+			return -1, fmt.Errorf("set calculator cache directory %q permissions to 0700: %w", name, err)
+		}
 	}
 	return fd, nil
 }
