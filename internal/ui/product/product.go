@@ -69,8 +69,8 @@ func Run(args []string, options Options) error {
 	if options.ActivationSocket == "" {
 		return fmt.Errorf("an activation socket is required")
 	}
-	notificationService := notifications.New()
-	defer notificationService.Close()
+	notificationService, stopNotifications := startNotifications()
+	defer stopNotifications()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stopWindowRules, rulesErr := desktopintegration.StartWindowRules(ctx, options.WindowControl, func(err error) {

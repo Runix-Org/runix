@@ -47,6 +47,7 @@ type Store struct {
 	db     *sql.DB
 	gate   chan struct{}
 	closed bool
+	owner  string
 }
 
 func Open(ctx context.Context, env Environment) (*Store, error) {
@@ -74,7 +75,8 @@ func Open(ctx context.Context, env Environment) (*Store, error) {
 	if err = initialize(ctx, db); err != nil {
 		return nil, fmt.Errorf("initialize history database %q: %w", path, errors.Join(err, db.Close()))
 	}
-	return &Store{db: db, gate: make(chan struct{}, 1)}, nil
+	store := &Store{db: db, gate: make(chan struct{}, 1)}
+	return store, nil
 }
 
 func prepareFile(path string) error {
@@ -131,13 +133,14 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version < 0 || version > 3 {
-		return fmt.Errorf("unsupported history schema version %d; this build supports version 3", version)
+	if version < 0 || version > 4 {
+		return fmt.Errorf("unsupported history schema version %d; this build supports version 4", version)
 	}
 	var unexpected, tables int
 	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema
 		WHERE name NOT LIKE 'sqlite_%'
-		AND (name NOT IN ('launch_usage', 'window_geometry', 'browser_preference')
+		AND (name NOT IN ('launch_usage', 'window_geometry', 'browser_preference',
+		'notification_meta', 'notification_history', 'notification_owners', 'notification_tombstones')
 		OR type != 'table')`).Scan(&unexpected)
 	if err != nil {
 		return err
@@ -194,6 +197,23 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 			return err
 		}
 	}
+	if version < 4 {
+		if _, err = tx.ExecContext(ctx, createNotificationOwners); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, createNotificationMeta); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, createNotificationHistory); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, createNotificationTombstones); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 4"); err != nil {
+			return err
+		}
+	}
 	if err = validateSchema(ctx, tx, true); err != nil {
 		return err
 	}
@@ -203,7 +223,78 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 	if err = validateBrowserSchema(ctx, tx); err != nil {
 		return err
 	}
+	if err = validateNotificationSchema(ctx, tx); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+const createNotificationOwners = `CREATE TABLE notification_owners (
+	owner TEXT PRIMARY KEY,
+	active INTEGER NOT NULL CHECK(active IN (0, 1))
+) STRICT`
+
+const createNotificationTombstones = `CREATE TABLE notification_tombstones (
+	id INTEGER PRIMARY KEY CHECK(id > 0),
+	owner TEXT NOT NULL
+) STRICT`
+
+const createNotificationMeta = `CREATE TABLE notification_meta (
+	name TEXT PRIMARY KEY CHECK(name = 'next_id'),
+	value INTEGER NOT NULL CHECK(value >= 0)
+) STRICT`
+
+const createNotificationHistory = `CREATE TABLE notification_history (
+	id INTEGER PRIMARY KEY CHECK(id > 0),
+	owner TEXT NOT NULL,
+	completed INTEGER NOT NULL CHECK(completed IN (0, 1)),
+	completed_at INTEGER NOT NULL,
+	entry TEXT NOT NULL
+) STRICT`
+
+func validateNotificationSchema(ctx context.Context, tx *sql.Tx) error {
+	for _, table := range []struct{ name, definition string }{
+		{"notification_meta", createNotificationMeta},
+		{"notification_history", createNotificationHistory},
+		{"notification_owners", createNotificationOwners},
+		{"notification_tombstones", createNotificationTombstones},
+	} {
+		var definition string
+		if err := tx.QueryRowContext(ctx,
+			"SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", table.name,
+		).Scan(&definition); err != nil {
+			return err
+		}
+		if definition != table.definition {
+			return fmt.Errorf("history database has an incompatible %s table", table.name)
+		}
+	}
+	var invalid int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM notification_meta
+		WHERE value % 4294967296 != 0`).Scan(&invalid); err != nil {
+		return err
+	}
+	if invalid != 0 {
+		return errors.New("history database has an invalid notification namespace")
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (
+		SELECT id FROM notification_history UNION ALL SELECT id FROM notification_tombstones)
+		WHERE id >= coalesce((SELECT value FROM notification_meta WHERE name='next_id'),0)`,
+	).Scan(&invalid); err != nil {
+		return err
+	}
+	if invalid != 0 {
+		return errors.New("history database has unreserved notification IDs")
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM notification_history h
+		LEFT JOIN notification_owners o ON h.owner=o.owner WHERE o.owner IS NULL`).Scan(&invalid); err != nil {
+		return err
+	}
+	if invalid != 0 {
+		return errors.New("history database has unknown notification owners")
+	}
+	_, err := loadNotifications(ctx, tx)
+	return err
 }
 
 func validateSchema(ctx context.Context, tx *sql.Tx, requireStrict bool) error {
@@ -357,6 +448,10 @@ func (s *Store) Close(ctx context.Context) error {
 	if s.closed {
 		return nil
 	}
+	var ownerErr error
+	if s.owner != "" {
+		_, ownerErr = s.db.ExecContext(ctx, "UPDATE notification_owners SET active=0 WHERE owner=?", s.owner)
+	}
 	s.closed = true
-	return s.db.Close()
+	return errors.Join(ownerErr, s.db.Close())
 }

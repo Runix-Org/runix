@@ -2,6 +2,7 @@ package notifications
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -161,6 +162,7 @@ type record struct {
 	remaining         time.Duration
 	reading           bool
 	sequence          uint64
+	restored          bool
 }
 type Service struct {
 	mu              sync.Mutex
@@ -175,6 +177,8 @@ type Service struct {
 	visible, closed bool
 	suppressed      uint64
 	changes         chan struct{}
+	persistence     *persistenceState
+	unsaved         atomic.Bool
 }
 
 func New() *Service { return NewWithOptions(DefaultOptions()) }
@@ -235,7 +239,7 @@ func (s *Service) Create(m Message) (uint64, bool) {
 	now := s.options.Now()
 	if m.Group != "" && m.Severity != Progress {
 		for _, r := range s.records {
-			if !r.operation && (r.queued || s.active == r.entry.ID) &&
+			if !r.operation && r.retained && (r.queued || s.active == r.entry.ID) &&
 				r.entry.Source == m.Source && r.entry.Group == m.Group &&
 				r.entry.Persistence == m.Persistence && r.entry.Scope == m.Scope {
 				r.entry.Count++
@@ -248,12 +252,16 @@ func (s *Service) Create(m Message) (uint64, bool) {
 				s.schedule()
 				s.prune(now)
 				s.signal()
+				s.persistEntry(r)
 				return r.entry.ID, true
 			}
 		}
 	}
-	s.nextID++
-	e := Entry{ID: s.nextID, Count: 1, CreatedAt: now, Read: m.Severity != Warning && m.Severity != Error}
+	id, ok := s.allocateID()
+	if !ok {
+		return 0, false
+	}
+	e := Entry{ID: id, Count: 1, CreatedAt: now, Read: m.Severity != Warning && m.Severity != Error}
 	applyMutable(&e, m, now)
 	r := &record{entry: e, operation: m.Severity == Progress, retained: m.Persistence != Ephemeral}
 	s.records[e.ID] = r
@@ -274,6 +282,7 @@ func (s *Service) Create(m Message) (uint64, bool) {
 	s.schedule()
 	s.prune(now)
 	s.signal()
+	s.persistEntry(r)
 	return e.ID, true
 }
 
@@ -397,11 +406,12 @@ func (s *Service) Update(id uint64, m Message) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.records[id]
-	if s.closed || r == nil || !r.operation || !validUpdate(m) || !validProgress(m.Progress) {
+	if s.closed || r == nil || r.restored || !r.operation || !validUpdate(m) || !validProgress(m.Progress) {
 		return false
 	}
 	applyOperation(&r.entry, m, s.options.Now())
 	s.signal()
+	s.persistEntry(r)
 	return true
 }
 
@@ -409,7 +419,7 @@ func (s *Service) Complete(id uint64, m Message) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.records[id]
-	if s.closed || r == nil || !r.operation || !terminal(m.Severity) || !validProgress(m.Progress) {
+	if s.closed || r == nil || r.restored || !r.operation || !terminal(m.Severity) || !validProgress(m.Progress) {
 		return false
 	}
 	wasPending := r.queued
@@ -426,6 +436,7 @@ func (s *Service) Complete(id uint64, m Message) bool {
 		s.schedule()
 	}
 	s.prune(r.entry.UpdatedAt)
+	s.persistEntry(r)
 	s.signal()
 	return true
 }
@@ -548,6 +559,7 @@ func (s *Service) MarkRead(id uint64) {
 	if r := s.records[id]; r != nil && !r.entry.Read {
 		r.entry.Read = true
 		s.signal()
+		s.persistEntry(r)
 	}
 }
 
@@ -666,6 +678,7 @@ func (s *Service) dropHistory(index int) {
 	r := s.records[s.history[index]]
 	s.history = append(s.history[:index], s.history[index+1:]...)
 	r.retained = false
+	s.persistDelete(r.entry.ID)
 	s.collect(r)
 }
 func (s *Service) Suppressed() uint64 { s.mu.Lock(); defer s.mu.Unlock(); return s.suppressed }
@@ -677,3 +690,4 @@ func (s *Service) Close() {
 		s.signal()
 	}
 }
+func (s *Service) Unsaved() bool { return s.unsaved.Load() }
