@@ -227,6 +227,7 @@ func (s *runtimeSuite) TestCurrencyPayloadRequiresUsableNativeRateData() {
 	}{
 		{1, `<Envelope><Cube><Cube/></Cube></Envelope>`},
 		{2, `{"data":{"amount":null,"currency":null}}`},
+		{2, `{"data":{"amount":"60278.96","base":"BTC","currency":"USD"}}`},
 		{3, `{"eur":null}`},
 		{3, `{"date":"2026-11-27","eur":{"eur":1,"usd":2,"byn":null}}`},
 		{3, `{"currency_code":"ZZZ","rate":2}`},

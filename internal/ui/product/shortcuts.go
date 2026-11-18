@@ -217,9 +217,9 @@ func (a *shortcutAdapter) publish() {
 	}
 	if a.notifications != nil && !a.busy && (a.value.ErrorEvent || a.autostart.Error != "") &&
 		message != "" && message != a.lastError {
-		a.notifications.Publish(notifications.Message{
-			Severity: notifications.Error,
-			Summary:  "Shortcut settings need attention", Details: message, Key: "shortcut:operation",
+		a.notifications.Create(notifications.Message{
+			Source: "shortcuts", Group: "settings", Severity: notifications.Error,
+			Title: "Shortcut settings need attention", SessionDetails: message,
 		})
 	}
 	a.lastError = message

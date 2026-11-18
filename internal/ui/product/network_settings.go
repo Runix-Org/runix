@@ -143,9 +143,9 @@ func (o *networkSettings) work(command networkSettingsCommand) {
 			if err != nil {
 				o.state.Error = err.Error()
 				if o.publisher != nil {
-					o.publisher.Publish(notifications.Message{
-						Severity: notifications.Error, Summary: "Could not update proxy settings",
-						Details: err.Error(), Key: "settings:network",
+					o.publisher.Create(notifications.Message{
+						Source: "proxy", Group: "settings", Severity: notifications.Error,
+						Title: "Could not update proxy settings", SessionDetails: err.Error(),
 					})
 				}
 			}

@@ -7,6 +7,7 @@ Item {
     property var hostWindow
     property var searchControl
     property bool recording: false
+    onRecordingChanged: Qt.callLater(acknowledgePresentation)
     property var entries: []
     property int queued: 0
     property var expanded: null
@@ -26,7 +27,18 @@ Item {
         }
         return false
     }
-    onHostWindowChanged: { if (hostWindow) request("visible", 0, hostWindow.visible) }
+    function acknowledgePresentation() {
+        for (let i = 0; i < cards.count; ++i) {
+            const card = cards.itemAt(i)
+            if (card) card.reading()
+        }
+        const shown = hostWindow && hostWindow.visible && !recording
+        request("presented", shown && entries.length ? entries[0].id : 0)
+    }
+    onHostWindowChanged: {
+        if (hostWindow) request("visible", 0, hostWindow.visible)
+        Qt.callLater(acknowledgePresentation)
+    }
     ListModel { id: cardModel }
     function restoreFocus() {
         const target = returnFocus && returnFocus.visible && returnFocus.enabled ? returnFocus : searchControl
@@ -47,6 +59,7 @@ Item {
         returnFocus = control
         expanded = entry
         request("reading", entry.id, true)
+        request("read", entry.id)
         Qt.callLater(function() { fullText.forceActiveFocus() })
     }
     function focusNotifications() {
@@ -55,7 +68,8 @@ Item {
         if (first) first.focusDetails()
     }
     function fullTextFor(entry) {
-        return entry ? entry.summary + (entry.details ? "\n\n" + entry.details : "")
+        return entry ? [entry.title, entry.message, entry.details, entry.session_details]
+            .filter(function(part) { return !!part }).join("\n\n")
             + (entry.count > 1 ? "\n\nRepeated " + entry.count + " times." : "") : ""
     }
     component Action: Loader {
@@ -75,7 +89,7 @@ Item {
             readonly property var info: JSON.parse(model.snapshot)
             function send(op, id, value) { model.command = JSON.stringify({op: op, id: id, value: value}) }
             onInfoChanged: {
-                root.entries = info.entries
+                root.entries = info.entries || []
                 root.queued = info.queued
                 for (let i = cardModel.count - 1; i >= 0; --i) {
                     if (!info.entries.some(function(entry) { return entry.id === cardModel.get(i).entry.id }))
@@ -91,16 +105,24 @@ Item {
                     if (current) root.expanded = current
                     else root.closeDetails()
                 }
+                Qt.callLater(root.acknowledgePresentation)
             }
-            Component.onCompleted: { if (root.hostWindow) send("visible", 0, root.hostWindow.visible) }
+            Component.onCompleted: {
+                if (root.hostWindow) send("visible", 0, root.hostWindow.visible)
+                Qt.callLater(root.acknowledgePresentation)
+            }
             Connections {
                 target: root.hostWindow
-                function onVisibleChanged() { send("visible", 0, root.hostWindow.visible) }
+                function onVisibleChanged() {
+                    send("visible", 0, root.hostWindow.visible)
+                    Qt.callLater(root.acknowledgePresentation)
+                }
             }
         }
     }
     Shortcut {
         sequence: "Alt+N"
+        autoRepeat: false
         enabled: !root.recording && root.entries.length > 0
         onActivated: root.focusNotifications()
     }
@@ -130,7 +152,8 @@ Item {
                 radius: runixControlStyle.radius
                 color: runixControlStyle.popup
                 border.color: runixControlStyle.popupBorder
-                readonly property string hue: ({error: "red", warning: "yellow", success: "green", information: "blue"})[modelData.severity] || "blue"
+                readonly property string hue: ({error: "red", warning: "yellow", success: "green",
+                                                 info: "blue"})[modelData.severity] || "blue"
                 function focusDetails() { if (details.item) details.item.forceActiveFocus() }
                 function reading() {
                     root.request("reading", modelData.id, hover.hovered || root.containsFocus(card)
@@ -152,12 +175,13 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         Label {
-                            text: ({error: "Error", warning: "Warning", success: "Success", information: "Info"})[card.modelData.severity] || "Info"
+                            text: ({error: "Error", warning: "Warning", success: "Success", info: "Info",
+                                    progress: "Working…"})[card.modelData.severity] || "Info"
                             color: runixControlStyle.hueIcon(card.hue)
                         }
                         Label {
                             Layout.fillWidth: true
-                            text: card.modelData.summary
+                            text: card.modelData.title
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: runixControlStyle.text

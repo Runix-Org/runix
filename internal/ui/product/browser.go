@@ -53,8 +53,9 @@ func installBrowserSettings(engine *qml.QQmlApplicationEngine, browsers *desktop
 	report := func(summary string, failure error) {
 		state.Error = failure.Error()
 		fmt.Fprintf(os.Stderr, "%s: %v\n", summary, failure)
-		publisher.Publish(notifications.Message{
-			Severity: notifications.Error, Summary: summary, Details: failure.Error(), Key: "settings:default-browser",
+		publisher.Create(notifications.Message{
+			Source: "browser", Group: "default-selection", Severity: notifications.Error,
+			Title: summary, SessionDetails: failure.Error(),
 		})
 	}
 	if err != nil {
@@ -156,9 +157,9 @@ func (b *browserSettings) stop() {
 	b.worker.Wait()
 	if b.preference != nil {
 		if err := b.preference.Close(context.Background()); err != nil {
-			b.publisher.Publish(notifications.Message{
-				Severity: notifications.Error, Summary: "Could not close browser settings",
-				Details: err.Error(), Key: "settings:default-browser",
+			b.publisher.Create(notifications.Message{
+				Source: "browser", Group: "close", Severity: notifications.Error,
+				Title: "Could not close browser settings", SessionDetails: err.Error(),
 			})
 		}
 	}

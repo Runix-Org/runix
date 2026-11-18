@@ -226,8 +226,9 @@ func (v *calculatorView) act(c calculatorCommand) bool {
 		}
 		qt.QGuiApplication_Clipboard().SetText(text)
 		if v.publisher != nil {
-			v.publisher.Publish(notifications.Message{
-				Severity: notifications.Success, Summary: "Copied calculator result", Key: "calculator:copy",
+			v.publisher.Create(notifications.Message{
+				Source: "calculator", Group: "copy", Severity: notifications.Success,
+				Title: "Copied calculator result", Persistence: notifications.Ephemeral,
 			})
 		}
 	case "put-answer":

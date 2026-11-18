@@ -59,7 +59,7 @@ func newGeometryState(hyprland bool, publisher notifications.Publisher) *geometr
 		g.saved, err = g.store.LoadWindowGeometry(ctx)
 	}
 	if err != nil {
-		g.report("Could not load window layout", err)
+		g.report("load", "Could not load window layout", err)
 	}
 	if g.saved != nil {
 		g.initialWidth, g.initialHeight = g.saved.Width, g.saved.Height
@@ -67,10 +67,11 @@ func newGeometryState(hyprland bool, publisher notifications.Publisher) *geometr
 	return g
 }
 
-func (g *geometryState) report(summary string, err error) {
+func (g *geometryState) report(group, summary string, err error) {
 	fmt.Fprintf(os.Stderr, "%s: %v\n", summary, err)
-	g.notifications.Publish(notifications.Message{
-		Severity: notifications.Warning, Summary: summary, Details: err.Error(), Key: "window:geometry",
+	g.notifications.Create(notifications.Message{
+		Source: "window", Group: group, Severity: notifications.Warning, Title: summary,
+		SessionDetails: err.Error(),
 	})
 }
 
@@ -187,7 +188,7 @@ func (g *geometryState) run() {
 	defer func() {
 		if g.store != nil {
 			if err := g.store.Close(context.Background()); err != nil {
-				g.report("Could not close window layout storage", err)
+				g.report("close", "Could not close window layout storage", err)
 			}
 		}
 	}()
@@ -214,7 +215,7 @@ func (g *geometryState) run() {
 			if request.Action == "reset" {
 				if g.store != nil {
 					if err := g.store.ResetWindowGeometry(context.Background()); err != nil {
-						g.report("Could not reset saved window layout", err)
+						g.report("reset", "Could not reset saved window layout", err)
 						continue
 					}
 				}
@@ -222,7 +223,7 @@ func (g *geometryState) run() {
 			}
 			if g.hyprland {
 				if err := placeGeometry(g.ctx, request, g.saved, g.qtSize); err != nil && g.ctx.Err() == nil {
-					g.report("Could not restore window layout", err)
+					g.report("restore", "Could not restore window layout", err)
 				}
 			}
 			if request.Action == "reset" {
@@ -242,7 +243,7 @@ func (g *geometryState) observe(request geometryRequest) {
 	if g.hyprland {
 		client, err := ownGeometry(context.Background())
 		if err != nil {
-			g.report("Could not read window position", err)
+			g.report("read-position", "Could not read window position", err)
 			return
 		}
 		if client == nil {
@@ -256,7 +257,7 @@ func (g *geometryState) observe(request geometryRequest) {
 	g.saved = &next
 	if g.store != nil {
 		if err := g.store.SaveWindowGeometry(context.Background(), next); err != nil {
-			g.report("Could not save window layout", err)
+			g.report("save", "Could not save window layout", err)
 		}
 	}
 }

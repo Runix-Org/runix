@@ -138,8 +138,9 @@ func (v *calculatorView) settingsCommand(c calculatorCommand) bool {
 func (v *calculatorView) settingsError(summary string, err error) {
 	v.settingsFailure = err.Error()
 	if v.publisher != nil {
-		v.publisher.Publish(notifications.Message{
-			Severity: notifications.Error, Summary: summary, Details: err.Error(), Key: "calculator:settings",
+		v.publisher.Create(notifications.Message{
+			Source: "calculator", Group: "settings", Severity: notifications.Error,
+			Title: summary, SessionDetails: err.Error(),
 		})
 	}
 }
@@ -167,9 +168,9 @@ func (v *calculatorView) probe(reportFailure bool) {
 			v.rateSources = sources
 			v.value.Settings.Busy, v.value.Settings.Probing = false, false
 			if availability.Status != calculator.Available && reportFailure && v.publisher != nil {
-				v.publisher.Publish(notifications.Message{
-					Severity: notifications.Error, Summary: "Calculator is not available",
-					Details: availability.Detail, Key: "calculator:settings",
+				v.publisher.Create(notifications.Message{
+					Source: "calculator", Group: "availability", Severity: notifications.Error,
+					Title: "Calculator is not available", SessionDetails: availability.Detail,
 				})
 			} else if availability.Status == calculator.Available {
 				v.controller.Refresh()

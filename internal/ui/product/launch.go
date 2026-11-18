@@ -2,7 +2,6 @@ package product
 
 import (
 	"encoding/json"
-	"fmt"
 	"runtime"
 
 	"runix/internal/launchable"
@@ -68,10 +67,9 @@ func installLaunch(
 		a.value.Busy = outcome.State.Busy
 		if outcome.State.Phase == "failed" {
 			if a.notifications != nil {
-				a.notifications.Publish(notifications.Message{
-					Severity: notifications.Error,
-					Summary:  fmt.Sprintf("Could not launch %s", outcome.State.Name),
-					Details:  outcome.State.Error, Key: "launch:" + outcome.State.ID,
+				a.notifications.Create(notifications.Message{
+					Source: "launch", Group: "execution", Severity: notifications.Error,
+					Title: "Could not launch item", SessionDetails: outcome.State.Error,
 				})
 			}
 		}

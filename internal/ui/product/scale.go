@@ -31,9 +31,9 @@ func installScale(engine *qml.QQmlApplicationEngine, options ScaleOptions, publi
 	report := func(err error) {
 		state.Error = err.Error()
 		fmt.Fprintf(os.Stderr, "Interface scale: %v\n", err)
-		publisher.Publish(notifications.Message{
-			Severity: notifications.Warning, Summary: "Could not change interface scale",
-			Details: err.Error(), Key: "settings:interface-scale",
+		publisher.Create(notifications.Message{
+			Source: "appearance", Group: "scale", Severity: notifications.Warning,
+			Title: "Could not change interface scale", SessionDetails: err.Error(),
 		})
 	}
 	if options.LoadError != nil {

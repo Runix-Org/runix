@@ -130,8 +130,9 @@ func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
 		}
 		item, err := a.capture(command.TargetID, command.Generation)
 		if err != nil {
-			a.publisher.Publish(notifications.Message{
-				Severity: notifications.Error, Summary: "Could not open shortcut", Details: err.Error(),
+			a.publisher.Create(notifications.Message{
+				Source: "shortcut", Group: "open", Severity: notifications.Error,
+				Title: "Could not open shortcut", SessionDetails: err.Error(),
 			})
 			return
 		}
@@ -182,15 +183,18 @@ func (a *shortcutFormAdapter) submit(instance, revision uint64, draft shortcutfo
 			if a.stopped || !a.state.Complete(instance, revision, err, errors.Is(err, shortcuts.ErrDuplicateName)) {
 				return
 			}
-			summary, failure, key := "Shortcut created", "Could not create shortcut", "shortcut:create"
+			summary, failure, key := "Shortcut created", "Could not create shortcut", "create"
 			if editing {
-				summary, failure, key = "Shortcut updated", "Could not update shortcut", "shortcut:update"
+				summary, failure, key = "Shortcut updated", "Could not update shortcut", "update"
 			}
 			if err == nil {
-				a.publisher.Publish(notifications.Message{Severity: notifications.Success, Summary: summary})
+				a.publisher.Create(notifications.Message{
+					Source: "shortcut", Group: key, Severity: notifications.Success, Title: summary,
+				})
 			} else {
-				a.publisher.Publish(notifications.Message{
-					Severity: notifications.Error, Summary: failure, Details: err.Error(), Key: key,
+				a.publisher.Create(notifications.Message{
+					Source: "shortcut", Group: key, Severity: notifications.Error,
+					Title: failure, SessionDetails: err.Error(),
 				})
 			}
 			a.publish()
@@ -208,11 +212,14 @@ func (a *shortcutFormAdapter) delete(instance uint64, item shortcuts.Shortcut) {
 				return
 			}
 			if err == nil {
-				a.publisher.Publish(notifications.Message{Severity: notifications.Success, Summary: "Shortcut deleted"})
+				a.publisher.Create(notifications.Message{
+					Source: "shortcut", Group: "delete", Severity: notifications.Success,
+					Title: "Shortcut deleted",
+				})
 			} else {
-				a.publisher.Publish(notifications.Message{
-					Severity: notifications.Error, Summary: "Could not delete shortcut",
-					Details: err.Error(), Key: "shortcut:delete",
+				a.publisher.Create(notifications.Message{
+					Source: "shortcut", Group: "delete", Severity: notifications.Error,
+					Title: "Could not delete shortcut", SessionDetails: err.Error(),
 				})
 			}
 			a.publish()

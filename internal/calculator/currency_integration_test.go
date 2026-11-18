@@ -96,3 +96,42 @@ func (s *runtimeSuite) TestCurrencyDownloadDoesNotBlockNativeMath() {
 	s.Require().NotEmpty(answer.CurrencySources)
 	s.Equal(1, answer.CurrencySources[0].Index)
 }
+
+func (s *runtimeSuite) TestCoinbaseRefreshUsesEURPair() {
+	sources, err := Shared().CurrencySources()
+	s.Require().NoError(err)
+	var bitcoin RateSource
+	for _, source := range sources {
+		if source.Index == 2 {
+			bitcoin = source
+			break
+		}
+	}
+	s.Require().NotEmpty(bitcoin.Path)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v2/prices/BTC-EUR/spot" && r.URL.RawQuery == "" {
+			_, _ = w.Write([]byte(`{"data":{"amount":"2","base":"BTC","currency":"EUR"}}`))
+			return
+		}
+		// The legacy endpoint ignores currency=EUR and returns a valid USD quote.
+		_, _ = w.Write([]byte(`{"data":{"amount":"3","base":"BTC","currency":"USD"}}`))
+	}))
+	defer server.Close()
+	localURL, err := url.Parse(server.URL)
+	s.Require().NoError(err)
+	client := server.Client()
+	client.Transport = currencyFixtureTransport{base: client.Transport, url: localURL}
+	service, err := NewCurrencyService(Shared(), preferences.New(s.T().TempDir()), CurrencyOptions{
+		Client: client,
+		sources: func() ([]RateSource, error) {
+			return []RateSource{bitcoin}, nil
+		},
+	})
+	s.Require().NoError(err)
+	defer service.Close()
+	s.Require().NoError(service.Refresh(s.T().Context()))
+	answer := Shared().EvaluateQuery(s.T().Context(), "5 BTC to EUR")
+	s.Equal(IntentEligible, answer.Reason, "%+v", answer)
+	s.Equal("EUR 10.00", answer.CopyAnswer)
+}

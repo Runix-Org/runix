@@ -216,15 +216,15 @@ func (a *Adapter) publishAppearanceState() {
 		return
 	}
 	if snapshot.Error != "" {
-		a.notifications.Publish(notifications.Message{
-			Severity: notifications.Error,
-			Summary:  "Could not apply the selected appearance", Details: snapshot.Error, Key: "appearance:error",
+		a.notifications.Create(notifications.Message{
+			Source: "appearance", Group: "apply", Severity: notifications.Error,
+			Title: "Could not apply the selected appearance", SessionDetails: snapshot.Error,
 		})
 	}
 	if snapshot.FallbackReason != "" {
-		a.notifications.Publish(notifications.Message{
-			Severity: notifications.Warning,
-			Summary:  "Using an appearance fallback", Details: snapshot.FallbackReason, Key: "appearance:fallback",
+		a.notifications.Create(notifications.Message{
+			Source: "appearance", Group: "fallback", Severity: notifications.Warning,
+			Title: "Using an appearance fallback", SessionDetails: snapshot.FallbackReason,
 		})
 	}
 }
@@ -233,9 +233,9 @@ func (a *Adapter) publishImportFailure(err error) {
 	if err == nil || a.notifications == nil {
 		return
 	}
-	a.notifications.Publish(notifications.Message{
-		Severity: notifications.Error,
-		Summary:  "Could not import the appearance", Details: err.Error(), Key: "appearance:import",
+	a.notifications.Create(notifications.Message{
+		Source: "appearance", Group: "import", Severity: notifications.Error,
+		Title: "Could not import the appearance", SessionDetails: err.Error(),
 	})
 }
 

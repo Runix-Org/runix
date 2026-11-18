@@ -348,7 +348,11 @@ extern "C" int runix_calculator_currency_sources(
     *count = 0;
     try {
         for (int index = 1; index <= 4; ++index) {
-            const auto url = instance_owner->getExchangeRatesUrl(index);
+            auto url = instance_owner->getExchangeRatesUrl(index);
+            // The legacy spot endpoint can return USD despite its currency query.
+            if (index == 2 && url == "https://api.coinbase.com/v2/prices/spot?currency=EUR") {
+                url = "https://api.coinbase.com/v2/prices/BTC-EUR/spot";
+            }
             const auto path = instance_owner->getExchangeRatesFileName(index);
             if (url.empty() || path.empty()) continue;
             auto &source = sources[(*count)++];

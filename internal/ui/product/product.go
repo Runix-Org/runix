@@ -74,9 +74,9 @@ func Run(args []string, options Options) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stopWindowRules, rulesErr := desktopintegration.StartWindowRules(ctx, options.WindowControl, func(err error) {
-		notificationService.Publish(notifications.Message{
-			Severity: notifications.Error,
-			Summary:  "Could not apply window rules", Details: err.Error(), Key: "desktop:window-rules",
+		notificationService.Create(notifications.Message{
+			Source: "window-rules", Group: "apply", Severity: notifications.Error,
+			Title: "Could not apply window rules", SessionDetails: err.Error(),
 		})
 	})
 	if rulesErr != nil {
@@ -89,9 +89,9 @@ func Run(args []string, options Options) error {
 	}
 	networkManager, networkErr := networksettings.New(preferences.New(configRoot))
 	if networkErr != nil {
-		notificationService.Publish(notifications.Message{
-			Severity: notifications.Error, Summary: "Could not load proxy settings",
-			Details: networkErr.Error(), Key: "settings:network",
+		notificationService.Create(notifications.Message{
+			Source: "proxy", Group: "settings", Severity: notifications.Error,
+			Title: "Could not load proxy settings", SessionDetails: networkErr.Error(),
 		})
 	}
 	defer networkManager.Close()
@@ -315,9 +315,9 @@ func Run(args []string, options Options) error {
 			if warning != lastHistoryWarning {
 				lastHistoryWarning = warning
 				if warning != "" {
-					notificationService.Publish(notifications.Message{
-						Severity: notifications.Warning,
-						Summary:  "Usage history could not be saved", Details: warning, Key: "usage:history",
+					notificationService.Create(notifications.Message{
+						Source: "usage", Group: "history", Severity: notifications.Warning,
+						Title: "Usage history could not be saved", SessionDetails: warning,
 					})
 				}
 			}
@@ -439,9 +439,9 @@ func Run(args []string, options Options) error {
 			return
 		}
 		if toggleErr := lifecycle.Enqueue("toggle"); toggleErr != nil {
-			notificationService.Publish(notifications.Message{
-				Severity: notifications.Error,
-				Summary:  "Could not toggle runix", Details: toggleErr.Error(), Key: "shortcut:toggle",
+			notificationService.Create(notifications.Message{
+				Source: "shortcut", Group: "toggle", Severity: notifications.Error,
+				Title: "Could not toggle runix", SessionDetails: toggleErr.Error(),
 			})
 			return
 		}
@@ -464,9 +464,9 @@ func Run(args []string, options Options) error {
 	}
 	browserPreferences.changed = shortcutForm.refresh
 	lifecycle.SetErrorHandler(func(err error) {
-		notificationService.Publish(notifications.Message{
-			Severity: notifications.Error,
-			Summary:  "Could not control the window", Details: err.Error(), Key: "lifecycle:window-control",
+		notificationService.Create(notifications.Message{
+			Source: "lifecycle", Group: "window-control", Severity: notifications.Error,
+			Title: "Could not control the window", SessionDetails: err.Error(),
 		})
 	})
 	launches.controller.SetSuccessHandler(history.Success)
@@ -565,9 +565,9 @@ func Run(args []string, options Options) error {
 			if activeDiagnostics[key] != details {
 				fmt.Fprintf(os.Stderr, "%s/%s: %s [%s]: %s\n",
 					diagnostic.ProviderID, diagnostic.Code, diagnostic.Path, diagnostic.ID, diagnostic.Message)
-				notificationService.Publish(notifications.Message{
-					Severity: notifications.Warning,
-					Summary:  "A provider reported an issue", Details: details, Key: "provider:" + key,
+				notificationService.Create(notifications.Message{
+					Source: diagnostic.ProviderID, Group: diagnostic.Code, Code: diagnostic.Code,
+					Severity: notifications.Warning, Title: "A provider reported an issue", SessionDetails: details,
 				})
 			}
 		}

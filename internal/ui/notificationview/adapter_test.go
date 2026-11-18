@@ -36,9 +36,20 @@ func (s *NotificationsSuite) TestReadingCopyAndFocusRoundTrip() {
 	adapter, err := notificationview.Install(engine, service)
 	s.Require().NoError(err)
 	defer adapter.Stop()
-	service.Publish(notifications.Message{
-		Severity: notifications.Error, Summary: "Could not open fixture",
-		Details: "<plain text>\nFull diagnostic", Key: "fixture",
+	published := make(chan uint64, 1)
+	publish := qt.NewQTimer2(engine.QObject)
+	publish.OnTimeout(func() {
+		if len(engine.RootObjects()) == 0 || engine.RootObjects()[0].Property("stage").ToInt() != 1 {
+			return
+		}
+		publish.Stop()
+		go func() {
+			id, _ := service.Create(notifications.Message{
+				Source: "fixture", Group: "open", Severity: notifications.Error, Title: "Could not open fixture",
+				SessionDetails: "<plain text>\nFull diagnostic",
+			})
+			published <- id
+		}()
 	})
 	engine.LoadData([]byte(`import QtQuick
 import QtQuick.Controls
@@ -60,7 +71,11 @@ ApplicationWindow {
             case 0: field.item.forceActiveFocus(); break
             case 1:
                 if (!field.item.activeFocus) { window.finish("arrival stole focus"); return }
-                if (notices.item.entries.length !== 1) { window.finish("notification missing"); return }
+                if (notices.item.entries.length !== 1) { window.stage--; return }
+                field.item.text = "changed query"
+                if (notices.item.entries.length !== 1 || !field.item.activeFocus) {
+                    window.finish("query change disturbed notification or focus"); return
+                }
                 notices.item.openDetails(notices.item.entries[0], field.item)
                 break
             case 2:
@@ -85,7 +100,19 @@ ApplicationWindow {
     Timer { interval: 5000; running: true; onTriggered: window.finish("timeout") }
 }`))
 	s.Require().Len(engine.RootObjects(), 1)
+	publish.Start(10)
 	s.Equal(0, qt.QApplication_Exec())
 	s.Equal("ok", engine.RootObjects()[0].Property("outcome").ToString())
 	s.Equal("Could not open fixture\n\n<plain text>\nFull diagnostic", qt.QGuiApplication_Clipboard().Text())
+	var id uint64
+	select {
+	case id = <-published:
+		s.Require().NotZero(id)
+	default:
+		s.Require().FailNow("background notification was not published")
+	}
+	entry, ok := service.Get(id)
+	s.Require().True(ok)
+	s.True(entry.Read, "opening details acknowledges the notification")
+	s.Len(service.Snapshot(), 1, "hiding does not remove retained history")
 }

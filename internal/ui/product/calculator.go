@@ -22,9 +22,9 @@ func startCurrencyService(
 		service, err = calculator.NewCurrencyService(runtime, preferences.New(root), calculator.CurrencyOptions{
 			Client: client, OnCommit: onCommit, OnChange: onChange,
 			OnError: func(err error) {
-				publisher.Publish(notifications.Message{
-					Severity: notifications.Error, Summary: "Could not update all exchange rates",
-					Details: err.Error(), Key: "calculator:rates",
+				publisher.Create(notifications.Message{
+					Source: "calculator", Group: "rates", Severity: notifications.Error,
+					Title: "Could not update all exchange rates", SessionDetails: err.Error(),
 				})
 			},
 		})
@@ -32,8 +32,9 @@ func startCurrencyService(
 	if err != nil {
 		const summary = "Could not load currency update settings"
 		fmt.Fprintf(os.Stderr, "%s: %v\n", summary, err)
-		publisher.Publish(notifications.Message{
-			Severity: notifications.Error, Summary: summary, Details: err.Error(), Key: "settings:currency",
+		publisher.Create(notifications.Message{
+			Source: "calculator", Group: "settings", Severity: notifications.Error, Title: summary,
+			SessionDetails: err.Error(),
 		})
 	}
 	return service

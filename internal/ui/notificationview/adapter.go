@@ -77,23 +77,27 @@ func Install(engine *qml.QQmlApplicationEngine, service *notifications.Service) 
 			service.SetVisible(command.Value)
 		case "reading":
 			service.SetReading(command.ID, command.Value)
+		case "presented":
+			service.SetPresented(command.ID)
+		case "read":
+			service.MarkRead(command.ID)
 		case "dismiss":
 			service.Dismiss(command.ID)
 		case "copy":
-			for _, entry := range service.Snapshot() {
-				if entry.ID != command.ID {
-					continue
-				}
-				text := entry.Summary
-				if entry.Details != "" {
-					text += "\n\n" + entry.Details
-				}
-				if entry.Count > 1 {
-					text += fmt.Sprintf("\n\nRepeated %d times.", entry.Count)
-				}
-				qt.QGuiApplication_Clipboard().SetText(text)
-				break
+			entry, ok := service.Get(command.ID)
+			if !ok {
+				return false
 			}
+			text := entry.Title
+			for _, part := range []string{entry.Message, entry.Details, entry.SessionDetails} {
+				if part != "" {
+					text += "\n\n" + part
+				}
+			}
+			if entry.Count > 1 {
+				text += fmt.Sprintf("\n\nRepeated %d times.", entry.Count)
+			}
+			qt.QGuiApplication_Clipboard().SetText(text)
 		default:
 			return false
 		}
@@ -153,21 +157,12 @@ func (a *Adapter) advance() {
 }
 
 func (a *Adapter) refresh() {
-	entries := a.service.Snapshot()
-	visible := make([]notifications.Entry, 0, notifications.VisibleLimit+1)
-	normal := 0
-	for _, entry := range entries {
-		if entry.Overflow || normal < notifications.VisibleLimit {
-			visible = append(visible, entry)
-		}
-		if !entry.Overflow {
-			normal++
-		}
-	}
+	a.advance()
+	entries, queued := a.service.Presentation()
 	data, _ := json.Marshal(struct {
 		Entries []notifications.Entry `json:"entries"`
 		Queued  int                   `json:"queued"`
-	}{visible, max(0, normal-notifications.VisibleLimit)})
+	}{entries, queued})
 	encoded := string(data)
 	if encoded == a.encoded {
 		return
