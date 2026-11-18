@@ -172,7 +172,7 @@ func (s *currencyServiceSuite) TestOffManualRefreshAndUnchangedQuoteRefreshCheck
 	s.Equal(int32(2), requests.Load())
 }
 
-func (s *currencyServiceSuite) TestRestartCooldownAndDueStartup() {
+func (s *currencyServiceSuite) TestRestartRefreshesDespiteFailedAttemptCooldown() {
 	now := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
 	timer := newCurrencyTimer()
 	service, server, requests := s.fixture(timer.after, []RateSource{{Index: 1}}, &now,
@@ -201,7 +201,7 @@ func (s *currencyServiceSuite) TestRestartCooldownAndDueStartup() {
 	case <-time.After(time.Second):
 		s.FailNow("restart scheduler did not reach its timer")
 	}
-	s.Equal(int32(1), requests.Load(), "restart must honor the failed-attempt cooldown")
+	s.Equal(int32(2), requests.Load(), "every enabled process startup must attempt a refresh")
 	now = now.Add(time.Hour)
 	retry <- now
 	select {
@@ -209,10 +209,10 @@ func (s *currencyServiceSuite) TestRestartCooldownAndDueStartup() {
 	case <-time.After(time.Second):
 		s.FailNow("due timer did not schedule the next cadence")
 	}
-	s.Equal(int32(2), requests.Load(), "a failed attempt retries at the next configured interval")
+	s.Equal(int32(3), requests.Load(), "a failed attempt retries at the next configured interval")
 }
 
-func (s *currencyServiceSuite) TestEnabledStartupWaitsUntilSourceTimestampIsDue() {
+func (s *currencyServiceSuite) TestEnabledStartupRefreshesRecentNativeData() {
 	now := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
 	timer := newCurrencyTimer()
 	sources := []RateSource{{Index: 1, Timestamp: now.Add(-30 * time.Minute).Unix()}}
@@ -222,22 +222,31 @@ func (s *currencyServiceSuite) TestEnabledStartupWaitsUntilSourceTimestampIsDue(
 			return []RateCommit{{Index: downloads[0].Source.Index, QuoteTime: now.Add(-time.Minute)}}, nil
 		})
 	defer server.Close()
-	s.Require().NoError(service.SetInterval(Currency1Hour))
+	s.Require().NoError(service.store.Update(func(values map[string]json.RawMessage) error {
+		values[currencyPolicyKey] = json.RawMessage(fmt.Sprint(int64(Currency1Hour)))
+		return nil
+	}))
+	started, err := NewCurrencyService(&Runtime{}, service.store, CurrencyOptions{
+		Client: server.Client(), Now: func() time.Time { return now }, After: timer.after,
+		sources: service.sources, commit: service.commit,
+	})
+	s.Require().NoError(err)
+	defer started.Close()
 	var tick chan time.Time
 	select {
 	case tick = <-timer.calls:
 	case <-time.After(time.Second):
 		s.FailNow("enabled scheduler did not start")
 	}
-	s.Equal(int32(0), requests.Load(), "a recent native data timestamp must suppress startup traffic")
-	now = now.Add(30 * time.Minute)
+	s.Equal(int32(1), requests.Load(), "recent native data must not suppress process startup traffic")
+	now = now.Add(time.Hour)
 	tick <- now
 	select {
 	case <-timer.calls:
 	case <-time.After(time.Second):
 		s.FailNow("scheduler did not finish due refresh")
 	}
-	s.Equal(int32(1), requests.Load())
+	s.Equal(int32(2), requests.Load())
 	service.Close()
 }
 
@@ -306,6 +315,7 @@ func (s *currencyServiceSuite) TestPartialFailureIsSourceSpecific() {
 func (s *currencyServiceSuite) TestCloseCancelsAndJoinsManualDownload() {
 	now := time.Now().UTC()
 	started := make(chan struct{})
+	var notifications atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		close(started)
 		<-r.Context().Done()
@@ -314,6 +324,7 @@ func (s *currencyServiceSuite) TestCloseCancelsAndJoinsManualDownload() {
 		Client: server.Client(), Now: func() time.Time { return now },
 		sources: func() ([]RateSource, error) { return []RateSource{{Index: 1, URL: server.URL}}, nil },
 		commit:  func(context.Context, []RateDownload) ([]RateCommit, error) { return nil, nil },
+		OnError: func(error) { notifications.Add(1) },
 	})
 	s.Require().NoError(err)
 	finished := make(chan error, 1)
@@ -331,6 +342,7 @@ func (s *currencyServiceSuite) TestCloseCancelsAndJoinsManualDownload() {
 		s.FailNow("Close returned before refresh joined")
 	}
 	server.Close()
+	s.Zero(notifications.Load(), "shutdown cancellation must not notify an update failure")
 }
 
 func (s *currencyServiceSuite) TestPolicySaveFailureKeepsPreviousPolicy() {
@@ -375,4 +387,23 @@ func (s *currencyServiceSuite) TestOnChangeRunsOutsideLockForPolicyAndFailureTra
 	s.Error(service.Refresh(context.Background()))
 	s.Greater(changes.Load(), before)
 	s.Contains(service.State().LastError, "fixture source failure")
+}
+
+func (s *currencyServiceSuite) TestEveryFailedAttemptReportsWithoutGUIStateDelivery() {
+	var service *CurrencyService
+	var failures []string
+	options := CurrencyOptions{
+		sources: func() ([]RateSource, error) { return nil, errors.New("fixture source failure") },
+		OnError: func(err error) {
+			failures = append(failures, err.Error())
+			_ = service.State()
+		},
+	}
+	var err error
+	service, err = NewCurrencyService(&Runtime{}, preferences.New(s.T().TempDir()), options)
+	s.Require().NoError(err)
+	defer service.Close()
+	s.Error(service.Refresh(context.Background()))
+	s.Error(service.Refresh(context.Background()))
+	s.Equal([]string{"fixture source failure", "fixture source failure"}, failures)
 }

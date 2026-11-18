@@ -129,6 +129,7 @@ ApplicationWindow {
                 searchInfo.applied_generation, searchInfo.loading])
         : actionSurface === "create-shortcut" ? JSON.stringify([shortcutFormInfo.instance,
             shortcutFormInfo.revision, shortcutFormInfo.busy, shortcutFormInfo.private_supported])
+        : actionSurface === "general" ? (networkSettings.item ? networkSettings.item.actionRevision : "")
         : actionSurface === "appearance" ? (appearanceSettings.item ? appearanceSettings.item.actionRevision : "")
         : actionSurface === "calculator" ? (calculatorSettings.item ? calculatorSettings.item.actionRevision : "")
         : actionSurface === "shortcut" ? JSON.stringify([onboarding, shortcutInfo.saved, shortcutInfo.candidate,
@@ -164,6 +165,10 @@ ApplicationWindow {
             }
             return values
         }
+        if (actionSurface === "general" && networkSettings.item)
+            return networkSettings.item.contextActions.map(function(value) {
+                return Object.assign({}, value, {context: actionContextKey})
+            })
         if (actionSurface === "appearance" && appearanceSettings.item)
             return appearanceSettings.item.contextActions.map(function(value) {
                 return Object.assign({}, value, {context: actionContextKey})
@@ -206,6 +211,8 @@ ApplicationWindow {
             } else return false
         } else if (actionSurface === "create-shortcut" && shortcutForm.item) {
             shortcutForm.item.submit()
+        } else if (actionSurface === "general" && networkSettings.item) {
+            return networkSettings.item.dispatchAction(current.id)
         } else if (actionSurface === "appearance" && appearanceSettings.item) {
             return appearanceSettings.item.dispatchAction(current.id)
         } else if (actionSurface === "calculator" && calculatorSettings.item) {
@@ -261,7 +268,7 @@ ApplicationWindow {
             return false
         if (window.shortcutStartupResolved && window.onboarding) return false
         if (shortcutFormOpen) return leaveShortcutForm(function() { window.requestSettingsRoute(section) })
-        pendingSettingsRoute = section === "settings" ? "appearance" : section
+        pendingSettingsRoute = section === "settings" ? "general" : section
         applySettingsRoute()
         return true
     }
@@ -287,7 +294,7 @@ ApplicationWindow {
         if (!window.onboarding) window.searchResetSignal++
         window.settingsOpen = false
     }
-    property string settingsTab: "appearance"
+    property string settingsTab: "general"
     onSettingsOpenChanged: { actionEpoch++; if (!settingsOpen) shortcutRequest("cancel") }
     onSettingsTabChanged: { actionEpoch++; if (settingsTab !== "shortcut") shortcutRequest("cancel") }
     onVisibleChanged: { if (!visible) shortcutRequest("cancel") }
@@ -427,8 +434,15 @@ ApplicationWindow {
             visible: window.settingsOpen && !window.onboarding
             Layout.fillWidth: true
             columns: width >= 800 ? 2 : 1
-            RowLayout {
+            Flow {
                 Layout.fillWidth: true
+                spacing: runixControlStyle.spacing
+                Action {
+                    objectName: "settings-general"
+                    text: "General"
+                    primary: window.settingsTab === "general"
+                    onClicked: window.settingsTab = "general"
+                }
                 Action {
                     objectName: "settings-appearance"
                     text: "Appearance"
@@ -459,6 +473,21 @@ ApplicationWindow {
                 Layout.alignment: Qt.AlignRight
                 text: "Reset window layout"
                 onClicked: geometryCommands.itemAt(0).request("reset")
+            }
+        }
+        Loader {
+            id: networkSettings
+            objectName: "settings-network-panel"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: window.settingsOpen && !window.onboarding && window.settingsTab === "general"
+            sourceComponent: visible ? runixNetworkSettingsComponent : null
+            onItemChanged: window.actionEpoch++
+            onLoaded: {
+                item.footerControl = Qt.binding(function() {
+                    return contextFooter.item ? contextFooter.item.primaryControl : null
+                })
+                item.interactionActive = Qt.binding(function() { return window.visible && networkSettings.visible })
             }
         }
         Loader {
@@ -727,6 +756,7 @@ ApplicationWindow {
                 id: catalog
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                visible: window.actionSurface === "search"
                 readonly property bool loading: model.loading
                 readonly property bool unavailable: model.unavailable
                 Repeater {
@@ -987,8 +1017,10 @@ ApplicationWindow {
             item.contextKey = Qt.binding(function() { return window.actionContextKey })
             item.allowed = Qt.binding(function() { return window.actionInputAllowed && !window.onboarding })
             item.fallbackFocus = Qt.binding(function() {
-                return window.actionSurface === "appearance" && appearanceSettings.item
-                    ? appearanceSettings.item.actionFocusControl
+                return window.actionSurface === "general" && networkSettings.item
+                    ? networkSettings.item.actionFocusControl
+                    : window.actionSurface === "appearance" && appearanceSettings.item
+                        ? appearanceSettings.item.actionFocusControl
                     : window.actionSurface === "calculator" && calculatorSettings.item
                         ? calculatorSettings.item.actionFocusControl : launcher.query
             })

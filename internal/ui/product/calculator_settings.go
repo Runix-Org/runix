@@ -185,13 +185,6 @@ func (v *calculatorView) currencyChanged() {
 	}
 	state := v.currency.State()
 	v.value.RefreshBusy = state.Pending || v.refreshDone != nil
-	if state.LastError != "" && state.LastError != v.lastCurrencyError && v.publisher != nil {
-		v.publisher.Publish(notifications.Message{
-			Severity: notifications.Error, Summary: "Could not update all exchange rates",
-			Details: state.LastError, Key: "calculator:rates",
-		})
-	}
-	v.lastCurrencyError = state.LastError
 	v.settingsPublish()
 }
 

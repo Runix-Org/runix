@@ -76,6 +76,31 @@ Item {
         const interval = register("settings-calculator-interval", "combobox", "Automatic rate updates", ["focus"])
         interval.readValue = function() { return control("settings-calculator-interval").displayText }
     }
+    function registerNetworkControls() {
+        if (!control("settings-network-panel")) return
+        const mode = register("network-proxy-mode", "combobox", "Proxy", ["focus"])
+        mode.readValue = function() { return control("network-proxy-mode").displayText }
+        const url = register("network-proxy-url", "textbox", "Proxy URL", ["focus", "replace", "select"])
+        url.readValue = function() {
+            return String(control("network-proxy-url").text).replace(/^(\w+:\/\/)[^/]*@/, "$1[redacted]@")
+        }
+        register("network-proxy-username", "textbox", "Proxy username", ["focus", "replace", "select"])
+        semanticDebug.registerControl("network-proxy-password", control("network-proxy-password"),
+                                      "textbox", "Proxy password", ["focus"], null, true)
+        register("network-proxy-guidance", "text", "Secret storage guidance", ["focus"])
+    }
+    Connections {
+        id: networkChanges
+        target: debug.find("settings-network-panel", window.contentItem)
+        function onLoaded() { debug.registerNetworkControls() }
+        function onItemChanged() {
+            if (!networkChanges.target.item) {
+                for (const name of ["network-proxy-mode", "network-proxy-url", "network-proxy-username",
+                                    "network-proxy-password", "network-proxy-guidance"])
+                    delete semanticDebug.controls[name]
+            }
+        }
+    }
     Connections {
         id: calculatorChanges
         target: debug.find("settings-calculator-panel", window.contentItem)
@@ -121,6 +146,7 @@ Item {
         semanticDebug.inspectWindow = function() {
             const results = control("search-results")
             const appearance = control("settings-appearance-panel")
+            const network = control("settings-network-panel")
             const browser = control("settings-browser-panel")
             return {screen: window.shortcutFormOpen ? (window.shortcutFormInfo.editing ? "edit-shortcut" : "create-shortcut")
                         : window.onboarding ? "onboarding"
@@ -139,8 +165,8 @@ Item {
                     rendering: {frames: frames, frame_swapped: frames > 0, requests: frameRequests,
                                 renderer_api: debug.GraphicsInfo.api},
                     settings: {tab: window.settingsTab,
-                               interface_scale: appearance && appearance.scaleInfo ? appearance.scaleInfo : null,
-                               default_browser: browser && browser.browserInfo ? browser.browserInfo : null},
+                               default_browser: browser && browser.browserInfo ? browser.browserInfo : null,
+                               proxy: network && network.info ? network.info : null},
                     calculator_settings: window.calculatorInfo.settings}
         }
         register("search-query", "textbox", "Search applications, shortcuts and commands", ["focus", "replace", "select"])
@@ -172,6 +198,9 @@ Item {
         register("shortcut-autostart", "checkbox", "Start at login", ["focus"])
         register("settings-back", "button", "Back", ["focus", "activate"], function() {
             control("settings-back").clicked()
+        })
+        register("settings-general", "button", "General", ["focus", "activate"], function() {
+            control("settings-general").clicked()
         })
         register("settings-appearance", "button", "Appearance", ["focus", "activate"], function() {
             control("settings-appearance").clicked()

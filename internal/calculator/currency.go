@@ -51,6 +51,7 @@ type CurrencyOptions struct {
 	After    func(time.Duration) <-chan time.Time
 	OnCommit func(uint64)
 	OnChange func()
+	OnError  func(error)
 	sources  func() ([]RateSource, error)
 	commit   func(context.Context, []RateDownload) ([]RateCommit, error)
 }
@@ -93,6 +94,7 @@ type CurrencyService struct {
 	after         func(time.Duration) <-chan time.Time
 	onCommit      func(uint64)
 	onChange      func()
+	onError       func(error)
 	sources       func() ([]RateSource, error)
 	commit        func(context.Context, []RateDownload) ([]RateCommit, error)
 	mu            sync.Mutex
@@ -137,6 +139,7 @@ func NewCurrencyService(runtime *Runtime, store *preferences.Store, options Curr
 	s := &CurrencyService{
 		runtime: runtime, store: store, client: options.Client, now: options.Now, after: options.After,
 		onCommit: options.OnCommit, onChange: options.OnChange, sources: sources, commit: commit,
+		onError:  options.OnError,
 		metadata: make(map[int]currencyMetadata), sourceErrors: make(map[int]string), sourcePending: make(map[int]bool),
 	}
 	values, err := store.Read()
@@ -170,12 +173,12 @@ func NewCurrencyService(runtime *Runtime, store *preferences.Store, options Curr
 		s.lastAttempt = record.LastAttempt
 	}
 	if s.interval != CurrencyOff {
-		s.startScheduler()
+		s.startScheduler(true)
 	}
 	return s, nil
 }
 
-func (s *CurrencyService) startScheduler() {
+func (s *CurrencyService) startScheduler(refreshOnStart bool) {
 	s.mu.Lock()
 	if s.closed || s.interval == CurrencyOff || s.cancel != nil {
 		s.mu.Unlock()
@@ -188,7 +191,7 @@ func (s *CurrencyService) startScheduler() {
 	s.mu.Unlock()
 	go func() {
 		defer s.wg.Done()
-		if s.due(ctx, interval) {
+		if refreshOnStart || s.due(ctx, interval) {
 			_ = s.refresh(ctx)
 		}
 		for {
@@ -278,7 +281,7 @@ func (s *CurrencyService) SetInterval(interval CurrencyInterval) error {
 	s.lastError = ""
 	s.mu.Unlock()
 	if interval != CurrencyOff {
-		s.startScheduler()
+		s.startScheduler(false)
 	}
 	s.notifyChange()
 	return nil
@@ -288,6 +291,9 @@ func (s *CurrencyService) SetInterval(interval CurrencyInterval) error {
 func (s *CurrencyService) Refresh(ctx context.Context) error { return s.refresh(ctx) }
 
 func (s *CurrencyService) refresh(parent context.Context) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
 	timeoutCtx, timeoutCancel := context.WithTimeout(parent, currencyAttemptLimit)
 	ctx, cancel := context.WithCancel(timeoutCtx)
 	s.mu.Lock()
@@ -431,6 +437,9 @@ func (s *CurrencyService) refresh(parent context.Context) error {
 		}
 	}
 	if len(failures) > 0 {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
 		return s.setError(errors.Join(failures...))
 	}
 	return nil
@@ -506,8 +515,12 @@ func (s *CurrencyService) persistRecord(metadata map[int]currencyMetadata, lastA
 func (s *CurrencyService) setError(err error) error {
 	s.mu.Lock()
 	s.lastError = err.Error()
+	closed := s.closed
 	s.mu.Unlock()
 	s.notifyChange()
+	if !closed && !errors.Is(err, context.Canceled) && s.onError != nil {
+		s.onError(err)
+	}
 	return err
 }
 

@@ -19,7 +19,9 @@ import (
 	"runix/internal/desktop"
 	"runix/internal/desktopintegration"
 	"runix/internal/launchable"
+	"runix/internal/networksettings"
 	"runix/internal/notifications"
+	"runix/internal/preferences"
 	"runix/internal/runixcommands"
 	"runix/internal/search"
 	"runix/internal/shortcuts"
@@ -45,6 +47,9 @@ var browserDocument []byte
 
 //go:embed CalculatorSettings.qml
 var calculatorSettingsDocument []byte
+
+//go:embed NetworkSettings.qml
+var networkSettingsDocument []byte
 
 //go:embed ShortcutForm.qml
 var shortcutFormDocument []byte
@@ -78,31 +83,23 @@ func Run(args []string, options Options) error {
 		return rulesErr
 	}
 	defer stopWindowRules()
+	configRoot, configErr := os.UserConfigDir()
+	if configErr != nil {
+		return fmt.Errorf("find network settings: %w", configErr)
+	}
+	networkManager, networkErr := networksettings.New(preferences.New(configRoot))
+	if networkErr != nil {
+		notificationService.Publish(notifications.Message{
+			Severity: notifications.Error, Summary: "Could not load proxy settings",
+			Details: networkErr.Error(), Key: "settings:network",
+		})
+	}
+	defer networkManager.Close()
 	calculatorRuntime := calculator.Shared()
 	defer calculatorRuntime.Close()
 	var calculatorUI *calculatorView
 	stopped := false
 	var currencyDelivery atomic.Bool
-	currencyService := startCurrencyService(calculatorRuntime, notificationService, func(revision uint64) {
-		mainthread.Start(func() {
-			if !stopped && calculatorUI != nil {
-				calculatorUI.currencyCommitted(revision)
-			}
-		})
-	}, func() {
-		if currencyDelivery.Swap(true) {
-			return
-		}
-		mainthread.Start(func() {
-			currencyDelivery.Store(false)
-			if !stopped && calculatorUI != nil {
-				calculatorUI.currencyChanged()
-			}
-		})
-	})
-	if currencyService != nil {
-		defer currencyService.Close()
-	}
 	geometry := newGeometryState(options.WindowControl, notificationService)
 	defer geometry.close()
 	runtime.LockOSThread()
@@ -117,6 +114,27 @@ func Run(args []string, options Options) error {
 	qt.QCoreApplication_SetApplicationName("runix")
 	qt.QGuiApplication_SetDesktopFileName("runix")
 	qt.QGuiApplication_SetQuitOnLastWindowClosed(false)
+	currencyService := startCurrencyService(calculatorRuntime, networkManager.Client(), notificationService,
+		func(revision uint64) {
+			mainthread.Start(func() {
+				if !stopped && calculatorUI != nil {
+					calculatorUI.currencyCommitted(revision)
+				}
+			})
+		}, func() {
+			if currencyDelivery.Swap(true) {
+				return
+			}
+			mainthread.Start(func() {
+				currencyDelivery.Store(false)
+				if !stopped && calculatorUI != nil {
+					calculatorUI.currencyChanged()
+				}
+			})
+		})
+	if currencyService != nil {
+		defer currencyService.Close()
+	}
 	engine := qml.NewQQmlApplicationEngine()
 	geometry.install(engine)
 	installScale(engine, options.Scale, notificationService)
@@ -180,6 +198,18 @@ func Run(args []string, options Options) error {
 		return componentErr
 	}
 	engine.RootContext().SetContextProperty("runixCalculatorSettingsComponent", calculatorComponent.QObject)
+	networkComponent := qml.NewQQmlComponent2(engine.QQmlEngine)
+	networkComponent.SetParent(engine.QObject)
+	networkURL := qt.NewQUrl3("qrc:/runix/product/NetworkSettings.qml")
+	networkComponent.SetData(networkSettingsDocument, networkURL)
+	networkURL.Delete()
+	if !networkComponent.IsReady() {
+		stopNotificationUI()
+		componentErr := fmt.Errorf("load general settings: %s", networkComponent.ErrorString())
+		engine.Delete()
+		return componentErr
+	}
+	engine.RootContext().SetContextProperty("runixNetworkSettingsComponent", networkComponent.QObject)
 	formComponent := qml.NewQQmlComponent2(engine.QQmlEngine)
 	formComponent.SetParent(engine.QObject)
 	formURL := qt.NewQUrl3("qrc:/runix/product/ShortcutForm.qml")
@@ -314,6 +344,7 @@ func Run(args []string, options Options) error {
 	var launches *launchAdapter
 	var shortcutSetup *shortcutAdapter
 	var shortcutForm *shortcutFormAdapter
+	var networkUI *networkSettings
 	iconSource := icons.New(nil, nil)
 	formIcon := qt.NewQVariant14(iconSource.URL("runix-shortcut", ""))
 	engine.RootContext().SetContextProperty2("shortcutFormIcon", formIcon)
@@ -340,12 +371,16 @@ func Run(args []string, options Options) error {
 			return
 		}
 		stopped = true
+		if networkUI != nil {
+			networkUI.stop()
+		}
 		if calculatorUI != nil {
 			calculatorUI.stop()
 		}
 		if currencyService != nil {
 			currencyService.Close()
 		}
+		networkManager.Close()
 		calculatorRuntime.Close()
 		geometry.close()
 		stopDebug()
@@ -383,6 +418,9 @@ func Run(args []string, options Options) error {
 		if calculatorUI != nil {
 			calculatorUI.delete()
 		}
+		if networkUI != nil {
+			networkUI.delete()
+		}
 		state.Delete()
 	}()
 	if err = windowpolicy.Install(engine); err != nil {
@@ -393,6 +431,7 @@ func Run(args []string, options Options) error {
 		return err
 	}
 	calculatorUI = installCalculatorView(engine, calculatorRuntime, currencyService, notificationService)
+	networkUI = installNetworkSettings(engine, networkManager, notificationService)
 	launches = installLaunch(engine, results, lifecycle, registry, notificationService)
 	hiddenShortcutStartup := options.StartHidden && options.InitialOperation == ""
 	shortcutSetup = installShortcuts(ctx, app, engine, hiddenShortcutStartup, func(serial uint32) {

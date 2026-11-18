@@ -48,22 +48,21 @@ type calculatorSnapshot struct {
 
 // calculatorView owns GUI adaptation only; calculation and rate policy stay in calculator.
 type calculatorView struct {
-	model             *qt.QAbstractListModel
-	runtime           *calculator.Runtime
-	currency          *calculator.CurrencyService
-	publisher         notifications.Publisher
-	controller        *calculator.Controller
-	value             calculatorSnapshot
-	encoded           string
-	active            bool
-	stopped           bool
-	refreshCancel     context.CancelFunc
-	refreshDone       chan struct{}
-	settingsActive    bool
-	settingsWorker    sync.WaitGroup
-	rateSources       []calculator.CurrencySource
-	lastCurrencyError string
-	settingsFailure   string
+	model           *qt.QAbstractListModel
+	runtime         *calculator.Runtime
+	currency        *calculator.CurrencyService
+	publisher       notifications.Publisher
+	controller      *calculator.Controller
+	value           calculatorSnapshot
+	encoded         string
+	active          bool
+	stopped         bool
+	refreshCancel   context.CancelFunc
+	refreshDone     chan struct{}
+	settingsActive  bool
+	settingsWorker  sync.WaitGroup
+	rateSources     []calculator.CurrencySource
+	settingsFailure string
 }
 
 const (

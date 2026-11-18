@@ -99,6 +99,7 @@ const actionsDriver = `
                 }
                 if (window.settingsOpen) { fail("stale Settings action navigated"); return }
                 if (!window.openSettingsFromCommand()) { fail("could not open Settings"); return }
+                window.settingsTab = "appearance"
                 stage++
                 break
             case 1:
