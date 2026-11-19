@@ -101,10 +101,18 @@ ApplicationWindow {
                 field.item.forceActiveFocus()
                 actionPanel.item.contextKey = "first"
                 actionPanel.item.open()
-                if (actionPanel.item.invoke(actionPanel.item.actions[0])) { window.finish("disabled action invoked"); return }
-                if (actionPanel.item.invoke(actionPanel.item.actions[1])) { window.finish("busy action invoked"); return }
-                if (!actionPanel.item.invoke(actionPanel.item.actions[2])) { window.finish("enabled action did not invoke"); return }
-                if (actionPanel.item.invoke(actionPanel.item.actions[2])) { window.finish("duplicate action invoked"); return }
+                if (actionPanel.item.invoke(actionPanel.item.actions[0])) {
+                    window.finish("disabled action invoked"); return
+                }
+                if (actionPanel.item.invoke(actionPanel.item.actions[1])) {
+                    window.finish("busy action invoked"); return
+                }
+                if (!actionPanel.item.invoke(actionPanel.item.actions[2])) {
+                    window.finish("enabled action did not invoke"); return
+                }
+                if (actionPanel.item.invoke(actionPanel.item.actions[2])) {
+                    window.finish("duplicate action invoked"); return
+                }
                 break
             case 5:
                 if (window.actionCount !== 1 || !field.item.activeFocus) {

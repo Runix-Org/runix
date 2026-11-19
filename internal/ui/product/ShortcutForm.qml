@@ -9,6 +9,9 @@ ScrollView {
         private_supported: false, private_hint: "", errors: ({}), first_invalid: "", completed: 0})
     property Item focusControl: nameField.item
     property Item footerControl: null
+    property bool interactionActive: false
+    property int navigationSequence: 0
+    signal navigationRequested(string route)
     property int observedRevision: -1
     property int observedInstance: -1
     property bool applyingSnapshot: false
@@ -42,6 +45,11 @@ ScrollView {
         observedInstance = newInstance
         observedRevision = newRevision
         applyingSnapshot = false
+        const sequence = Number(value.navigation_sequence || 0)
+        if (sequence > navigationSequence) {
+            navigationSequence = sequence
+            navigationRequested(value.navigation || "back")
+        }
     }
     function request(action, values) {
         if (!commands.itemAt(0)) return false
@@ -66,7 +74,7 @@ ScrollView {
         commands.itemAt(0).send("edit", values())
     }
     function focusFirst() {
-        if (nameField.item) nameField.item.forceActiveFocus()
+        if (interactionActive && nameField.item) nameField.item.forceActiveFocus()
     }
     function reveal(control) {
         if (!control) return
@@ -84,6 +92,7 @@ ScrollView {
         })
     }
     function revealFirstInvalid() {
+        if (!interactionActive) return
         const field = info.first_invalid
         const control = field === "name" ? nameField.item : field === "url" ? urlField.item
             : field === "description" ? descriptionField.item : field === "private" ? privateBox.item : null

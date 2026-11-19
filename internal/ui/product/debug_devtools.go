@@ -8,6 +8,8 @@ import (
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
+	"runix/internal/confirmation"
+	"runix/internal/notifications"
 	"runix/internal/ui/semanticdebug"
 	"runix/internal/uidebug"
 )
@@ -20,7 +22,9 @@ type DebugOptions struct {
 	DebugSocket string
 }
 
-func installDebug(engine *qml.QQmlApplicationEngine, root *qt.QObject, options DebugOptions) (func(), error) {
+func installDebug(engine *qml.QQmlApplicationEngine, root *qt.QObject, options DebugOptions,
+	confirmations *confirmation.Service, publisher *notifications.Service,
+) (func(), error) {
 	if options.DebugSocket == "" {
 		return func() {}, nil
 	}
@@ -28,6 +32,7 @@ func installDebug(engine *qml.QQmlApplicationEngine, root *qt.QObject, options D
 	if err != nil {
 		return nil, err
 	}
+	stopFixtures := installConfirmationFixtures(engine, confirmations, publisher)
 	engine.RootContext().SetContextProperty("productDebugWindow", root)
 	component := qml.NewQQmlComponent2(engine.QQmlEngine)
 	defer component.Delete()
@@ -35,21 +40,25 @@ func installDebug(engine *qml.QQmlApplicationEngine, root *qt.QObject, options D
 	defer url.Delete()
 	component.SetData(debugDocument, url)
 	if !component.IsReady() {
+		stopFixtures()
 		adapter.Stop()
 		return nil, fmt.Errorf("load product debug controls: %s", component.ErrorString())
 	}
 	object := component.Create(engine.RootContext())
 	if object == nil {
+		stopFixtures()
 		adapter.Stop()
 		return nil, fmt.Errorf("create product debug controls: see Qt errors above")
 	}
 	object.SetParent(engine.QObject)
 	stopSocket, err := uidebug.Listen(options.DebugSocket, adapter.Handle)
 	if err != nil {
+		stopFixtures()
 		adapter.Stop()
 		return nil, err
 	}
 	return func() {
+		stopFixtures()
 		adapter.Stop()
 		stopSocket()
 	}, nil

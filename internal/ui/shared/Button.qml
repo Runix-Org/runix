@@ -6,6 +6,7 @@ Button {
     id: control
     property bool iconOnly: false
     property bool destructive: false
+    property bool warning: false
     property bool busy: false
     implicitWidth: iconOnly ? 36 : Math.max(84, contentItem.implicitWidth + leftPadding + rightPadding)
     implicitHeight: 36
@@ -16,7 +17,7 @@ Button {
     icon.width: 18
     icon.height: 18
     icon.color: !enabled ? runixControlStyle.disabled
-        : destructive ? runixControlStyle.errorIcon : runixControlStyle.icon
+        : destructive ? runixControlStyle.errorIcon : warning ? runixControlStyle.hueIcon("yellow") : runixControlStyle.icon
     contentItem: Item {
         implicitWidth: label.implicitWidth + (control.busy ? 22 : 0)
         implicitHeight: Math.max(label.implicitHeight, 18)
@@ -48,7 +49,7 @@ Button {
                 ? AbstractButton.TextOnly : control.display
             color: !control.enabled ? runixControlStyle.disabled
                 : control.iconOnly ? control.icon.color
-                    : control.destructive ? runixControlStyle.error : runixControlStyle.text
+                    : control.destructive ? runixControlStyle.error : control.warning ? runixControlStyle.hueText("yellow") : runixControlStyle.text
         }
     }
     background: Item {

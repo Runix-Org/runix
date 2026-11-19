@@ -182,17 +182,17 @@ const actionsDriver = `
                 stage++
                 break
             case 8:
-                if (!discardDialog.item.opened) return
+                if (!confirmationDialog.item.active) return
                 if (!window.modalActive || !window.shortcutFormOpen || window.settingsOpen
-                        || !discardDialog.item.contentItem.keepControl.activeFocus
+                        || !confirmationDialog.item.cancelControl.activeFocus
                         || window.shortcutFormInfo.name !== "Draft") {
                     fail("dirty explicit navigation replaced the draft"); return
                 }
-                discardDialog.item.close()
+                confirmationDialog.item.cancelControl.clicked()
                 stage++
                 break
             case 9:
-                if (window.nativePopupActive) return
+                if (window.nativePopupActive || window.confirmationActive) return
                 if (!window.shortcutFormOpen || !formField("shortcut-form-url").activeFocus) {
                     fail("cancel did not restore draft focus"); return
                 }
@@ -260,6 +260,56 @@ const actionsDriver = `
                 if (window.shortcutDeletion.active || window.shortcutFormOpen
                         || window.searchInfo.selected_provider !== "shortcut") {
                     fail("Cancel did not retain the shortcut search context"); return
+                }
+                if (!window.openShortcutFormFromCommand()) { fail("could not open another draft"); return }
+                formField("shortcut-form-name").text = "Captured draft"
+                window.requestSettingsRoute("appearance")
+                stage++
+                break
+            case 16:
+                if (!confirmationDialog.item.active || !confirmationDialog.item.cancelControl.activeFocus) return
+                // A real owner revision change must invalidate even an already displayed decision.
+                formField("shortcut-form-name").text = "Newer draft"
+                stage++
+                break
+            case 17:
+                if (window.confirmationActive) return
+                if (!window.shortcutFormOpen || window.settingsOpen || window.shortcutFormInfo.name !== "Newer draft") {
+                    fail("a stale navigation discarded a newer draft"); return
+                }
+                window.requestSettingsRoute("appearance")
+                stage++
+                break
+            case 18:
+                if (!confirmationDialog.item.active || !confirmationDialog.item.cancelControl.activeFocus) return
+                confirmationDialog.item.confirmControl.clicked()
+                stage++
+                break
+            case 19:
+                if (window.confirmationActive || !window.settingsOpen) return
+                if (window.shortcutFormOpen || window.settingsTab !== "appearance") {
+                    fail("confirmed discard did not perform the captured navigation"); return
+                }
+                window.backFromSettings()
+                if (!window.openShortcutFormFromCommand()) { fail("could not open hide draft"); return }
+                formField("shortcut-form-name").text = "Retained hidden draft"
+                window.leaveShortcutForm(null)
+                stage++
+                break
+            case 20:
+                if (!window.confirmationActive) return
+                window.hide()
+                stage++
+                break
+            case 21:
+                if (window.confirmationActive) return
+                window.show()
+                stage++
+                break
+            case 22:
+                if (window.confirmationActive || !window.shortcutFormOpen
+                        || window.shortcutFormInfo.name !== "Retained hidden draft") {
+                    fail("hide/show lost the draft or restored its decision"); return
                 }
                 Qt.quit()
             }

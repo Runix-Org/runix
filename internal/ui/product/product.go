@@ -16,6 +16,7 @@ import (
 	"runix/internal/activation"
 	"runix/internal/calculator"
 	"runix/internal/commands"
+	"runix/internal/confirmation"
 	"runix/internal/desktop"
 	"runix/internal/desktopintegration"
 	"runix/internal/launchable"
@@ -71,6 +72,8 @@ func Run(args []string, options Options) error {
 	}
 	notificationService, stopNotifications := startNotifications()
 	defer stopNotifications()
+	confirmationService := confirmation.New()
+	defer confirmationService.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stopWindowRules, rulesErr := desktopintegration.StartWindowRules(ctx, options.WindowControl, func(err error) {
@@ -345,6 +348,7 @@ func Run(args []string, options Options) error {
 	var shortcutSetup *shortcutAdapter
 	var shortcutForm *shortcutFormAdapter
 	var networkUI *networkSettings
+	var confirmationUI *confirmationAdapter
 	iconSource := icons.New(nil, nil)
 	formIcon := qt.NewQVariant14(iconSource.URL("runix-shortcut", ""))
 	engine.RootContext().SetContextProperty2("shortcutFormIcon", formIcon)
@@ -383,6 +387,9 @@ func Run(args []string, options Options) error {
 		networkManager.Close()
 		calculatorRuntime.Close()
 		geometry.close()
+		if confirmationUI != nil {
+			confirmationUI.stopPresentation()
+		}
 		stopDebug()
 		stopNotificationUI()
 		stopTray()
@@ -430,6 +437,10 @@ func Run(args []string, options Options) error {
 	if err != nil {
 		return err
 	}
+	confirmationUI, err = installConfirmations(app, engine, confirmationService)
+	if err != nil {
+		return err
+	}
 	calculatorUI = installCalculatorView(engine, calculatorRuntime, currencyService, notificationService)
 	networkUI = installNetworkSettings(engine, networkManager, notificationService)
 	launches = installLaunch(engine, results, lifecycle, registry, notificationService)
@@ -449,7 +460,9 @@ func Run(args []string, options Options) error {
 	}, notificationService)
 	browserPreferences = installBrowserSettings(engine, desktopProvider.Browsers(), notificationService)
 	shortcutForm = installShortcutForm(engine, shortcutProvider, desktopProvider.Browsers(),
-		defaultBrowserID, func() bool { return browserPreferences.preference != nil }, notificationService)
+		defaultBrowserID, func() bool { return browserPreferences.preference != nil },
+		notificationService, confirmationService)
+	shortcutForm.confirmationChanged = confirmationUI.refresh
 	shortcutForm.capture = func(id string, generation uint64) (shortcuts.Shortcut, error) {
 		displayed, ok := results.CaptureTarget(id, generation)
 		if !ok {
@@ -477,7 +490,7 @@ func Run(args []string, options Options) error {
 		return fmt.Errorf("load launcher QML: no root object; see Qt errors above")
 	}
 	root := engine.RootObjects()[0]
-	debugCleanup, err := installDebug(engine, root, options.DebugOptions)
+	debugCleanup, err := installDebug(engine, root, options.DebugOptions, confirmationService, notificationService)
 	if err != nil {
 		return err
 	}

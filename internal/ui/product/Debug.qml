@@ -6,6 +6,16 @@ Item {
     property var window: productDebugWindow
     property int frames: 0
     property int frameRequests: 0
+    Repeater {
+        id: confirmationFixtures
+        model: confirmationFixtureState
+        delegate: Item {
+            readonly property var info: JSON.parse(model.snapshot)
+            function send(action, longText) {
+                model.command = JSON.stringify({action: action, long: !!longText})
+            }
+        }
+    }
 
     Connections {
         target: debug.window
@@ -156,6 +166,8 @@ Item {
                     calculator: window.calculatorInfo,
                     selected_target: window.selectedTarget,
                     actions: control("context-actions-panel") ? control("context-actions-panel").inspect() : null,
+                    confirmation: control("confirmation-dialog") ? control("confirmation-dialog").inspect() : null,
+                    confirmation_fixture: confirmationFixtures.itemAt(0) ? confirmationFixtures.itemAt(0).info : null,
                     notifications: control("notifications") ? {
                         current: control("notifications").currentEntry,
                         progress: control("notifications").progress,
@@ -191,11 +203,20 @@ Item {
         }
         registerFooterControls()
         registerShortcutFormControls()
-        const discard = control("shortcut-discard-dialog")
-        semanticDebug.registerControl("shortcut-keep-editing", discard.contentItem.keepControl,
-                                      "button", "Keep editing", ["focus"], null, false)
-        semanticDebug.registerControl("shortcut-discard", discard.contentItem.discardControl,
-                                      "button", "Discard", ["focus"], null, false)
+        const confirmation = control("confirmation-dialog")
+        semanticDebug.registerControl("confirmation-cancel", confirmation.cancelControl,
+                                      "button", "Cancel confirmation", ["focus"], null, false)
+        semanticDebug.registerControl("confirmation-confirm", confirmation.confirmControl,
+                                      "button", "Confirm action", ["focus"], null, false)
+        semanticDebug.registerControl("confirmation-fixture", window.contentItem,
+                                      "fixture", "Private confirmation fixture", [], null, false)
+        semanticDebug.controls["confirmation-fixture"].handleAction = function(request) {
+            if (!["default", "warning", "destructive", "cancel-source", "notify", "motion"].includes(request.action))
+                return semanticDebug.fail("unsupported_action", "Choose a supported confirmation fixture")
+            if (request.action === "motion") confirmation.reducedMotion = request.text === "reduced"
+            else confirmationFixtures.itemAt(0).send(request.action, request.text === "long")
+            return {result: {classification: "semantic", target: request.target, action: request.action}}
+        }
         const deletion = control("shortcut-delete-dialog")
         semanticDebug.registerControl("shortcut-delete-cancel", deletion.contentItem.cancelControl,
                                       "button", "Cancel", ["focus"], null, false)

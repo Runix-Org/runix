@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"runix/internal/confirmation"
 	"runix/internal/desktop"
 	"runix/internal/notifications"
 	"runix/internal/shortcutform"
@@ -20,27 +22,33 @@ import (
 )
 
 type shortcutFormAdapter struct {
-	model              *qt.QAbstractListModel
-	state              *shortcutform.State
-	provider           *shortcuts.Provider
-	browsers           *desktop.Browsers
-	defaultID          func() string
-	defaultReady       func() bool
-	publisher          notifications.Publisher
-	capture            func(string, uint64) (shortcuts.Shortcut, error)
-	ctx                context.Context
-	cancel             context.CancelFunc
-	previewCancel      context.CancelFunc
-	previewKey         browserPreviewKey
-	previewInstance    uint64
-	previewReady       bool
-	previewPending     bool
-	previewSupported   bool
-	previewHint        string
-	previewDefaultName string
-	previewBrowserHint string
-	workers            sync.WaitGroup
-	stopped            bool
+	model               *qt.QAbstractListModel
+	state               *shortcutform.State
+	provider            *shortcuts.Provider
+	browsers            *desktop.Browsers
+	defaultID           func() string
+	defaultReady        func() bool
+	publisher           notifications.Publisher
+	capture             func(string, uint64) (shortcuts.Shortcut, error)
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	previewCancel       context.CancelFunc
+	previewKey          browserPreviewKey
+	previewInstance     uint64
+	previewReady        bool
+	previewPending      bool
+	previewSupported    bool
+	previewHint         string
+	previewDefaultName  string
+	previewBrowserHint  string
+	workers             sync.WaitGroup
+	stopped             bool
+	confirmation        *confirmation.Service
+	leaveCancel         context.CancelFunc
+	leaveID             uint64
+	navigation          string
+	navigationSequence  uint64
+	confirmationChanged func()
 }
 
 // Browser capabilities depend on routing inputs, not the draft's name or description.
@@ -57,16 +65,18 @@ type shortcutFormCommand struct {
 	shortcutform.Draft
 	TargetID   string `json:"target_id"`
 	Generation uint64 `json:"generation"`
+	Navigation string `json:"navigation"`
 }
 
 func installShortcutForm(engine *qml.QQmlApplicationEngine, provider *shortcuts.Provider,
 	browsers *desktop.Browsers, defaultID func() string, defaultReady func() bool,
-	publisher notifications.Publisher,
+	publisher notifications.Publisher, confirmations *confirmation.Service,
 ) *shortcutFormAdapter {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &shortcutFormAdapter{
 		state: shortcutform.New(), provider: provider, browsers: browsers,
-		defaultID: defaultID, defaultReady: defaultReady, publisher: publisher, ctx: ctx, cancel: cancel,
+		defaultID: defaultID, defaultReady: defaultReady, publisher: publisher,
+		confirmation: confirmations, ctx: ctx, cancel: cancel,
 	}
 	const snapshotRole = int(qt.UserRole) + 1
 	const commandRole = snapshotRole + 1
@@ -87,7 +97,8 @@ func installShortcutForm(engine *qml.QQmlApplicationEngine, provider *shortcuts.
 		if !index.IsValid() || index.Row() != 0 || role != snapshotRole {
 			return qt.NewQVariant()
 		}
-		encoded, _ := json.Marshal(a.state.Snapshot())
+		snapshot := a.formSnapshot()
+		encoded, _ := json.Marshal(snapshot)
 		return qt.NewQVariant14(string(encoded))
 	})
 	a.model.OnSetData(func(_ func(*qt.QModelIndex, *qt.QVariant, int) bool,
@@ -123,7 +134,9 @@ func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
 	capabilities := a.capabilities(command.BrowserID, command.URL, command.Private)
 	switch command.Action {
 	case "open":
-		a.state.Open(capabilities)
+		if a.state.Open(capabilities) {
+			a.cancelLeave()
+		}
 	case "open-edit", "open-delete":
 		if a.capture == nil {
 			return
@@ -136,6 +149,7 @@ func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
 			})
 			return
 		}
+		a.cancelLeave()
 		if command.Action == "open-edit" {
 			a.state.OpenEdit(item, a.capabilities(item.BrowserID, item.URL, item.Private))
 		} else {
@@ -148,12 +162,19 @@ func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
 			a.delete(command.Instance, item)
 		}
 	case "edit":
-		a.state.Edit(command.Instance, command.Revision, command.Draft, capabilities)
+		if a.state.Edit(command.Instance, command.Revision, command.Draft, capabilities) {
+			a.cancelLeave()
+		}
 	case "discard":
-		a.state.Discard(command.Instance, command.Revision)
+		if a.state.Discard(command.Instance, command.Revision) {
+			a.cancelLeave()
+		}
+	case "leave":
+		a.leave(command.Instance, command.Revision, command.Navigation)
 	case "submit":
 		draft, ok := a.state.BeginSubmit(command.Instance, command.Revision, capabilities)
 		if ok {
+			a.cancelLeave()
 			a.submit(command.Instance, command.Revision, draft)
 		}
 	default:
@@ -164,6 +185,82 @@ func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
 		a.schedulePreview(snapshot)
 	}
 	a.publish()
+}
+
+func (a *shortcutFormAdapter) leave(instance, revision uint64, navigation string) {
+	if navigation != "back" && navigation != "settings" &&
+		navigation != "appearance" && navigation != "shortcut" {
+		return
+	}
+	snapshot := a.state.Snapshot()
+	if !snapshot.Active || snapshot.Instance != instance || snapshot.Revision != revision ||
+		snapshot.Busy || a.leaveCancel != nil {
+		return
+	}
+	if !snapshot.Dirty {
+		a.state.Discard(instance, revision)
+		a.navigationSequence++
+		a.navigation = navigation
+		return
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	ticket, err := a.confirmation.Submit(ctx, confirmation.Request{
+		Kind: confirmation.Warning, Title: "Discard changes?",
+		Message:      "Your shortcut changes will be lost.",
+		ConfirmLabel: "Discard Changes", CancelLabel: "Keep editing",
+		Icon: confirmation.WarningIcon, Source: fmt.Sprintf("shortcut-form:%d", instance),
+	})
+	if err != nil {
+		cancel()
+		return
+	}
+	a.leaveCancel = cancel
+	a.leaveID++
+	leaveID := a.leaveID
+	if a.confirmationChanged != nil {
+		a.confirmationChanged()
+	}
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		outcome := <-ticket.Result
+		mainthread.Start(func() {
+			if a.stopped || a.leaveID != leaveID {
+				return
+			}
+			a.leaveCancel = nil
+			cancel()
+			if outcome == confirmation.Confirmed && a.state.Discard(instance, revision) {
+				a.navigation = navigation
+				a.navigationSequence++
+			}
+			a.publish()
+		})
+	}()
+}
+
+func (a *shortcutFormAdapter) cancelLeave() {
+	if a.leaveCancel != nil {
+		a.leaveCancel()
+		a.leaveCancel = nil
+		a.leaveID++
+		if a.confirmationChanged != nil {
+			a.confirmationChanged()
+		}
+	}
+}
+
+type shortcutFormSnapshot struct {
+	shortcutform.Snapshot
+	Navigation         string `json:"navigation"`
+	NavigationSequence uint64 `json:"navigation_sequence"`
+}
+
+func (a *shortcutFormAdapter) formSnapshot() shortcutFormSnapshot {
+	return shortcutFormSnapshot{
+		Snapshot: a.state.Snapshot(), Navigation: a.navigation,
+		NavigationSequence: a.navigationSequence,
+	}
 }
 
 func (a *shortcutFormAdapter) submit(instance, revision uint64, draft shortcutform.Draft) {
@@ -376,6 +473,7 @@ func (a *shortcutFormAdapter) publish() {
 
 func (a *shortcutFormAdapter) stop() {
 	a.stopped = true
+	a.cancelLeave()
 	if a.previewCancel != nil {
 		a.previewCancel()
 	}
