@@ -1,6 +1,7 @@
 package notificationview_test
 
 import (
+	"fmt"
 	"runtime"
 	"testing"
 
@@ -37,6 +38,30 @@ func (s *NotificationsSuite) TestReadingCopyAndFocusRoundTrip() {
 	s.Require().NoError(err)
 	defer adapter.Stop()
 	published := make(chan uint64, 1)
+	var publishedEntry notifications.Entry
+	observe := qt.NewQTimer2(engine.QObject)
+	observe.OnTimeout(func() {
+		if len(engine.RootObjects()) == 0 {
+			return
+		}
+		root := engine.RootObjects()[0]
+		stage := root.Property("stage").ToInt()
+		if stage == 5 {
+			observe.Stop()
+			press := qt.NewQKeyEvent(qt.QEvent__KeyPress, int(qt.Key_Space), qt.NoModifier)
+			qt.QCoreApplication_SendEvent(root, press.QEvent)
+			press.Delete()
+			release := qt.NewQKeyEvent(qt.QEvent__KeyRelease, int(qt.Key_Space), qt.NoModifier)
+			qt.QCoreApplication_SendEvent(root, release.QEvent)
+			release.Delete()
+		}
+		if stage == 4 && publishedEntry.ID == 0 {
+			s.Equal("Could not open fixture\n\nTry again.", qt.QGuiApplication_Clipboard().Text())
+			id := <-published
+			publishedEntry, _ = service.Get(id)
+			service.Delete(id)
+		}
+	})
 	publish := qt.NewQTimer2(engine.QObject)
 	publish.OnTimeout(func() {
 		if len(engine.RootObjects()) == 0 || engine.RootObjects()[0].Property("stage").ToInt() != 1 {
@@ -47,6 +72,7 @@ func (s *NotificationsSuite) TestReadingCopyAndFocusRoundTrip() {
 			id, _ := service.Create(notifications.Message{
 				Source: "fixture", Group: "open", Severity: notifications.Error, Title: "Could not open fixture",
 				SessionDetails: "<plain text>\nFull diagnostic",
+				Message:        "Try again.", Details: "Safe diagnostic", Code: "FIXTURE_OPEN",
 			})
 			published <- id
 		}()
@@ -59,6 +85,7 @@ ApplicationWindow {
     property string outcome: "pending"
     property int stage: 0
     Loader { id: field; width: 300; sourceComponent: runixTextFieldComponent }
+    Loader { id: origin; width: 300; sourceComponent: runixTextFieldComponent }
     Loader {
         id: footer; anchors.bottom: parent.bottom; width: parent.width; sourceComponent: runixActionFooterComponent
     }
@@ -66,8 +93,8 @@ ApplicationWindow {
         id: notices; anchors.fill: parent; sourceComponent: runixNotificationsComponent
         onLoaded: {
             item.hostWindow = window
-            item.searchControl = field.item
-            item.footerControl = footer.item
+            item.searchControl = Qt.binding(function() { return field.item })
+            item.footerControl = Qt.binding(function() { return footer.item })
         }
     }
     Connections {
@@ -83,6 +110,14 @@ ApplicationWindow {
         target: footer.item; property: "notificationAllowed"; value: notices.item ? notices.item.toastAllowed : false
     }
     Binding { target: footer.item; property: "reducedMotion"; value: notices.item ? notices.item.reducedMotion : false }
+    function findControl(name, item) {
+        if (item.objectName === name) return item
+        for (const child of item.children || []) {
+            const found = findControl(name, child)
+            if (found) return found
+        }
+        return null
+    }
     function finish(result) { outcome = result; Qt.quit() }
     Timer {
         interval: 100; running: true; repeat: true
@@ -108,22 +143,43 @@ ApplicationWindow {
                 if (notices.item.entries.length !== 1 || !field.item.activeFocus) {
                     window.finish("query change disturbed notification or focus"); return
                 }
-                notices.item.openDetails(notices.item.entries[0], field.item)
+                notices.item.openDetails(notices.item.entries[0], origin.item)
                 break
             case 2:
                 if (field.item.activeFocus) { window.finish("details did not take focus"); return }
-                notices.item.request("copy", notices.item.expanded.id)
-                if (!notices.item.closeFocusedDetails()) { window.finish("details did not handle escape"); return }
+                origin.active = false
+                notices.item.messageControl.select(0, 5)
+                if (notices.item.technicalExpanded) { window.finish("diagnostics expanded initially"); return }
+                notices.item.request("dismiss", notices.item.expanded.id)
                 break
             case 3:
+                if (!notices.item.expanded || notices.item.messageControl.selectedText !== "Could") {
+                    window.finish("dismiss lost content or selection"); return
+                }
+                notices.item.dispatchAction(notices.item.contextActions[0])
+                break
+            case 4:
+                if (!notices.item.expanded.missing) { window.stage--; return }
+                if (notices.item.messageControl.selectedText !== "Could") {
+                    window.finish("history deletion lost readable selection"); return
+                }
+                findControl("notification-copy-details", notices.item).item.forceActiveFocus()
+                break
+            case 5:
+                if (!notices.item.closeFocusedDetails()) { window.finish("details did not handle escape"); return }
+                break
+            case 6:
                 if (!field.item.activeFocus) {
                     window.finish("close lost invoking focus: " + window.activeFocusItem
                         + " expanded=" + JSON.stringify(notices.item.expanded)
-                        + " return=" + notices.item.returnFocus); return
+                        + " return=" + notices.item.returnFocus
+                        + " fallback=" + notices.item.searchControl
+                        + " usable=" + notices.item.usableFocus(notices.item.searchControl)
+                        + " visible=" + field.item.visible + " enabled=" + field.item.enabled); return
                 }
                 window.hide()
                 break
-            case 4:
+            case 7:
                 if (window.visible) { window.finish("hidden window reopened"); return }
                 window.finish("ok")
             }
@@ -133,18 +189,18 @@ ApplicationWindow {
 }`))
 	s.Require().Len(engine.RootObjects(), 1)
 	publish.Start(10)
+	observe.Start(10)
 	s.Equal(0, qt.QApplication_Exec())
 	s.Equal("ok", engine.RootObjects()[0].Property("outcome").ToString())
-	s.Equal("Could not open fixture\n\n<plain text>\nFull diagnostic", qt.QGuiApplication_Clipboard().Text())
-	var id uint64
-	select {
-	case id = <-published:
-		s.Require().NotZero(id)
-	default:
-		s.Require().FailNow("background notification was not published")
-	}
-	entry, ok := service.Get(id)
-	s.Require().True(ok)
-	s.True(entry.Read, "opening details acknowledges the notification")
-	s.Len(service.Snapshot(), 1, "hiding does not remove retained history")
+	s.Require().NotZero(publishedEntry.ID)
+	_, ok := service.Get(publishedEntry.ID)
+	s.False(ok, "deleted history is no longer retained by the service")
+	s.Equal(fmt.Sprintf("Could not open fixture\n\nTry again.\n\nType: Error\nSource: fixture\n"+
+		"Time: %s\nOccurrences: 1\nCompleted: %s\n\nTechnical details\nError code: FIXTURE_OPEN\n\n"+
+		"Safe diagnostic\n\n<plain text>\nFull diagnostic",
+		publishedEntry.CreatedAt.Local().Format("2006-01-02 15:04:05 MST (Z07:00)"),
+		publishedEntry.CompletedAt.Local().Format("2006-01-02 15:04:05 MST (Z07:00)")),
+		qt.QGuiApplication_Clipboard().Text())
+	s.True(publishedEntry.Read, "opening details acknowledges the notification")
+	s.Empty(service.Snapshot(), "details do not recreate deleted history")
 }

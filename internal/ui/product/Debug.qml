@@ -162,6 +162,7 @@ Item {
                         presented: !!control("context-footer").notificationPresented,
                         hovered: control("notifications").hovered,
                         expanded: control("notifications").expanded,
+                        details: control("notifications").inspectDetails(),
                         allowed: control("notifications").toastAllowed,
                         footer_height: control("context-footer").height
                     } : null,

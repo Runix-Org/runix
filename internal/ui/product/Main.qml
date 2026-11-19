@@ -119,7 +119,7 @@ ApplicationWindow {
         return false
     }
     readonly property bool notificationFocused: !!notifications.item
-        && !!notifications.item.expanded && notifications.item.containsFocus(notifications.item)
+        && !!notifications.item.expanded
     readonly property bool actionInputAllowed: window.visible && !nativePopupActive && !notificationFocused
         && !shortcutInfo.recording
     readonly property string actionContextKey: actionSurface + ":" + actionEpoch + ":" + (actionSurface === "search"

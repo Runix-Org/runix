@@ -29,6 +29,7 @@ type Adapter struct {
 	stopped  bool
 	encoded  string
 	progress float64
+	viewed   *notifications.Entry
 	last     time.Time
 }
 
@@ -90,23 +91,30 @@ func Install(engine *qml.QQmlApplicationEngine, service *notifications.Service) 
 			service.SetReading(command.ID, command.Value)
 		case "presented":
 			service.SetPresented(command.ID)
-		case "read":
-			service.MarkRead(command.ID)
-		case "dismiss":
-			service.Dismiss(command.ID)
-		case "copy":
+		case "open":
 			entry, ok := service.Get(command.ID)
 			if !ok {
 				return false
 			}
-			text := entry.Title
-			for _, part := range []string{entry.Message, entry.Details, entry.SessionDetails} {
-				if part != "" {
-					text += "\n\n" + part
-				}
+			a.viewed = &entry
+			service.SetReading(command.ID, true)
+			service.MarkRead(command.ID)
+			a.refresh()
+		case "close":
+			if a.viewed != nil {
+				service.SetReading(a.viewed.ID, false)
+				a.viewed = nil
+				a.refresh()
 			}
-			if entry.Count > 1 {
-				text += fmt.Sprintf("\n\nRepeated %d times.", entry.Count)
+		case "dismiss":
+			service.Dismiss(command.ID)
+		case "copy-message", "copy-details":
+			if a.viewed == nil || a.viewed.ID != command.ID {
+				return false
+			}
+			text := messageText(*a.viewed)
+			if command.Op == "copy-details" {
+				text = detailText(*a.viewed)
 			}
 			qt.QGuiApplication_Clipboard().SetText(text)
 		default:
@@ -181,11 +189,20 @@ func (a *Adapter) refresh() {
 		entries[i].Progress = nil
 		entries[i].UpdatedAt = time.Time{}
 	}
+	var detail *detailSnapshot
+	if a.viewed != nil {
+		entry, available, retained := a.service.Detail(a.viewed.ID)
+		if available {
+			a.viewed = &entry
+		}
+		detail = newDetailSnapshot(*a.viewed, !retained && a.viewed.Persistence != notifications.Ephemeral)
+	}
 	data, _ := json.Marshal(struct {
 		Entries       []notifications.Entry `json:"entries"`
 		Queued        int                   `json:"queued"`
 		ReducedMotion bool                  `json:"reduced_motion"`
-	}{entries, queued, a.service.ReducedMotion()})
+		Detail        *detailSnapshot       `json:"detail"`
+	}{entries, queued, a.service.ReducedMotion(), detail})
 	encoded := string(data)
 	roles := make([]int, 0, 2)
 	const snapshotRole = int(qt.UserRole) + 1

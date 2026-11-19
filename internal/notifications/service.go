@@ -453,6 +453,19 @@ func (s *Service) Get(id uint64) (Entry, bool) {
 	return e, true
 }
 
+// Detail returns a live entry and whether it still belongs to retained history.
+func (s *Service) Detail(id uint64) (entry Entry, available, retained bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.records[id]
+	if r == nil {
+		return Entry{}, false, false
+	}
+	entry = r.entry
+	entry.Progress = cloneProgress(entry.Progress)
+	return entry, true, r.retained
+}
+
 func (s *Service) Snapshot() []Entry {
 	s.mu.Lock()
 	defer s.mu.Unlock()

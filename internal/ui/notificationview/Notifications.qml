@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 
 Item {
     id: root
@@ -16,6 +17,25 @@ Item {
     readonly property bool toastAllowed: !!hostWindow && hostWindow.visible && !recording && !guarded && !expanded
     property var expanded: null
     property var readingID: 0
+    property bool technicalExpanded: false
+    readonly property alias messageControl: fullText
+    readonly property alias detailScroll: scroll
+    readonly property var contextActions: expanded ? [
+        {id: "copy-message", label: "Copy Message", enabled: !!expanded.metadata, context: expanded.id},
+        {id: "copy-details", label: "Copy Details", enabled: !!expanded.metadata, context: expanded.id},
+        {id: "dismiss", label: "Dismiss Toast", enabled: !!currentEntry && currentEntry.id === expanded.id,
+            context: expanded.id},
+        {id: "close", label: "Close", enabled: true, context: expanded.id}
+    ] : []
+    function dispatchAction(captured) {
+        if (!expanded || recording || guarded || !hostWindow.visible || !captured
+                || captured.context !== expanded.id) return false
+        const current = contextActions.find(action => action.id === captured.id)
+        if (!current || !current.enabled) return false
+        if (current.id === "close") closeDetails()
+        else request(current.id, expanded.id)
+        return true
+    }
     property bool hovered: false
     onRecordingChanged: Qt.callLater(acknowledgePresentation)
     onGuardedChanged: Qt.callLater(acknowledgePresentation)
@@ -51,28 +71,34 @@ Item {
         if (hostWindow) request("visible", 0, hostWindow.visible)
         Qt.callLater(acknowledgePresentation)
     }
+    function usableFocus(item) {
+        if (!item || item.Window.window !== hostWindow) return false
+        for (let ancestor = item; ancestor; ancestor = ancestor.parent) {
+            if (!ancestor.visible || !ancestor.enabled || (ancestor instanceof Loader && !ancestor.active)) return false
+        }
+        return true
+    }
     function restoreFocus() {
-        const target = returnFocus && returnFocus.visible && returnFocus.enabled ? returnFocus : searchControl
-        if (target) target.forceActiveFocus()
+        const target = usableFocus(returnFocus) ? returnFocus : searchControl
+        if (hostWindow.visible && !recording && !guarded && usableFocus(target)) target.forceActiveFocus()
         returnFocus = null
     }
     function closeDetails() {
         if (!expanded) return false
-        const id = expanded.id
+        request("close", expanded.id)
         expanded = null
         detail.focus = false
-        request("reading", id, false)
         Qt.callLater(restoreFocus)
         return true
     }
-    function closeFocusedDetails() { return expanded && detail.activeFocus ? root.closeDetails() : false }
+    function closeFocusedDetails() { return expanded && !recording && !guarded ? root.closeDetails() : false }
     function openDetails(entry, control) {
         if (!entry || recording || guarded || !hostWindow || !hostWindow.visible) return
         returnFocus = control
-        expanded = entry
-        request("reading", entry.id, true)
-        request("read", entry.id)
-        Qt.callLater(function() { fullText.forceActiveFocus() })
+        technicalExpanded = false
+        expanded = Object.assign({}, entry, {missing: true})
+        request("open", entry.id)
+        Qt.callLater(function() { if (root.expanded && detail.enabled) fullText.forceActiveFocus() })
     }
     function focusNotifications() {
         if (expanded) { if (!recording && !guarded) fullText.forceActiveFocus(); return }
@@ -80,9 +106,27 @@ Item {
             openDetails(currentEntry, hostWindow.activeFocusItem)
     }
     function fullTextFor(entry) {
-        return entry ? [entry.title, entry.message, entry.details, entry.session_details]
-            .filter(function(part) { return !!part }).join("\n\n")
-            + (entry.count > 1 ? "\n\nRepeated " + entry.count + " times." : "") : ""
+        return entry ? [entry.title, entry.message].filter(part => !!part).join("\n\n") : ""
+    }
+    function revealDetail(top, height) {
+        if (top < scroll.contentY) scroll.contentY = Math.max(0, top)
+        else if (top + height > scroll.contentY + scroll.height)
+            scroll.contentY = Math.max(0, top + height - scroll.height)
+    }
+    function inspectDetails() {
+        function bounds(item) {
+            if (!item) return null
+            const point = item.mapToItem(root.hostWindow.contentItem, 0, 0)
+            return {x: point.x, y: point.y, width: item.width, height: item.height,
+                visible: !!root.expanded && item.visible, enabled: item.enabled, focused: item.activeFocus}
+        }
+        return {technicalExpanded: technicalExpanded, scrollY: scroll.contentY,
+            selectionStart: fullText.selectionStart, selectionEnd: fullText.selectionEnd,
+            message: bounds(fullText), technical: bounds(technicalText), toggle: bounds(technicalToggle.item),
+            actions: contextActions.map(function(action, index) {
+                const loader = detailActions.itemAt(index)
+                return Object.assign({}, action, {bounds: bounds(loader ? loader.item : null)})
+            })}
     }
     component Action: Loader {
         id: action
@@ -105,11 +149,8 @@ Item {
             onInfoChanged: {
                 root.entries = info.entries || []
                 root.reducedMotion = !!info.reduced_motion
-                if (root.expanded) {
-                    const current = info.entries.find(function(entry) { return entry.id === root.expanded.id })
-                    if (current) root.expanded = current
-                    else root.closeDetails()
-                }
+                if (root.expanded && info.detail && info.detail.id === root.expanded.id)
+                    root.expanded = info.detail
                 Qt.callLater(root.acknowledgePresentation)
             }
             Component.onCompleted: {
@@ -142,6 +183,7 @@ Item {
         visible: !!root.expanded
         anchors.fill: parent
         anchors.margins: 12
+        MouseArea { anchors.fill: parent; onPressed: mouse => { mouse.accepted = true } }
         Rectangle {
             anchors.fill: parent
             color: runixControlStyle.popup
@@ -152,63 +194,110 @@ Item {
             anchors.fill: parent
             anchors.margins: 12
             spacing: 8
-            Label { text: "Notification details"; font.bold: true; color: runixControlStyle.text }
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    text: root.expanded ? ({info: "ⓘ", success: "✓", warning: "⚠", error: "⊗", progress: "◌"})[root.expanded.severity] : ""
+                    color: !root.expanded ? runixControlStyle.text : root.expanded.severity === "progress"
+                        ? runixControlStyle.loader : runixControlStyle.hueIcon(
+                            ({info: "blue", success: "green", warning: "yellow", error: "red"})[root.expanded.severity] || "blue")
+                    Accessible.ignored: true
+                }
+                Label { text: "Notification details"; font.bold: true; color: runixControlStyle.text }
+            }
             Flickable {
                 id: scroll
+                objectName: "notification-detail-scroll"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                contentWidth: width
+                contentHeight: document.height
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: runixScrollBarComponent.createObject(null, {policy: ScrollBar.AsNeeded})
-                TextArea.flickable: TextArea {
-                    id: fullText
-                    text: root.fullTextFor(root.expanded)
-                    textFormat: TextEdit.PlainText
-                    color: runixControlStyle.text
-                    selectionColor: activeAppearance.surfaces.selection
-                    selectedTextColor: runixControlStyle.selectedText
-                    background: Item {}
-                    readOnly: true
-                    selectByMouse: true
-                    persistentSelection: true
-                    wrapMode: TextEdit.WrapAnywhere
-                    activeFocusOnTab: true
-                    KeyNavigation.tab: copyDetails.item
-                    KeyNavigation.backtab: closeButton.item
-                    onTextChanged: { cursorPosition = 0; scroll.contentY = 0 }
+                ScrollBar.vertical: runixScrollBarComponent.createObject(scroll, {policy: ScrollBar.AsNeeded})
+                Column {
+                    id: document
+                    width: scroll.width - 12
+                    spacing: 8
+                    component Selectable: TextArea {
+                        width: document.width
+                        textFormat: TextEdit.PlainText
+                        color: runixControlStyle.text
+                        selectionColor: activeAppearance.surfaces.selection
+                        selectedTextColor: runixControlStyle.selectedText
+                        background: Item {}
+                        padding: 0
+                        readOnly: true
+                        selectByMouse: true
+                        persistentSelection: true
+                        wrapMode: TextEdit.WrapAnywhere
+                        activeFocusOnTab: true
+                        onActiveFocusChanged: if (activeFocus) root.revealDetail(y + cursorRectangle.y, cursorRectangle.height)
+                        onCursorRectangleChanged: if (activeFocus)
+                            root.revealDetail(y + cursorRectangle.y, cursorRectangle.height)
+                    }
+                    Selectable {
+                        id: fullText
+                        objectName: "notification-detail-message"
+                        text: root.fullTextFor(root.expanded)
+                        Accessible.name: "Notification message"
+                        KeyNavigation.tab: metadataText
+                        onTextChanged: { cursorPosition = 0; scroll.contentY = 0 }
+                    }
+                    Selectable {
+                        id: metadataText
+                        objectName: "notification-detail-metadata"
+                        text: root.expanded ? root.expanded.metadata || "" : ""
+                        color: runixControlStyle.secondary
+                        Accessible.name: "Notification metadata"
+                    }
+                    Label {
+                        width: parent.width
+                        visible: !!root.expanded && !!root.expanded.missing
+                        text: "This notification is no longer in history. The last available content is shown."
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: runixControlStyle.secondary
+                    }
+                    Action {
+                        id: technicalToggle
+                        objectName: "notification-technical-toggle"
+                        visible: !!root.expanded && !!root.expanded.technical
+                        text: root.technicalExpanded ? "Hide technical details" : "Show technical details"
+                        onClicked: root.technicalExpanded = !root.technicalExpanded
+                        onLoaded: item.activeFocusChanged.connect(function() {
+                            if (item.activeFocus) root.revealDetail(technicalToggle.y, technicalToggle.height)
+                        })
+                    }
+                    Selectable {
+                        id: technicalText
+                        objectName: "notification-detail-technical"
+                        visible: root.technicalExpanded && !!text
+                        text: root.expanded ? root.expanded.technical || "" : ""
+                        Accessible.name: "Technical details"
+                    }
                 }
             }
-            RowLayout {
-                Action {
-                    id: copyDetails
-                    text: "Copy full text"
-                    onClicked: { if (root.expanded) root.request("copy", root.expanded.id) }
-                    onLoaded: {
-                        item.KeyNavigation.tab = dismissDetails.item
-                        item.KeyNavigation.backtab = fullText
-                    }
-                }
-                Action {
-                    id: dismissDetails
-                    text: "Dismiss"
-                    onClicked: {
-                        const id = root.expanded.id
-                        root.closeDetails()
-                        root.request("dismiss", id)
-                    }
-                    onLoaded: {
-                        item.KeyNavigation.tab = closeButton.item
-                        item.KeyNavigation.backtab = copyDetails.item
-                    }
-                }
-                Item { Layout.fillWidth: true }
-                Action {
-                    id: closeButton
-                    text: "Close"
-                    onClicked: root.closeDetails()
-                    onLoaded: {
-                        item.KeyNavigation.tab = fullText
-                        item.KeyNavigation.backtab = dismissDetails.item
+            Flow {
+                Layout.fillWidth: true
+                Layout.preferredHeight: childrenRect.height
+                spacing: 6
+                Repeater {
+                    id: detailActions
+                    model: ["copy-message", "copy-details", "dismiss", "close"]
+                    Action {
+                        required property string modelData
+                        property var captured: null
+                        readonly property var descriptor: root.contextActions.find(action => action.id === modelData)
+                        objectName: "notification-" + modelData
+                        text: descriptor ? descriptor.label : ""
+                        enabled: !!descriptor && descriptor.enabled
+                        onClicked: root.dispatchAction(captured)
+                        onLoaded: {
+                            item.pressedChanged.connect(function() { if (item.pressed) captured = descriptor })
+                            item.KeyNavigation.tab = modelData === "close" ? fullText : null
+                            if (modelData === "close") fullText.KeyNavigation.backtab = item
+                        }
                     }
                 }
             }
