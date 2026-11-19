@@ -32,7 +32,6 @@ type DeletionSnapshot struct {
 	Instance  uint64 `json:"instance"`
 	Busy      bool   `json:"busy"`
 	Name      string `json:"name"`
-	Error     string `json:"error"`
 	Completed uint64 `json:"completed"`
 }
 
@@ -77,7 +76,7 @@ func (s *State) Snapshot() Snapshot {
 }
 
 func (s *State) Open(cap Capabilities) bool {
-	if s.snapshot.Active || s.snapshot.Deletion.Active {
+	if s.snapshot.Active || s.snapshot.Deletion.Active || s.snapshot.Deletion.Busy {
 		return false
 	}
 	s.snapshot.Instance++
@@ -95,7 +94,7 @@ func (s *State) Open(cap Capabilities) bool {
 }
 
 func (s *State) OpenEdit(item shortcuts.Shortcut, cap Capabilities) bool {
-	if s.snapshot.Active || s.snapshot.Deletion.Active {
+	if s.snapshot.Active || s.snapshot.Deletion.Active || s.snapshot.Deletion.Busy {
 		return false
 	}
 	s.snapshot.Instance++
@@ -122,7 +121,7 @@ func (s *State) EditTarget() (shortcuts.Shortcut, bool) {
 }
 
 func (s *State) OpenDelete(item shortcuts.Shortcut) bool {
-	if s.snapshot.Deletion.Active || s.snapshot.Active {
+	if s.snapshot.Deletion.Active || s.snapshot.Deletion.Busy || s.snapshot.Active {
 		return false
 	}
 	d := &s.snapshot.Deletion
@@ -130,7 +129,7 @@ func (s *State) OpenDelete(item shortcuts.Shortcut) bool {
 	if d.Instance == 0 {
 		d.Instance++
 	}
-	d.Active, d.Busy, d.Name, d.Error = true, false, item.Name, ""
+	d.Active, d.Busy, d.Name = true, false, item.Name
 	s.editTarget = item
 	return true
 }
@@ -147,25 +146,19 @@ func (s *State) BeginDelete(instance uint64) (shortcuts.Shortcut, bool) {
 	if !ok {
 		return shortcuts.Shortcut{}, false
 	}
-	s.snapshot.Deletion.Busy = true
+	s.snapshot.Deletion.Active, s.snapshot.Deletion.Busy = false, true
 	return target, true
 }
 
 func (s *State) CompleteDelete(instance uint64, err error) bool {
 	d := &s.snapshot.Deletion
-	if !d.Active || d.Instance != instance || !d.Busy {
+	if d.Instance != instance || !d.Busy {
 		return false
 	}
-	d.Busy = false
-	if err != nil {
-		d.Error = "Could not delete the shortcut. Try again."
-		if errors.Is(err, shortcuts.ErrConflict) {
-			d.Error = "This shortcut changed or was deleted. Cancel and open Actions again."
-		}
-		return true
+	d.Busy, d.Name = false, ""
+	if err == nil {
+		d.Completed++
 	}
-	d.Active, d.Error = false, ""
-	d.Completed++
 	return true
 }
 
@@ -174,7 +167,7 @@ func (s *State) CancelDelete(instance uint64) bool {
 	if !d.Active || d.Instance != instance || d.Busy {
 		return false
 	}
-	d.Active, d.Error, d.Name = false, "", ""
+	d.Active, d.Name = false, ""
 	return true
 }
 

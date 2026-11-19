@@ -217,11 +217,6 @@ Item {
             else confirmationFixtures.itemAt(0).send(request.action, request.text === "long")
             return {result: {classification: "semantic", target: request.target, action: request.action}}
         }
-        const deletion = control("shortcut-delete-dialog")
-        semanticDebug.registerControl("shortcut-delete-cancel", deletion.contentItem.cancelControl,
-                                      "button", "Cancel", ["focus"], null, false)
-        semanticDebug.registerControl("shortcut-delete-confirm", deletion.contentItem.confirmControl,
-                                      "button", "Delete", ["focus"], null, false)
         semanticDebug.registerControl("context-actions-toggle", control("context-footer").actionsControl,
                                       "button", "Actions", ["focus", "activate"], window.toggleActions, false)
         register("actions-search", "textbox", "Search actions", ["focus", "replace", "select"])

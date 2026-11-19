@@ -244,8 +244,8 @@ const actionsDriver = `
                 stage++
                 break
             case 14:
-                if (!deleteDialog.item.opened) return
-                const buttons = deleteDialog.item.contentItem
+                if (!confirmationDialog.item.active) return
+                const buttons = confirmationDialog.item
                 const cancelPoint = buttons.cancelControl.mapToItem(window.contentItem, 0, 0)
                 if (!buttons.cancelControl.activeFocus || !window.modalActive
                         || cancelPoint.y < 0 || cancelPoint.y + buttons.cancelControl.height > window.height
@@ -256,7 +256,7 @@ const actionsDriver = `
                 stage++
                 break
             case 15:
-                if (deleteDialog.item.opened) return
+                if (window.confirmationActive || window.shortcutDeletion.active) return
                 if (window.shortcutDeletion.active || window.shortcutFormOpen
                         || window.searchInfo.selected_provider !== "shortcut") {
                     fail("Cancel did not retain the shortcut search context"); return
@@ -310,6 +310,59 @@ const actionsDriver = `
                 if (window.confirmationActive || !window.shortcutFormOpen
                         || window.shortcutFormInfo.name !== "Retained hidden draft") {
                     fail("hide/show lost the draft or restored its decision"); return
+                }
+                shortcutForm.item.request("discard")
+                stage++
+                break
+            case 23:
+                if (window.searchInfo.loading || window.shortcutFormOpen) return
+                captured = window.contextActions.find(function(value) { return value.id === "delete-shortcut" })
+                if (!window.dispatchContextAction(captured, captured.context)) {
+                    fail("could not request deletion before hide"); return
+                }
+                stage++
+                break
+            case 24:
+                if (!confirmationDialog.item.active) return
+                window.hide()
+                stage++
+                break
+            case 25:
+                if (window.confirmationActive || window.shortcutDeletion.active) return
+                window.show()
+                stage++
+                break
+            case 26:
+                if (window.searchInfo.loading) return
+                if (window.confirmationActive || window.shortcutDeletion.completed !== 0) {
+                    fail("hide resurrected or executed deletion"); return
+                }
+                captured = window.contextActions.find(function(value) { return value.id === "delete-shortcut" })
+                if (!window.dispatchContextAction(captured, captured.context)) {
+                    fail("fresh delete request was rejected"); return
+                }
+                stage++
+                break
+            case 27:
+                if (!confirmationDialog.item.active || !confirmationDialog.item.cancelControl.activeFocus) return
+                confirmationDialog.item.confirmControl.clicked()
+                confirmationDialog.item.confirmControl.clicked()
+                window.hide()
+                stage++
+                break
+            case 28:
+                if (window.shortcutDeletion.busy || window.shortcutDeletion.completed !== 1) return
+                if (window.confirmationInfo.active || !confirmationDialog.item.inspect().resolving
+                        || window.shortcutDeletion.active) {
+                    fail("authorized deletion retained a confirmation"); return
+                }
+                window.show()
+                stage++
+                break
+            case 29:
+                if (window.confirmationActive) return
+                if (window.shortcutDeletion.completed !== 1 || window.shortcutDeletion.active) {
+                    fail("show replayed an authorized delete"); return
                 }
                 Qt.quit()
             }

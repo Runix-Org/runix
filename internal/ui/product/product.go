@@ -473,6 +473,13 @@ func Run(args []string, options Options) error {
 		if !ok || record.CatalogGeneration != displayed.CatalogGeneration || target.Identity.ProviderID != "shortcut" {
 			return shortcuts.Shortcut{}, fmt.Errorf("shortcut selection changed; select it again")
 		}
+		return shortcutForm.recapture(id)
+	}
+	shortcutForm.recapture = func(id string) (shortcuts.Shortcut, error) {
+		_, target, ok := registry.Catalog().Lookup(id)
+		if !ok || target.Identity.ProviderID != "shortcut" {
+			return shortcuts.Shortcut{}, fmt.Errorf("shortcut changed or was deleted")
+		}
 		return shortcutProvider.Capture(target.Identity.ItemID, target.Generation)
 	}
 	browserPreferences.changed = shortcutForm.refresh

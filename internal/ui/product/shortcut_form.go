@@ -30,6 +30,7 @@ type shortcutFormAdapter struct {
 	defaultReady        func() bool
 	publisher           notifications.Publisher
 	capture             func(string, uint64) (shortcuts.Shortcut, error)
+	recapture           func(string) (shortcuts.Shortcut, error)
 	ctx                 context.Context
 	cancel              context.CancelFunc
 	previewCancel       context.CancelFunc
@@ -49,6 +50,7 @@ type shortcutFormAdapter struct {
 	navigation          string
 	navigationSequence  uint64
 	confirmationChanged func()
+	deleteCancel        context.CancelFunc
 }
 
 // Browser capabilities depend on routing inputs, not the draft's name or description.
@@ -152,14 +154,8 @@ func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
 		a.cancelLeave()
 		if command.Action == "open-edit" {
 			a.state.OpenEdit(item, a.capabilities(item.BrowserID, item.URL, item.Private))
-		} else {
-			a.state.OpenDelete(item)
-		}
-	case "delete-cancel":
-		a.state.CancelDelete(command.Instance)
-	case "delete-confirm":
-		if item, ok := a.state.BeginDelete(command.Instance); ok {
-			a.delete(command.Instance, item)
+		} else if a.state.OpenDelete(item) {
+			a.requestDelete(command)
 		}
 	case "edit":
 		if a.state.Edit(command.Instance, command.Revision, command.Draft, capabilities) {
@@ -250,6 +246,64 @@ func (a *shortcutFormAdapter) cancelLeave() {
 	}
 }
 
+func (a *shortcutFormAdapter) requestDelete(command shortcutFormCommand) {
+	instance := a.state.Snapshot().Deletion.Instance
+	item, ok := a.state.DeleteTarget(instance)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	ticket, err := a.confirmation.Submit(ctx, confirmation.Request{
+		Kind: confirmation.Destructive, Title: "Delete shortcut?",
+		Message: item.Name, Information: "This shortcut will be deleted. You cannot undo this.",
+		ConfirmLabel: "Delete", CancelLabel: "Cancel", Icon: confirmation.WarningIcon,
+		Source: fmt.Sprintf("shortcut-delete:%d", instance),
+	})
+	if err != nil {
+		cancel()
+		a.state.CancelDelete(instance)
+		return
+	}
+	a.deleteCancel = cancel
+	if a.confirmationChanged != nil {
+		a.confirmationChanged()
+	}
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		outcome := <-ticket.Result
+		mainthread.Start(func() {
+			if a.stopped {
+				return
+			}
+			target, current := a.state.DeleteTarget(instance)
+			if !current {
+				return
+			}
+			a.deleteCancel = nil
+			cancel()
+			if outcome != confirmation.Confirmed {
+				a.state.CancelDelete(instance)
+				a.publish()
+				return
+			}
+			// The decision owns its record, not a search projection that hide may reset.
+			latest, captureErr := a.recapture(command.TargetID)
+			if captureErr != nil || latest.ID != target.ID || latest.Revision != target.Revision {
+				a.state.CancelDelete(instance)
+				a.publisher.Create(notifications.Message{
+					Source: "shortcut", Group: "delete", Severity: notifications.Error,
+					Title:   "Could not delete shortcut",
+					Message: "This shortcut changed or was deleted. Open Actions again.",
+				})
+			} else if captured, begin := a.state.BeginDelete(instance); begin {
+				a.delete(instance, captured)
+			}
+			a.publish()
+		})
+	}()
+}
+
 type shortcutFormSnapshot struct {
 	shortcutform.Snapshot
 	Navigation         string `json:"navigation"`
@@ -314,9 +368,13 @@ func (a *shortcutFormAdapter) delete(instance uint64, item shortcuts.Shortcut) {
 					Title: "Shortcut deleted",
 				})
 			} else {
+				message := "Could not delete the shortcut. Try Delete again."
+				if errors.Is(err, shortcuts.ErrConflict) {
+					message = "This shortcut changed or was deleted. Open Actions again."
+				}
 				a.publisher.Create(notifications.Message{
 					Source: "shortcut", Group: "delete", Severity: notifications.Error,
-					Title: "Could not delete shortcut", SessionDetails: err.Error(),
+					Title: "Could not delete shortcut", Message: message, SessionDetails: err.Error(),
 				})
 			}
 			a.publish()
@@ -474,6 +532,9 @@ func (a *shortcutFormAdapter) publish() {
 func (a *shortcutFormAdapter) stop() {
 	a.stopped = true
 	a.cancelLeave()
+	if a.deleteCancel != nil {
+		a.deleteCancel()
+	}
 	if a.previewCancel != nil {
 		a.previewCancel()
 	}
