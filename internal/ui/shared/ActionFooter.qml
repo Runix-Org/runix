@@ -4,13 +4,22 @@ import QtQuick.Layouts
 
 Item {
     id: root
-    implicitHeight: 44
+    implicitHeight: 36
     property var actions: []
     property bool allowed: true
     property bool toggleAllowed: true
     property string primaryObjectName: "context-primary-action"
     property string contextLabel: ""
     property string contextIcon: ""
+    property var notificationEntry: null
+    property real notificationProgress: -1
+    property bool notificationAllowed: true
+    property bool reducedMotion: false
+    readonly property var shownNotification: notificationEntry && notificationAllowed ? notificationEntry : null
+    readonly property bool notificationPresented: !!shownNotification && toast.visible && toast.width >= 16
+    readonly property alias notificationControl: toast
+    signal notificationOpened()
+    signal notificationReadingChanged(bool reading)
     readonly property var primaryAction: actions.length ? actions[0] : null
     property string primaryShortcut: primaryAction ? primaryAction.shortcut || "" : ""
     readonly property alias primaryControl: primaryButton
@@ -32,7 +41,7 @@ Item {
         property var captureTarget: function() { return null }
         signal invoked(var captured)
         implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
-        implicitHeight: 36
+        implicitHeight: 28
         leftPadding: runixControlStyle.spacing
         rightPadding: runixControlStyle.spacing
         focusPolicy: Qt.StrongFocus
@@ -116,29 +125,182 @@ Item {
     RowLayout {
         anchors.fill: parent
         spacing: runixControlStyle.spacing
-        Image {
-            visible: root.contextIcon.length > 0
-            source: root.contextIcon
-            sourceSize: Qt.size(20, 20)
-            Layout.preferredWidth: 20
-            Layout.preferredHeight: 20
+        Item {
+            id: leading
+            Layout.fillWidth: true
+            Layout.minimumWidth: root.shownNotification ? 16 : 0
+            Layout.preferredHeight: 28
+            clip: true
+            RowLayout {
+                anchors.fill: parent
+                spacing: runixControlStyle.spacing
+                visible: !toast.visible
+                Image {
+                    visible: root.contextIcon.length > 0
+                    source: root.contextIcon
+                    sourceSize: Qt.size(20, 20)
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+                }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: root.contextLabel
+                    textFormat: Text.PlainText
+                    color: runixControlStyle.secondary
+                    elide: Text.ElideRight
+                }
+            }
+            Item {
+                id: toast
+                objectName: "footer-notification"
+                anchors.fill: parent
+                property var displayed: null
+                property bool contentTransition: false
+                property real reveal: 0
+                readonly property bool interactive: root.notificationPresented
+                    && !!displayed && displayed.id === root.shownNotification.id
+                visible: !!displayed
+                enabled: interactive
+                Accessible.role: Accessible.Button
+                Accessible.name: displayed ? displayed.title : ""
+                Accessible.description: displayed ? displayed.message + ". Open notification details. Alt+N" : ""
+                Accessible.onPressAction: if (interactive) root.notificationOpened()
+                function update() {
+                    const next = root.shownNotification
+                    contentChange.stop()
+                    if (!next) { reveal = 0; return }
+                    const replaced = !displayed || displayed.id !== next.id
+                    const changed = displayed && (displayed.title !== next.title
+                        || displayed.message !== next.message || displayed.severity !== next.severity)
+                    contentTransition = !replaced
+                    displayed = next
+                    if (replaced) { reveal = 0; Qt.callLater(function() { if (root.shownNotification) reveal = 1 }) }
+                    else if (changed && !root.reducedMotion) contentChange.restart()
+                    else reveal = 1
+                }
+                onRevealChanged: if (reveal === 0 && !root.shownNotification && !fade.running) displayed = null
+                Behavior on reveal {
+                    NumberAnimation {
+                        id: fade
+                        duration: root.reducedMotion ? 0 : !root.shownNotification ? 120
+                            : toast.contentTransition ? 100 : 150
+                        onRunningChanged: if (!running && !root.shownNotification) toast.displayed = null
+                    }
+                }
+                SequentialAnimation {
+                    id: contentChange
+                    NumberAnimation { target: toast; property: "reveal"; to: 0.65; duration: 50 }
+                    NumberAnimation { target: toast; property: "reveal"; to: 1; duration: 50 }
+                }
+                Connections {
+                    target: root
+                    function onShownNotificationChanged() { toast.update() }
+                }
+                Component.onCompleted: update()
+                Rectangle {
+                    anchors.fill: parent
+                    radius: runixControlStyle.radius
+                    color: pointer.pressed ? runixControlStyle.press
+                        : pointer.containsMouse ? runixControlStyle.hover : "transparent"
+                }
+                Canvas {
+                    id: statusIcon
+                    width: 16; height: 16
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    opacity: toast.reveal
+                    readonly property string severity: toast.displayed ? toast.displayed.severity : "info"
+                    readonly property color ink: severity === "progress" ? runixControlStyle.loader
+                        : runixControlStyle.hueIcon(({error: "red", warning: "yellow", success: "green"})[severity] || "blue")
+                    onSeverityChanged: { if (severity !== "progress") rotation = 0; requestPaint() }
+                    onInkChanged: requestPaint()
+                    Component.onCompleted: requestPaint()
+                    RotationAnimator on rotation {
+                        from: 0; to: 360; duration: 900; loops: Animation.Infinite
+                        running: statusIcon.severity === "progress" && toast.visible
+                            && root.visible && root.notificationAllowed && !root.reducedMotion
+                    }
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        ctx.reset(); ctx.strokeStyle = ink; ctx.fillStyle = ink
+                        ctx.lineWidth = 1.5; ctx.lineCap = "round"; ctx.lineJoin = "round"
+                        ctx.beginPath()
+                        if (severity === "warning") {
+                            ctx.moveTo(8, 1.5); ctx.lineTo(14.5, 14); ctx.lineTo(1.5, 14); ctx.closePath()
+                        } else if (severity === "progress") ctx.arc(8, 8, 6, -Math.PI / 2, Math.PI)
+                        else ctx.arc(8, 8, 6.25, 0, 2 * Math.PI)
+                        ctx.stroke()
+                        ctx.beginPath()
+                        if (severity === "success") {
+                            ctx.moveTo(4.5, 8); ctx.lineTo(7, 10.5); ctx.lineTo(11.5, 5.5); ctx.stroke()
+                        } else if (severity === "info") {
+                            ctx.moveTo(8, 7); ctx.lineTo(8, 11); ctx.stroke()
+                            ctx.beginPath(); ctx.arc(8, 4.5, 0.8, 0, 2 * Math.PI); ctx.fill()
+                        } else if (severity !== "progress") {
+                            ctx.moveTo(8, 5); ctx.lineTo(8, 9); ctx.stroke()
+                            ctx.beginPath(); ctx.arc(8, 11.5, 0.8, 0, 2 * Math.PI); ctx.fill()
+                        }
+                    }
+                }
+                Label {
+                    id: toastTitle
+                    x: 24
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.max(0, Math.min(implicitWidth, parent.width - x
+                        - (percentage.visible ? percentage.width + 8 : 0)))
+                    text: toast.displayed ? toast.displayed.title : ""
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    color: runixControlStyle.text
+                    opacity: toast.reveal
+                }
+                Label {
+                    anchors.left: toastTitle.right
+                    anchors.leftMargin: 8
+                    anchors.right: percentage.visible ? percentage.left : parent.right
+                    anchors.rightMargin: percentage.visible ? 8 : 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: width > 0
+                    text: toast.displayed ? toast.displayed.message : ""
+                    textFormat: Text.PlainText
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                    color: runixControlStyle.secondary
+                    opacity: toast.reveal
+                }
+                Label {
+                    id: percentage
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: statusIcon.severity === "progress" && root.notificationProgress >= 0
+                        && leading.width >= 80
+                    text: Math.round(Math.max(0, Math.min(1, root.notificationProgress)) * 100) + "%"
+                    color: runixControlStyle.secondary
+                    opacity: toast.reveal
+                }
+                MouseArea {
+                    id: pointer
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    property var capturedID: null
+                    onContainsMouseChanged: root.notificationReadingChanged(containsMouse && toast.interactive)
+                    onEnabledChanged: if (!enabled) root.notificationReadingChanged(false)
+                    onPressed: capturedID = toast.displayed ? toast.displayed.id : null
+                    onClicked: if (toast.interactive && capturedID === root.shownNotification.id) root.notificationOpened()
+                    onCanceled: capturedID = null
+                    onDoubleClicked: function(event) { event.accepted = true }
+                }
+            }
         }
-        Label {
-            visible: root.contextLabel.length > 0
-            text: root.contextLabel
-            textFormat: Text.PlainText
-            color: runixControlStyle.secondary
-            elide: Text.ElideRight
-            Layout.minimumWidth: 0
-            Layout.maximumWidth: Math.max(0, root.width - primaryButton.implicitWidth
-                - actionsButton.implicitWidth - 20 - 4 * parent.spacing)
-        }
-        Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
         Target {
             id: primaryButton
+            visible: !!root.primaryAction
             objectName: root.primaryObjectName
-            Layout.minimumWidth: 0
-            Layout.maximumWidth: Math.max(0, root.width - actionsButton.implicitWidth - parent.spacing)
+            Layout.minimumWidth: visible ? Math.min(implicitWidth, 100) : 0
+            Layout.maximumWidth: Math.max(0, root.width - actionsButton.implicitWidth
+                - (root.shownNotification ? 16 : 0) - 2 * parent.spacing)
             text: !root.primaryAction ? "" : root.primaryAction.busy
                 ? root.primaryAction.busyLabel || "Working…" : root.primaryAction.label
             shortcut: root.primaryShortcut
@@ -150,6 +312,7 @@ Item {
         }
         Target {
             id: actionsButton
+            visible: root.actions.length > 0
             text: "Actions"
             shortcut: "Alt+A"
             enabled: root.allowed && root.toggleAllowed && root.actions.length > 0

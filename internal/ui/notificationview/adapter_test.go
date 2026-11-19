@@ -60,9 +60,29 @@ ApplicationWindow {
     property int stage: 0
     Loader { id: field; width: 300; sourceComponent: runixTextFieldComponent }
     Loader {
-        id: notices; anchors.fill: parent; sourceComponent: runixNotificationsComponent
-        onLoaded: { item.hostWindow = window; item.searchControl = field.item }
+        id: footer; anchors.bottom: parent.bottom; width: parent.width; sourceComponent: runixActionFooterComponent
     }
+    Loader {
+        id: notices; anchors.fill: parent; sourceComponent: runixNotificationsComponent
+        onLoaded: {
+            item.hostWindow = window
+            item.searchControl = field.item
+            item.footerControl = footer.item
+        }
+    }
+    Connections {
+        target: footer.item
+        function onNotificationOpened() { notices.item.focusNotifications() }
+        function onNotificationReadingChanged(value) { notices.item.reading(value) }
+    }
+    Binding {
+        target: footer.item; property: "notificationEntry"; value: notices.item ? notices.item.currentEntry : null
+    }
+    Binding { target: footer.item; property: "notificationProgress"; value: notices.item ? notices.item.progress : -1 }
+    Binding {
+        target: footer.item; property: "notificationAllowed"; value: notices.item ? notices.item.toastAllowed : false
+    }
+    Binding { target: footer.item; property: "reducedMotion"; value: notices.item ? notices.item.reducedMotion : false }
     function finish(result) { outcome = result; Qt.quit() }
     Timer {
         interval: 100; running: true; repeat: true
@@ -72,6 +92,18 @@ ApplicationWindow {
             case 1:
                 if (!field.item.activeFocus) { window.finish("arrival stole focus"); return }
                 if (notices.item.entries.length !== 1) { window.stage--; return }
+                if (notices.item.toastAllowed !== true || !footer.item.notificationPresented) {
+                    window.finish("footer did not present toast"); return
+                }
+                notices.item.recording = true
+                notices.item.focusNotifications()
+                if (notices.item.toastAllowed || notices.item.expanded) {
+                    window.finish("recording allowed notification interaction"); return
+                }
+                notices.item.recording = false
+                if (!notices.item.toastAllowed || !footer.item.notificationPresented) {
+                    window.finish("recording guard did not restore toast"); return
+                }
                 field.item.text = "changed query"
                 if (notices.item.entries.length !== 1 || !field.item.activeFocus) {
                     window.finish("query change disturbed notification or focus"); return

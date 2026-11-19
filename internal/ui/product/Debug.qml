@@ -156,6 +156,15 @@ Item {
                     calculator: window.calculatorInfo,
                     selected_target: window.selectedTarget,
                     actions: control("context-actions-panel") ? control("context-actions-panel").inspect() : null,
+                    notifications: control("notifications") ? {
+                        current: control("notifications").currentEntry,
+                        progress: control("notifications").progress,
+                        presented: !!control("context-footer").notificationPresented,
+                        hovered: control("notifications").hovered,
+                        expanded: control("notifications").expanded,
+                        allowed: control("notifications").toastAllowed,
+                        footer_height: control("context-footer").height
+                    } : null,
                     shortcut_form: window.shortcutFormInfo,
                     shortcut_deletion: window.shortcutDeletion,
                     shortcut_settings: window.shortcutInfo,
@@ -171,6 +180,8 @@ Item {
         }
         register("search-query", "textbox", "Search applications, shortcuts and commands", ["focus", "replace", "select"])
         register("calculator-card", "button", "Calculator answer", [])
+        semanticDebug.registerControl("footer-notification", control("context-footer").notificationControl,
+                                      "button", "Notification details", [], null, false)
         const results = register("search-results", "list", "Search results", ["focus", "select"])
         results.inspect = function() { return control("search-results").inspect() }
         results.select = function(text) {

@@ -681,7 +681,10 @@ func (s *Service) dropHistory(index int) {
 	s.persistDelete(r.entry.ID)
 	s.collect(r)
 }
-func (s *Service) Suppressed() uint64 { s.mu.Lock(); defer s.mu.Unlock(); return s.suppressed }
+
+// ReducedMotion reports the immutable motion policy selected at service creation.
+func (s *Service) ReducedMotion() bool { return s.options.ReducedMotion }
+func (s *Service) Suppressed() uint64  { s.mu.Lock(); defer s.mu.Unlock(); return s.suppressed }
 func (s *Service) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

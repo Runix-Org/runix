@@ -985,10 +985,25 @@ ApplicationWindow {
             id: contextFooter
             objectName: "context-footer"
             Layout.fillWidth: true
-            Layout.preferredHeight: item ? item.implicitHeight : 44
-            visible: !window.onboarding && window.contextActions.length > 0
+            Layout.preferredHeight: 36
             sourceComponent: runixActionFooterComponent
             onLoaded: {
+                item.notificationEntry = Qt.binding(function() {
+                    return notifications.item ? notifications.item.currentEntry : null
+                })
+                item.notificationProgress = Qt.binding(function() {
+                    return notifications.item ? notifications.item.progress : -1
+                })
+                item.notificationAllowed = Qt.binding(function() {
+                    return !!notifications.item && notifications.item.toastAllowed
+                })
+                item.reducedMotion = Qt.binding(function() {
+                    return !!notifications.item && notifications.item.reducedMotion
+                })
+                item.notificationOpened.connect(function() { if (notifications.item) notifications.item.focusNotifications() })
+                item.notificationReadingChanged.connect(function(reading) {
+                    if (notifications.item) notifications.item.reading(reading)
+                })
                 item.contextLabel = Qt.binding(function() {
                     return window.shortcutFormOpen ? window.shortcutFormLabel : ""
                 })
@@ -996,7 +1011,7 @@ ApplicationWindow {
                     return window.shortcutFormOpen ? shortcutFormIcon : ""
                 })
                 item.actions = Qt.binding(function() { return window.contextActions })
-                item.allowed = Qt.binding(function() { return window.actionInputAllowed })
+                item.allowed = Qt.binding(function() { return window.actionInputAllowed && !window.onboarding })
                 item.toggleAllowed = Qt.binding(function() { return window.actionInputAllowed && !window.onboarding })
                 item.primaryObjectName = Qt.binding(function() {
                     return window.actionSurface === "search" ? "search-primary-action" : "context-primary-action"
@@ -1202,12 +1217,17 @@ ApplicationWindow {
     }
     Loader {
         id: notifications
+        objectName: "notifications"
         anchors.fill: parent
         z: 100
         sourceComponent: runixNotificationsComponent
         onLoaded: {
             item.hostWindow = window
             item.searchControl = Qt.binding(function() { return launcher.query })
+            item.footerControl = Qt.binding(function() { return contextFooter.item })
+            item.guarded = Qt.binding(function() {
+                return window.onboarding || window.nativePopupActive || !!actionPanel.item && actionPanel.item.opened
+            })
             item.recording = Qt.binding(function() { return !!window.shortcutInfo.recording })
         }
     }

@@ -20,15 +20,16 @@ var document []byte
 
 // Adapter owns the delivery worker; Stop must precede engine destruction.
 type Adapter struct {
-	service *notifications.Service
-	model   *qt.QAbstractListModel
-	timer   *qt.QTimer
-	done    chan struct{}
-	stop    chan struct{}
-	once    sync.Once
-	stopped bool
-	encoded string
-	last    time.Time
+	service  *notifications.Service
+	model    *qt.QAbstractListModel
+	timer    *qt.QTimer
+	done     chan struct{}
+	stop     chan struct{}
+	once     sync.Once
+	stopped  bool
+	encoded  string
+	progress float64
+	last     time.Time
 }
 
 // Install exposes a model and an embedded component without creating another window.
@@ -38,7 +39,8 @@ func Install(engine *qml.QQmlApplicationEngine, service *notifications.Service) 
 		done: make(chan struct{}), stop: make(chan struct{}), last: time.Now(),
 	}
 	const snapshotRole = int(qt.UserRole) + 1
-	const commandRole = snapshotRole + 1
+	const progressRole = snapshotRole + 1
+	const commandRole = progressRole + 1
 	a.model.OnRowCount(func(parent *qt.QModelIndex) int {
 		if parent.IsValid() {
 			return 0
@@ -46,13 +48,22 @@ func Install(engine *qml.QQmlApplicationEngine, service *notifications.Service) 
 		return 1
 	})
 	a.model.OnRoleNames(func(_ func() map[int][]byte) map[int][]byte {
-		return map[int][]byte{snapshotRole: []byte("snapshot"), commandRole: []byte("command")}
+		return map[int][]byte{
+			snapshotRole: []byte("snapshot"), progressRole: []byte("progress"), commandRole: []byte("command"),
+		}
 	})
 	a.model.OnData(func(index *qt.QModelIndex, role int) *qt.QVariant {
-		if !index.IsValid() || index.Row() != 0 || role != snapshotRole {
+		if !index.IsValid() || index.Row() != 0 {
 			return qt.NewQVariant()
 		}
-		return qt.NewQVariant14(a.encoded)
+		switch role {
+		case snapshotRole:
+			return qt.NewQVariant14(a.encoded)
+		case progressRole:
+			return qt.NewQVariant9(a.progress)
+		default:
+			return qt.NewQVariant()
+		}
 	})
 	a.model.OnFlags(func(super func(*qt.QModelIndex) qt.ItemFlag, index *qt.QModelIndex) qt.ItemFlag {
 		return super(index) | qt.ItemIsEditable
@@ -159,21 +170,43 @@ func (a *Adapter) advance() {
 func (a *Adapter) refresh() {
 	a.advance()
 	entries, queued := a.service.Presentation()
+	progress := -1.0
+	for i := range entries {
+		if entries[i].ID == 0 {
+			continue
+		}
+		if entries[i].Progress != nil {
+			progress = *entries[i].Progress
+		}
+		entries[i].Progress = nil
+		entries[i].UpdatedAt = time.Time{}
+	}
 	data, _ := json.Marshal(struct {
-		Entries []notifications.Entry `json:"entries"`
-		Queued  int                   `json:"queued"`
-	}{entries, queued})
+		Entries       []notifications.Entry `json:"entries"`
+		Queued        int                   `json:"queued"`
+		ReducedMotion bool                  `json:"reduced_motion"`
+	}{entries, queued, a.service.ReducedMotion()})
 	encoded := string(data)
-	if encoded == a.encoded {
+	roles := make([]int, 0, 2)
+	const snapshotRole = int(qt.UserRole) + 1
+	const progressRole = snapshotRole + 1
+	if encoded != a.encoded {
+		a.encoded = encoded
+		roles = append(roles, snapshotRole)
+	}
+	if progress != a.progress {
+		a.progress = progress
+		roles = append(roles, progressRole)
+	}
+	if len(roles) == 0 {
 		return
 	}
-	a.encoded = encoded
 	parent := qt.NewQModelIndex()
 	defer parent.Delete()
 	index := a.model.Index(0, 0, parent)
 	runtime.SetFinalizer(index, nil)
 	defer index.Delete()
-	a.model.DataChanged(index, index)
+	a.model.DataChanged2(index, index, roles)
 }
 
 // Stop rejects late Qt delivery and joins the worker before engine teardown.
