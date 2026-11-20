@@ -150,6 +150,17 @@ Item {
         }
     }
 
+    function registerHistoryControls() {
+        if (!control("notification-history-query")) return
+        register("notification-history-query", "textbox", "Search notifications", ["focus", "replace", "select"])
+        const filter = register("notification-history-filter", "combobox", "Notification type", ["focus"])
+        filter.readValue = function() { return control("notification-history-filter").displayText }
+        register("notification-history-list", "list", "Notifications History", ["focus"])
+    }
+    Connections {
+        target: debug.find("notifications-history-panel", window.contentItem)
+        function onLoaded() { debug.registerHistoryControls() }
+    }
     Component.onCompleted: {
         semanticDebug.window = window
         semanticDebug.windowID = "runix"
@@ -160,10 +171,12 @@ Item {
             const browser = control("settings-browser-panel")
             return {screen: window.shortcutFormOpen ? (window.shortcutFormInfo.editing ? "edit-shortcut" : "create-shortcut")
                         : window.onboarding ? "onboarding"
-                        : window.settingsOpen ? "settings" : "search",
+                        : window.settingsOpen ? "settings"
+                        : window.historyOpen ? "notifications-history" : "search",
                     ready: window.shortcutStartupResolved,
                     search: results ? results.inspect() : null,
                     calculator: window.calculatorInfo,
+                    notification_history: window.historyInfo,
                     selected_target: window.selectedTarget,
                     actions: control("context-actions-panel") ? control("context-actions-panel").inspect() : null,
                     confirmation: control("confirmation-dialog") ? control("confirmation-dialog").inspect() : null,
@@ -203,6 +216,7 @@ Item {
         }
         registerFooterControls()
         registerShortcutFormControls()
+        registerHistoryControls()
         const confirmation = control("confirmation-dialog")
         semanticDebug.registerControl("confirmation-cancel", confirmation.cancelControl,
                                       "button", "Cancel confirmation", ["focus"], null, false)

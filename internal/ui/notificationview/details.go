@@ -14,7 +14,8 @@ type detailSnapshot struct {
 	Missing   bool   `json:"missing"`
 }
 
-func messageText(entry notifications.Entry) string {
+// MessageText returns the user-facing clipboard content without technical metadata.
+func MessageText(entry notifications.Entry) string {
 	if entry.Message == "" {
 		return entry.Title
 	}
@@ -46,9 +47,10 @@ func newDetailSnapshot(entry notifications.Entry, missing bool) *detailSnapshot 
 	return &detailSnapshot{Entry: entry, Metadata: metadata, Technical: strings.Join(parts, "\n\n"), Missing: missing}
 }
 
-func detailText(entry notifications.Entry) string {
+// DetailText returns the complete readable clipboard content, including available diagnostics.
+func DetailText(entry notifications.Entry) string {
 	detail := newDetailSnapshot(entry, false)
-	text := messageText(entry) + "\n\n" + detail.Metadata
+	text := MessageText(entry) + "\n\n" + detail.Metadata
 	if detail.Technical != "" {
 		text += "\n\nTechnical details\n" + detail.Technical
 	}

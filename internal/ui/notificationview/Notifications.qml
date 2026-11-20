@@ -10,6 +10,8 @@ Item {
     property bool recording: false
     property bool guarded: false
     property var footerControl: null
+    property bool historyAvailable: false
+    signal historyRequested()
     property var entries: []
     property real progress: -1
     property bool reducedMotion: false
@@ -21,10 +23,11 @@ Item {
     readonly property alias messageControl: fullText
     readonly property alias detailScroll: scroll
     readonly property var contextActions: expanded ? [
-        {id: "copy-message", label: "Copy Message", enabled: !!expanded.metadata, context: expanded.id},
-        {id: "copy-details", label: "Copy Details", enabled: !!expanded.metadata, context: expanded.id},
+        {id: "copy-message", label: "Copy Message", enabled: !!expanded.metadata && !expanded.missing, context: expanded.id},
+        {id: "copy-details", label: "Copy Details", enabled: !!expanded.metadata && !expanded.missing, context: expanded.id},
         {id: "dismiss", label: "Dismiss Toast", enabled: !!currentEntry && currentEntry.id === expanded.id,
             context: expanded.id},
+        {id: "history", label: "Open Notifications History", enabled: historyAvailable, context: expanded.id},
         {id: "close", label: "Close", enabled: true, context: expanded.id}
     ] : []
     function dispatchAction(captured) {
@@ -33,6 +36,7 @@ Item {
         const current = contextActions.find(action => action.id === captured.id)
         if (!current || !current.enabled) return false
         if (current.id === "close") closeDetails()
+        else if (current.id === "history") historyRequested()
         else request(current.id, expanded.id)
         return true
     }
@@ -284,7 +288,7 @@ Item {
                 spacing: 6
                 Repeater {
                     id: detailActions
-                    model: ["copy-message", "copy-details", "dismiss", "close"]
+                    model: ["copy-message", "copy-details", "dismiss", "history", "close"]
                     Action {
                         required property string modelData
                         property var captured: null

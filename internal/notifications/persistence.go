@@ -19,6 +19,8 @@ type persistWork struct {
 	id            uint64
 	entry         PersistentEntry
 	delete, clear bool
+	mutation      *Mutation
+	release       []uint64
 	ack           chan error
 }
 type persistenceState struct {
@@ -147,6 +149,61 @@ func (s *Service) Flush(ctx context.Context) error {
 	}
 }
 
+func (s *Service) persistMutation(ctx context.Context, mutation Mutation) error {
+	p := s.persistence
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ack := make(chan error, 1)
+	p.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		p.mu.Unlock()
+		return err
+	}
+	if p.closed {
+		p.mu.Unlock()
+		return errors.New("notification persistence is shut down")
+	}
+	mutation.Delete = append([]uint64(nil), mutation.Delete...)
+	select {
+	case p.work <- persistWork{mutation: &mutation, ack: ack}:
+		p.mu.Unlock()
+	case <-ctx.Done():
+		p.mu.Unlock()
+		return ctx.Err()
+	default:
+		p.mu.Unlock()
+		return errors.New("notification history writer queue is full")
+	}
+	return <-ack
+}
+
+func (s *Service) releaseDeleted(ids []uint64) {
+	p := s.persistence
+	if p == nil || len(ids) == 0 {
+		return
+	}
+	for {
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return
+		}
+		select {
+		case p.work <- persistWork{release: ids}:
+			p.mu.Unlock()
+			return
+		default:
+			p.mu.Unlock()
+			select {
+			case <-p.done:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+}
+
 // Shutdown drains for up to two seconds, then cancels and joins the writer for
 // up to two more seconds so the repository is not used after this method returns.
 // A caller deadline may shorten the drain period.
@@ -229,6 +286,7 @@ func (s *Service) persistenceLoop(p *persistenceState) {
 	close(p.loaded)
 	s.signal()
 
+	deleted := make(map[uint64]struct{})
 	pending := make(map[uint64]persistWork)
 	order := make([]uint64, 0, persistenceQueueLimit)
 	// apply reports and stores failures itself; its result is needed only by flush acknowledgements.
@@ -274,8 +332,27 @@ func (s *Service) persistenceLoop(p *persistenceState) {
 				_ = apply()
 				return
 			}
+			if w.mutation != nil {
+				_ = apply()
+				err := p.repo.Apply(p.ctx, *w.mutation, s.retention())
+				if err != nil {
+					s.persistenceError(err)
+				} else {
+					for _, id := range w.mutation.Delete {
+						deleted[id] = struct{}{}
+					}
+				}
+				w.ack <- err
+				continue
+			}
 			if w.ack != nil {
 				w.ack <- apply()
+				continue
+			}
+			if w.release != nil {
+				for _, id := range w.release {
+					delete(deleted, id)
+				}
 				continue
 			}
 			if w.clear {
@@ -283,6 +360,9 @@ func (s *Service) persistenceLoop(p *persistenceState) {
 				order = order[:0]
 				order = append(order, 0)
 				pending[0] = w
+				continue
+			}
+			if _, removed := deleted[w.id]; removed {
 				continue
 			}
 			if _, exists := pending[w.id]; !exists {

@@ -52,6 +52,37 @@ ApplicationWindow {
     property int searchResetSignal: 0
     property bool settingsOpen: false
     property bool onboarding: false
+    property bool historyOpen: false
+    property int historyRequestEpoch: -1
+    readonly property var historyInfo: historyPanel.item ? historyPanel.item.info : ({})
+    function canOpenHistory() {
+        return window.visible && !historyOpen && !onboarding && !shortcutInfo.recording
+            && !confirmationActive && !nativePopupActive && !shortcutFormOpen && !notificationFocused
+    }
+    function openNotificationsHistoryFromCommand() {
+        if (!canOpenHistory() || historyRequestEpoch >= 0 && historyRequestEpoch !== actionEpoch) return false
+        historyRequestEpoch = -1
+        settingsOpen = false
+        historyOpen = true
+        return true
+    }
+    function requestNotificationsHistory() {
+        if (!window.visible || historyOpen || onboarding || shortcutInfo.recording
+                || confirmationActive || nativePopupActive || launchInfo.busy) return false
+        if (notifications.item && notifications.item.expanded) notifications.item.closeDetails()
+        if (shortcutFormOpen) return leaveShortcutForm("notifications-history")
+        if (!canOpenHistory()) return false
+        historyRequestEpoch = actionEpoch
+        launchRepeater.itemAt(0).send({action: "notifications-history"})
+        return true
+    }
+    function backFromHistory() {
+        historyOpen = false
+    }
+    onHistoryOpenChanged: {
+        actionEpoch++
+        Qt.callLater(window.restoreFormOrSearchFocus)
+    }
     property var shortcutInfo: ({busy: true, onboarding: false, available: false})
     property var searchContext: null
     property var calculatorContext: null
@@ -113,7 +144,7 @@ ApplicationWindow {
         launcher.query = confirmationDialog.item.cancelControl
     }
     function openShortcutFormFromCommand() {
-        if (!window.visible || settingsOpen || onboarding || shortcutFormOpen || confirmationActive
+        if (!window.visible || historyOpen || settingsOpen || onboarding || shortcutFormOpen || confirmationActive
                 || nativePopupActive || !shortcutForm.item) return false
         shortcutForm.item.request("open")
         return shortcutFormOpen
@@ -128,6 +159,7 @@ ApplicationWindow {
     function restoreFormOrSearchFocus() {
         launcher.query = confirmationActive && confirmationDialog.item ? confirmationDialog.item.cancelControl
             : shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
+            : historyOpen && historyPanel.item ? historyPanel.item.focusControl
             : settingsOpen ? backButton.item : searchContext ? searchContext.queryControl : null
         if (window.visible && !confirmationActive && !nativePopupActive && usableFocus(launcher.query))
             launcher.query.forceActiveFocus()
@@ -138,6 +170,7 @@ ApplicationWindow {
     }
     property int actionEpoch: 0
     readonly property string actionSurface: shortcutFormOpen ? "create-shortcut"
+        : historyOpen ? "notifications-history"
         : settingsOpen ? (onboarding || settingsTab === "shortcut" ? "shortcut" : settingsTab) : "search"
     // Modal scrims opt into the guard; they remain above this nonmodal overlay.
     Overlay.modal: Rectangle {
@@ -165,6 +198,7 @@ ApplicationWindow {
                 searchInfo.applied_generation, searchInfo.loading])
         : actionSurface === "create-shortcut" ? JSON.stringify([shortcutFormInfo.instance,
             shortcutFormInfo.revision, shortcutFormInfo.busy, shortcutFormInfo.private_supported])
+        : actionSurface === "notifications-history" ? (historyPanel.item ? historyPanel.item.actionRevision : "")
         : actionSurface === "general" ? (networkSettings.item ? networkSettings.item.actionRevision : "")
         : actionSurface === "appearance" ? (appearanceSettings.item ? appearanceSettings.item.actionRevision : "")
         : actionSurface === "calculator" ? (calculatorSettings.item ? calculatorSettings.item.actionRevision : "")
@@ -177,6 +211,17 @@ ApplicationWindow {
                     : selectedTarget.kind === "calculator" ? "Updating…" : "Opening…"}
     }
     readonly property var contextActions: {
+        const values = baseContextActions
+        if (notifications.item && notifications.item.currentEntry && !historyOpen && !onboarding)
+            return values.concat([action("notifications-history", "Open Notifications History",
+                !launchInfo.busy, false, false)])
+        return values
+    }
+    readonly property var baseContextActions: {
+        if (actionSurface === "notifications-history" && historyPanel.item)
+            return historyPanel.item.contextActions.map(function(value) {
+                return Object.assign({}, value, {context: actionContextKey, historyAction: value})
+            })
         if (actionSurface === "create-shortcut")
             return [action("submit", "Submit", !shortcutFormInfo.busy
                 && (!shortcutFormInfo.private || shortcutFormInfo.private_supported),
@@ -230,6 +275,7 @@ ApplicationWindow {
         if (!captured || !actionInputAllowed || key !== actionContextKey || captured.context !== key) return false
         const current = contextActions.find(function(value) { return value.id === captured.id })
         if (!current || !current.enabled || current.busy) return false
+        if (current.id === "notifications-history") return requestNotificationsHistory()
         if (actionSurface === "search" && selectedTarget.kind === "calculator") {
             if (onboarding || settingsOpen || !searchContext || !calculatorContext
                     || !calculatorInfo.visible) return false
@@ -248,6 +294,8 @@ ApplicationWindow {
             } else return false
         } else if (actionSurface === "create-shortcut" && shortcutForm.item) {
             shortcutForm.item.submit()
+        } else if (actionSurface === "notifications-history" && historyPanel.item) {
+            return historyPanel.item.dispatchCaptured(captured.historyAction)
         } else if (actionSurface === "general" && networkSettings.item) {
             return networkSettings.item.dispatchAction(current.id)
         } else if (actionSurface === "appearance" && appearanceSettings.item) {
@@ -292,7 +340,7 @@ ApplicationWindow {
         shortcutRequest("startup")
     }
     function openSettingsFromCommand() {
-        if (shortcutFormOpen || confirmationActive || nativePopupActive) return false
+        if (historyOpen || shortcutFormOpen || confirmationActive || nativePopupActive) return false
         if (!window.visible || window.settingsOpen || window.onboarding) return false
         window.settingsOpen = true
         window.shortcutRequest("refresh")
@@ -311,9 +359,15 @@ ApplicationWindow {
     }
     function applySettingsRoute() {
         if (!pendingSettingsRoute || !shortcutStartupResolved || onboarding || confirmationActive) return
+        if (pendingSettingsRoute === "notifications-history" && nativePopupActive) return
         const section = pendingSettingsRoute
         pendingSettingsRoute = ""
+        if (section === "notifications-history") {
+            requestNotificationsHistory()
+            return
+        }
         shortcutRequest("cancel")
+        historyOpen = false
         settingsTab = section
         focusScaleOnLoad = section === "appearance"
         settingsOpen = true
@@ -334,8 +388,10 @@ ApplicationWindow {
     property string settingsTab: "general"
     onSettingsOpenChanged: { actionEpoch++; if (!settingsOpen) shortcutRequest("cancel") }
     onSettingsTabChanged: { actionEpoch++; if (settingsTab !== "shortcut") shortcutRequest("cancel") }
+    onNativePopupActiveChanged: if (!nativePopupActive) Qt.callLater(window.applySettingsRoute)
     onVisibleChanged: {
         if (!visible) { shortcutRequest("cancel"); confirmationInvokingFocus = null }
+        if (!visible && pendingSettingsRoute === "notifications-history") pendingSettingsRoute = ""
         updateConfirmationAvailability()
         if (!visible && confirmationDialog.item) confirmationDialog.item.dismiss()
     }
@@ -344,10 +400,14 @@ ApplicationWindow {
         model: launchState
         delegate: Item {
             readonly property var info: JSON.parse(model.snapshot)
-            onInfoChanged: window.launchInfo = info
+            onInfoChanged: {
+                window.launchInfo = info
+                if (!info.busy) window.historyRequestEpoch = -1
+            }
+            function send(command) { model.command = JSON.stringify(command) }
             Connections {
                 target: window
-                function onVisibleChanged() { model.command = window.visible }
+                function onVisibleChanged() { send({action: "visibility", visible: window.visible}) }
             }
         }
     }
@@ -392,6 +452,7 @@ ApplicationWindow {
             if (window.shortcutInfo.recording) return
             if (notifications.item && notifications.item.closeFocusedDetails()) return
             if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return }
+            if (window.historyOpen) { window.backFromHistory(); return }
             if (window.shortcutFormOpen) { window.leaveShortcutForm(null); return }
             if (window.settingsOpen && !window.onboarding) {
                 window.backFromSettings()
@@ -453,10 +514,11 @@ ApplicationWindow {
         anchors.margins: 16
         spacing: 8
         RowLayout {
-            visible: window.shortcutFormOpen || window.settingsOpen || window.onboarding
-            // Shortcut forms keep their own return semantics; ordinary Settings still resets search.
+            visible: window.historyOpen || window.shortcutFormOpen || window.settingsOpen || window.onboarding
+            // History and shortcut forms retain the invoking search; ordinary Settings resets it.
             Label {
-                text: window.shortcutFormOpen ? window.shortcutFormLabel
+                text: window.historyOpen ? "Notifications History"
+                    : window.shortcutFormOpen ? window.shortcutFormLabel
                     : window.onboarding ? "Shortcut setup" : "Settings"
                 font.pixelSize: 20
                 Layout.fillWidth: true
@@ -466,9 +528,10 @@ ApplicationWindow {
                 text: "Back"
                 id: backButton
                 objectName: "settings-back"
-                visible: window.shortcutFormOpen || (window.settingsOpen && !window.onboarding)
+                visible: window.historyOpen || window.shortcutFormOpen || (window.settingsOpen && !window.onboarding)
                 enabled: !window.shortcutFormOpen || !window.shortcutFormInfo.busy
-                onClicked: window.shortcutFormOpen ? window.leaveShortcutForm(null) : window.backFromSettings()
+                onClicked: window.historyOpen ? window.backFromHistory()
+                    : window.shortcutFormOpen ? window.leaveShortcutForm(null) : window.backFromSettings()
             }
         }
         GridLayout {
@@ -514,6 +577,22 @@ ApplicationWindow {
                 Layout.alignment: Qt.AlignRight
                 text: "Reset window layout"
                 onClicked: geometryCommands.itemAt(0).request("reset")
+            }
+        }
+        Loader {
+            id: historyPanel
+            objectName: "notifications-history-panel"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: window.historyOpen
+            sourceComponent: runixHistoryComponent
+            onLoaded: {
+                item.interactionActive = Qt.binding(function() { return window.visible && window.historyOpen })
+                item.inputAllowed = Qt.binding(function() { return window.actionInputAllowed })
+                item.detailsRequested.connect(function(entry, control) {
+                    if (window.actionInputAllowed && notifications.item)
+                        notifications.item.openDetails(entry, control)
+                })
             }
         }
         Loader {
@@ -605,6 +684,11 @@ ApplicationWindow {
                 })
                 item.navigationRequested.connect(function(route) {
                     if (route === "back") return
+                    if (route === "notifications-history") {
+                        window.pendingSettingsRoute = route
+                        window.applySettingsRoute()
+                        return
+                    }
                     window.pendingSettingsRoute = route === "settings" ? "general" : route
                     window.applySettingsRoute()
                 })
@@ -964,6 +1048,7 @@ ApplicationWindow {
                                 launcher.query = window.confirmationActive && confirmationDialog.item
                                     ? confirmationDialog.item.cancelControl
                                     : window.shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
+                                    : window.historyOpen && historyPanel.item ? historyPanel.item.focusControl
                                     : window.settingsOpen ? (window.onboarding && shortcutPanel.itemAt(0)
                                         ? shortcutPanel.itemAt(0).focusControl : backButton.item) : item
                                 if (window.visible && !window.confirmationActive && !window.nativePopupActive
@@ -973,6 +1058,7 @@ ApplicationWindow {
                                 target: window
                                 function onSearchResetSignalChanged() { search.resetSearch() }
                                 function onSettingsOpenChanged() { query.updateFocus() }
+                                function onHistoryOpenChanged() { query.updateFocus() }
                                 function onOnboardingChanged() { query.updateFocus() }
                             }
                         }
@@ -1148,6 +1234,10 @@ ApplicationWindow {
                     || !!actionPanel.item && actionPanel.item.opened
             })
             item.recording = Qt.binding(function() { return !!window.shortcutInfo.recording })
+            item.historyAvailable = Qt.binding(function() {
+                return !window.historyOpen && !window.onboarding && !window.launchInfo.busy
+            })
+            item.historyRequested.connect(window.requestNotificationsHistory)
         }
     }
 }

@@ -112,9 +112,14 @@ func Install(engine *qml.QQmlApplicationEngine, service *notifications.Service) 
 			if a.viewed == nil || a.viewed.ID != command.ID {
 				return false
 			}
-			text := messageText(*a.viewed)
+			entry, available, retained := service.Detail(command.ID)
+			if !available || (!retained && entry.Persistence != notifications.Ephemeral) {
+				return false
+			}
+			a.viewed = &entry
+			text := MessageText(*a.viewed)
 			if command.Op == "copy-details" {
-				text = detailText(*a.viewed)
+				text = DetailText(*a.viewed)
 			}
 			qt.QGuiApplication_Clipboard().SetText(text)
 		default:

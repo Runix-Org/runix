@@ -27,6 +27,7 @@ import (
 	"runix/internal/search"
 	"runix/internal/shortcuts"
 	"runix/internal/ui/appearanceview"
+	"runix/internal/ui/historyview"
 	"runix/internal/ui/icons"
 	"runix/internal/ui/launcher"
 	"runix/internal/ui/notificationview"
@@ -349,6 +350,7 @@ func Run(args []string, options Options) error {
 	var shortcutForm *shortcutFormAdapter
 	var networkUI *networkSettings
 	var confirmationUI *confirmationAdapter
+	var historyUI *historyview.Adapter
 	iconSource := icons.New(nil, nil)
 	formIcon := qt.NewQVariant14(iconSource.URL("runix-shortcut", ""))
 	engine.RootContext().SetContextProperty2("shortcutFormIcon", formIcon)
@@ -387,6 +389,9 @@ func Run(args []string, options Options) error {
 		networkManager.Close()
 		calculatorRuntime.Close()
 		geometry.close()
+		if historyUI != nil {
+			historyUI.Stop()
+		}
 		if confirmationUI != nil {
 			confirmationUI.stopPresentation()
 		}
@@ -438,6 +443,10 @@ func Run(args []string, options Options) error {
 		return err
 	}
 	confirmationUI, err = installConfirmations(app, engine, confirmationService)
+	if err != nil {
+		return err
+	}
+	historyUI, err = historyview.Install(engine, notificationService, confirmationService)
 	if err != nil {
 		return err
 	}
@@ -509,6 +518,8 @@ func Run(args []string, options Options) error {
 			navigation = "openSettingsFromCommand()"
 		case "create-shortcut":
 			navigation = "openShortcutFormFromCommand()"
+		case "notifications-history":
+			navigation = "openNotificationsHistoryFromCommand()"
 		default:
 			return false
 		}

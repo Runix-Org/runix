@@ -57,7 +57,28 @@ func installLaunch(
 		if a.stopped || !index.IsValid() || index.Row() != 0 || role != commandRole {
 			return false
 		}
-		a.controller.VisibilityChanged(value.ToBool())
+		var command struct {
+			Action  string `json:"action"`
+			Visible bool   `json:"visible"`
+		}
+		if json.Unmarshal([]byte(value.ToString()), &command) != nil {
+			return false
+		}
+		switch command.Action {
+		case "visibility":
+			a.controller.VisibilityChanged(command.Visible)
+		case "notifications-history":
+			catalog := registry.Catalog()
+			id := (launchable.Identity{ProviderID: "runix", ItemID: "notifications-history"}).String()
+			_, target, ok := catalog.Lookup(id)
+			if !ok {
+				return false
+			}
+			a.controller.SetCatalog(catalog)
+			return a.controller.Submit(id, target.Generation)
+		default:
+			return false
+		}
 		return true
 	})
 	changed := func(outcome launchable.LaunchOutcome) {

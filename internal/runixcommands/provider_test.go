@@ -56,6 +56,18 @@ func (s *ProviderSuite) TestAliasesRankingAndValidatedNavigation() {
 	createTarget.Generation++
 	_, createErr = registry.Execute(context.Background(), createTarget)
 	s.Error(createErr)
+	historyID := launchable.Identity{ProviderID: "runix", ItemID: "notifications-history"}
+	entries := catalog.Search(context.Background(), "notifications history", counts)
+	s.Require().NotEmpty(entries)
+	s.Equal(historyID.String(), entries[0].ID)
+	_, historyTarget, found := catalog.Lookup(historyID.String())
+	s.Require().True(found)
+	openedHistory, historyErr := registry.Execute(context.Background(), historyTarget)
+	s.Require().NoError(historyErr)
+	s.Equal("notifications-history", openedHistory.Navigation)
+	historyTarget.Generation++
+	_, historyErr = registry.Execute(context.Background(), historyTarget)
+	s.Error(historyErr)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err = provider.Execute(ctx, "settings", 1)

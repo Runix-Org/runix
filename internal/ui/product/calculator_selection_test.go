@@ -7,6 +7,9 @@ import (
 )
 
 func (s *calculatorViewSuite) TestProductPreservesNavigationAndInvalidatesCapturedActions() {
+	if runQtTestSubprocess(s.T()) {
+		return
+	}
 	root, err := os.MkdirTemp("", "runix-calc-")
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(os.RemoveAll(root)) })

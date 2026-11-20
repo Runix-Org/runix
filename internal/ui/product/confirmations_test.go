@@ -18,6 +18,9 @@ type confirmationSuite struct{ suite.Suite }
 func TestConfirmationSuite(t *testing.T) { suite.Run(t, new(confirmationSuite)) }
 
 func (s *confirmationSuite) TestFocusedDecisionsOpeningReleaseAndReplacement() {
+	if runQtTestSubprocess(s.T()) {
+		return
+	}
 	s.T().Setenv("XDG_CONFIG_HOME", s.T().TempDir())
 	s.T().Setenv("QT_QUICK_BACKEND", "software")
 	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")

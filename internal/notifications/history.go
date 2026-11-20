@@ -1,6 +1,8 @@
 package notifications
 
 import (
+	"context"
+	"errors"
 	"sort"
 	"strings"
 )
@@ -52,6 +54,79 @@ func (s *Service) MarkAllRead() {
 	if changed {
 		s.signal()
 	}
+}
+
+// DeleteHistory removes one retained entry only after its durable delete succeeds.
+func (s *Service) DeleteHistory(ctx context.Context, id uint64) error {
+	return s.mutateHistory(ctx, []uint64{id})
+}
+
+// ClearHistory removes the entries present when the call starts. Live operations continue.
+func (s *Service) ClearHistory(ctx context.Context) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if p := s.persistence; p != nil {
+		select {
+		case <-p.loaded:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	s.mu.Lock()
+	ids := append([]uint64(nil), s.history...)
+	s.mu.Unlock()
+	return s.mutateHistoryLocked(ctx, ids)
+}
+
+func (s *Service) mutateHistory(ctx context.Context, ids []uint64) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+	return s.mutateHistoryLocked(ctx, ids)
+}
+
+func (s *Service) mutateHistoryLocked(ctx context.Context, ids []uint64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if p := s.persistence; p != nil {
+		select {
+		case <-p.loaded:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if s.persistence == nil && s.Unsaved() {
+		return errors.New("notification history is unsaved")
+	}
+	if p := s.persistence; p != nil {
+		if err := s.persistMutation(ctx, Mutation{Delete: ids}); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	changed := false
+	for _, id := range ids {
+		r := s.records[id]
+		if r == nil || !r.retained {
+			continue
+		}
+		s.history = removeID(s.history, id)
+		r.retained = false
+		s.collect(r)
+		changed = true
+	}
+	if changed {
+		s.signal()
+	}
+	s.mu.Unlock()
+	s.releaseDeleted(ids)
+	return nil
 }
 
 func (s *Service) Delete(id uint64) {

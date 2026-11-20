@@ -17,6 +17,8 @@ type runtimeSuite struct{ suite.Suite }
 func TestRuntimeSuite(t *testing.T) { suite.Run(t, new(runtimeSuite)) }
 
 func (s *runtimeSuite) SetupTest() {
+	// Native formatting and diagnostics otherwise inherit the user's locale.
+	s.T().Setenv("LC_ALL", "C")
 	s.T().Setenv("XDG_CACHE_HOME", s.T().TempDir())
 	s.T().Setenv("XDG_DATA_HOME", s.T().TempDir())
 	s.T().Setenv("XDG_CONFIG_HOME", s.T().TempDir())

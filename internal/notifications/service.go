@@ -164,8 +164,10 @@ type record struct {
 	sequence          uint64
 	restored          bool
 }
+
 type Service struct {
 	mu              sync.Mutex
+	mutationMu      sync.Mutex
 	options         Options
 	records         map[uint64]*record
 	history         []uint64

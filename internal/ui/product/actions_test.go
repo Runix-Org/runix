@@ -17,6 +17,9 @@ type actionsSuite struct{ suite.Suite }
 func TestActionsSuite(t *testing.T) { suite.Run(t, new(actionsSuite)) }
 
 func (s *actionsSuite) TestRootDispatchPreservesInputPriority() {
+	if runQtTestSubprocess(s.T()) {
+		return
+	}
 	root, err := os.MkdirTemp("", "runix-actions-")
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = os.RemoveAll(root) })
@@ -363,6 +366,69 @@ const actionsDriver = `
                 if (window.confirmationActive) return
                 if (window.shortcutDeletion.completed !== 1 || window.shortcutDeletion.active) {
                     fail("show replayed an authorized delete"); return
+                }
+                window.searchContext.submitQuery("notifications history")
+                stage++
+                break
+            case 30:
+                if (window.searchInfo.loading || !window.searchInfo.activation_enabled) return
+                previousInfo = Object.assign({}, window.searchInfo)
+                window.searchContext.activatePrimary()
+                stage++
+                break
+            case 31:
+                if (!window.historyOpen) return
+                if (window.openNotificationsHistoryFromCommand()
+                        || window.searchInfo.query !== previousInfo.query
+                        || window.searchInfo.selected_id !== previousInfo.selected_id) {
+                    fail("history navigation repeated or changed the invoking search"); return
+                }
+                window.backFromHistory()
+                stage++
+                break
+            case 32:
+                if (!window.searchContext.queryControl.activeFocus) return
+                if (window.searchInfo.query !== previousInfo.query
+                        || window.searchInfo.selected_id !== previousInfo.selected_id) {
+                    fail("history Back reset the invoking search"); return
+                }
+                if (!window.requestNotificationsHistory() || window.requestNotificationsHistory()) {
+                    fail("history action did not use once-only acknowledged activation"); return
+                }
+                stage++
+                break
+            case 33:
+                if (!window.historyOpen || window.launchInfo.busy) return
+                window.backFromHistory()
+                if (!window.openShortcutFormFromCommand()) { fail("history blocked a later form"); return }
+                formField("shortcut-form-name").text = "History route draft"
+                window.requestNotificationsHistory()
+                stage++
+                break
+            case 34:
+                if (!confirmationDialog.item.active) return
+                confirmationDialog.item.cancelControl.clicked()
+                stage++
+                break
+            case 35:
+                if (window.confirmationActive) return
+                if (!window.shortcutFormOpen || window.historyOpen
+                        || window.shortcutFormInfo.name !== "History route draft") {
+                    fail("cancelled history navigation discarded the draft"); return
+                }
+                window.requestNotificationsHistory()
+                stage++
+                break
+            case 36:
+                if (!confirmationDialog.item.active) return
+                confirmationDialog.item.confirmControl.clicked()
+                stage++
+                break
+            case 37:
+                if (!window.historyOpen || window.confirmationActive) return
+                if (window.shortcutFormOpen || window.searchInfo.query !== previousInfo.query
+                        || window.searchInfo.selected_id !== previousInfo.selected_id) {
+                    fail("confirmed history navigation lost the invoking search"); return
                 }
                 Qt.quit()
             }

@@ -44,6 +44,10 @@ func (p *Provider) Start(ctx context.Context, publish func(launchable.ProviderUp
 		ID: "create-shortcut", Title: "Create shortcut", IconName: "runix-shortcut",
 		Type: "Command", PrimaryAction: "Create shortcut",
 		Fields: []search.Field{{Kind: search.FieldName, Value: "Create shortcut"}},
+	}, {
+		ID: "notifications-history", Title: "Notifications History", IconName: "runix-notifications",
+		Type: "Command", PrimaryAction: "Open history",
+		Fields: []search.Field{{Kind: search.FieldName, Value: "Notifications History"}},
 	}}, nil)
 	if err != nil {
 		return err
@@ -58,7 +62,8 @@ func (p *Provider) Execute(ctx context.Context, id string, generation uint64) (l
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.started || p.closed || (id != "settings" && id != "create-shortcut") || generation != 1 {
+	valid := id == "settings" || id == "create-shortcut" || id == "notifications-history"
+	if !p.started || p.closed || !valid || generation != 1 {
 		return launchable.ExecutionResult{}, errors.New("internal command selection is stale")
 	}
 	return launchable.ExecutionResult{Navigation: id}, nil

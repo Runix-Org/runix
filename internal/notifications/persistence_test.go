@@ -50,15 +50,18 @@ func (r *memoryRepository) LoadNotifications(ctx context.Context, _ Retention) (
 }
 
 func (r *memoryRepository) Apply(ctx context.Context, m Mutation, _ Retention) error {
-	if r.applyStarted != nil {
+	r.mu.Lock()
+	applyStarted, block := r.applyStarted, r.block
+	r.mu.Unlock()
+	if applyStarted != nil {
 		select {
-		case r.applyStarted <- struct{}{}:
+		case applyStarted <- struct{}{}:
 		default:
 		}
 	}
-	if r.block != nil {
+	if block != nil {
 		select {
-		case <-r.block:
+		case <-block:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -174,6 +177,106 @@ func (s *persistenceSuite) TestFailureIsUnsavedAndShutdownIsBounded() {
 	memoryOnly := New()
 	s.NoError(memoryOnly.Flush(context.Background()))
 	s.NoError(memoryOnly.WaitLoaded(context.Background()))
+}
+
+func (s *persistenceSuite) TestDeleteHistoryFailurePreservesEntryAndAllowsRetry() {
+	repo := &memoryRepository{
+		base: 600, entries: map[uint64]PersistentEntry{}, applyErr: errors.New("delete failed"),
+	}
+	service := NewPersistent(repo, nil)
+	ctx := context.Background()
+	s.Require().NoError(service.WaitLoaded(ctx))
+	id, accepted := service.Create(Message{Persistence: Persistent, Severity: Info, Title: "keep me"})
+	s.Require().True(accepted)
+	s.ErrorContains(service.DeleteHistory(ctx, id), "delete failed")
+	available := false
+	for _, entry := range service.Snapshot() {
+		available = available || entry.ID == id
+	}
+	s.True(available)
+	repo.mu.Lock()
+	repo.applyErr = nil
+	repo.mu.Unlock()
+	s.NoError(service.DeleteHistory(ctx, id))
+	for _, entry := range service.Snapshot() {
+		s.NotEqual(id, entry.ID)
+	}
+	s.Error(service.Shutdown(ctx))
+}
+
+func (s *persistenceSuite) TestCancelledSessionMutationKeepsHistory() {
+	service := New()
+	defer service.Close()
+	id, accepted := service.Create(Message{Persistence: Session, Severity: Info, Title: "keep session entry"})
+	s.Require().True(accepted)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.ErrorIs(service.DeleteHistory(ctx, id), context.Canceled)
+	s.ErrorIs(service.ClearHistory(ctx), context.Canceled)
+	entries := service.Query(Filter{})
+	s.Require().Len(entries, 1)
+	s.Equal(id, entries[0].ID)
+}
+
+func (s *persistenceSuite) TestClearHistoryWaitsForRestoredEntries() {
+	loadBlock := make(chan struct{})
+	loadStarted := make(chan struct{}, 1)
+	repo := &memoryRepository{
+		base: 650,
+		entries: map[uint64]PersistentEntry{
+			42: {ID: 42, Persistence: Persistent, Severity: Info, Title: "restored"},
+		},
+		loadBlock:   loadBlock,
+		loadStarted: loadStarted,
+	}
+	service := NewPersistent(repo, nil)
+	ctx := context.Background()
+	result := make(chan error, 1)
+	go func() { result <- service.ClearHistory(ctx) }()
+	<-loadStarted
+	close(loadBlock)
+	s.NoError(<-result)
+	s.Empty(service.Snapshot())
+	repo.mu.Lock()
+	_, exists := repo.entries[42]
+	repo.mu.Unlock()
+	s.False(exists)
+	s.NoError(service.Shutdown(ctx))
+}
+
+func (s *persistenceSuite) TestAdmittedDeleteFinishesAndSuppressesConcurrentUpdates() {
+	repo := &memoryRepository{base: 700, entries: map[uint64]PersistentEntry{}}
+	service := NewPersistent(repo, nil)
+	ctx := context.Background()
+	s.Require().NoError(service.WaitLoaded(ctx))
+	id, accepted := service.Create(Message{Persistence: Persistent, Severity: Progress, Title: "working"})
+	s.Require().True(accepted)
+	s.Require().NoError(service.Flush(ctx))
+	repo.mu.Lock()
+	repo.block = make(chan struct{})
+	repo.applyStarted = make(chan struct{}, 1)
+	started, block := repo.applyStarted, repo.block
+	repo.mu.Unlock()
+	mutationCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- service.DeleteHistory(mutationCtx, id) }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		s.FailNow("delete did not reach storage")
+	}
+	progress := 0.5
+	s.True(service.Update(id, Message{Severity: Progress, Title: "still working", Progress: &progress}))
+	cancel()
+	close(block)
+	s.NoError(<-done)
+	s.True(service.Complete(id, Message{Severity: Success, Title: "finished"}))
+	s.NoError(service.Flush(ctx))
+	repo.mu.Lock()
+	_, exists := repo.entries[id]
+	repo.mu.Unlock()
+	s.False(exists)
+	s.NoError(service.Shutdown(ctx))
 }
 
 func (s *persistenceSuite) TestPendingWriteAutoCommits() {

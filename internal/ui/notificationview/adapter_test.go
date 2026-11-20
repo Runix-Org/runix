@@ -46,17 +46,14 @@ func (s *NotificationsSuite) TestReadingCopyAndFocusRoundTrip() {
 		}
 		root := engine.RootObjects()[0]
 		stage := root.Property("stage").ToInt()
-		if stage == 5 {
-			observe.Stop()
+		if stage == 4 && publishedEntry.ID == 0 {
+			s.Equal("Could not open fixture\n\nTry again.", qt.QGuiApplication_Clipboard().Text())
 			press := qt.NewQKeyEvent(qt.QEvent__KeyPress, int(qt.Key_Space), qt.NoModifier)
 			qt.QCoreApplication_SendEvent(root, press.QEvent)
 			press.Delete()
 			release := qt.NewQKeyEvent(qt.QEvent__KeyRelease, int(qt.Key_Space), qt.NoModifier)
 			qt.QCoreApplication_SendEvent(root, release.QEvent)
 			release.Delete()
-		}
-		if stage == 4 && publishedEntry.ID == 0 {
-			s.Equal("Could not open fixture\n\nTry again.", qt.QGuiApplication_Clipboard().Text())
 			id := <-published
 			publishedEntry, _ = service.Get(id)
 			service.Delete(id)
@@ -157,13 +154,17 @@ ApplicationWindow {
                     window.finish("dismiss lost content or selection"); return
                 }
                 notices.item.dispatchAction(notices.item.contextActions[0])
+                findControl("notification-copy-details", notices.item).item.forceActiveFocus()
                 break
             case 4:
                 if (!notices.item.expanded.missing) { window.stage--; return }
                 if (notices.item.messageControl.selectedText !== "Could") {
                     window.finish("history deletion lost readable selection"); return
                 }
-                findControl("notification-copy-details", notices.item).item.forceActiveFocus()
+                if (notices.item.contextActions[0].enabled || notices.item.contextActions[1].enabled
+                        || notices.item.dispatchAction(notices.item.contextActions[1])) {
+                    window.finish("missing history allowed stale copying"); return
+                }
                 break
             case 5:
                 if (!notices.item.closeFocusedDetails()) { window.finish("details did not handle escape"); return }
