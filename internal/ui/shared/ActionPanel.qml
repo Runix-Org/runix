@@ -19,6 +19,12 @@ Item {
     property Item capturedFocus: null
     property var openingIds: []
 
+    function revisionsMatch(captured, current) {
+        return (captured.notificationRevision === undefined
+                || captured.notificationRevision === current.notificationRevision)
+            && (captured.actionRevision === undefined || captured.actionRevision === current.actionRevision)
+            && (captured.contextKey === undefined || captured.contextKey === current.contextKey)
+    }
     function eligible(action) { return action && action.enabled && !action.busy }
     function matches(action) { return String(action.label || "").toLocaleLowerCase().indexOf(searchText.toLocaleLowerCase()) >= 0 }
     readonly property var visibleActions: actions.filter(a => matches(a))
@@ -58,10 +64,10 @@ Item {
     function invoke(action) {
         if (!opened || capturedContext !== contextKey || !allowed || !action || openingIds.indexOf(action.id) < 0) return false
         const current = actions.find(a => a.id === action.id)
-        if (!current || !eligible(current)) return false
+        if (!current || !eligible(current) || !revisionsMatch(action, current)) return false
         const context = capturedContext
         close(true)
-        triggered(current, context)
+        triggered(action, context)
         return true
     }
     function inspect() {
@@ -91,7 +97,10 @@ Item {
         visible: root.opened
         width: Math.max(0, Math.min(360, root.width - 16))
         height: Math.min(320, Math.max(0, root.height - 16 - root.bottomInset),
-                         16 + searchField.height + 6 + Math.max(1, root.visibleActions.length) * 36)
+            16 + searchField.height + 6 + Math.max(36, root.visibleActions.reduce(function(total, action, index) {
+                const group = String(action.group || "")
+                return total + 36 + (group && (index === 0 || root.visibleActions[index - 1].group !== group) ? 24 : 0)
+            }, 0)))
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.rightMargin: 8
@@ -173,15 +182,32 @@ Item {
                 ScrollBar.vertical: runixScrollBarComponent.createObject(listView, { orientation: Qt.Vertical })
                 delegate: Item {
                     id: row
+                    required property int index
                     required property var modelData
+                    property string group: String(modelData.group || "")
+                    readonly property bool startsGroup: group.length > 0
+                        && (index === 0 || root.visibleActions[index - 1].group !== group)
                     width: listView.width
-                    height: 36
+                    height: 36 + (startsGroup ? 24 : 0)
                     Accessible.role: Accessible.Button
                     enabled: root.eligible(modelData)
                     Accessible.onPressAction: root.invoke(modelData)
                     Accessible.name: String(modelData.label || "") + (modelData.shortcut ? ", " + modelData.shortcut : "")
+                    Text {
+                        x: 10
+                        y: 0
+                        height: 24
+                        visible: row.startsGroup
+                        text: row.group
+                        color: runixControlStyle.secondary
+                        font.pixelSize: 11
+                        textFormat: Text.PlainText
+                    }
                     Rectangle {
-                        anchors.fill: parent
+                        x: 0
+                        y: row.startsGroup ? 24 : 0
+                        width: parent.width
+                        height: 36
                         color: row.modelData.id === root.selectedActionId ? runixControlStyle.selectedRow
                             : root.eligible(row.modelData) && mouse.containsMouse ? runixControlStyle.hover : "transparent"
                         Rectangle {
@@ -191,7 +217,11 @@ Item {
                         }
                     }
                     Row {
-                        anchors.fill: parent
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        anchors.topMargin: row.startsGroup ? 24 : 0
                         anchors.leftMargin: 10; anchors.rightMargin: 8
                         spacing: 8
                         Image {
@@ -225,7 +255,10 @@ Item {
                     }
                     MouseArea {
                         id: mouse
-                        anchors.fill: parent
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 36
                         hoverEnabled: true
                         onPressed: mouse => { mouse.accepted = true; row.pending = row.modelData; row.pendingId = row.modelData.id; row.pendingContext = root.capturedContext }
                         onReleased: {

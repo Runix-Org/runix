@@ -161,8 +161,8 @@ ApplicationWindow {
                 if (notices.item.messageControl.selectedText !== "Could") {
                     window.finish("history deletion lost readable selection"); return
                 }
-                if (notices.item.contextActions[0].enabled || notices.item.contextActions[1].enabled
-                        || notices.item.dispatchAction(notices.item.contextActions[1])) {
+                if (notices.item.contextActions.some(action =>
+                    action.id === "copy-message" || action.id === "copy-details")) {
                     window.finish("missing history allowed stale copying"); return
                 }
                 break

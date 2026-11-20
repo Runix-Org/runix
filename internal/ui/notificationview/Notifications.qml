@@ -12,6 +12,8 @@ Item {
     property var footerControl: null
     property bool historyAvailable: false
     signal historyRequested()
+    signal settingsRequested(string section)
+    property double routeSerial: 0
     property var entries: []
     property real progress: -1
     property bool reducedMotion: false
@@ -22,24 +24,41 @@ Item {
     property bool technicalExpanded: false
     readonly property alias messageControl: fullText
     readonly property alias detailScroll: scroll
-    readonly property var contextActions: expanded ? [
-        {id: "copy-message", label: "Copy Message", enabled: !!expanded.metadata && !expanded.missing, context: expanded.id},
-        {id: "copy-details", label: "Copy Details", enabled: !!expanded.metadata && !expanded.missing, context: expanded.id},
-        {id: "dismiss", label: "Dismiss Toast", enabled: !!currentEntry && currentEntry.id === expanded.id,
-            context: expanded.id},
-        {id: "history", label: "Open Notifications History", enabled: historyAvailable, context: expanded.id},
-        {id: "close", label: "Close", enabled: true, context: expanded.id}
-    ] : []
-    function dispatchAction(captured) {
-        if (!expanded || recording || guarded || !hostWindow.visible || !captured
-                || captured.context !== expanded.id) return false
-        const current = contextActions.find(action => action.id === captured.id)
-        if (!current || !current.enabled) return false
+    function actionsFor(entry, details) {
+        if (!entry) return []
+        const values = []
+        function add(id, label, enabled) {
+            if (enabled) values.push({id: id, label: label, enabled: true, busy: false,
+                context: entry.id, revision: entry.action_revision})
+        }
+        add("details", "Show Details", !details && !entry.missing)
+        add("copy-message", "Copy Message", !entry.missing)
+        add("copy-details", "Copy Details", !entry.missing)
+        add("dismiss", "Dismiss Toast", !!currentEntry && currentEntry.id === entry.id)
+        add("read", "Mark as Read", !entry.read && !entry.missing)
+        for (const source of entry.actions || []) {
+            if (source.enabled) values.push({id: "source:" + source.id, label: source.label,
+                enabled: true, busy: !!source.busy, destructive: !!source.destructive,
+                context: entry.id, revision: entry.action_revision, sourceActionID: source.id})
+        }
+        add("history", "Open Notifications History", historyAvailable)
+        if (details) add("close", "Close", true)
+        return values
+    }
+    readonly property var contextActions: actionsFor(expanded, true)
+    function dispatchFor(captured, entry) {
+        if (!entry || recording || guarded || !hostWindow.visible || !captured
+                || captured.context !== entry.id || captured.revision !== entry.action_revision) return false
+        const current = actionsFor(entry, !!expanded).find(action => action.id === captured.id)
+        if (!current || !current.enabled || current.busy) return false
         if (current.id === "close") closeDetails()
         else if (current.id === "history") historyRequested()
-        else request(current.id, expanded.id)
+        else if (current.id === "details") openDetails(entry, hostWindow.activeFocusItem)
+        else request(current.sourceActionID ? "source" : current.id, entry.id, false,
+            captured.revision, current.sourceActionID)
         return true
     }
+    function dispatchAction(captured) { return dispatchFor(captured, expanded) }
     property bool hovered: false
     onRecordingChanged: Qt.callLater(acknowledgePresentation)
     onGuardedChanged: Qt.callLater(acknowledgePresentation)
@@ -50,9 +69,11 @@ Item {
         acknowledgePresentation()
     }
     property var returnFocus: null
-    function request(op, id, value) {
+    function request(op, id, value, revision, actionID) {
         const target = bridge.itemAt(0)
-        if (target) target.send(op, id || 0, !!value)
+        const entry = expanded && expanded.id === id ? expanded : entries.find(item => item.id === id)
+        if (target) target.send(op, id || 0, !!value,
+            revision === undefined && entry ? entry.action_revision : revision, actionID)
     }
     function containsFocus(item) {
         let focused = hostWindow ? hostWindow.activeFocusItem : null
@@ -147,7 +168,10 @@ Item {
         model: notificationState
         delegate: Item {
             readonly property var info: JSON.parse(model.snapshot)
-            function send(op, id, value) { model.command = JSON.stringify({op: op, id: id, value: value}) }
+            function send(op, id, value, revision, actionID) {
+                model.command = JSON.stringify({op: op, id: id, value: value,
+                    revision: revision, action_id: actionID})
+            }
             onProgressValueChanged: root.progress = progressValue
             readonly property real progressValue: model.progress
             onInfoChanged: {
@@ -155,6 +179,10 @@ Item {
                 root.reducedMotion = !!info.reduced_motion
                 if (root.expanded && info.detail && info.detail.id === root.expanded.id)
                     root.expanded = info.detail
+                if (info.route_serial > root.routeSerial) {
+                    root.routeSerial = info.route_serial
+                    root.settingsRequested(info.route_section)
+                }
                 Qt.callLater(root.acknowledgePresentation)
             }
             Component.onCompleted: {
@@ -263,6 +291,14 @@ Item {
                         wrapMode: Text.Wrap
                         color: runixControlStyle.secondary
                     }
+                    Label {
+                        width: parent.width
+                        visible: !!root.expanded && !!root.expanded.action_unavailable
+                        text: root.expanded ? root.expanded.action_unavailable || "" : ""
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: runixControlStyle.secondary
+                    }
                     Action {
                         id: technicalToggle
                         objectName: "notification-technical-toggle"
@@ -288,19 +324,21 @@ Item {
                 spacing: 6
                 Repeater {
                     id: detailActions
-                    model: ["copy-message", "copy-details", "dismiss", "history", "close"]
+                    model: root.contextActions
                     Action {
-                        required property string modelData
+                        required property var modelData
                         property var captured: null
-                        readonly property var descriptor: root.contextActions.find(action => action.id === modelData)
-                        objectName: "notification-" + modelData
+                        readonly property var descriptor: modelData
+                        objectName: "notification-" + modelData.id
                         text: descriptor ? descriptor.label : ""
-                        enabled: !!descriptor && descriptor.enabled
+                        enabled: !!descriptor && descriptor.enabled && !descriptor.busy
                         onClicked: root.dispatchAction(captured)
                         onLoaded: {
+                            item.busy = Qt.binding(function() { return !!descriptor && !!descriptor.busy })
+                            item.destructive = Qt.binding(function() { return !!descriptor && !!descriptor.destructive })
                             item.pressedChanged.connect(function() { if (item.pressed) captured = descriptor })
-                            item.KeyNavigation.tab = modelData === "close" ? fullText : null
-                            if (modelData === "close") fullText.KeyNavigation.backtab = item
+                            item.KeyNavigation.tab = modelData.id === "close" ? fullText : null
+                            if (modelData.id === "close") fullText.KeyNavigation.backtab = item
                         }
                     }
                 }

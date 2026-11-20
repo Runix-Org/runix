@@ -169,8 +169,8 @@ ApplicationWindow {
         Qt.callLater(window.restoreFormOrSearchFocus)
     }
     property int actionEpoch: 0
-    readonly property string actionSurface: shortcutFormOpen ? "create-shortcut"
-        : historyOpen ? "notifications-history"
+    readonly property string actionSurface: notificationFocused ? "notification-details"
+        : shortcutFormOpen ? "create-shortcut" : historyOpen ? "notifications-history"
         : settingsOpen ? (onboarding || settingsTab === "shortcut" ? "shortcut" : settingsTab) : "search"
     // Modal scrims opt into the guard; they remain above this nonmodal overlay.
     Overlay.modal: Rectangle {
@@ -191,7 +191,11 @@ ApplicationWindow {
         && !!notifications.item.expanded
     readonly property bool actionInputAllowed: window.visible && !nativePopupActive && !notificationFocused
         && !confirmationActive && !shortcutInfo.recording
-    readonly property string actionContextKey: actionSurface + ":" + actionEpoch + ":" + (actionSurface === "search"
+    readonly property bool contextualInputAllowed: window.visible && !nativePopupActive
+        && !confirmationActive && !shortcutInfo.recording
+    readonly property string actionContextKey: actionSurface + ":" + actionEpoch + ":" + (actionSurface === "notification-details"
+        ? JSON.stringify([notifications.item.expanded.id, notifications.item.expanded.action_revision])
+        : actionSurface === "search"
         ? JSON.stringify(selectedTarget.kind === "calculator"
             ? ["calculator", calculatorInfo.input_revision, calculatorInfo.result_revision]
             : ["launchable", searchInfo.selected_id, searchInfo.generation,
@@ -210,12 +214,29 @@ ApplicationWindow {
                 busyLabel: actionSurface !== "search" ? "Working…"
                     : selectedTarget.kind === "calculator" ? "Updating…" : "Opening…"}
     }
+    function notificationActions(entry, details, sourcesOnly) {
+        if (!notifications.item || !entry) return []
+        return notifications.item.actionsFor(entry, details).filter(function(value) {
+            return !sourcesOnly || !!value.sourceActionID
+        }).map(function(value) {
+            return Object.assign({}, value, {id: "notification:" + entry.id + ":" + value.id,
+                group: "Notifications", context: actionContextKey, notificationRevision: value.revision,
+                notificationAction: value})
+        })
+    }
     readonly property var contextActions: {
+        if (notificationFocused) return notificationActions(notifications.item.expanded, true, false)
         const values = baseContextActions
-        if (notifications.item && notifications.item.currentEntry && !historyOpen && !onboarding)
-            return values.concat([action("notifications-history", "Open Notifications History",
-                !launchInfo.busy, false, false)])
+        if (historyOpen && historyPanel.item)
+            return values.concat(notificationActions(historyPanel.item.selectedEntry, false, true))
+        if (!onboarding && notifications.item)
+            return values.concat(notificationActions(notifications.item.currentEntry, false, false))
         return values
+    }
+    readonly property var footerNotificationAction: {
+        if (!notifications.item || notificationFocused || historyOpen) return null
+        const values = notificationActions(notifications.item.currentEntry, false, true)
+        return values.find(value => value.enabled && !value.busy) || null
     }
     readonly property var baseContextActions: {
         if (actionSurface === "notifications-history" && historyPanel.item)
@@ -272,10 +293,15 @@ ApplicationWindow {
         return [] // Browser settings commit immediately; there is no Submit transaction.
     }
     function dispatchContextAction(captured, key) {
-        if (!captured || !actionInputAllowed || key !== actionContextKey || captured.context !== key) return false
+        if (!captured || !contextualInputAllowed || key !== actionContextKey || captured.context !== key) return false
         const current = contextActions.find(function(value) { return value.id === captured.id })
         if (!current || !current.enabled || current.busy) return false
-        if (current.id === "notifications-history") return requestNotificationsHistory()
+        if (captured.notificationAction) {
+            if (!notifications.item || !current.notificationAction) return false
+            const entry = notificationFocused ? notifications.item.expanded
+                : historyOpen && historyPanel.item ? historyPanel.item.selectedEntry : notifications.item.currentEntry
+            return notifications.item.dispatchFor(captured.notificationAction, entry)
+        }
         if (actionSurface === "search" && selectedTarget.kind === "calculator") {
             if (onboarding || settingsOpen || !searchContext || !calculatorContext
                     || !calculatorInfo.visible) return false
@@ -312,14 +338,14 @@ ApplicationWindow {
         return true
     }
     function toggleActions() {
-        if (actionPanel.item && actionInputAllowed && !onboarding && contextActions.length)
+        if (actionPanel.item && contextualInputAllowed && !onboarding && contextActions.length)
             actionPanel.item.toggle()
     }
     Shortcut {
         sequence: "Alt+A"
         context: Qt.WindowShortcut
         autoRepeat: false
-        enabled: window.actionInputAllowed && !window.onboarding && window.contextActions.length > 0
+        enabled: window.contextualInputAllowed && !window.onboarding && window.contextActions.length > 0
         onActivated: window.toggleActions()
     }
     Shortcut {
@@ -349,7 +375,8 @@ ApplicationWindow {
     property string pendingSettingsRoute: ""
     property bool focusScaleOnLoad: false
     function requestSettingsRoute(section) {
-        if (!["settings", "appearance", "shortcut"].includes(section) || window.shortcutInfo.recording
+        if (!["settings", "general", "appearance", "shortcut", "browser", "calculator"].includes(section)
+                || window.shortcutInfo.recording
                 || confirmationActive || nativePopupActive) return false
         if (window.shortcutStartupResolved && window.onboarding) return false
         if (shortcutFormOpen) return leaveShortcutForm(section)
@@ -450,8 +477,8 @@ ApplicationWindow {
         enabled: !window.shortcutInfo.recording && !window.nativePopupActive && !window.confirmationActive
         onActivated: {
             if (window.shortcutInfo.recording) return
-            if (notifications.item && notifications.item.closeFocusedDetails()) return
             if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return }
+            if (notifications.item && notifications.item.closeFocusedDetails()) return
             if (window.historyOpen) { window.backFromHistory(); return }
             if (window.shortcutFormOpen) { window.leaveShortcutForm(null); return }
             if (window.settingsOpen && !window.onboarding) {
@@ -1154,9 +1181,14 @@ ApplicationWindow {
                 item.contextIcon = Qt.binding(function() {
                     return window.shortcutFormOpen ? shortcutFormIcon : ""
                 })
-                item.actions = Qt.binding(function() { return window.contextActions })
+                item.actions = Qt.binding(function() { return window.notificationFocused ? [] : window.baseContextActions })
+                item.actionsAvailable = Qt.binding(function() { return window.contextActions.length > 0 })
+                item.notificationAction = Qt.binding(function() { return window.footerNotificationAction })
+                item.notificationTriggered.connect(function(action) {
+                    window.dispatchContextAction(action, action.context)
+                })
                 item.allowed = Qt.binding(function() { return window.actionInputAllowed && !window.onboarding })
-                item.toggleAllowed = Qt.binding(function() { return window.actionInputAllowed && !window.onboarding })
+                item.toggleAllowed = Qt.binding(function() { return window.contextualInputAllowed && !window.onboarding })
                 item.primaryObjectName = Qt.binding(function() {
                     return window.actionSurface === "search" ? "search-primary-action" : "context-primary-action"
                 })
@@ -1174,7 +1206,7 @@ ApplicationWindow {
         onLoaded: {
             item.actions = Qt.binding(function() { return window.contextActions })
             item.contextKey = Qt.binding(function() { return window.actionContextKey })
-            item.allowed = Qt.binding(function() { return window.actionInputAllowed && !window.onboarding })
+            item.allowed = Qt.binding(function() { return window.contextualInputAllowed && !window.onboarding })
             item.fallbackFocus = Qt.binding(function() {
                 return window.actionSurface === "general" && networkSettings.item
                     ? networkSettings.item.actionFocusControl
@@ -1223,7 +1255,7 @@ ApplicationWindow {
         id: notifications
         objectName: "notifications"
         anchors.fill: parent
-        z: 100
+        z: actionPanel.item && actionPanel.item.opened ? 40 : 100
         sourceComponent: runixNotificationsComponent
         onLoaded: {
             item.hostWindow = window
@@ -1238,6 +1270,10 @@ ApplicationWindow {
                 return !window.historyOpen && !window.onboarding && !window.launchInfo.busy
             })
             item.historyRequested.connect(window.requestNotificationsHistory)
+            item.settingsRequested.connect(function(section) {
+                if (notifications.item.expanded) notifications.item.closeDetails()
+                window.requestSettingsRoute(section)
+            })
         }
     }
 }

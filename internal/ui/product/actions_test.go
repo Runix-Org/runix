@@ -430,6 +430,60 @@ const actionsDriver = `
                         || window.searchInfo.selected_id !== previousInfo.selected_id) {
                     fail("confirmed history navigation lost the invoking search"); return
                 }
+                window.backFromHistory()
+                activeAppearance.importJSON("{}")
+                stage++
+                break
+            case 38:
+                if (!notifications.item.currentEntry || window.searchInfo.loading) return
+                if (notifications.item.currentEntry.title !== "Could not import the appearance") {
+                    notifications.item.request("dismiss", notifications.item.currentEntry.id)
+                    return
+                }
+                if (window.contextActions[0].id !== "primary" || contextFooter.item.primaryAction.id !== "primary") {
+                    fail("notification replaced the selected result primary action"); return
+                }
+                captured = window.contextActions.find(value => value.notificationAction
+                    && value.notificationAction.sourceActionID)
+                if (!captured) { fail("real appearance failure has no Settings action"); return }
+                previousInfo = {key: window.actionContextKey}
+                window.toggleActions()
+                activeAppearance.importJSON("{}")
+                stage++
+                break
+            case 39:
+                const latest = window.contextActions.find(value => value.id === captured.id)
+                if (!latest || latest.notificationAction.revision === captured.notificationAction.revision) return
+                if (!actionPanel.item.opened || window.actionContextKey !== previousInfo.key
+                        || window.dispatchContextAction(captured, captured.context)) {
+                    fail("notification update closed unrelated Actions or executed a stale action"); return
+                }
+                if (!actionPanel.item.invoke(latest) || actionPanel.item.opened) {
+                    fail("Settings action did not close Actions before dispatch"); return
+                }
+                stage++
+                break
+            case 40:
+                if (!window.settingsOpen || window.settingsTab !== "appearance") return
+                window.backFromSettings()
+                notifications.item.openDetails(notifications.item.currentEntry, window.searchContext.queryControl)
+                stage++
+                break
+            case 41:
+                if (!notifications.item.expanded || !notifications.item.expanded.metadata) return
+                window.toggleActions()
+                if (!actionPanel.item.opened || window.actionInputAllowed
+                        || window.contextActions.some(value => !value.notificationAction)) {
+                    fail("Details Actions lost input priority or exposed background actions"); return
+                }
+                captured = window.contextActions.find(value => value.notificationAction.id === "close")
+                if (!actionPanel.item.invoke(captured) || notifications.item.expanded || actionPanel.item.opened) {
+                    fail("Details close did not use shared Actions"); return
+                }
+                stage++
+                break
+            case 42:
+                if (!window.searchContext.queryControl.activeFocus) return
                 Qt.quit()
             }
         }

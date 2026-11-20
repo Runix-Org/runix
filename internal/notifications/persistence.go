@@ -267,14 +267,31 @@ func (s *Service) persistenceLoop(p *persistenceState) {
 		if _, exists := s.records[e.ID]; exists {
 			continue
 		}
+		actions := make([]Action, 0, len(e.Actions))
+		unavailable := e.ActionUnavailable != "" || e.Severity == Progress
+		for _, action := range e.Actions {
+			if action.Kind == "settings" && validAction(action) {
+				action.Busy = false
+				actions = append(actions, action)
+			} else {
+				unavailable = true
+			}
+		}
 		r := &record{
 			entry: Entry{
 				ID: e.ID, Source: e.Source, Severity: e.Severity, Title: e.Title, Message: e.Message,
 				Details: e.Details, Code: e.Code, Group: e.Group, Persistence: e.Persistence, Scope: e.Scope,
 				Progress: cloneProgress(e.Progress), Duration: e.Duration, Manual: e.Manual, Count: e.Count,
 				CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt, CompletedAt: e.CompletedAt, Read: e.Read,
+				ActionRevision: 1, Actions: actions,
 			},
 			retained: true, operation: e.Severity == Progress, restored: e.Severity == Progress,
+		}
+		if unavailable {
+			r.entry.ActionUnavailable = e.ActionUnavailable
+			if r.entry.ActionUnavailable == "" {
+				r.entry.ActionUnavailable = "This action is no longer available."
+			}
 		}
 		s.records[e.ID] = r
 		s.history = append(s.history, e.ID)

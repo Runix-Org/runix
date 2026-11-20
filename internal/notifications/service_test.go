@@ -14,6 +14,103 @@ type serviceSuite struct{ suite.Suite }
 
 func TestServiceSuite(t *testing.T) { suite.Run(t, new(serviceSuite)) }
 
+func (s *serviceSuite) TestActionRevisionOwnerLifecycleAndCancelAcknowledgement() {
+	service := New()
+	id, ok := service.Create(Message{Severity: Progress, Title: "Working"})
+	s.Require().True(ok)
+	action := Action{ID: "cancel", Label: "Cancel", Kind: "cancel", Enabled: true}
+	dispatched := 0
+	s.True(service.RegisterActionOwner(id, []Action{action}, func(string) bool { dispatched++; return true }))
+	entry, ok := service.Get(id)
+	s.Require().True(ok)
+	request := ActionRequest{ID: id, Revision: entry.ActionRevision, ActionID: "cancel"}
+	result, ok := service.DispatchAction(request)
+	s.Require().True(ok)
+	s.Equal(action.ID, result.ID)
+	s.True(result.Busy)
+	s.Equal(1, dispatched)
+	current, _ := service.Get(id)
+	s.Equal(Progress, current.Severity, "accepted cancel request must not complete the operation")
+	s.True(current.Actions[0].Busy)
+	s.False(dispatchAccepted(service, ActionRequest{ID: id, Revision: current.ActionRevision, ActionID: "cancel"}))
+	s.False(dispatchAccepted(service, request))
+	s.True(service.Complete(id, Message{Severity: Success, Title: "Done"}))
+	s.False(dispatchAccepted(service, ActionRequest{ID: id, Revision: current.ActionRevision, ActionID: "cancel"}))
+}
+
+func (s *serviceSuite) TestActionOwnerDisappearanceAndSafeSettings() {
+	service := New()
+	id, ok := service.Create(Message{Severity: Progress, Title: "Working", Actions: []Action{
+		{ID: "settings", Label: "Settings", Kind: "settings", Section: "appearance", Enabled: true},
+		{ID: "bad", Label: "Bad", Kind: "settings", Section: "file:///etc/passwd", Enabled: true},
+	}})
+	s.Require().True(ok)
+	entry, _ := service.Get(id)
+	settingsRequest := ActionRequest{ID: id, Revision: entry.ActionRevision, ActionID: "settings"}
+	settingsAction, accepted := service.DispatchAction(settingsRequest)
+	s.True(accepted)
+	s.Equal("appearance", settingsAction.Section)
+	s.False(dispatchAccepted(service, settingsRequest))
+	action := Action{ID: "retry", Label: "Retry", Kind: "retry", Enabled: true}
+	s.True(service.RegisterActionOwner(id, []Action{action}, func(string) bool { return true }))
+	entry, _ = service.Get(id)
+	request := ActionRequest{ID: id, Revision: entry.ActionRevision, ActionID: "retry"}
+	s.True(service.ValidateAction(id, request.Revision))
+	service.UnregisterActionOwner(id)
+	s.False(service.ValidateAction(id, request.Revision))
+	s.False(dispatchAccepted(service, request))
+	current, _ := service.Get(id)
+	s.Len(current.Actions, 1)
+	s.Equal("appearance", current.Actions[0].Section)
+	_, eligible := current.PersistentProjection()
+	s.True(eligible)
+}
+
+func dispatchAccepted(service *Service, request ActionRequest) bool {
+	_, accepted := service.DispatchAction(request)
+	return accepted
+}
+
+func (s *serviceSuite) TestActionRevisionSurvivesNumericProgressOnly() {
+	service := New()
+	id, ok := service.Create(Message{Severity: Progress, Title: "Working", Progress: new(0.1)})
+	s.Require().True(ok)
+	action := Action{ID: "retry", Label: "Retry", Kind: "retry", Enabled: true}
+	calls := 0
+	s.True(service.RegisterActionOwner(id, []Action{action}, func(string) bool { calls++; return true }))
+	entry, _ := service.Get(id)
+	request := ActionRequest{ID: id, Revision: entry.ActionRevision, ActionID: action.ID}
+	s.True(service.Update(id, Message{Severity: Progress, Title: "Working", Progress: new(0.9)}))
+	progress, _ := service.Get(id)
+	s.Equal(request.Revision, progress.ActionRevision)
+	s.True(service.Update(id, Message{Severity: Progress, Title: "Changed", Progress: new(1.0)}))
+	changed, _ := service.Get(id)
+	s.NotEqual(request.Revision, changed.ActionRevision)
+	_, ok = service.DispatchAction(request)
+	s.False(ok)
+	s.Zero(calls)
+}
+
+func (s *serviceSuite) TestActionDescriptorsAreClonedByPublicReads() {
+	service := New()
+	service.SetVisible(true)
+	id, ok := service.Create(Message{Severity: Info, Actions: []Action{
+		{ID: "settings", Label: "Settings", Kind: "settings", Section: "general", Enabled: true},
+	}})
+	s.Require().True(ok)
+	entry, ok := service.Get(id)
+	s.Require().True(ok)
+	entry.Actions[0].ID = "changed"
+	detail, _, _ := service.Detail(id)
+	detail.Actions[0].ID = "changed"
+	snapshot := service.Snapshot()
+	snapshot[0].Actions[0].ID = "changed"
+	presentation, _ := service.Presentation()
+	presentation[0].Actions[0].ID = "changed"
+	current, _ := service.Get(id)
+	s.Equal("settings", current.Actions[0].ID)
+}
+
 func (s *serviceSuite) TestConcurrentDeduplicationAndLifecycle() {
 	service := New()
 	service.SetVisible(true)

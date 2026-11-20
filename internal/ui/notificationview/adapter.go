@@ -20,17 +20,19 @@ var document []byte
 
 // Adapter owns the delivery worker; Stop must precede engine destruction.
 type Adapter struct {
-	service  *notifications.Service
-	model    *qt.QAbstractListModel
-	timer    *qt.QTimer
-	done     chan struct{}
-	stop     chan struct{}
-	once     sync.Once
-	stopped  bool
-	encoded  string
-	progress float64
-	viewed   *notifications.Entry
-	last     time.Time
+	service      *notifications.Service
+	model        *qt.QAbstractListModel
+	timer        *qt.QTimer
+	done         chan struct{}
+	stop         chan struct{}
+	once         sync.Once
+	stopped      bool
+	encoded      string
+	progress     float64
+	viewed       *notifications.Entry
+	last         time.Time
+	routeSerial  uint64
+	routeSection string
 }
 
 // Install exposes a model and an embedded component without creating another window.
@@ -76,14 +78,30 @@ func Install(engine *qml.QQmlApplicationEngine, service *notifications.Service) 
 			return false
 		}
 		var command struct {
-			Op    string `json:"op"`
-			ID    uint64 `json:"id"`
-			Value bool   `json:"value"`
+			Op       string `json:"op"`
+			ID       uint64 `json:"id"`
+			Value    bool   `json:"value"`
+			Revision uint64 `json:"revision"`
+			ActionID string `json:"action_id"`
 		}
 		if json.Unmarshal([]byte(value.ToString()), &command) != nil {
 			return false
 		}
 		a.advance()
+		if command.Op == "source" {
+			action, accepted := service.DispatchAction(notifications.ActionRequest{
+				ID: command.ID, Revision: command.Revision, ActionID: command.ActionID,
+			})
+			if !accepted {
+				return false
+			}
+			if action.Kind == "settings" {
+				a.routeSerial++
+				a.routeSection = action.Section
+			}
+			a.refresh()
+			return true
+		}
 		switch command.Op {
 		case "visible":
 			service.SetVisible(command.Value)
@@ -93,12 +111,12 @@ func Install(engine *qml.QQmlApplicationEngine, service *notifications.Service) 
 			service.SetPresented(command.ID)
 		case "open":
 			entry, ok := service.Get(command.ID)
-			if !ok {
+			if !ok || entry.ActionRevision != command.Revision {
 				return false
 			}
 			a.viewed = &entry
 			service.SetReading(command.ID, true)
-			service.MarkRead(command.ID)
+			service.MarkReadAction(command.ID, command.Revision)
 			a.refresh()
 		case "close":
 			if a.viewed != nil {
@@ -107,19 +125,19 @@ func Install(engine *qml.QQmlApplicationEngine, service *notifications.Service) 
 				a.refresh()
 			}
 		case "dismiss":
-			service.Dismiss(command.ID)
+			return service.DismissAction(command.ID, command.Revision)
+		case "read":
+			return service.MarkReadAction(command.ID, command.Revision)
 		case "copy-message", "copy-details":
-			if a.viewed == nil || a.viewed.ID != command.ID {
-				return false
-			}
+			// Resolve the captured entry, never the current toast or selected history row.
 			entry, available, retained := service.Detail(command.ID)
-			if !available || (!retained && entry.Persistence != notifications.Ephemeral) {
+			if !available || entry.ActionRevision != command.Revision ||
+				(!retained && entry.Persistence != notifications.Ephemeral) {
 				return false
 			}
-			a.viewed = &entry
-			text := MessageText(*a.viewed)
+			text := MessageText(entry)
 			if command.Op == "copy-details" {
-				text = DetailText(*a.viewed)
+				text = DetailText(entry)
 			}
 			qt.QGuiApplication_Clipboard().SetText(text)
 		default:
@@ -207,7 +225,9 @@ func (a *Adapter) refresh() {
 		Queued        int                   `json:"queued"`
 		ReducedMotion bool                  `json:"reduced_motion"`
 		Detail        *detailSnapshot       `json:"detail"`
-	}{entries, queued, a.service.ReducedMotion(), detail})
+		RouteSerial   uint64                `json:"route_serial"`
+		RouteSection  string                `json:"route_section"`
+	}{entries, queued, a.service.ReducedMotion(), detail, a.routeSerial, a.routeSection})
 	encoded := string(data)
 	roles := make([]int, 0, 2)
 	const snapshotRole = int(qt.UserRole) + 1

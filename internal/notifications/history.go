@@ -32,9 +32,7 @@ func (s *Service) Query(filter Filter) []Entry {
 			!strings.Contains(strings.ToLower(r.entry.Code), needle) {
 			continue
 		}
-		e := r.entry
-		e.Progress = cloneProgress(e.Progress)
-		out = append(out, e)
+		out = append(out, cloneEntry(r.entry))
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out
@@ -47,6 +45,7 @@ func (s *Service) MarkAllRead() {
 	for _, id := range s.history {
 		if r := s.records[id]; r != nil && r.retained && !r.entry.Read {
 			r.entry.Read = true
+			bumpRevision(&r.entry)
 			s.persistEntry(r)
 			changed = true
 		}

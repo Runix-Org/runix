@@ -8,17 +8,20 @@ Item {
     property var actions: []
     property bool allowed: true
     property bool toggleAllowed: true
+    property bool actionsAvailable: actions.length > 0
     property string primaryObjectName: "context-primary-action"
     property string contextLabel: ""
     property string contextIcon: ""
     property var notificationEntry: null
     property real notificationProgress: -1
     property bool notificationAllowed: true
+    property var notificationAction: null
     property bool reducedMotion: false
     readonly property var shownNotification: notificationEntry && notificationAllowed ? notificationEntry : null
     readonly property bool notificationPresented: !!shownNotification && toast.visible && toast.width >= 16
     readonly property alias notificationControl: toast
     signal notificationOpened()
+    signal notificationTriggered(var action)
     signal notificationReadingChanged(bool reading)
     readonly property var primaryAction: actions.length ? actions[0] : null
     property string primaryShortcut: primaryAction ? primaryAction.shortcut || "" : ""
@@ -154,7 +157,11 @@ Item {
             Item {
                 id: toast
                 objectName: "footer-notification"
-                anchors.fill: parent
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.right: notificationButton.visible ? notificationButton.left : parent.right
+                anchors.rightMargin: notificationButton.visible ? runixControlStyle.spacing : 0
                 property var displayed: null
                 property bool contentTransition: false
                 property real reveal: 0
@@ -293,6 +300,21 @@ Item {
                     onDoubleClicked: function(event) { event.accepted = true }
                 }
             }
+            Target {
+                id: notificationButton
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !!root.shownNotification && !!root.notificationAction
+                    && leading.width >= implicitWidth + 96 + runixControlStyle.spacing
+                text: root.notificationAction ? root.notificationAction.label : ""
+                shortcut: ""
+                busy: !!root.notificationAction && !!root.notificationAction.busy
+                destructive: !!root.notificationAction && !!root.notificationAction.destructive
+                enabled: visible && root.allowed && !!root.notificationAction
+                    && root.notificationAction.enabled && !busy
+                captureTarget: function() { return root.notificationAction }
+                onInvoked: function(captured) { if (captured) root.notificationTriggered(captured) }
+            }
         }
         Target {
             id: primaryButton
@@ -312,10 +334,10 @@ Item {
         }
         Target {
             id: actionsButton
-            visible: root.actions.length > 0
+            visible: root.actionsAvailable
             text: "Actions"
             shortcut: "Alt+A"
-            enabled: root.allowed && root.toggleAllowed && root.actions.length > 0
+            enabled: root.toggleAllowed && root.actionsAvailable
             onInvoked: root.toggleRequested()
         }
     }

@@ -93,6 +93,27 @@ func (r *memoryRepository) Apply(ctx context.Context, m Mutation, _ Retention) e
 type persistenceSuite struct{ suite.Suite }
 
 func TestPersistenceSuite(t *testing.T) { suite.Run(t, new(persistenceSuite)) }
+
+func (s *persistenceSuite) TestRestoreAllowsSettingsOnlyAndExplainsUnknownActions() {
+	repo := &memoryRepository{base: 800, entries: map[uint64]PersistentEntry{
+		11: {
+			ID: 11, Persistence: Persistent, Severity: Info,
+			Actions: []Action{
+				{ID: "settings", Label: "Settings", Kind: "settings", Section: "general", Enabled: true},
+				{ID: "unknown", Label: "Unknown", Kind: "shell", Section: "rm -rf", Enabled: true},
+			},
+		},
+	}}
+	service := NewPersistent(repo, nil)
+	s.Require().NoError(service.WaitLoaded(context.Background()))
+	entry, ok := service.Get(11)
+	s.Require().True(ok)
+	s.Require().Len(entry.Actions, 1)
+	s.Equal("general", entry.Actions[0].Section)
+	s.Equal("This action is no longer available.", entry.ActionUnavailable)
+	s.NoError(service.Shutdown(context.Background()))
+}
+
 func (s *persistenceSuite) TestNamespaceLoadCoalescingAndClearBarrier() {
 	repo := &memoryRepository{
 		base: 100,
