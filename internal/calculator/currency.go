@@ -44,17 +44,36 @@ func (i CurrencyInterval) valid() bool {
 }
 
 // CurrencyOptions injects transfer and time behavior for deterministic embedding.
-// Callbacks must only enqueue work; they must not synchronously touch owner-thread state.
+// Callbacks are synchronous and run outside the service mutex.
 type CurrencyOptions struct {
-	Client   *http.Client
-	Now      func() time.Time
-	After    func(time.Duration) <-chan time.Time
-	OnCommit func(uint64)
-	OnChange func()
-	OnError  func(error)
-	sources  func() ([]RateSource, error)
-	commit   func(context.Context, []RateDownload) ([]RateCommit, error)
+	Client      *http.Client
+	Now         func() time.Time
+	After       func(time.Duration) <-chan time.Time
+	OnCommit    func(uint64)
+	OnChange    func()
+	OnError     func(error) // Automatic refresh failures only.
+	OnOperation func(CurrencyOperation)
+	sources     func() ([]RateSource, error)
+	commit      func(context.Context, []RateDownload) ([]RateCommit, error)
 }
+
+// CurrencyOperation describes a manual refresh lifecycle event. Stages are preparing,
+// downloading, applying, and finished. CancelOperation validates the active operation ID.
+type CurrencyOperation struct {
+	ID        uint64
+	Stage     string
+	Err       error
+	Committed bool
+	Cancelled bool
+	Shutdown  bool
+}
+
+const (
+	currencyStagePreparing   = "preparing"
+	currencyStageDownloading = "downloading"
+	currencyStageApplying    = "applying"
+	currencyStageFinished    = "finished"
+)
 
 type CurrencyFreshness struct {
 	Index       int
@@ -72,6 +91,7 @@ type CurrencyState struct {
 	Interval  CurrencyInterval
 	Revision  uint64
 	Pending   bool
+	Closed    bool
 	LastError string
 	Sources   []CurrencyFreshness
 }
@@ -95,6 +115,7 @@ type CurrencyService struct {
 	onCommit      func(uint64)
 	onChange      func()
 	onError       func(error)
+	onOperation   func(CurrencyOperation)
 	sources       func() ([]RateSource, error)
 	commit        func(context.Context, []RateDownload) ([]RateCommit, error)
 	mu            sync.Mutex
@@ -106,10 +127,16 @@ type CurrencyService struct {
 	sourcePending map[int]bool
 	revision      uint64
 	pending       bool
+	finishing     bool
 	lastError     string
 	closed        bool
 	cancel        context.CancelFunc
 	activeCancel  context.CancelFunc
+	manualID      uint64
+	operationID   uint64
+	manualCancel  bool
+	shutdown      bool
+	committed     bool
 	wg            sync.WaitGroup
 }
 
@@ -138,7 +165,8 @@ func NewCurrencyService(runtime *Runtime, store *preferences.Store, options Curr
 	}
 	s := &CurrencyService{
 		runtime: runtime, store: store, client: options.Client, now: options.Now, after: options.After,
-		onCommit: options.OnCommit, onChange: options.OnChange, sources: sources, commit: commit,
+		onCommit: options.OnCommit, onChange: options.OnChange, onOperation: options.OnOperation,
+		sources: sources, commit: commit,
 		onError:  options.OnError,
 		metadata: make(map[int]currencyMetadata), sourceErrors: make(map[int]string), sourcePending: make(map[int]bool),
 	}
@@ -192,7 +220,7 @@ func (s *CurrencyService) startScheduler(refreshOnStart bool) {
 	go func() {
 		defer s.wg.Done()
 		if refreshOnStart || s.due(ctx, interval) {
-			_ = s.refresh(ctx)
+			_ = s.refresh(ctx, false)
 		}
 		for {
 			select {
@@ -200,7 +228,7 @@ func (s *CurrencyService) startScheduler(refreshOnStart bool) {
 				return
 			case <-s.after(interval):
 				if s.due(ctx, interval) {
-					_ = s.refresh(ctx)
+					_ = s.refresh(ctx, false)
 				}
 			}
 		}
@@ -274,7 +302,7 @@ func (s *CurrencyService) SetInterval(interval CurrencyInterval) error {
 		s.cancel()
 		s.cancel = nil
 	}
-	if s.activeCancel != nil {
+	if s.activeCancel != nil && s.manualID == 0 {
 		s.activeCancel()
 	}
 	s.interval = interval
@@ -288,9 +316,22 @@ func (s *CurrencyService) SetInterval(interval CurrencyInterval) error {
 }
 
 // Refresh performs an explicit update regardless of the automatic policy.
-func (s *CurrencyService) Refresh(ctx context.Context) error { return s.refresh(ctx) }
+func (s *CurrencyService) Refresh(ctx context.Context) error { return s.refresh(ctx, true) }
 
-func (s *CurrencyService) refresh(parent context.Context) error {
+// CancelOperation explicitly cancels the currently active manual refresh once.
+func (s *CurrencyService) CancelOperation(id uint64) bool {
+	s.mu.Lock()
+	if id == 0 || s.closed || !s.pending || s.manualID != id || s.manualCancel || s.activeCancel == nil {
+		s.mu.Unlock()
+		return false
+	}
+	s.manualCancel = true
+	s.activeCancel()
+	s.mu.Unlock()
+	return true
+}
+
+func (s *CurrencyService) refresh(parent context.Context, manual bool) (retErr error) {
 	if err := parent.Err(); err != nil {
 		return err
 	}
@@ -303,25 +344,55 @@ func (s *CurrencyService) refresh(parent context.Context) error {
 		timeoutCancel()
 		return errors.New("currency service is closed")
 	}
-	if s.pending {
+	if s.pending || s.finishing {
 		s.mu.Unlock()
 		cancel()
 		timeoutCancel()
 		return errors.New("currency update is already running")
 	}
 	s.pending = true
+	s.manualID = 0
+	s.manualCancel, s.shutdown, s.committed = false, false, false
+	if manual {
+		s.operationID++
+		s.manualID = s.operationID
+	}
 	s.activeCancel = cancel
 	s.wg.Add(1)
 	s.lastError = ""
+	id := s.manualID
 	s.mu.Unlock()
+	if manual {
+		s.emitOperation(CurrencyOperation{ID: id, Stage: currencyStagePreparing})
+	}
 	s.notifyChange()
 	defer func() {
 		cancel()
 		timeoutCancel()
 		s.mu.Lock()
+		cancelled, shutdown, committed := s.manualCancel, s.shutdown, s.committed
+		if cancelled || shutdown {
+			s.lastError = ""
+			clear(s.sourceErrors)
+		}
 		s.pending = false
+		s.finishing = true
+		s.manualID = 0
 		clear(s.sourcePending)
 		s.activeCancel = nil
+		s.mu.Unlock()
+		if manual {
+			opErr := retErr
+			if cancelled || shutdown {
+				opErr = context.Canceled
+			}
+			s.emitOperation(CurrencyOperation{
+				ID: id, Stage: currencyStageFinished, Err: opErr,
+				Committed: committed, Cancelled: cancelled, Shutdown: shutdown,
+			})
+		}
+		s.mu.Lock()
+		s.finishing = false
 		s.mu.Unlock()
 		s.notifyChange()
 		s.wg.Done()
@@ -346,6 +417,9 @@ func (s *CurrencyService) refresh(parent context.Context) error {
 	}
 	clear(s.sourceErrors)
 	s.mu.Unlock()
+	if manual {
+		s.emitOperation(CurrencyOperation{ID: id, Stage: currencyStageDownloading})
+	}
 	s.notifyChange()
 	type result struct {
 		source   int
@@ -385,10 +459,16 @@ func (s *CurrencyService) refresh(parent context.Context) error {
 		}
 	}
 	downloadWG.Wait()
-	if err = ctx.Err(); err != nil {
-		failures = append(failures, err)
+	s.mu.Lock()
+	apply := len(downloads) > 0 && ctx.Err() == nil
+	if apply && manual {
+		s.activeCancel = nil
 	}
-	if len(downloads) > 0 && ctx.Err() == nil {
+	s.mu.Unlock()
+	if apply {
+		if manual {
+			s.emitOperation(CurrencyOperation{ID: id, Stage: currencyStageApplying})
+		}
 		commits, commitErr := s.commit(ctx, downloads)
 		if commitErr != nil {
 			failures = append(failures, commitErr)
@@ -403,6 +483,9 @@ func (s *CurrencyService) refresh(parent context.Context) error {
 				s.mu.Lock()
 				s.sourceErrors[download.Source.Index] = msg
 				s.mu.Unlock()
+				failures = append(failures, fmt.Errorf(
+					"currency source %d: native currency cache rejected this source", download.Source.Index,
+				))
 			}
 		}
 		if len(commits) > 0 {
@@ -434,7 +517,15 @@ func (s *CurrencyService) refresh(parent context.Context) error {
 			if s.onCommit != nil {
 				s.onCommit(revision)
 			}
+			if manual {
+				s.mu.Lock()
+				s.committed = true
+				s.mu.Unlock()
+			}
 		}
+	}
+	if err = ctx.Err(); err != nil {
+		failures = append(failures, err)
 	}
 	if len(failures) > 0 {
 		if parent.Err() != nil {
@@ -515,10 +606,10 @@ func (s *CurrencyService) persistRecord(metadata map[int]currencyMetadata, lastA
 func (s *CurrencyService) setError(err error) error {
 	s.mu.Lock()
 	s.lastError = err.Error()
-	closed := s.closed
+	closed, manual := s.closed, s.manualID != 0
 	s.mu.Unlock()
 	s.notifyChange()
-	if !closed && !errors.Is(err, context.Canceled) && s.onError != nil {
+	if !manual && !closed && !errors.Is(err, context.Canceled) && s.onError != nil {
 		s.onError(err)
 	}
 	return err
@@ -530,12 +621,21 @@ func (s *CurrencyService) notifyChange() {
 	}
 }
 
+func (s *CurrencyService) emitOperation(operation CurrencyOperation) {
+	if s.onOperation != nil {
+		s.onOperation(operation)
+	}
+}
+
 // State returns an owned service snapshot. No network activity is started by a query.
 func (s *CurrencyService) State() CurrencyState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	state := CurrencyState{Interval: s.interval, Revision: s.revision, Pending: s.pending, LastError: s.lastError}
+	state := CurrencyState{
+		Interval: s.interval, Revision: s.revision, Pending: s.pending || s.finishing,
+		Closed: s.closed, LastError: s.lastError,
+	}
 	indices := make(map[int]bool, len(s.metadata)+len(s.sourceErrors)+len(s.sourcePending))
 	for index := range s.metadata {
 		indices[index] = true
@@ -599,10 +699,16 @@ func (s *CurrencyService) Close() {
 		return
 	}
 	s.closed = true
+	if s.manualID != 0 {
+		s.shutdown = true
+	}
 	if s.cancel != nil {
 		s.cancel()
 	}
 	if s.activeCancel != nil {
+		if s.manualID != 0 {
+			s.shutdown = true
+		}
 		s.activeCancel()
 	}
 	s.mu.Unlock()

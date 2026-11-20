@@ -41,6 +41,19 @@ func (s *settingsSuite) TestValidationAndLocalBypass() {
 	s.False(bypass("host.invalid"))
 }
 
+func (s *settingsSuite) TestInvalidSaveLeavesPolicyUnchangedAndIdentifiesFormFeedback() {
+	manager, err := newManager(preferences.New(s.T().TempDir()), &memorySecrets{})
+	s.Require().NoError(err)
+	defer manager.Close()
+	for _, config := range []Config{
+		{Mode: "custom", URL: "ftp://proxy.invalid"},
+		{Mode: "custom", URL: "http://proxy.invalid", Username: "alice"},
+	} {
+		s.ErrorIs(manager.Save(s.T().Context(), config, "", false), ErrValidation)
+		s.Equal("system", manager.config.Mode)
+	}
+}
+
 func (s *settingsSuite) TestStableClientUsesCommittedPolicy() {
 	seen := make(chan string, 2)
 	proxyServer := func(label string) *httptest.Server {

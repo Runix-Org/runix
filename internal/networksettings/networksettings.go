@@ -32,6 +32,9 @@ const (
 	defaultCollection = dbus.ObjectPath("/org/freedesktop/secrets/aliases/default")
 )
 
+// ErrValidation identifies input errors that belong in the form, not notification history.
+var ErrValidation = errors.New("invalid proxy settings")
+
 type Config struct {
 	Mode     string `json:"mode"`
 	URL      string `json:"url"`
@@ -488,10 +491,10 @@ func (m *Manager) Save(ctx context.Context, c Config, password string, clear boo
 	m.saveMu.Lock()
 	defer m.saveMu.Unlock()
 	if e := validate(c); e != nil {
-		return e
+		return fmt.Errorf("%w: %s", ErrValidation, e.Error())
 	}
 	if clear && c.Username != "" {
-		return errors.New("username must be empty when removing credentials")
+		return fmt.Errorf("%w: username must be empty when removing credentials", ErrValidation)
 	}
 	m.mu.RLock()
 	oldID, oldPass, oldC := m.secretID, m.password, m.config
@@ -531,7 +534,7 @@ func (m *Manager) Save(ctx context.Context, c Config, password string, clear boo
 				next = p
 			}
 		} else {
-			return errors.New("a password is required for this proxy")
+			return fmt.Errorf("%w: a password is required for this proxy", ErrValidation)
 		}
 	}
 	raw, e := json.Marshal(c)

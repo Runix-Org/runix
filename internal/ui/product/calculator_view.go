@@ -42,7 +42,6 @@ type calculatorSnapshot struct {
 	ReplacementRevision uint64                     `json:"replacement_revision"`
 	ReplacementText     string                     `json:"replacement_text"`
 	RefreshBusy         bool                       `json:"refresh_busy"`
-	RefreshError        string                     `json:"refresh_error"`
 	Settings            calculatorSettingsSnapshot `json:"settings"`
 }
 
@@ -251,11 +250,11 @@ func (v *calculatorView) refresh() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	v.refreshCancel, v.refreshDone = cancel, done
-	v.value.RefreshBusy, v.value.RefreshError = true, ""
+	v.value.RefreshBusy = true
 	v.settingsPublish()
 	go func() {
 		defer close(done)
-		err := v.currency.Refresh(ctx)
+		_ = v.currency.Refresh(ctx)
 		mainthread.Start(func() {
 			if v.stopped {
 				return
@@ -263,9 +262,6 @@ func (v *calculatorView) refresh() {
 			cancel()
 			v.refreshCancel, v.refreshDone = nil, nil
 			v.value.RefreshBusy = false
-			if err != nil {
-				v.value.RefreshError = err.Error()
-			}
 			v.currencyChanged()
 			v.apply(v.controller.State())
 		})

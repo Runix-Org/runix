@@ -380,11 +380,11 @@ func Run(args []string, options Options) error {
 		if networkUI != nil {
 			networkUI.stop()
 		}
-		if calculatorUI != nil {
-			calculatorUI.stop()
-		}
 		if currencyService != nil {
 			currencyService.Close()
+		}
+		if calculatorUI != nil {
+			calculatorUI.stop()
 		}
 		networkManager.Close()
 		calculatorRuntime.Close()

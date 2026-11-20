@@ -342,7 +342,7 @@ func (a *shortcutFormAdapter) submit(instance, revision uint64, draft shortcutfo
 				a.publisher.Create(notifications.Message{
 					Source: "shortcut", Group: key, Severity: notifications.Success, Title: summary,
 				})
-			} else {
+			} else if !errors.Is(err, shortcuts.ErrDuplicateName) {
 				a.publisher.Create(notifications.Message{
 					Source: "shortcut", Group: key, Severity: notifications.Error,
 					Title: failure, SessionDetails: err.Error(),

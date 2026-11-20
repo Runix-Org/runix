@@ -403,7 +403,7 @@ func (s *currencyServiceSuite) TestEveryFailedAttemptReportsWithoutGUIStateDeliv
 	service, err = NewCurrencyService(&Runtime{}, preferences.New(s.T().TempDir()), options)
 	s.Require().NoError(err)
 	defer service.Close()
-	s.Error(service.Refresh(context.Background()))
-	s.Error(service.Refresh(context.Background()))
+	s.Error(service.refresh(context.Background(), false))
+	s.Error(service.refresh(context.Background(), false))
 	s.Equal([]string{"fixture source failure", "fixture source failure"}, failures)
 }

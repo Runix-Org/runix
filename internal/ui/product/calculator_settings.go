@@ -140,7 +140,7 @@ func (v *calculatorView) settingsError(summary string, err error) {
 	if v.publisher != nil {
 		v.publisher.Create(notifications.Message{
 			Source: "calculator", Group: "settings", Severity: notifications.Error,
-			Title: summary, SessionDetails: err.Error(),
+			Title: summary, SessionDetails: err.Error(), Actions: currencySettingsAction(),
 		})
 	}
 }
@@ -171,6 +171,7 @@ func (v *calculatorView) probe(reportFailure bool) {
 				v.publisher.Create(notifications.Message{
 					Source: "calculator", Group: "availability", Severity: notifications.Error,
 					Title: "Calculator is not available", SessionDetails: availability.Detail,
+					Actions: currencySettingsAction(),
 				})
 			} else if availability.Status == calculator.Available {
 				v.controller.Refresh()

@@ -3,6 +3,7 @@ package product
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"runtime"
 	"sync"
 
@@ -142,7 +143,7 @@ func (o *networkSettings) work(command networkSettingsCommand) {
 			o.state.Warning = state.Warning
 			if err != nil {
 				o.state.Error = err.Error()
-				if o.publisher != nil {
+				if o.publisher != nil && !errors.Is(err, networksettings.ErrValidation) {
 					o.publisher.Create(notifications.Message{
 						Source: "proxy", Group: "settings", Severity: notifications.Error,
 						Title: "Could not update proxy settings", SessionDetails: err.Error(),
