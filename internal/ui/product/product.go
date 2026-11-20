@@ -21,6 +21,7 @@ import (
 	"runix/internal/desktopintegration"
 	"runix/internal/launchable"
 	"runix/internal/networksettings"
+	"runix/internal/notificationdesktop"
 	"runix/internal/notifications"
 	"runix/internal/preferences"
 	"runix/internal/runixcommands"
@@ -72,7 +73,10 @@ func Run(args []string, options Options) error {
 		return fmt.Errorf("an activation socket is required")
 	}
 	notificationService, stopNotifications := startNotifications()
+	notificationService.SetVisible(!options.StartHidden)
 	defer stopNotifications()
+	desktopNotifications := notificationdesktop.Start(notificationService)
+	defer desktopNotifications.Stop()
 	confirmationService := confirmation.New()
 	defer confirmationService.Close()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -140,22 +144,26 @@ func Run(args []string, options Options) error {
 		defer currencyService.Close()
 	}
 	engine := qml.NewQQmlApplicationEngine()
+	deleteEngine := func() {
+		desktopNotifications.Stop()
+		engine.Delete()
+	}
 	geometry.install(engine)
 	installScale(engine, options.Scale, notificationService)
 	appearance, appearanceErr := appearanceview.Install(engine)
 	if appearanceErr != nil {
-		engine.Delete()
+		deleteEngine()
 		return appearanceErr
 	}
 	defer appearance.Delete()
 	appearance.SetNotifications(notificationService)
 	if controlsErr := shared.Install(engine); controlsErr != nil {
-		engine.Delete()
+		deleteEngine()
 		return controlsErr
 	}
 	notificationUI, notificationErr := notificationview.Install(engine, notificationService)
 	if notificationErr != nil {
-		engine.Delete()
+		deleteEngine()
 		return notificationErr
 	}
 	notificationUIStopped := false
@@ -174,7 +182,7 @@ func Run(args []string, options Options) error {
 	if !appearanceComponent.IsReady() {
 		stopNotificationUI()
 		componentErr := fmt.Errorf("load appearance settings: %s", appearanceComponent.ErrorString())
-		engine.Delete()
+		deleteEngine()
 		return componentErr
 	}
 	engine.RootContext().SetContextProperty("runixAppearanceSettingsComponent", appearanceComponent.QObject)
@@ -186,7 +194,7 @@ func Run(args []string, options Options) error {
 	if !browserComponent.IsReady() {
 		stopNotificationUI()
 		componentErr := fmt.Errorf("load browser settings: %s", browserComponent.ErrorString())
-		engine.Delete()
+		deleteEngine()
 		return componentErr
 	}
 	engine.RootContext().SetContextProperty("runixBrowserSettingsComponent", browserComponent.QObject)
@@ -198,7 +206,7 @@ func Run(args []string, options Options) error {
 	if !calculatorComponent.IsReady() {
 		stopNotificationUI()
 		componentErr := fmt.Errorf("load calculator settings: %s", calculatorComponent.ErrorString())
-		engine.Delete()
+		deleteEngine()
 		return componentErr
 	}
 	engine.RootContext().SetContextProperty("runixCalculatorSettingsComponent", calculatorComponent.QObject)
@@ -210,7 +218,7 @@ func Run(args []string, options Options) error {
 	if !networkComponent.IsReady() {
 		stopNotificationUI()
 		componentErr := fmt.Errorf("load general settings: %s", networkComponent.ErrorString())
-		engine.Delete()
+		deleteEngine()
 		return componentErr
 	}
 	engine.RootContext().SetContextProperty("runixNetworkSettingsComponent", networkComponent.QObject)
@@ -222,7 +230,7 @@ func Run(args []string, options Options) error {
 	if !formComponent.IsReady() {
 		stopNotificationUI()
 		componentErr := fmt.Errorf("load shortcut form: %s", formComponent.ErrorString())
-		engine.Delete()
+		deleteEngine()
 		return componentErr
 	}
 	engine.RootContext().SetContextProperty("runixShortcutFormComponent", formComponent.QObject)
@@ -250,7 +258,7 @@ func Run(args []string, options Options) error {
 	if registryErr != nil {
 		cancel()
 		stopNotificationUI()
-		engine.Delete()
+		deleteEngine()
 		return registryErr
 	}
 	defer registry.Close()
@@ -364,10 +372,11 @@ func Run(args []string, options Options) error {
 	if err != nil {
 		cancel()
 		stopNotificationUI()
-		engine.Delete()
+		deleteEngine()
 		state.Delete()
 		return err
 	}
+	stopDesktopActions := func() {}
 	stopSocket := func() {}
 	stopDebug := func() {}
 	stopTray := func() {}
@@ -395,6 +404,8 @@ func Run(args []string, options Options) error {
 		if confirmationUI != nil {
 			confirmationUI.stopPresentation()
 		}
+		stopDesktopActions()
+		desktopNotifications.Stop()
 		stopDebug()
 		stopNotificationUI()
 		stopTray()
@@ -557,6 +568,8 @@ func Run(args []string, options Options) error {
 		defer value.Delete()
 		return !expression.HasError() && value.ToBool()
 	})
+	stopDesktopActions = startDesktopActions(desktopNotifications, notificationUI,
+		lifecycle, engine, root, func() bool { return stopped })
 	if options.InitialOperation != "" {
 		if queueErr := lifecycle.Enqueue(options.InitialOperation); queueErr != nil {
 			return queueErr

@@ -89,12 +89,33 @@ const actionsDriver = `
             case 0:
                 if (!window.shortcutStartupResolved) return
                 if (window.onboarding) {
+                    if (window.requestDesktopNotification(1, 1)) {
+                        fail("desktop activation bypassed onboarding"); return
+                    }
                     window.toggleActions()
                     if (actionPanel.item.opened) { fail("onboarding opened background Actions"); return }
                     window.shortcutRequest("skip")
                     return
                 }
                 if (window.searchInfo.loading || !window.contextActions.length) return
+                previousInfo = window.shortcutInfo
+                window.shortcutInfo = Object.assign({}, previousInfo, {recording: true})
+                if (window.requestDesktopNotification(1, 1)) {
+                    fail("desktop activation bypassed recording guard"); return
+                }
+                window.shortcutInfo = previousInfo
+                if (window.requestDesktopNotification(1, 1)) {
+                    fail("stale desktop activation opened details"); return
+                }
+                const notificationView = notifications.item
+                const existingDetails = notificationView.expanded
+                notificationView.expanded = {id: 123, action_revision: 1}
+                if (window.canRequestDesktopNotification()
+                        || window.requestDesktopNotification(456, 1)
+                        || notificationView.expanded.id !== 123) {
+                    fail("rejected desktop activation retargeted existing Details"); return
+                }
+                notificationView.expanded = existingDetails
                 captured = window.contextActions[0]
                 window.searchContext.resetSearch()
                 if (window.dispatchContextAction(captured, captured.context)) {
@@ -125,6 +146,9 @@ const actionsDriver = `
                 if (!dialog.opened) return
                 if (!window.modalActive || window.actionInputAllowed || actionPanel.item.opened) {
                     fail("modal did not invalidate background Actions"); return
+                }
+                if (window.requestDesktopNotification(1, 1)) {
+                    fail("desktop activation bypassed modal guard"); return
                 }
                 if (window.dispatchContextAction(captured, captured.context)) {
                     fail("background action passed through modal"); return

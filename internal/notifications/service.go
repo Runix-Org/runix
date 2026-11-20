@@ -37,6 +37,7 @@ type Message struct {
 	Progress       *float64
 	Duration       time.Duration
 	Manual         bool
+	Background     bool
 	SessionDetails string
 	Actions        []Action
 }
@@ -241,6 +242,8 @@ type record struct {
 	sequence          uint64
 	restored          bool
 	busyActions       map[string]bool
+	desktopRevision   uint64
+	desktopEligible   bool
 }
 
 type Service struct {
@@ -260,6 +263,7 @@ type Service struct {
 	persistence     *persistenceState
 	unsaved         atomic.Bool
 	owners          map[uint64]actionOwner
+	desktopEvents   chan DesktopEvent
 }
 
 func New() *Service { return NewWithOptions(DefaultOptions()) }
@@ -295,6 +299,7 @@ func NewWithOptions(o Options) *Service {
 	return &Service{
 		options: o, records: make(map[uint64]*record),
 		changes: make(chan struct{}, 1), owners: make(map[uint64]actionOwner),
+		desktopEvents: make(chan DesktopEvent, desktopQueueLimit),
 	}
 }
 func (s *Service) Changes() <-chan struct{} { return s.changes }
@@ -338,6 +343,7 @@ func (s *Service) Create(m Message) (uint64, bool) {
 				s.prune(now)
 				s.signal()
 				s.persistEntry(r)
+				s.publishDesktop(r, m.Background)
 				return r.entry.ID, true
 			}
 		}
@@ -369,6 +375,7 @@ func (s *Service) Create(m Message) (uint64, bool) {
 	s.prune(now)
 	s.signal()
 	s.persistEntry(r)
+	s.publishDesktop(r, m.Background)
 	return e.ID, true
 }
 
@@ -713,6 +720,7 @@ func (s *Service) Complete(id uint64, m Message) bool {
 	}
 	s.prune(r.entry.UpdatedAt)
 	s.persistEntry(r)
+	s.publishDesktop(r, m.Background)
 	s.signal()
 	return true
 }

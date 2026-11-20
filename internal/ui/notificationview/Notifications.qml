@@ -125,6 +125,14 @@ Item {
         request("open", entry.id)
         Qt.callLater(function() { if (root.expanded && detail.enabled) fullText.forceActiveFocus() })
     }
+    function openDesktopDetails(id, revision) {
+        const target = bridge.itemAt(0)
+        const entry = target ? target.info.detail : null
+        if (!entry || entry.id !== id || entry.action_revision !== revision
+                || recording || guarded || !hostWindow || !hostWindow.visible) return false
+        openDetails(entry, searchControl)
+        return !!expanded && expanded.id === id && !recording && !guarded && hostWindow.visible
+    }
     function focusNotifications() {
         if (expanded) { if (!recording && !guarded) fullText.forceActiveFocus(); return }
         if (toastAllowed && footerControl && footerControl.notificationPresented)

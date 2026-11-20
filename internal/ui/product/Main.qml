@@ -54,6 +54,29 @@ ApplicationWindow {
     property bool onboarding: false
     property bool historyOpen: false
     property int historyRequestEpoch: -1
+    property var pendingDesktopNotification: null
+    function canRequestDesktopNotification() {
+        return !onboarding && !shortcutInfo.recording && !confirmationActive && !nativePopupActive
+            && !shortcutFormOpen && !launchInfo.busy && !notificationFocused
+            && !(actionPanel.item && actionPanel.item.opened)
+    }
+    function requestDesktopNotification(id, revision) {
+        if (!canRequestDesktopNotification()) return false
+        const request = {id: id, revision: revision, epoch: actionEpoch}
+        if (window.visible) {
+            return notifications.item && notifications.item.openDesktopDetails(id, revision)
+        }
+        pendingDesktopNotification = request
+        return true
+    }
+    function completeDesktopNotification() {
+        const request = pendingDesktopNotification
+        pendingDesktopNotification = null
+        if (!request || request.epoch !== actionEpoch || !window.visible
+                || !canRequestDesktopNotification()) return false
+        return notifications.item && notifications.item.openDesktopDetails(request.id, request.revision)
+    }
+
     readonly property var historyInfo: historyPanel.item ? historyPanel.item.info : ({})
     function canOpenHistory() {
         return window.visible && !historyOpen && !onboarding && !shortcutInfo.recording
@@ -417,6 +440,7 @@ ApplicationWindow {
     onSettingsTabChanged: { actionEpoch++; if (settingsTab !== "shortcut") shortcutRequest("cancel") }
     onNativePopupActiveChanged: if (!nativePopupActive) Qt.callLater(window.applySettingsRoute)
     onVisibleChanged: {
+        if (visible) Qt.callLater(window.completeDesktopNotification)
         if (!visible) { shortcutRequest("cancel"); confirmationInvokingFocus = null }
         if (!visible && pendingSettingsRoute === "notifications-history") pendingSettingsRoute = ""
         updateConfirmationAvailability()
@@ -1274,6 +1298,7 @@ ApplicationWindow {
                 if (notifications.item.expanded) notifications.item.closeDetails()
                 window.requestSettingsRoute(section)
             })
+            if (window.visible) Qt.callLater(window.completeDesktopNotification)
         }
     }
 }

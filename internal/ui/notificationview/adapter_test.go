@@ -39,6 +39,8 @@ func (s *NotificationsSuite) TestReadingCopyAndFocusRoundTrip() {
 	defer adapter.Stop()
 	published := make(chan uint64, 1)
 	var publishedEntry notifications.Entry
+	var publishedID uint64
+	desktopPrepared := false
 	observe := qt.NewQTimer2(engine.QObject)
 	observe.OnTimeout(func() {
 		if len(engine.RootObjects()) == 0 {
@@ -46,6 +48,24 @@ func (s *NotificationsSuite) TestReadingCopyAndFocusRoundTrip() {
 		}
 		root := engine.RootObjects()[0]
 		stage := root.Property("stage").ToInt()
+		if stage == 1 && !desktopPrepared {
+			select {
+			case id := <-published:
+				publishedID = id
+				entry, retained := service.Get(id)
+				s.True(retained)
+				s.False(adapter.OpenDetails(id, entry.ActionRevision+1), "stale desktop action must be rejected")
+				s.True(adapter.OpenDetails(id, entry.ActionRevision), "current unread entry must prepare successfully")
+				current, retained := service.Get(id)
+				s.True(retained)
+				s.False(current.Read, "preparing Details must not acknowledge reading")
+				desktopPrepared = true
+				ready := qt.NewQVariant8(true)
+				root.SetProperty("desktopPrepared", ready)
+				ready.Delete()
+			default:
+			}
+		}
 		if stage == 4 && publishedEntry.ID == 0 {
 			s.Equal("Could not open fixture\n\nTry again.", qt.QGuiApplication_Clipboard().Text())
 			press := qt.NewQKeyEvent(qt.QEvent__KeyPress, int(qt.Key_Space), qt.NoModifier)
@@ -54,8 +74,11 @@ func (s *NotificationsSuite) TestReadingCopyAndFocusRoundTrip() {
 			release := qt.NewQKeyEvent(qt.QEvent__KeyRelease, int(qt.Key_Space), qt.NoModifier)
 			qt.QCoreApplication_SendEvent(root, release.QEvent)
 			release.Delete()
-			id := <-published
-			publishedEntry, _ = service.Get(id)
+			id := publishedID
+			entry, retained := service.Get(id)
+			s.True(retained)
+			s.False(adapter.OpenDetails(id, entry.ActionRevision+1), "stale desktop action must be rejected")
+			publishedEntry = entry
 			service.Delete(id)
 		}
 	})
@@ -80,6 +103,7 @@ ApplicationWindow {
     id: window
     width: 640; height: 420; visible: true
     property string outcome: "pending"
+    property bool desktopPrepared: false
     property int stage: 0
     Loader { id: field; width: 300; sourceComponent: runixTextFieldComponent }
     Loader { id: origin; width: 300; sourceComponent: runixTextFieldComponent }
@@ -122,6 +146,7 @@ ApplicationWindow {
             switch (window.stage++) {
             case 0: field.item.forceActiveFocus(); break
             case 1:
+                if (!window.desktopPrepared) { window.stage--; break }
                 if (!field.item.activeFocus) { window.finish("arrival stole focus"); return }
                 if (notices.item.entries.length !== 1) { window.stage--; return }
                 if (notices.item.toastAllowed !== true || !footer.item.notificationPresented) {
