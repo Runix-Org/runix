@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -96,4 +98,20 @@ func (s *rulesSuite) TestLostSubscriptionReportsRecoveryAction() {
 	case <-time.After(time.Second):
 		s.Require().FailNow("lost event subscription was not reported")
 	}
+}
+
+func (s *rulesSuite) TestRulesMatchBothWindowTitles() {
+	directory := s.T().TempDir()
+	helper := filepath.Join(directory, "hyprctl")
+	capture := filepath.Join(directory, "rules")
+	script := "#!/bin/sh\nprintf '%s' \"$2\" > \"$RULES_CAPTURE\"\nprintf ok\n"
+	s.Require().NoError(os.WriteFile(helper, []byte(script), 0o600))
+	s.Require().NoError(os.Chmod(helper, 0o700))
+	s.T().Setenv("PATH", directory+string(os.PathListSeparator)+os.Getenv("PATH"))
+	s.T().Setenv("RULES_CAPTURE", capture)
+	s.Require().NoError(setWindowRules(context.Background(), true))
+	code, err := os.ReadFile(capture)
+	s.Require().NoError(err)
+	s.Contains(string(code), `match={class="^runix$",title="^runix$"}`)
+	s.Contains(string(code), `match={class="^runix$",title="^runix Settings$"}`)
 }

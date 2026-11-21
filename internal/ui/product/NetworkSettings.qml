@@ -16,6 +16,15 @@ ScrollView {
     property int observedSaved: 0
     property int observedInvalidSubmit: 0
     property bool savedFeedback: false
+    readonly property bool dirty: !applyingSnapshot && appliedConfig.length > 0
+        && !!modeBox.item && !!urlField.item && !!usernameField.item && !!passwordField.item
+        && (draft(false).mode !== info.config.mode || draft(false).url !== info.config.url
+            || draft(false).username !== info.config.username || passwordField.item.text.length > 0)
+    function discardDraft() {
+        appliedConfig = ""
+        syncForm()
+        editRevision++
+    }
     readonly property string operationMessage: info.busy ? "Checking or saving network settings…"
         : info.error.length > 0 ? "Your changes were not saved. Open notification details, then try again."
         : savedFeedback ? info.connection_checked
@@ -153,7 +162,7 @@ ScrollView {
         x: 4; y: 4
         width: Math.max(0, root.availableWidth - 8)
         spacing: runixControlStyle.formRowSpacing
-        Label { text: "General"; font.pixelSize: runixControlStyle.headingSize; font.bold: true }
+        Label { text: "Proxy editor"; font.pixelSize: runixControlStyle.headingSize; font.bold: true }
         Label {
             Layout.fillWidth: true
             text: "Network settings apply to exchange rate updates."

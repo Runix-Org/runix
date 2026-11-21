@@ -41,6 +41,7 @@ ScrollView {
                                     y + height + inset - availableHeight)
     }
     property var browserBox: null
+    readonly property Item actionFocusControl: browserBox ? browserBox.item : null
     ColumnLayout {
         id: content
         x: runixControlStyle.spacing / 2

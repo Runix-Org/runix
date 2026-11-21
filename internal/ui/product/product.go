@@ -110,6 +110,8 @@ func Run(args []string, options Options) error {
 	var currencyDelivery atomic.Bool
 	geometry := newGeometryState(options.WindowControl, notificationService)
 	defer geometry.close()
+	settingsGeometry := newSettingsGeometryState(options.WindowControl, notificationService)
+	defer settingsGeometry.close()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	restoreLogging := installLogging()
@@ -117,6 +119,7 @@ func Run(args []string, options Options) error {
 	app := qt.NewQApplication(args)
 	defer func() {
 		geometry.close()
+		settingsGeometry.close()
 		app.Delete()
 	}()
 	qt.QCoreApplication_SetApplicationName("runix")
@@ -149,6 +152,7 @@ func Run(args []string, options Options) error {
 		engine.Delete()
 	}
 	geometry.install(engine)
+	settingsGeometry.install(engine)
 	installScale(engine, options.Scale, notificationService)
 	appearance, appearanceErr := appearanceview.Install(engine)
 	if appearanceErr != nil {
@@ -394,6 +398,7 @@ func Run(args []string, options Options) error {
 		networkManager.Close()
 		calculatorRuntime.Close()
 		geometry.close()
+		settingsGeometry.close()
 		if historyUI != nil {
 			historyUI.Stop()
 		}
@@ -443,6 +448,12 @@ func Run(args []string, options Options) error {
 		state.Delete()
 	}()
 	if err = windowpolicy.Install(engine); err != nil {
+		return err
+	}
+	if err = windowpolicy.InstallSettings(engine); err != nil {
+		return err
+	}
+	if err = installSettingsHost(engine); err != nil {
 		return err
 	}
 	lifecycle, err = launcher.Install(engine, options.WindowControl, options.StartHidden)

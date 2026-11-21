@@ -1,6 +1,7 @@
 package product
 
 import (
+	"context"
 	"encoding/json"
 	"runtime"
 	"sync"
@@ -13,34 +14,41 @@ import (
 
 // confirmationAdapter confines Qt access, admission and presentation to the GUI thread.
 type confirmationAdapter struct {
-	model     *qt.QAbstractListModel
-	filter    *qt.QObject
-	app       *qt.QApplication
-	presenter *confirmation.Presenter
-	visible   bool
-	allowed   bool
-	stopped   bool
-	encoded   string
-	currentID uint64
-	held      map[int]bool
-	opening   []int
-	stop      chan struct{}
-	done      chan struct{}
-	once      sync.Once
+	model          *qt.QAbstractListModel
+	filter         *qt.QObject
+	app            *qt.QApplication
+	presenter      *confirmation.Presenter
+	visible        bool
+	allowed        bool
+	stopped        bool
+	encoded        string
+	currentID      uint64
+	held           map[int]bool
+	opening        []int
+	stop           chan struct{}
+	done           chan struct{}
+	once           sync.Once
+	service        *confirmation.Service
+	leaveCancel    context.CancelFunc
+	leaveResult    <-chan confirmation.Outcome
+	leaveToken     uint64
+	leaveConfirmed bool
 }
 
 type confirmationSnapshot struct {
-	Active        bool                `json:"active"`
-	ID            uint64              `json:"id"`
-	Kind          confirmation.Kind   `json:"kind"`
-	Title         string              `json:"title"`
-	Message       string              `json:"message"`
-	Information   string              `json:"information"`
-	Icon          confirmation.Icon   `json:"icon"`
-	CancelLabel   string              `json:"cancel_label"`
-	ConfirmLabel  string              `json:"confirm_label"`
-	InitialAction confirmation.Action `json:"initial_action"`
-	OpeningKeys   []int               `json:"opening_keys"`
+	Active         bool                `json:"active"`
+	ID             uint64              `json:"id"`
+	Kind           confirmation.Kind   `json:"kind"`
+	Title          string              `json:"title"`
+	Message        string              `json:"message"`
+	Information    string              `json:"information"`
+	Icon           confirmation.Icon   `json:"icon"`
+	CancelLabel    string              `json:"cancel_label"`
+	ConfirmLabel   string              `json:"confirm_label"`
+	InitialAction  confirmation.Action `json:"initial_action"`
+	OpeningKeys    []int               `json:"opening_keys"`
+	LeaveToken     uint64              `json:"leave_token"`
+	LeaveConfirmed bool                `json:"leave_confirmed"`
 }
 
 func installConfirmations(app *qt.QApplication, engine *qml.QQmlApplicationEngine,
@@ -51,7 +59,7 @@ func installConfirmations(app *qt.QApplication, engine *qml.QQmlApplicationEngin
 		return nil, err
 	}
 	a := &confirmationAdapter{
-		app: app, presenter: presenter, held: make(map[int]bool),
+		app: app, presenter: presenter, service: service, held: make(map[int]bool),
 		stop: make(chan struct{}), done: make(chan struct{}),
 		model: qt.NewQAbstractListModel2(engine.QObject), filter: qt.NewQObject2(engine.QObject),
 	}
@@ -87,6 +95,7 @@ func installConfirmations(app *qt.QApplication, engine *qml.QQmlApplicationEngin
 			Outcome string `json:"outcome"`
 			Visible bool   `json:"visible"`
 			Allowed bool   `json:"allowed"`
+			Token   uint64 `json:"token"`
 		}
 		if decodeErr := json.Unmarshal([]byte(value.ToString()), &command); decodeErr != nil {
 			return false
@@ -96,6 +105,27 @@ func installConfirmations(app *qt.QApplication, engine *qml.QQmlApplicationEngin
 			a.visible, a.allowed = command.Visible, command.Allowed
 			_, active := a.presenter.Current()
 			a.presenter.SetVisible(a.visible && (a.allowed || active))
+		case "discard-settings":
+			if command.Token == 0 || a.leaveResult != nil {
+				return false
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			ticket, submitErr := a.service.Submit(ctx, confirmation.Request{
+				Kind: confirmation.Warning, Title: "Discard changes?",
+				Message:      "Your unsaved settings changes will be lost.",
+				ConfirmLabel: "Discard Changes", CancelLabel: "Keep editing",
+				Icon: confirmation.WarningIcon, Source: "settings-editor",
+			})
+			if submitErr != nil {
+				cancel()
+				return false
+			}
+			a.leaveCancel, a.leaveResult = cancel, ticket.Result
+			a.leaveToken, a.leaveConfirmed = command.Token, false
+		case "cancel-settings":
+			if a.leaveCancel != nil {
+				a.leaveCancel()
+			}
 		case "resolve":
 			var outcome confirmation.Outcome
 			switch command.Outcome {
@@ -170,6 +200,16 @@ func (a *confirmationAdapter) refresh() {
 	if a.stopped {
 		return
 	}
+	if a.leaveResult != nil {
+		select {
+		case outcome := <-a.leaveResult:
+			a.leaveResult = nil
+			a.leaveCancel()
+			a.leaveCancel = nil
+			a.leaveConfirmed = outcome == confirmation.Confirmed
+		default:
+		}
+	}
 	presentation, active := a.presenter.Current()
 	if !active {
 		a.presenter.SetVisible(a.visible && a.allowed)
@@ -181,11 +221,16 @@ func (a *confirmationAdapter) refresh() {
 			a.opening = append(a.opening, key)
 		}
 	}
+	leaveToken := uint64(0)
+	if a.leaveResult == nil {
+		leaveToken = a.leaveToken
+	}
 	snapshot := confirmationSnapshot{
 		Active: active, ID: presentation.ID, Kind: presentation.Kind,
 		Title: presentation.Title, Message: presentation.Message, Information: presentation.Information,
 		Icon: presentation.Icon, CancelLabel: presentation.CancelLabel, ConfirmLabel: presentation.ConfirmLabel,
 		InitialAction: presentation.InitialAction, OpeningKeys: a.opening,
+		LeaveToken: leaveToken, LeaveConfirmed: a.leaveConfirmed,
 	}
 	encoded, _ := json.Marshal(snapshot)
 	if string(encoded) == a.encoded {
@@ -204,6 +249,9 @@ func (a *confirmationAdapter) refresh() {
 func (a *confirmationAdapter) stopPresentation() {
 	a.once.Do(func() {
 		a.stopped = true
+		if a.leaveCancel != nil {
+			a.leaveCancel()
+		}
 		a.app.RemoveEventFilter(a.filter)
 		a.presenter.Close()
 		close(a.stop)

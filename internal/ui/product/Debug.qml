@@ -4,8 +4,23 @@ Item {
     id: debug
     parent: productDebugWindow.contentItem
     property var window: productDebugWindow
+    property var settingsWindow: productDebugWindow.settingsWindow
+    function controlWindow(name) {
+        if (name === "notifications" || name === "footer-notification") return window.feedbackHost || window
+        if (name.indexOf("confirmation-") === 0 || name === "confirmation-dialog")
+            return window.decisionHost || window
+        if (name === "context-footer" || name === "context-actions-panel" || name === "actions-search")
+            return window.feedbackHost || window
+        if (name === "shortcut-record") return window.onboarding ? window : settingsWindow
+        if (name.indexOf("settings-") === 0 || name.indexOf("network-") === 0
+                || name.indexOf("appearance-") === 0 || name === "shortcut-autostart")
+            return settingsWindow
+        return window
+    }
     property int frames: 0
     property int frameRequests: 0
+    property int settingsFrames: 0
+    property int settingsFrameRequests: 0
     Repeater {
         id: confirmationFixtures
         model: confirmationFixtureState
@@ -21,6 +36,10 @@ Item {
         target: debug.window
         function onFrameSwapped() { debug.frames++ }
     }
+    Connections {
+        target: debug.settingsWindow
+        function onFrameSwapped() { debug.settingsFrames++ }
+    }
 
     function find(name, root) {
         if (root.objectName === name) return root
@@ -32,40 +51,55 @@ Item {
     }
 
     function control(name) {
-        const item = find(name, window.contentItem)
+        const owner = controlWindow(name)
+        const item = find(name, owner.contentItem)
         return item && item.item ? item.item : item
     }
 
     function register(name, role, label, actions, activate) {
         const item = control(name)
         if (!item) throw new Error("Missing product control: " + name)
-        semanticDebug.registerControl(name, item, role, label, actions, activate, false)
+        semanticDebug.registerControl(name, item, role, label, actions, activate, false, controlWindow(name))
         return semanticDebug.controls[name]
+    }
+    function registerShortcutControls() {
+        delete semanticDebug.controls["shortcut-record"]
+        if (!control("shortcut-record")) return
+        register("shortcut-record", "button", "Record shortcut", ["focus", "activate"], function() {
+            control("shortcut-record").clicked()
+        })
     }
     function registerFooterControls() {
         for (const id of ["search-primary-action", "settings-scale-apply", "shortcut-submit"])
             delete semanticDebug.controls[id]
         const footer = control("context-footer")
         if (!footer) return
+        const host = controlWindow("context-footer")
         semanticDebug.registerControl("context-primary-action", footer.primaryControl,
-                                      "button", "Primary settings action", ["focus"], null, false)
-        if (window.actionSurface === "search") {
+            "button", "Primary settings action", ["focus"], null, false, host)
+        if (host === settingsWindow) {
+            if (settingsWindow.contextActions.some(value => value.id === "settings-scale-apply"))
+                semanticDebug.registerControl("settings-scale-apply", footer.primaryControl,
+                    "button", "Apply and restart", ["focus", "activate"], function() {
+                        const action = settingsWindow.contextActions.find(value => value.id === "settings-scale-apply")
+                        settingsWindow.dispatchContextAction(action, settingsWindow.actionContextKey)
+                    }, false, settingsWindow)
+        } else if (window.actionSurface === "search") {
             semanticDebug.registerControl("search-primary-action", footer.primaryControl,
-                                          "button", "Primary action", [], null, false)
+                "button", "Primary action", [], null, false, host)
         } else if (window.actionSurface === "create-shortcut") {
             semanticDebug.registerControl("shortcut-submit", footer.primaryControl,
-                                          "button", "Submit", ["focus"], null, false)
-        } else if (window.actionSurface === "appearance") {
-            semanticDebug.registerControl("settings-scale-apply", footer.primaryControl,
-                "button", "Apply and restart", ["focus", "activate"], function() {
-                    const action = window.contextActions.find(function(value) { return value.id === "settings-scale-apply" })
-                    window.dispatchContextAction(action, window.actionContextKey)
-                }, false)
+                "button", "Submit", ["focus"], null, false, host)
         }
     }
     Connections {
         target: debug.window
         function onActionSurfaceChanged() { Qt.callLater(debug.registerFooterControls) }
+        function onOnboardingChanged() { Qt.callLater(debug.registerShortcutControls) }
+    }
+    Connections {
+        target: debug.settingsWindow
+        function onPageChanged() { Qt.callLater(debug.registerShortcutControls) }
     }
 
     function registerScaleControls() {
@@ -96,12 +130,12 @@ Item {
         }
         register("network-proxy-username", "textbox", "Proxy username", ["focus", "replace", "select"])
         semanticDebug.registerControl("network-proxy-password", control("network-proxy-password"),
-                                      "textbox", "Proxy password", ["focus"], null, true)
+                                      "textbox", "Proxy password", ["focus"], null, true, settingsWindow)
         register("network-proxy-guidance", "text", "Secret storage guidance", ["focus"])
     }
     Connections {
         id: networkChanges
-        target: debug.find("settings-network-panel", window.contentItem)
+        target: debug.find("settings-network-panel", settingsWindow.contentItem)
         function onLoaded() { debug.registerNetworkControls() }
         function onItemChanged() {
             if (!networkChanges.target.item) {
@@ -113,7 +147,7 @@ Item {
     }
     Connections {
         id: calculatorChanges
-        target: debug.find("settings-calculator-panel", window.contentItem)
+        target: debug.find("settings-calculator-panel", settingsWindow.contentItem)
         function onLoaded() { debug.registerCalculatorControls() }
         function onItemChanged() {
             if (!calculatorChanges.target.item) delete semanticDebug.controls["settings-calculator-interval"]
@@ -130,7 +164,7 @@ Item {
     }
     Connections {
         id: browserChanges
-        target: debug.find("settings-browser-panel", window.contentItem)
+        target: debug.find("settings-browser-panel", settingsWindow.contentItem)
         function onLoaded() { debug.registerBrowserControls() }
         function onItemChanged() {
             if (!browserChanges.target.item) delete semanticDebug.controls["settings-default-browser"]
@@ -138,7 +172,7 @@ Item {
     }
     Connections {
         id: appearanceChanges
-        target: debug.find("settings-appearance-panel", window.contentItem)
+        target: debug.find("settings-appearance-panel", settingsWindow.contentItem)
         function onLoaded() { debug.registerScaleControls() }
         function onItemChanged() {
             if (!appearanceChanges.target.item) {
@@ -150,6 +184,31 @@ Item {
         }
     }
 
+    function registerHostControls() {
+        const footer = control("context-footer")
+        if (footer) {
+            semanticDebug.registerControl("footer-notification", footer.notificationControl,
+                "button", "Notification details", [], null, false, controlWindow("footer-notification"))
+            semanticDebug.registerControl("context-actions-toggle", footer.actionsControl,
+                "button", "Actions", ["focus", "activate"], function() {
+                    controlWindow("context-footer").toggleActions()
+                }, false, controlWindow("context-footer"))
+        }
+        if (control("actions-search"))
+            register("actions-search", "textbox", "Search actions", ["focus", "replace", "select"])
+        const confirmation = control("confirmation-dialog")
+        if (!confirmation) return
+        semanticDebug.registerControl("confirmation-cancel", confirmation.cancelControl,
+            "button", "Cancel confirmation", ["focus"], null, false, controlWindow("confirmation-dialog"))
+        semanticDebug.registerControl("confirmation-confirm", confirmation.confirmControl,
+            "button", "Confirm action", ["focus"], null, false, controlWindow("confirmation-dialog"))
+        Qt.callLater(debug.registerFooterControls)
+    }
+    Connections {
+        target: debug.window
+        function onFeedbackHostChanged() { Qt.callLater(debug.registerHostControls) }
+        function onDecisionHostChanged() { Qt.callLater(debug.registerHostControls) }
+    }
     function registerHistoryControls() {
         if (!control("notification-history-query")) return
         register("notification-history-query", "textbox", "Search notifications", ["focus", "replace", "select"])
@@ -171,7 +230,6 @@ Item {
             const browser = control("settings-browser-panel")
             return {screen: window.shortcutFormOpen ? (window.shortcutFormInfo.editing ? "edit-shortcut" : "create-shortcut")
                         : window.onboarding ? "onboarding"
-                        : window.settingsOpen ? "settings"
                         : window.historyOpen ? "notifications-history" : "search",
                     ready: window.shortcutStartupResolved,
                     search: results ? results.inspect() : null,
@@ -194,14 +252,28 @@ Item {
                     shortcut_form: window.shortcutFormInfo,
                     shortcut_deletion: window.shortcutDeletion,
                     shortcut_settings: window.shortcutInfo,
-                    action_context: {surface: window.actionSurface, key: window.actionContextKey,
-                        allowed: window.actionInputAllowed, modal: window.modalActive,
-                        recording: !!window.shortcutInfo.recording, descriptors: window.contextActions},
+                    action_context: {surface: window.feedbackHost === settingsWindow
+                            ? settingsWindow.page : window.actionSurface,
+                        key: (window.feedbackHost === settingsWindow ? settingsWindow : window).actionContextKey,
+                        allowed: (window.feedbackHost === settingsWindow ? settingsWindow.inputAllowed : window.actionInputAllowed),
+                        modal: window.confirmationActive || (window.feedbackHost === settingsWindow
+                            ? settingsWindow.nativePopupActive : window.nativePopupActive),
+                        recording: !!window.shortcutInfo.recording,
+                        descriptors: (window.feedbackHost === settingsWindow ? settingsWindow.contextActions : window.contextActions)},
                     rendering: {frames: frames, frame_swapped: frames > 0, requests: frameRequests,
                                 renderer_api: debug.GraphicsInfo.api},
-                    settings: {tab: window.settingsTab,
-                               default_browser: browser && browser.browserInfo ? browser.browserInfo : null,
-                               proxy: network && network.info ? network.info : null},
+                    launcher: {visible: window.visible, width: window.width, height: window.height,
+                              active: window.active},
+                    settings_window: {id: "runix-settings-window", title: settingsWindow.title,
+                        visible: settingsWindow.visible, active: settingsWindow.active,
+                        width: settingsWindow.width, height: settingsWindow.height,
+                        page: settingsWindow.page, navigation: settingsWindow.navigation,
+                        highlighted_anchor: settingsWindow.highlightedAnchor,
+                        geometry: {width: settingsWindow.width, height: settingsWindow.height},
+                        rendering: {frames: settingsFrames, frame_swapped: settingsFrames > 0,
+                                    requests: settingsFrameRequests},
+                        default_browser: browser && browser.browserInfo ? browser.browserInfo : null,
+                        proxy: network && network.info ? network.info : null},
                     calculator_settings: window.calculatorInfo.settings}
         }
         register("search-query", "textbox", "Search applications, shortcuts and commands", ["focus", "replace", "select"])
@@ -225,21 +297,22 @@ Item {
         semanticDebug.registerControl("confirmation-fixture", window.contentItem,
                                       "fixture", "Private confirmation fixture", [], null, false)
         semanticDebug.controls["confirmation-fixture"].handleAction = function(request) {
-            if (!["default", "warning", "destructive", "cancel-source", "notify", "motion"].includes(request.action))
+            if (!["default", "warning", "destructive", "cancel-source", "notify", "notify-settings", "motion"].includes(request.action))
                 return semanticDebug.fail("unsupported_action", "Choose a supported confirmation fixture")
             if (request.action === "motion") confirmation.reducedMotion = request.text === "reduced"
             else confirmationFixtures.itemAt(0).send(request.action, request.text === "long")
             return {result: {classification: "semantic", target: request.target, action: request.action}}
         }
-        semanticDebug.registerControl("context-actions-toggle", control("context-footer").actionsControl,
-                                      "button", "Actions", ["focus", "activate"], window.toggleActions, false)
-        register("actions-search", "textbox", "Search actions", ["focus", "replace", "select"])
-        register("shortcut-record", "button", "Record shortcut", ["focus", "activate"], function() {
-            control("shortcut-record").clicked()
-        })
+        registerShortcutControls()
         register("shortcut-autostart", "checkbox", "Start at login", ["focus"])
         register("settings-back", "button", "Back", ["focus", "activate"], function() {
             control("settings-back").clicked()
+        })
+        register("settings-forward", "button", "Forward", ["focus", "activate"], function() {
+            control("settings-forward").clicked()
+        })
+        register("settings-close", "button", "Close settings", ["focus", "activate"], function() {
+            control("settings-close").clicked()
         })
         register("settings-general", "button", "General", ["focus", "activate"], function() {
             control("settings-general").clicked()
@@ -253,12 +326,29 @@ Item {
         register("settings-browser", "button", "Browser", ["focus", "activate"], function() {
             control("settings-browser").clicked()
         })
+        register("settings-network", "button", "Network", ["focus", "activate"], function() {
+            control("settings-network").clicked()
+        })
         register("settings-calculator", "button", "Calculator", ["focus", "activate"], function() {
             control("settings-calculator").clicked()
         })
         register("settings-window-reset", "button", "Reset window layout", ["focus", "activate"], function() {
             control("settings-window-reset").clicked()
         })
+        semanticDebug.registerControl("settings-anchor", settingsWindow.contentItem, "navigation",
+                                      "Reveal Settings anchor", ["activate"], null, false, settingsWindow)
+        semanticDebug.controls["settings-anchor"].handleAction = function(request) {
+            if (request.action !== "activate")
+                return semanticDebug.fail("unsupported_action", "This control does not support this action")
+            let route
+            try { route = JSON.parse(request.text) }
+            catch (error) { return semanticDebug.fail("invalid_route", "Provide a Settings page and anchor") }
+            if (!route || typeof route.page !== "string" || typeof route.anchor !== "string")
+                return semanticDebug.fail("invalid_route", "Provide a Settings page and anchor")
+            if (!settingsWindow.requestNavigation({action: "route", route: route}))
+                return semanticDebug.fail("unavailable", "Settings navigation is not available")
+            return {result: {classification: "semantic", target: request.target, action: request.action}}
+        }
         // No generic result activation: development inspection does not authorize external launches.
         semanticDebug.registerControl("settings-open", window.contentItem, "navigation", "Open settings",
                                       ["activate"], null, false)
@@ -274,5 +364,18 @@ Item {
             frameRequests++
             window.update()
         }, false)
+        registerHostControls()
+        semanticDebug.controls["render-frame"].handleAction = function(request) {
+            if (request.action !== "activate")
+                return semanticDebug.fail("unsupported_action", "This control does not support this action")
+            if (request.text === "settings") {
+                settingsFrameRequests++
+                settingsWindow.update()
+            } else if (!request.text || request.text === "launcher") {
+                frameRequests++
+                window.update()
+            } else return semanticDebug.fail("invalid_window", "Choose launcher or settings")
+            return {result: {classification: "semantic", target: request.target, action: request.action}}
+        }
     }
 }

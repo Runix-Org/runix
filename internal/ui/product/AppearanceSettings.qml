@@ -11,6 +11,20 @@ ScrollView {
     property string pathError: ""
     property string importFeedback: ""
     property bool applyingImport: false
+    property string importedPath: ""
+    readonly property bool dirty: selectedScale !== scaleInfo.percent
+        || !!jsonInput.item && jsonInput.item.text.length > 0
+        || !!filePath.item && filePath.item.text.length > 0 && filePath.item.text !== importedPath
+    function discardDraft() {
+        applyingImport = true
+        selectedScale = scaleInfo.percent
+        jsonInput.item.clear()
+        filePath.item.clear()
+        jsonError = ""
+        pathError = ""
+        applyingImport = false
+        actionRevision++
+    }
     function validateImport(field) {
         if (field === "json") {
             const ok = appearance.validateJSON(jsonInput.item.text)
@@ -38,6 +52,7 @@ ScrollView {
                 jsonError = ""
             }
             importFeedback = feedback
+            if (ok && field === "path") importedPath = control.text
         }
     }
     readonly property var scaleChoices: Array.from({length: 26}, function(_, index) { return 75 + index * 5 })
@@ -379,7 +394,7 @@ ScrollView {
             color: runixControlStyle.error; textFormat: Text.PlainText; wrapMode: Text.Wrap
         }
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: runixControlStyle.separator }
-        Label { text: "Import a theme"; font.bold: true }
+        Label { text: "Theme import editor"; font.bold: true }
         Label {
             Layout.fillWidth: true
             text: "Paste original Theme Studio JSON, or enter a local absolute file path. Import does not select "

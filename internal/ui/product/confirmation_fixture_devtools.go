@@ -74,10 +74,14 @@ func installConfirmationFixtures(engine *qml.QQmlApplicationEngine,
 			if cancel != nil {
 				cancel()
 			}
-		case "notify":
+		case "notify", "notify-settings":
+			var actions []notifications.Action
+			if command.Action == "notify-settings" {
+				actions = currencySettingsAction()
+			}
 			publisher.Create(notifications.Message{
 				Source: "confirmation-fixture", Group: "live", Severity: notifications.Info,
-				Title: "Fixture update", Message: "The confirmation keeps keyboard focus.",
+				Title: "Fixture update", Message: "The confirmation keeps keyboard focus.", Actions: actions,
 			})
 		case "default", "warning", "destructive":
 			if result != nil {

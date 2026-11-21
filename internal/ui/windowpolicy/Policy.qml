@@ -6,15 +6,16 @@ QtObject {
     property bool attached: false
     property Window window
     property bool expanded: false
+    property bool settingsWindow: false
     // An enabled compositor backend clamps restored bounds in its own coordinate space.
     property bool compositorPlacement: false
     property size savedSize: Qt.size(0, 0)
     readonly property size requestedSize: savedSize.width > 0 && savedSize.height > 0
-        ? savedSize : expanded ? Qt.size(800, 640) : Qt.size(640, 420)
-    readonly property int availableWidth: window ? Math.max(1, window.Screen.desktopAvailableWidth) : 1
-    readonly property int availableHeight: window ? Math.max(1, window.Screen.desktopAvailableHeight) : 1
-    readonly property int minimumWidth: Math.min(480, availableWidth)
-    readonly property int minimumHeight: Math.min(360, availableHeight)
+        ? savedSize : settingsWindow ? Qt.size(1000, 700) : expanded ? Qt.size(800, 640) : Qt.size(640, 420)
+    readonly property int availableWidth: window ? window.Screen.desktopAvailableWidth : 1
+    readonly property int availableHeight: window ? window.Screen.desktopAvailableHeight : 1
+    readonly property int minimumWidth: settingsWindow ? Math.min(720, availableWidth) : Math.min(480, availableWidth)
+    readonly property int minimumHeight: settingsWindow ? Math.min(480, availableHeight) : Math.min(360, availableHeight)
     readonly property size constrainedSize: Qt.size(
         Math.max(minimumWidth, compositorPlacement ? requestedSize.width : Math.min(requestedSize.width, availableWidth)),
         Math.max(minimumHeight, compositorPlacement ? requestedSize.height : Math.min(requestedSize.height, availableHeight)))
@@ -32,7 +33,7 @@ QtObject {
 
     function attach(target) {
         window = target
-        window.objectName = "runix-policy-window"
+        window.objectName = settingsWindow ? "runix-settings-window" : "runix-policy-window"
         window.minimumWidth = Qt.binding(function() { return policy.minimumWidth })
         window.minimumHeight = Qt.binding(function() { return policy.minimumHeight })
         applySize()

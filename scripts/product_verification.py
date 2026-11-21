@@ -24,13 +24,35 @@ FIXTURE_ID = "ZGVza3RvcA." + base64.urlsafe_b64encode(b"nativeproof-alpha.deskto
 
 
 class ProductWindow(NativeWindow):
+
+    def client(self, title="runix", address=None):
+        return super().client(title=title, address=address)
+
+    def settings_client(self, snapshot=None):
+        snapshot = snapshot or self.snapshot()
+        owned = snapshot.get("settings_window", {})
+        if not owned.get("visible"):
+            return None
+        return self.window_client({"address": owned.get("address"),
+                                  "title": owned.get("title") or "runix Settings"})
+
     def frame(self):
-        previous = self.snapshot()["rendering"]["frames"]
-        self.action("render-frame")
+        return self.frame_window("launcher")
+
+    def frame_window(self, window_id):
+        key = {"launcher": "rendering", "settings": "settings_window"}.get(window_id)
+        if not key:
+            raise ValueError("Choose launcher or settings")
+        snapshot = self.snapshot()
+        if window_id == "settings" and not snapshot["settings_window"]["visible"]:
+            raise RuntimeError("Settings is not visible")
+        previous = snapshot[key]["frames"] if window_id == "launcher" else snapshot[key]["rendering"]["frames"]
+        self.action("render-frame", text=window_id)
         def delivered():
-            snapshot = self.snapshot()
-            return snapshot if snapshot["rendering"]["frames"] > previous else None
-        return wait_for(delivered, "a new rendered product frame")
+            current = self.snapshot()
+            state = current[key] if window_id == "launcher" else current[key]["rendering"]
+            return current if state["frames"] > previous else None
+        return wait_for(delivered, "a new rendered " + window_id + " frame")
 
     def search_ready(self, query, count):
         self.focused()
@@ -40,6 +62,7 @@ class ProductWindow(NativeWindow):
                             and state["query"] == query and not state["loading"]
                             and state["generation"] == state["applied_generation"]
                             and state["count"] == count) else None
+
 
 
 class ProductSession:
@@ -231,24 +254,34 @@ class ProductSession:
         self.check("keyboard_search", "Native keys produced the requested query and completed result model.")
         return snapshot
 
-    def capture(self, name="search"):
-        self.stage = "native capture"
+    def capture(self, name="search", window="launcher"):
+        self.stage = "native capture " + window
+        if window not in ("launcher", "settings"):
+            raise ValueError("Choose launcher or settings")
         if not name or any(char not in "abcdefghijklmnopqrstuvwxyz0123456789-_" for char in name):
             raise ValueError("Capture names use lowercase letters, digits, hyphens and underscores")
         image = self.output / (name + ".png")
         if image.exists():
             raise FileExistsError("Capture already exists: " + str(image))
-        self.window.focused()
-        snapshot = self.window.frame()
-        self.window.focused()
-        client = self.window.client()
+        before = self.window.snapshot()
+        client = self.window.client() if window == "launcher" else self.window.settings_client(before)
+        if not client:
+            raise RuntimeError("The selected product window is not mapped: " + window)
+        self.window.focused(client)
+        snapshot = self.window.frame_window(window)
+        self.window.focused(client)
+        client = self.window.client(address=client.get("address"), title=client.get("title"))
+        if not client:
+            raise RuntimeError("The selected product window is no longer mapped: " + window)
         x, y = client["at"]
         width, height = client["size"]
         command("grim", "-g", f"{x},{y} {width}x{height}", str(image))
-        self.window.focused()
+        self.window.focused(client)
         write_json(self.output / (name + ".json"), snapshot)
+        target = snapshot["window"] if window == "launcher" else snapshot["settings_window"]
+        rendering = snapshot["rendering"] if window == "launcher" else target["rendering"]
         self.report["captures"].append(dict(image=image.name, snapshot=name + ".json",
-            status="awaiting_visual_assessment", window=snapshot["window"], rendering=snapshot["rendering"],
+            status="awaiting_visual_assessment", window=target, rendering=rendering,
             compositor_bounds=dict(at=client["at"], size=client["size"])))
         return snapshot
 

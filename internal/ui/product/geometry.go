@@ -29,6 +29,7 @@ type geometryState struct {
 	store                       *usage.Store
 	saved                       *usage.WindowGeometry
 	hyprland                    bool
+	settings                    bool
 	notifications               notifications.Publisher
 	commands                    chan geometryRequest
 	wake                        chan struct{}
@@ -44,11 +45,22 @@ type geometryState struct {
 }
 
 func newGeometryState(hyprland bool, publisher notifications.Publisher) *geometryState {
+	return newWindowGeometryState(hyprland, publisher, false)
+}
+
+func newSettingsGeometryState(hyprland bool, publisher notifications.Publisher) *geometryState {
+	return newWindowGeometryState(hyprland, publisher, true)
+}
+
+func newWindowGeometryState(hyprland bool, publisher notifications.Publisher, settings bool) *geometryState {
+	width, height := 640, 420
+	if settings {
+		width, height = 1000, 700
+	}
 	g := &geometryState{
-		hyprland: hyprland, notifications: publisher,
+		hyprland: hyprland, settings: settings, notifications: publisher,
 		commands: make(chan geometryRequest, 8), wake: make(chan struct{}, 1),
-		stop: make(chan struct{}), done: make(chan struct{}),
-		initialWidth: 640, initialHeight: 420,
+		stop: make(chan struct{}), done: make(chan struct{}), initialWidth: width, initialHeight: height,
 	}
 	g.ctx, g.cancel = context.WithCancel(context.Background())
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -56,7 +68,11 @@ func newGeometryState(hyprland bool, publisher notifications.Publisher) *geometr
 	var err error
 	g.store, err = usage.Open(ctx, usage.Environment{StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME")})
 	if err == nil {
-		g.saved, err = g.store.LoadWindowGeometry(ctx)
+		if settings {
+			g.saved, err = g.store.LoadSettingsWindowGeometry(ctx)
+		} else {
+			g.saved, err = g.store.LoadWindowGeometry(ctx)
+		}
 	}
 	if err != nil {
 		g.report("load", "Could not load window layout", err)
@@ -152,7 +168,11 @@ func (g *geometryState) install(engine *qml.QQmlApplicationEngine) {
 			return false
 		}
 	})
-	engine.RootContext().SetContextProperty("windowGeometry", model.QObject)
+	property := "windowGeometry"
+	if g.settings {
+		property = "settingsWindowGeometry"
+	}
+	engine.RootContext().SetContextProperty(property, model.QObject)
 	go g.run()
 }
 
@@ -165,7 +185,7 @@ func (g *geometryState) qtSize(ctx context.Context) ([2]int, error) {
 			return
 		}
 		for _, window := range qt.QGuiApplication_TopLevelWindows() {
-			if window.ObjectName() == "runix-policy-window" {
+			if window.ObjectName() == g.objectName() {
 				reply <- [2]int{window.Width(), window.Height()}
 				return
 			}
@@ -214,15 +234,21 @@ func (g *geometryState) run() {
 		case request := <-g.commands:
 			if request.Action == "reset" {
 				if g.store != nil {
-					if err := g.store.ResetWindowGeometry(context.Background()); err != nil {
+					var err error
+					if g.settings {
+						err = g.store.ResetSettingsWindowGeometry(context.Background())
+					} else {
+						err = g.store.ResetWindowGeometry(context.Background())
+					}
+					if err != nil {
 						g.report("reset", "Could not reset saved window layout", err)
 						continue
 					}
 				}
-				g.saved = nil
 			}
 			if g.hyprland {
-				if err := placeGeometry(g.ctx, request, g.saved, g.qtSize); err != nil && g.ctx.Err() == nil {
+				if err := placeGeometryForTitle(g.ctx, request, g.saved, g.qtSize, g.windowTitle()); err != nil &&
+					g.ctx.Err() == nil {
 					g.report("restore", "Could not restore window layout", err)
 				}
 			}
@@ -241,7 +267,7 @@ func (g *geometryState) observe(request geometryRequest) {
 	}
 	next := usage.WindowGeometry{Width: request.Width, Height: request.Height}
 	if g.hyprland {
-		client, err := ownGeometry(context.Background())
+		client, err := ownGeometryForTitle(context.Background(), g.windowTitle())
 		if err != nil {
 			g.report("read-position", "Could not read window position", err)
 			return
@@ -256,7 +282,13 @@ func (g *geometryState) observe(request geometryRequest) {
 	}
 	g.saved = &next
 	if g.store != nil {
-		if err := g.store.SaveWindowGeometry(context.Background(), next); err != nil {
+		var err error
+		if g.settings {
+			err = g.store.SaveSettingsWindowGeometry(context.Background(), next)
+		} else {
+			err = g.store.SaveWindowGeometry(context.Background(), next)
+		}
+		if err != nil {
 			g.report("save", "Could not save window layout", err)
 		}
 	}
@@ -276,7 +308,7 @@ func (g *geometryState) close() {
 		return
 	}
 	for _, window := range qt.QGuiApplication_TopLevelWindows() {
-		if window.ObjectName() != "runix-policy-window" {
+		if window.ObjectName() != g.objectName() {
 			continue
 		}
 		g.mu.Lock()
@@ -289,4 +321,18 @@ func (g *geometryState) close() {
 	}
 	close(g.stop)
 	<-g.done
+}
+
+func (g *geometryState) objectName() string {
+	if g.settings {
+		return "runix-settings-window"
+	}
+	return "runix-policy-window"
+}
+
+func (g *geometryState) windowTitle() string {
+	if g.settings {
+		return "runix Settings"
+	}
+	return "runix"
 }

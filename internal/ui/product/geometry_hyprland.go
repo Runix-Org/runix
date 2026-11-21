@@ -14,7 +14,10 @@ import (
 )
 
 type geometryClient struct {
+	Address          string `json:"address"`
 	PID              int    `json:"pid"`
+	Title            string `json:"title"`
+	InitialTitle     string `json:"initialTitle"`
 	Mapped           bool   `json:"mapped"`
 	Floating         bool   `json:"floating"`
 	Fullscreen       int    `json:"fullscreen"`
@@ -36,7 +39,7 @@ type geometryMonitor struct {
 	Disabled  bool    `json:"disabled"`
 }
 
-func ownGeometry(parent context.Context) (*geometryClient, error) {
+func ownGeometryForTitle(parent context.Context, title string) (*geometryClient, error) {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 	output, err := exec.CommandContext(ctx, "hyprctl", "-j", "clients").Output()
@@ -47,15 +50,17 @@ func ownGeometry(parent context.Context) (*geometryClient, error) {
 	if err = json.Unmarshal(output, &clients); err != nil {
 		return nil, err
 	}
-	for _, client := range clients {
-		if client.PID == os.Getpid() && client.Mapped {
-			return &client, nil
+	for i := range clients {
+		client := &clients[i]
+		if client.PID == os.Getpid() && client.Mapped && client.Address != "" &&
+			client.Title == title && client.InitialTitle == title {
+			return client, nil
 		}
 	}
 	return nil, nil
 }
 
-func stableGeometry(ctx context.Context, readQt func(context.Context) ([2]int, error)) (
+func stableGeometryForTitle(ctx context.Context, title string, readQt func(context.Context) ([2]int, error)) (
 	*geometryClient, [2]int, error,
 ) {
 	var previousNative, previousQt [2]int
@@ -63,18 +68,21 @@ func stableGeometry(ctx context.Context, readQt func(context.Context) ([2]int, e
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		client, err := ownGeometry(ctx)
+		client, err := ownGeometryForTitle(ctx, title)
 		if err != nil {
 			return nil, [2]int{}, err
 		}
 		if client != nil && client.Size[0] > 0 && client.Size[1] > 0 {
 			if !prepared {
 				// Normalize before measuring: fullscreen dimensions are not the floating Qt/compositor ratio.
-				code := fmt.Sprintf(`local w=hl.get_window("pid:%d"); `+
-					`if not w or not w.mapped then error("runix window is not mapped") end; `+
+				code := fmt.Sprintf(`local w=nil; for _,c in ipairs(hl.get_windows()) do `+
+					`if c.pid==%d and c.address=="%s" and c.title=="%s" and c.initialTitle=="%s" `+
+					`and c.mapped then w=c; break end end; `+
+					`if not w then error("runix window is not mapped") end; `+
 					`hl.dispatch(hl.dsp.window.fullscreen_state(`+
 					`{action="set",internal=0,client=0,layout_aware=false,window=w})); `+
-					`hl.dispatch(hl.dsp.window.float({action="enable",window=w}))`, os.Getpid())
+					`hl.dispatch(hl.dsp.window.float({action="enable",window=w}))`,
+					os.Getpid(), client.Address, title, title)
 				if err := evaluateGeometry(ctx, code); err != nil {
 					return nil, [2]int{}, err
 				}
@@ -104,9 +112,15 @@ func stableGeometry(ctx context.Context, readQt func(context.Context) ([2]int, e
 func placeGeometry(parent context.Context, request geometryRequest, saved *usage.WindowGeometry,
 	readQt func(context.Context) ([2]int, error),
 ) error {
+	return placeGeometryForTitle(parent, request, saved, readQt, "runix")
+}
+
+func placeGeometryForTitle(parent context.Context, request geometryRequest, saved *usage.WindowGeometry,
+	readQt func(context.Context) ([2]int, error), title string,
+) error {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
-	client, qtSize, err := stableGeometry(ctx, readQt)
+	client, qtSize, err := stableGeometryForTitle(ctx, title, readQt)
 	if err != nil {
 		return err
 	}
@@ -128,18 +142,17 @@ func placeGeometry(parent context.Context, request geometryRequest, saved *usage
 	if current == nil {
 		return fmt.Errorf("the window has no available monitor")
 	}
-	// Wayland buffer DPR can be rounded independently of compositor scaling.
-	// Stable mapped observations also include any application-level Qt scaling.
-	// Scaling is uniform. Independent per-axis ratios amplify integer configure rounding on remap.
 	scale := float64(client.Size[0]) / float64(qtSize[0])
 	width := int(math.Round(float64(request.Width) * scale))
 	height := int(math.Round(float64(request.Height) * scale))
 	x, y, width, height := restoredBounds(saved, monitors, *current, width, height)
-	code := fmt.Sprintf(`local w=hl.get_window("pid:%d"); `+
-		`if not w or not w.mapped then error("runix window is not mapped") end; `+
+	code := fmt.Sprintf(`local w=nil; for _,c in ipairs(hl.get_windows()) do `+
+		`if c.pid==%d and c.address=="%s" and c.title=="%s" and c.initialTitle=="%s" `+
+		`and c.mapped then w=c; break end end; `+
+		`if not w then error("runix window is not mapped") end; `+
 		`hl.dispatch(hl.dsp.window.resize({x=%d,y=%d,relative=false,window=w})); `+
 		`hl.dispatch(hl.dsp.window.move({x=%d,y=%d,relative=false,window=w}))`,
-		os.Getpid(), width, height, x, y)
+		os.Getpid(), client.Address, title, title, width, height, x, y)
 	return evaluateGeometry(ctx, code)
 }
 

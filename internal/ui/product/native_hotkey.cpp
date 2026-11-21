@@ -204,7 +204,7 @@ void tokenDone(void *data, wl_proxy *token, const char *value) {
     n->token = nullptr;
     QObject::disconnect(n->visibility);
     for (QWindow *window : QGuiApplication::topLevelWindows()) {
-        if (window->type() != Qt::Window) continue;
+        if (window->type() != Qt::Window || window->objectName() != QStringLiteral("runix-policy-window")) continue;
         if (window->isVisible()) activateWindow(n, window);
         else n->visibility = QObject::connect(window, &QWindow::visibleChanged, window,
             [n, window](bool visible) { if (visible) activateWindow(n, window); });
@@ -273,10 +273,10 @@ void runix_hotkey_activate(void *value, uint32_t serial) {
     n->token = nullptr;
     QObject::disconnect(n->visibility);
     n->activationToken.clear();
-    // The serialized toggle is queued but has not run on Qt yet. A visible
-    // window is about to hide; do not retain a token for a later unrelated show.
+    // The serialized launcher toggle is queued but has not run on Qt yet. Only
+    // its window may consume this token; an open Settings window is independent.
     for (QWindow *window : QGuiApplication::topLevelWindows())
-        if (window->type() == Qt::Window && window->isVisible()) return;
+        if (window->objectName() == QStringLiteral("runix-policy-window") && window->isVisible()) return;
     n->token = wl_proxy_marshal_flags(n->activation, 1, &tokenInterface, 1, 0, nullptr);
     wl_proxy_add_listener(n->token, reinterpret_cast<void (**)(void)>(const_cast<TokenListener *>(&tokenListener)), n);
     wl_proxy_marshal_flags(n->token, 0, nullptr, 1, 0, serial, native->seat());

@@ -61,6 +61,7 @@ const actionsDriver = `
         property int stage: 0
         property int ticks: 0
         property var captured: null
+        property var settings: null
         property var dialog: null
         property var previousInfo: null
         function fail(message) {
@@ -124,70 +125,75 @@ const actionsDriver = `
                 }
                 if (window.settingsOpen) { fail("stale Settings action navigated"); return }
                 if (!window.openSettingsFromCommand()) { fail("could not open Settings"); return }
-                window.settingsTab = "appearance"
+                if (!window.requestSettingsRoute("appearance")) {
+                    fail("could not route Settings to Appearance"); return
+                }
                 stage++
+                settings = window.settingsWindow
                 break
             case 1:
-                if (!appearanceSettings.item) return
-                captured = window.contextActions[0]
-                if (captured.enabled || window.dispatchContextAction(captured, captured.context)) {
+                if (!settings.currentPanel) return
+                captured = settings.contextActions[0]
+                if (captured.enabled || settings.dispatchContextAction(captured, captured.context)) {
                     fail("disabled scale action executed"); return
                 }
-                importEditor(appearanceSettings.item).text = "{}"
-                captured = window.contextActions.find(function(value) { return value.id === "appearance-import-json" })
+                importEditor(settings.currentPanel).text = "{}"
+                captured = settings.contextActions.` +
+	`find(function(value) { return value.id === "appearance-import-json" })
                 if (!captured.enabled) { fail("import action is not available for guard checks"); return }
-                actionPanel.item.open()
-                dialog = runixPopupComponent.createObject(window.contentItem,
-                    {parent: window.Overlay.overlay, modalScrim: true, width: 200, height: 100})
+                settings.actionsPanel.open()
+                dialog = runixPopupComponent.createObject(settings.contentItem,
+                    {parent: settings.Overlay.overlay, modalScrim: true, width: 200, height: 100})
                 if (!dialog) { fail("could not create the real modal popup"); return }
                 dialog.open()
                 stage++
                 break
             case 2:
                 if (!dialog.opened) return
-                if (!window.modalActive || window.actionInputAllowed || actionPanel.item.opened) {
-                    fail("modal did not invalidate background Actions"); return
+                if (!settings.nativePopupActive || settings.inputAllowed || settings.actionsPanel.opened) {
+                    fail("modal did not invalidate Settings Actions"); return
                 }
                 if (window.requestDesktopNotification(1, 1)) {
                     fail("desktop activation bypassed modal guard"); return
                 }
-                if (window.dispatchContextAction(captured, captured.context)) {
-                    fail("background action passed through modal"); return
+                if (settings.dispatchContextAction(captured, captured.context)) {
+                    fail("Settings action passed through modal"); return
                 }
                 dialog.close()
                 stage++
                 break
             case 3:
-                if (window.nativePopupActive) return
+                if (settings.nativePopupActive) return
                 dialog.destroy()
-                dialog = runixComboBoxComponent.createObject(window.contentItem, {width: 200})
+                dialog = runixComboBoxComponent.createObject(settings.contentItem, {width: 200})
                 dialog.model = ["First", "Second"]
                 dialog.popup.open()
                 stage++
                 break
             case 4:
                 if (!dialog.popup.opened) return
-                window.toggleActions()
-                if (!window.nativePopupActive || window.modalActive || window.actionInputAllowed
-                        || actionPanel.item.opened || window.dispatchContextAction(captured, captured.context)) {
-                    fail("native nonmodal dropdown allowed background Actions"); return
+                settings.toggleActions()
+                if (!settings.nativePopupActive || settings.actionsPanel.opened
+                        || settings.dispatchContextAction(captured, captured.context)) {
+                    fail("native nonmodal dropdown allowed Settings Actions"); return
                 }
                 dialog.popup.close()
                 stage++
                 break
             case 5:
-                if (window.nativePopupActive) return
+                if (settings.nativePopupActive) return
                 previousInfo = window.shortcutInfo
                 window.shortcutInfo = Object.assign({}, previousInfo, {recording: true})
-                actionPanel.item.open()
-                if (window.actionInputAllowed || actionPanel.item.opened
-                        || window.dispatchContextAction(captured, captured.context)) {
-                    fail("recording state allowed background Actions"); return
+                settings.actionsPanel.open()
+                if (settings.inputAllowed || settings.actionsPanel.opened
+                        || settings.dispatchContextAction(captured, captured.context)) {
+                    fail("recording state allowed Settings Actions"); return
                 }
                 window.shortcutInfo = previousInfo
-                if (!window.settingsOpen) { fail("dismissal navigated away from Settings"); return }
+                if (!settings.visible) { fail("launcher dismissal hid Settings"); return }
                 dialog.destroy()
-                window.backFromSettings()
+                importEditor(settings.currentPanel).text = ""
+                settings.requestNavigation({action: "close"})
                 stage++
                 break
             case 6:
@@ -315,10 +321,10 @@ const actionsDriver = `
                 break
             case 19:
                 if (window.confirmationActive || !window.settingsOpen) return
-                if (window.shortcutFormOpen || window.settingsTab !== "appearance") {
+                if (window.shortcutFormOpen || window.settingsWindow.page !== "appearance") {
                     fail("confirmed discard did not perform the captured navigation"); return
                 }
-                window.backFromSettings()
+                settings.requestNavigation({action: "close"})
                 if (!window.openShortcutFormFromCommand()) { fail("could not open hide draft"); return }
                 formField("shortcut-form-name").text = "Retained hidden draft"
                 window.leaveShortcutForm(null)
@@ -489,8 +495,8 @@ const actionsDriver = `
                 stage++
                 break
             case 40:
-                if (!window.settingsOpen || window.settingsTab !== "appearance") return
-                window.backFromSettings()
+                if (!window.settingsOpen || window.settingsWindow.page !== "appearance") return
+                settings.requestNavigation({action: "close"})
                 notifications.item.openDetails(notifications.item.currentEntry, window.searchContext.queryControl)
                 stage++
                 break

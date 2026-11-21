@@ -107,13 +107,22 @@ const createUsage = `CREATE TABLE launch_usage (
 ) STRICT`
 
 const createWindowGeometry = `CREATE TABLE window_geometry (
-	id INTEGER PRIMARY KEY CHECK(id = 1),
-	x INTEGER NOT NULL,
-	y INTEGER NOT NULL,
-	width INTEGER NOT NULL CHECK(width > 0),
-	height INTEGER NOT NULL CHECK(height > 0),
-	positioned INTEGER NOT NULL CHECK(positioned IN (0, 1))
-) STRICT`
+ 	id INTEGER PRIMARY KEY CHECK(id = 1),
+ 	x INTEGER NOT NULL,
+ 	y INTEGER NOT NULL,
+ 	width INTEGER NOT NULL CHECK(width > 0),
+ 	height INTEGER NOT NULL CHECK(height > 0),
+ 	positioned INTEGER NOT NULL CHECK(positioned IN (0, 1))
+ ) STRICT`
+
+const createSettingsWindowGeometry = `CREATE TABLE settings_window_geometry (
+ 	id INTEGER PRIMARY KEY CHECK(id = 1),
+ 	x INTEGER NOT NULL,
+ 	y INTEGER NOT NULL,
+ 	width INTEGER NOT NULL CHECK(width > 0),
+ 	height INTEGER NOT NULL CHECK(height > 0),
+ 	positioned INTEGER NOT NULL CHECK(positioned IN (0, 1))
+ ) STRICT`
 
 // Version 0 may contain an unversioned counter table; later upgrades are transactional.
 func initialize(ctx context.Context, db *sql.DB) (err error) {
@@ -133,29 +142,27 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version < 0 || version > 4 {
-		return fmt.Errorf("unsupported history schema version %d; this build supports version 4", version)
+	if version < 0 || version > 5 {
+		return fmt.Errorf("unsupported history schema version %d; this build supports version 5", version)
 	}
 	var unexpected, tables int
 	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema
-		WHERE name NOT LIKE 'sqlite_%'
-		AND (name NOT IN ('launch_usage', 'window_geometry', 'browser_preference',
-		'notification_meta', 'notification_history', 'notification_owners', 'notification_tombstones')
-		OR type != 'table')`).Scan(&unexpected)
+ 		WHERE name NOT LIKE 'sqlite_%'
+ 		AND (name NOT IN ('launch_usage', 'window_geometry', 'settings_window_geometry', 'browser_preference',
+ 		'notification_meta', 'notification_history', 'notification_owners', 'notification_tombstones')
+ 		OR type != 'table')`).Scan(&unexpected)
 	if err != nil {
 		return err
 	}
 	if unexpected != 0 {
 		return errors.New("history database contains unsupported schema objects")
 	}
-	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema
-		WHERE name = 'launch_usage' AND type = 'table'`).Scan(&tables)
-	if err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema
+ 		WHERE name = 'launch_usage' AND type = 'table'`).Scan(&tables); err != nil {
 		return err
 	}
 	if version == 0 {
 		if tables != 0 {
-			// Validate before changing the schema, including SQLite's dynamic value types.
 			if err = validateSchema(ctx, tx, false); err != nil {
 				return err
 			}
@@ -170,13 +177,11 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 			return err
 		}
 		if tables != 0 {
-			_, err = tx.ExecContext(ctx, `INSERT INTO launch_usage SELECT provider_id, item_id, launch_count
-				FROM launch_usage_old; DROP TABLE launch_usage_old`)
-			if err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO launch_usage SELECT provider_id, item_id, launch_count
+ 			FROM launch_usage_old; DROP TABLE launch_usage_old`); err != nil {
 				return err
 			}
 		}
-		// Legacy counters are now canonical v1 before the geometry upgrade.
 		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 1"); err != nil {
 			return err
 		}
@@ -214,10 +219,21 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 			return err
 		}
 	}
+	if version < 5 {
+		if _, err = tx.ExecContext(ctx, createSettingsWindowGeometry); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 5"); err != nil {
+			return err
+		}
+	}
 	if err = validateSchema(ctx, tx, true); err != nil {
 		return err
 	}
 	if err = validateGeometrySchema(ctx, tx); err != nil {
+		return err
+	}
+	if err = validateGeometryTable(ctx, tx, "settings_window_geometry"); err != nil {
 		return err
 	}
 	if err = validateBrowserSchema(ctx, tx); err != nil {
@@ -319,25 +335,31 @@ func validateSchema(ctx context.Context, tx *sql.Tx, requireStrict bool) error {
 }
 
 func validateGeometrySchema(ctx context.Context, tx *sql.Tx) error {
+	return validateGeometryTable(ctx, tx, "window_geometry")
+}
+
+func validateGeometryTable(ctx context.Context, tx *sql.Tx, table string) error {
+	if table != "window_geometry" && table != "settings_window_geometry" {
+		return errors.New("history database has an unsupported geometry table")
+	}
 	var columns, matching, strict int
-	err := tx.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(
-		(name = 'id' AND type = 'INTEGER' AND pk = 1) OR
-		(name = 'x' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0) OR
-		(name = 'y' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0) OR
-		(name = 'width' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0) OR
-		(name = 'height' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0) OR
-		(name = 'positioned' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0)), 0)
-		FROM pragma_table_info('window_geometry')`).Scan(&columns, &matching)
-	if err != nil {
+	query := `SELECT count(*), coalesce(sum(
+ 		(name = 'id' AND type = 'INTEGER' AND pk = 1) OR
+ 		(name = 'x' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0) OR
+ 		(name = 'y' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0) OR
+ 		(name = 'width' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0) OR
+ 		(name = 'height' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0) OR
+ 		(name = 'positioned' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0)), 0)
+ 		FROM pragma_table_info(?)`
+	if err := tx.QueryRowContext(ctx, query, table).Scan(&columns, &matching); err != nil {
 		return err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT coalesce(sum(strict), 0) FROM pragma_table_list
-		WHERE schema = 'main' AND name = 'window_geometry'`).Scan(&strict)
-	if err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(strict), 0) FROM pragma_table_list
+ 		WHERE schema = 'main' AND name = ?`, table).Scan(&strict); err != nil {
 		return err
 	}
 	if columns != 6 || matching != 6 || strict != 1 {
-		return errors.New("history database has an incompatible window_geometry table")
+		return fmt.Errorf("history database has an incompatible %s table", table)
 	}
 	return nil
 }

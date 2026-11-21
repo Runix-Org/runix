@@ -8,38 +8,38 @@ QtObject {
     property var dismiss: null
     property var controls: ({})
 
-    function registerControl(id, item, role, label, actions, activate, secret) {
+    function registerControl(id, item, role, label, actions, activate, secret, ownerWindow) {
         controls[id] = {item: item, role: role, label: label, actions: actions,
-                        activate: activate, secret: secret === true}
+                        activate: activate, secret: secret === true, window: ownerWindow || window}
     }
 
-    function fail(code, message) {
-        return {error: {code: code, message: message}}
-    }
+    function owner(entry) { return entry.window || window }
 
     function describe(id, entry) {
         const item = entry.item
+        const ownerWindow = owner(entry)
         if (!item)
             return {id: id, destroyed: true, actions: []}
-        const origin = item.mapToItem(window.contentItem, 0, 0)
+        const origin = item.mapToItem(ownerWindow.contentItem, 0, 0)
         const bounds = {x: origin.x, y: origin.y, width: item.width, height: item.height}
         let left = Math.max(0, origin.x)
         let top = Math.max(0, origin.y)
-        let right = Math.min(window.width, origin.x + item.width)
-        let bottom = Math.min(window.height, origin.y + item.height)
+        let right = Math.min(ownerWindow.width, origin.x + item.width)
+        let bottom = Math.min(ownerWindow.height, origin.y + item.height)
         for (let parent = item.parent; parent; parent = parent.parent) {
             if (parent.clip) {
-                const p = parent.mapToItem(window.contentItem, 0, 0)
+                const p = parent.mapToItem(ownerWindow.contentItem, 0, 0)
                 left = Math.max(left, p.x)
                 top = Math.max(top, p.y)
                 right = Math.min(right, p.x + parent.width)
                 bottom = Math.min(bottom, p.y + parent.height)
             }
         }
-        const visible = window.visible && item.visible && item.opacity > 0
+        const visible = ownerWindow.visible && item.visible && item.opacity > 0
         const inView = visible && right > left && bottom > top
         const description = {id: id, role: entry.role, label: entry.label, visible: visible,
                 enabled: item.enabled, focused: item.activeFocus,
+                window_id: ownerWindow === window ? windowID : ownerWindow.objectName,
                 value: entry.secret ? null : entry.readValue ? entry.readValue()
                     : String(item.text === undefined ? "" : item.text),
                 redacted: entry.secret, actions: entry.actions, bounds: bounds,
@@ -50,6 +50,13 @@ QtObject {
         if (!entry.secret && entry.inspect) description.model = entry.inspect()
         return description
     }
+
+
+
+    function fail(code, message) {
+        return {error: {code: code, message: message}}
+    }
+
 
     function dispatch(request) {
         if (!window)
@@ -76,7 +83,8 @@ QtObject {
             return fail("destroyed", "The control has been destroyed")
         if (!item.enabled)
             return fail("disabled", "The control is disabled")
-        if (!window.visible || !item.visible)
+        const ownerWindow = entry.window || window
+        if (!ownerWindow.visible || !item.visible)
             return fail("hidden", "The control is hidden")
         if (typeof entry.handleAction === "function")
             return entry.handleAction(request)

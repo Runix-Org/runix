@@ -150,13 +150,24 @@ func (s *StoreSuite) TestGeometryRoundTripResetAndCounts() {
 	loaded, err := store.LoadWindowGeometry(context.Background())
 	s.Require().NoError(err)
 	s.Equal(&geometry, loaded)
-	// Reopen the same database to cover persistence across Store connections.
+	settings := WindowGeometry{X: 120, Y: 80, Width: 1000, Height: 700, Positioned: true}
+	s.Require().NoError(store.SaveSettingsWindowGeometry(context.Background(), settings))
+	settingsLoaded, err := store.LoadSettingsWindowGeometry(context.Background())
+	s.Require().NoError(err)
+	s.Equal(&settings, settingsLoaded)
 	reopened, err := Open(context.Background(), env)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(reopened.Close(context.Background())) })
 	loaded, err = reopened.LoadWindowGeometry(context.Background())
 	s.Require().NoError(err)
 	s.Equal(&geometry, loaded)
+	settingsLoaded, err = reopened.LoadSettingsWindowGeometry(context.Background())
+	s.Require().NoError(err)
+	s.Equal(&settings, settingsLoaded)
+	s.Require().NoError(reopened.ResetSettingsWindowGeometry(context.Background()))
+	settingsLoaded, err = reopened.LoadSettingsWindowGeometry(context.Background())
+	s.Require().NoError(err)
+	s.Nil(settingsLoaded)
 	s.Require().NoError(reopened.ResetWindowGeometry(context.Background()))
 	loaded, err = reopened.LoadWindowGeometry(context.Background())
 	s.Require().NoError(err)
@@ -222,7 +233,7 @@ func (s *StoreSuite) TestLegacyMigrationPreservesCounts() {
 	s.Equal(int64(7), counts[launchable.Identity{ProviderID: "links", ItemID: "missing.desktop"}])
 	var version int
 	s.Require().NoError(store.db.QueryRowContext(context.Background(), "PRAGMA user_version").Scan(&version))
-	s.Equal(4, version)
+	s.Equal(5, version)
 	s.Require().NoError(store.Increment(context.Background(), launchable.Identity{
 		ProviderID: "desktop", ItemID: "missing.desktop",
 	}))
@@ -236,7 +247,7 @@ func (s *StoreSuite) TestRejectedDatabasesRemainUnchanged() {
 			switch kind {
 			case "newer":
 				s.exec(db, createUsage+`; INSERT INTO launch_usage VALUES ('desktop', 'app', 9);
-					PRAGMA user_version = 5`)
+ 					PRAGMA user_version = 6`)
 			case "negative version":
 				s.exec(db, "PRAGMA user_version = -1")
 			case "foreign":

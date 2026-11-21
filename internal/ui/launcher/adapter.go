@@ -213,7 +213,8 @@ func (a *Adapter) runOperations() {
 // Request submits a GUI-originated operation without blocking the event loop.
 // Call only on the GUI thread, including during shutdown.
 func (a *Adapter) Request(command string) bool {
-	if command != "show" && command != "hide" && command != "toggle" {
+	if command != "show" && command != "hide" && command != "toggle" &&
+		command != "focus-settings" && !isSettingsCommand(command) {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(a.ctx, 1500*time.Millisecond)
@@ -306,7 +307,7 @@ func (a *Adapter) gui(ctx context.Context, command string) (bool, error) {
 
 // Handle accepts one operation at a time; callers never wait for a previous request.
 func (a *Adapter) Handle(parent context.Context, command string) error {
-	if !isActivationCommand(command) && !isSettingsCommand(command) {
+	if !isActivationCommand(command) && !isSettingsCommand(command) && command != "focus-settings" {
 		return errors.New("unknown activation command")
 	}
 	if isSettingsCommand(command) && a.navigation == nil {
@@ -339,19 +340,28 @@ func isSettingsCommand(command string) bool {
 }
 
 func (a *Adapter) handle(parent context.Context, command string) error {
-	destination := command
-	settings := isSettingsCommand(destination)
-	if settings && destination != "settings" && destination != "settings:appearance" &&
-		destination != "settings:shortcut" {
-		return fmt.Errorf("settings destination %q is unavailable", destination)
-	}
-	if settings {
-		command = "show"
-	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	stop := context.AfterFunc(a.ctx, cancel)
 	defer stop()
+	if command == "focus-settings" {
+		if a.hyprland {
+			return focusOwnWindow(ctx, "runix Settings")
+		}
+		return nil
+	}
+	if isSettingsCommand(command) {
+		if command != "settings" && command != "settings:appearance" && command != "settings:shortcut" {
+			return fmt.Errorf("settings destination %q is unavailable", command)
+		}
+		if err := a.navigate(ctx, navigationDestination(command)); err != nil {
+			return err
+		}
+		if a.hyprland {
+			return focusOwnWindow(ctx, "runix Settings")
+		}
+		return nil
+	}
 	visible, err := a.gui(ctx, "state")
 	if err != nil {
 		return err
@@ -369,21 +379,14 @@ func (a *Adapter) handle(parent context.Context, command string) error {
 		}
 	}
 	if show {
-		if !visible {
-			a.previousMu.Lock()
-			a.previous = active
-			a.previousMu.Unlock()
-		}
+		a.previousMu.Lock()
+		a.previous = active
+		a.previousMu.Unlock()
 		if _, err = a.gui(ctx, "show"); err != nil {
 			return err
 		}
 		if a.hyprland {
-			if err = focusOwn(ctx); err != nil {
-				return err
-			}
-		}
-		if settings {
-			return a.navigate(ctx, navigationDestination(destination))
+			return focusOwn(ctx)
 		}
 		return nil
 	}
@@ -397,7 +400,7 @@ func (a *Adapter) handle(parent context.Context, command string) error {
 	if focusErr != nil {
 		return focusErr
 	}
-	if a.hyprland && visible && active.PID == os.Getpid() {
+	if a.hyprland && visible && active.PID == os.Getpid() && active.Title != "runix Settings" {
 		return restoreFocus(ctx, previous)
 	}
 	return nil

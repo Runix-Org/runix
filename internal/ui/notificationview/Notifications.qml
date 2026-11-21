@@ -6,6 +6,8 @@ import QtQuick.Window
 Item {
     id: root
     property var hostWindow
+    property bool presentationVisible: !!hostWindow && hostWindow.visible
+    onPresentationVisibleChanged: request("visible", 0, presentationVisible)
     property var searchControl
     property bool recording: false
     property bool guarded: false
@@ -93,7 +95,7 @@ Item {
         request("presented", presented)
     }
     onHostWindowChanged: {
-        if (hostWindow) request("visible", 0, hostWindow.visible)
+        if (hostWindow) request("visible", 0, presentationVisible)
         Qt.callLater(acknowledgePresentation)
     }
     function usableFocus(item) {
@@ -194,13 +196,13 @@ Item {
                 Qt.callLater(root.acknowledgePresentation)
             }
             Component.onCompleted: {
-                if (root.hostWindow) send("visible", 0, root.hostWindow.visible)
+                if (root.hostWindow) send("visible", 0, root.presentationVisible)
                 Qt.callLater(root.acknowledgePresentation)
             }
             Connections {
                 target: root.hostWindow
                 function onVisibleChanged() {
-                    send("visible", 0, root.hostWindow.visible)
+                    send("visible", 0, root.presentationVisible)
                     Qt.callLater(root.acknowledgePresentation)
                 }
             }

@@ -89,10 +89,13 @@ func watchWindowRules(parent context.Context, conn net.Conn,
 }
 
 func setWindowRules(ctx context.Context, enabled bool) error {
-	// Hyprland updates a named rule in place. One name is reused after reloads
-	// and process restarts; fullscreen_state must never affect a foreign window.
-	code := fmt.Sprintf(`hl.window_rule({name="runix-window",enabled=%t,`+
-		`match={class="^runix$"},float=true,suppress_event="fullscreen maximize"})`, enabled)
+	// Exact titles keep launcher sizing behavior off the independently resizable settings host.
+	code := fmt.Sprintf(`hl.window_rule({name="runix-launcher-window",enabled=%t,`+
+		`match={class="^runix$",title="^runix$"},float=true,`+
+		`suppress_event="fullscreen maximize"}); `+
+		`hl.window_rule({name="runix-settings-window",enabled=%t,`+
+		`match={class="^runix$",title="^runix Settings$"},float=true,`+
+		`suppress_event="fullscreen maximize"})`, enabled, enabled)
 	output, err := exec.CommandContext(ctx, "hyprctl", "eval", code).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("apply Hyprland window rules: %w: %s", err, strings.TrimSpace(string(output)))

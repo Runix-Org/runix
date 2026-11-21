@@ -50,8 +50,9 @@ func startDesktopActions(
 					if !requestDesktopRoute(engine, root, action) {
 						return
 					}
-					visible := root.Property("visible").ToBool()
-					if !visible && !lifecycle.Request("show") {
+					if root.Property("settingsOpen").ToBool() {
+						lifecycle.Request("focus-settings")
+					} else if !root.Property("visible").ToBool() && !lifecycle.Request("show") {
 						fmt.Fprintln(os.Stderr, "desktop notification action could not show runix")
 					}
 				})

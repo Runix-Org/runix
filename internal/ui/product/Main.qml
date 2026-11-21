@@ -50,7 +50,45 @@ ApplicationWindow {
     property bool shortcutStarted: false
     property bool shortcutStartupResolved: false
     property int searchResetSignal: 0
-    property bool settingsOpen: false
+    property var settingsWindow: runixSettingsWindowComponent.createObject(window, {owner: window})
+    readonly property bool settingsOpen: !!settingsWindow && settingsWindow.visible
+    readonly property string settingsTab: settingsWindow ? settingsWindow.page : "general"
+    property var feedbackHost: window
+    property var decisionHost: null
+    readonly property var feedbackFooter: feedbackHost === settingsWindow && settingsWindow ? settingsWindow.actionFooter : contextFooter.item
+    function useFeedbackHost(host) {
+        if (confirmationActive || notificationFocused) return
+        feedbackHost = host && host.visible ? host : settingsWindow && settingsWindow.visible ? settingsWindow : window
+    }
+    function updateNotificationVisibility() {
+        if (notifications.item) notifications.item.presentationVisible = window.visible || settingsOpen
+    }
+    function prepareConfirmation(host) {
+        if (!confirmationActive) decisionHost = host
+        updateConfirmationAvailability()
+    }
+    function confirmationCommand(command) {
+        const bridge = confirmationBridge.itemAt(0)
+        if (bridge) bridge.send(command)
+    }
+    function resetLauncherLayout() { geometryCommands.itemAt(0).request("reset") }
+    function closeNotificationDetails() { return notifications.item && notifications.item.closeFocusedDetails() }
+    function bindNotificationFooter(footer, host) {
+        footer.notificationEntry = Qt.binding(function() { return notifications.item ? notifications.item.currentEntry : null })
+        footer.notificationProgress = Qt.binding(function() { return notifications.item ? notifications.item.progress : -1 })
+        footer.notificationAllowed = Qt.binding(function() {
+            return feedbackHost === host && !!notifications.item && notifications.item.toastAllowed
+        })
+        footer.reducedMotion = Qt.binding(function() { return !!notifications.item && notifications.item.reducedMotion })
+        footer.notificationOpened.connect(function() { if (notifications.item) notifications.item.focusNotifications() })
+        footer.notificationReadingChanged.connect(function(reading) {
+            if (feedbackHost === host && notifications.item) notifications.item.reading(reading)
+        })
+    }
+    onActiveChanged: {
+        if (active) useFeedbackHost(window)
+        updateConfirmationAvailability()
+    }
     property bool onboarding: false
     property bool historyOpen: false
     property int historyRequestEpoch: -1
@@ -59,11 +97,14 @@ ApplicationWindow {
         return !onboarding && !shortcutInfo.recording && !confirmationActive && !nativePopupActive
             && !shortcutFormOpen && !launchInfo.busy && !notificationFocused
             && !(actionPanel.item && actionPanel.item.opened)
+            && !(settingsWindow && settingsWindow.nativePopupActive)
+            && !(settingsWindow && settingsWindow.actionsPanel && settingsWindow.actionsPanel.opened)
     }
     function requestDesktopNotification(id, revision) {
         if (!canRequestDesktopNotification()) return false
         const request = {id: id, revision: revision, epoch: actionEpoch}
-        if (window.visible) {
+        useFeedbackHost(settingsOpen ? settingsWindow : window)
+        if (feedbackHost.visible) {
             return notifications.item && notifications.item.openDesktopDetails(id, revision)
         }
         pendingDesktopNotification = request
@@ -72,7 +113,7 @@ ApplicationWindow {
     function completeDesktopNotification() {
         const request = pendingDesktopNotification
         pendingDesktopNotification = null
-        if (!request || request.epoch !== actionEpoch || !window.visible
+        if (!request || request.epoch !== actionEpoch || !feedbackHost.visible
                 || !canRequestDesktopNotification()) return false
         return notifications.item && notifications.item.openDesktopDetails(request.id, request.revision)
     }
@@ -85,7 +126,7 @@ ApplicationWindow {
     function openNotificationsHistoryFromCommand() {
         if (!canOpenHistory() || historyRequestEpoch >= 0 && historyRequestEpoch !== actionEpoch) return false
         historyRequestEpoch = -1
-        settingsOpen = false
+        useFeedbackHost(window)
         historyOpen = true
         return true
     }
@@ -122,7 +163,7 @@ ApplicationWindow {
     readonly property bool confirmationActive: !!confirmationInfo.active
         || !!confirmationDialog.item && confirmationDialog.item.active
     readonly property bool confirmationBlocked: onboarding || !!shortcutInfo.recording || notificationFocused
-        || nativePopupActive && !confirmationActive
+        || (nativePopupActive || settingsWindow && settingsWindow.nativePopupActive) && !confirmationActive
     property Item confirmationInvokingFocus: null
     property bool confirmationRestorePending: false
     property int confirmationFocusEpoch: 0
@@ -132,49 +173,59 @@ ApplicationWindow {
         if (!confirmationActive) Qt.callLater(function() {
             window.applySettingsRoute()
             window.restoreConfirmationFocus()
+            decisionHost = null
         })
     }
     function updateConfirmationAvailability(visible) {
         const bridge = confirmationBridge.itemAt(0)
         if (bridge) bridge.send({action: "availability",
-            visible: visible === undefined ? window.visible : visible,
+            visible: visible === undefined ? window.visible || settingsOpen : visible,
             allowed: !confirmationBlocked})
     }
-    function usableFocus(item) {
-        if (!item || item.Window.window !== window) return false
+    function usableFocus(item, host) {
+        if (!item || item.Window.window !== (host || window)) return false
         for (let owner = item; owner; owner = owner.parent)
             if (!owner.visible || !owner.enabled) return false
         return true
     }
     function restoreConfirmationFocus() {
-        if (!confirmationRestorePending || !window.visible || confirmationActive || nativePopupActive
-                || shortcutInfo.recording || onboarding) return
-        const target = usableFocus(confirmationInvokingFocus) ? confirmationInvokingFocus : null
+        const host = decisionHost || window
+        if (!confirmationRestorePending || !host.visible || confirmationActive || nativePopupActive
+                || settingsWindow && settingsWindow.nativePopupActive || shortcutInfo.recording || onboarding) return
+        const target = usableFocus(confirmationInvokingFocus, host) ? confirmationInvokingFocus : null
         confirmationRestorePending = false
         confirmationInvokingFocus = null
         if (target) target.forceActiveFocus(Qt.TabFocusReason)
+        else if (host === settingsWindow && settingsWindow.actionFocusControl)
+            settingsWindow.actionFocusControl.forceActiveFocus(Qt.TabFocusReason)
         else restoreFormOrSearchFocus()
     }
     function presentConfirmation() {
         if (!confirmationDialog.item) return
-        if (!confirmationInfo.active || !window.visible) { confirmationDialog.item.dismiss(); return }
+        if (!confirmationInfo.active) { confirmationDialog.item.dismiss(); return }
+        if (!decisionHost) decisionHost = settingsWindow && settingsWindow.active ? settingsWindow : window
+        if (!decisionHost.visible) { confirmationDialog.item.dismiss(); return }
         if (confirmationDialog.item.inspect().id === confirmationInfo.id && confirmationDialog.item.active) return
         if (actionPanel.item && actionPanel.item.opened) actionPanel.item.close(true)
-        confirmationInvokingFocus = window.activeFocusItem
+        if (settingsWindow && settingsWindow.actionsPanel && settingsWindow.actionsPanel.opened)
+            settingsWindow.actionsPanel.close(true)
+        confirmationInvokingFocus = decisionHost.activeFocusItem
         confirmationRestorePending = true
         confirmationFocusEpoch++
+        confirmationDialog.item.hostWindow = decisionHost
         confirmationDialog.item.present(confirmationInfo)
-        launcher.query = confirmationDialog.item.cancelControl
+        if (decisionHost === window) launcher.query = confirmationDialog.item.cancelControl
     }
     function openShortcutFormFromCommand() {
-        if (!window.visible || historyOpen || settingsOpen || onboarding || shortcutFormOpen || confirmationActive
-                || nativePopupActive || !shortcutForm.item) return false
+        if (!window.visible || historyOpen || onboarding || shortcutFormOpen || confirmationActive
+                || nativePopupActive || !shortcutForm.item || shortcutInfo.recording) return false
         shortcutForm.item.request("open")
         return shortcutFormOpen
     }
     function leaveShortcutForm(route) {
         if (confirmationActive || confirmationBlocked) return false
         if (actionPanel.item && actionPanel.item.opened) actionPanel.item.close(true)
+        prepareConfirmation(window)
         updateConfirmationAvailability()
         if (!shortcutFormOpen || shortcutFormInfo.busy) return false
         return shortcutForm.item.request("leave", {navigation: route || "back"})
@@ -183,7 +234,8 @@ ApplicationWindow {
         launcher.query = confirmationActive && confirmationDialog.item ? confirmationDialog.item.cancelControl
             : shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
             : historyOpen && historyPanel.item ? historyPanel.item.focusControl
-            : settingsOpen ? backButton.item : searchContext ? searchContext.queryControl : null
+            : onboarding && onboardingShortcut.item ? onboardingShortcut.item.actionFocusControl
+            : searchContext ? searchContext.queryControl : null
         if (window.visible && !confirmationActive && !nativePopupActive && usableFocus(launcher.query))
             launcher.query.forceActiveFocus()
     }
@@ -194,7 +246,7 @@ ApplicationWindow {
     property int actionEpoch: 0
     readonly property string actionSurface: notificationFocused ? "notification-details"
         : shortcutFormOpen ? "create-shortcut" : historyOpen ? "notifications-history"
-        : settingsOpen ? (onboarding || settingsTab === "shortcut" ? "shortcut" : settingsTab) : "search"
+        : onboarding ? "shortcut" : "search"
     // Modal scrims opt into the guard; they remain above this nonmodal overlay.
     Overlay.modal: Rectangle {
         property bool runixModalGuard: true
@@ -214,7 +266,8 @@ ApplicationWindow {
         && !!notifications.item.expanded
     readonly property bool actionInputAllowed: window.visible && !nativePopupActive && !notificationFocused
         && !confirmationActive && !shortcutInfo.recording
-    readonly property bool contextualInputAllowed: window.visible && !nativePopupActive
+    readonly property bool contextualInputAllowed: (window.visible || notificationFocused && feedbackHost === settingsWindow && settingsOpen)
+        && !nativePopupActive && !(settingsWindow && settingsWindow.nativePopupActive)
         && !confirmationActive && !shortcutInfo.recording
     readonly property string actionContextKey: actionSurface + ":" + actionEpoch + ":" + (actionSurface === "notification-details"
         ? JSON.stringify([notifications.item.expanded.id, notifications.item.expanded.action_revision])
@@ -226,9 +279,6 @@ ApplicationWindow {
         : actionSurface === "create-shortcut" ? JSON.stringify([shortcutFormInfo.instance,
             shortcutFormInfo.revision, shortcutFormInfo.busy, shortcutFormInfo.private_supported])
         : actionSurface === "notifications-history" ? (historyPanel.item ? historyPanel.item.actionRevision : "")
-        : actionSurface === "general" ? (networkSettings.item ? networkSettings.item.actionRevision : "")
-        : actionSurface === "appearance" ? (appearanceSettings.item ? appearanceSettings.item.actionRevision : "")
-        : actionSurface === "calculator" ? (calculatorSettings.item ? calculatorSettings.item.actionRevision : "")
         : actionSurface === "shortcut" ? JSON.stringify([onboarding, shortcutInfo.saved, shortcutInfo.candidate,
                                                          shortcutInfo.can_save, shortcutInfo.recording]) : "")
     function action(id, label, enabled, busy, destructive, shortcut) {
@@ -292,18 +342,6 @@ ApplicationWindow {
             }
             return values
         }
-        if (actionSurface === "general" && networkSettings.item)
-            return networkSettings.item.contextActions.map(function(value) {
-                return Object.assign({}, value, {context: actionContextKey})
-            })
-        if (actionSurface === "appearance" && appearanceSettings.item)
-            return appearanceSettings.item.contextActions.map(function(value) {
-                return Object.assign({}, value, {context: actionContextKey})
-            })
-        if (actionSurface === "calculator" && calculatorSettings.item)
-            return calculatorSettings.item.contextActions.map(function(value) {
-                return Object.assign({}, value, {context: actionContextKey})
-            })
         if (actionSurface === "shortcut" && shortcutContext) {
             const info = shortcutInfo, ready = !info.busy && !info.recording
             const values = [action("apply", onboarding ? "Save and continue" : "Save",
@@ -326,8 +364,7 @@ ApplicationWindow {
             return notifications.item.dispatchFor(captured.notificationAction, entry)
         }
         if (actionSurface === "search" && selectedTarget.kind === "calculator") {
-            if (onboarding || settingsOpen || !searchContext || !calculatorContext
-                    || !calculatorInfo.visible) return false
+            if (onboarding || !searchContext || !calculatorContext || !calculatorInfo.visible) return false
             const operation = ({copy: "copy", "copy-expression": "copy-expression",
                 "put-answer": "put-answer", "refresh-rates": "refresh-rates"})[current.id]
             if (!operation) return false
@@ -338,24 +375,20 @@ ApplicationWindow {
             if (current.id === "primary")
                 searchContext.activatePrimary({id: searchInfo.selected_id, generation: searchInfo.applied_generation})
             else if (shortcutForm.item && (current.id === "edit-shortcut" || current.id === "delete-shortcut")) {
+                prepareConfirmation(window)
                 shortcutForm.item.request(current.id === "edit-shortcut" ? "open-edit" : "open-delete",
                     {target_id: searchInfo.selected_id, generation: searchInfo.applied_generation})
             } else return false
         } else if (actionSurface === "create-shortcut" && shortcutForm.item) {
             shortcutForm.item.submit()
         } else if (actionSurface === "notifications-history" && historyPanel.item) {
+            prepareConfirmation(window)
             return historyPanel.item.dispatchCaptured(captured.historyAction)
-        } else if (actionSurface === "general" && networkSettings.item) {
-            return networkSettings.item.dispatchAction(current.id)
-        } else if (actionSurface === "appearance" && appearanceSettings.item) {
-            return appearanceSettings.item.dispatchAction(current.id)
-        } else if (actionSurface === "calculator" && calculatorSettings.item) {
-            return calculatorSettings.item.dispatchAction(current.id)
         } else if (actionSurface === "shortcut") {
             if (current.id === "leave") {
                 shortcutRequest("cancel")
                 if (onboarding) shortcutRequest("skip")
-                else settingsOpen = false
+                else return false
             } else shortcutRequest(current.id)
         } else return false
         return true
@@ -389,62 +422,47 @@ ApplicationWindow {
         shortcutRequest("startup")
     }
     function openSettingsFromCommand() {
-        if (historyOpen || shortcutFormOpen || confirmationActive || nativePopupActive) return false
-        if (!window.visible || window.settingsOpen || window.onboarding) return false
-        window.settingsOpen = true
-        window.shortcutRequest("refresh")
-        return true
+        if (!window.visible || historyOpen || onboarding || shortcutInfo.recording) return false
+        return requestSettingsRoute("settings")
     }
     property string pendingSettingsRoute: ""
-    property bool focusScaleOnLoad: false
     function requestSettingsRoute(section) {
-        if (!["settings", "general", "appearance", "shortcut", "browser", "calculator"].includes(section)
-                || window.shortcutInfo.recording
-                || confirmationActive || nativePopupActive) return false
-        if (window.shortcutStartupResolved && window.onboarding) return false
+        if (!section || shortcutInfo.recording || confirmationActive || nativePopupActive
+                || settingsWindow && settingsWindow.nativePopupActive) return false
+        if (shortcutStartupResolved && onboarding) return false
         if (shortcutFormOpen) return leaveShortcutForm(section)
-        pendingSettingsRoute = section === "settings" ? "general" : section
-        applySettingsRoute()
-        return true
+        pendingSettingsRoute = section
+        return applySettingsRoute() || !shortcutStartupResolved
     }
     function applySettingsRoute() {
-        if (!pendingSettingsRoute || !shortcutStartupResolved || onboarding || confirmationActive) return
-        if (pendingSettingsRoute === "notifications-history" && nativePopupActive) return
+        if (!pendingSettingsRoute || !shortcutStartupResolved || onboarding || confirmationActive) return false
         const section = pendingSettingsRoute
         pendingSettingsRoute = ""
-        if (section === "notifications-history") {
-            requestNotificationsHistory()
-            return
+        if (section === "notifications-history") return requestNotificationsHistory()
+        const route = section === "settings" && settingsWindow.navigation.current
+            ? settingsWindow.navigation.current.route : {page: section}
+        const accepted = settingsWindow.openRoute(route)
+        if (accepted) {
+            shortcutRequest("refresh")
+            useFeedbackHost(settingsWindow)
+            requestVisibility("focus-settings")
         }
-        shortcutRequest("cancel")
-        historyOpen = false
-        settingsTab = section
-        focusScaleOnLoad = section === "appearance"
-        settingsOpen = true
-        shortcutRequest("refresh")
-        Qt.callLater(function() {
-            if (!window.confirmationActive && window.visible && section === "appearance" && appearanceSettings.item) {
-                focusScaleOnLoad = false
-                appearanceSettings.item.focusScale()
-            }
-        })
+        return accepted
     }
     onShortcutStartupResolvedChanged: Qt.callLater(window.applySettingsRoute)
     onOnboardingChanged: { actionEpoch++; Qt.callLater(window.applySettingsRoute) }
-    function backFromSettings() {
-        if (!window.onboarding) window.searchResetSignal++
-        window.settingsOpen = false
-    }
-    property string settingsTab: "general"
-    onSettingsOpenChanged: { actionEpoch++; if (!settingsOpen) shortcutRequest("cancel") }
-    onSettingsTabChanged: { actionEpoch++; if (settingsTab !== "shortcut") shortcutRequest("cancel") }
     onNativePopupActiveChanged: if (!nativePopupActive) Qt.callLater(window.applySettingsRoute)
     onVisibleChanged: {
         if (visible) Qt.callLater(window.completeDesktopNotification)
-        if (!visible) { shortcutRequest("cancel"); confirmationInvokingFocus = null }
+        if (!visible && (!settingsWindow || !settingsWindow.active)) shortcutRequest("cancel")
         if (!visible && pendingSettingsRoute === "notifications-history") pendingSettingsRoute = ""
         updateConfirmationAvailability()
-        if (!visible && confirmationDialog.item) confirmationDialog.item.dismiss()
+        updateNotificationVisibility()
+        if (!visible && decisionHost === window && confirmationDialog.item) {
+            confirmationInvokingFocus = null
+            confirmationDialog.item.dismiss()
+        }
+        if (!visible && feedbackHost === window) useFeedbackHost(settingsWindow)
     }
     Repeater {
         id: launchRepeater
@@ -505,12 +523,17 @@ ApplicationWindow {
             if (notifications.item && notifications.item.closeFocusedDetails()) return
             if (window.historyOpen) { window.backFromHistory(); return }
             if (window.shortcutFormOpen) { window.leaveShortcutForm(null); return }
-            if (window.settingsOpen && !window.onboarding) {
-                window.backFromSettings()
-                return
-            }
+            if (window.onboarding) return
             window.requestVisibility("hide")
         }
+    }
+    Shortcut {
+        sequence: "Ctrl+,"
+        context: Qt.WindowShortcut
+        autoRepeat: false
+        enabled: window.visible && !window.onboarding && !window.shortcutInfo.recording
+            && !window.confirmationActive && !window.nativePopupActive && !window.notificationFocused
+        onActivated: window.requestSettingsRoute("settings")
     }
     Repeater {
         id: geometryCommands
@@ -561,12 +584,13 @@ ApplicationWindow {
         }
     }
     ColumnLayout {
+        enabled: !window.confirmationActive || !window.decisionHost || window.decisionHost === window
         anchors.fill: parent
         anchors.margins: 16
         spacing: 8
         RowLayout {
-            visible: window.historyOpen || window.shortcutFormOpen || window.settingsOpen || window.onboarding
-            // History and shortcut forms retain the invoking search; ordinary Settings resets it.
+            visible: window.historyOpen || window.shortcutFormOpen || window.onboarding
+            // These surfaces preserve the invoking launcher search.
             Label {
                 text: window.historyOpen ? "Notifications History"
                     : window.shortcutFormOpen ? window.shortcutFormLabel
@@ -579,55 +603,10 @@ ApplicationWindow {
                 text: "Back"
                 id: backButton
                 objectName: "settings-back"
-                visible: window.historyOpen || window.shortcutFormOpen || (window.settingsOpen && !window.onboarding)
+                visible: window.historyOpen || window.shortcutFormOpen
                 enabled: !window.shortcutFormOpen || !window.shortcutFormInfo.busy
                 onClicked: window.historyOpen ? window.backFromHistory()
-                    : window.shortcutFormOpen ? window.leaveShortcutForm(null) : window.backFromSettings()
-            }
-        }
-        GridLayout {
-            visible: window.settingsOpen && !window.onboarding
-            Layout.fillWidth: true
-            columns: width >= 800 ? 2 : 1
-            Flow {
-                Layout.fillWidth: true
-                spacing: runixControlStyle.spacing
-                Action {
-                    objectName: "settings-general"
-                    text: "General"
-                    primary: window.settingsTab === "general"
-                    onClicked: window.settingsTab = "general"
-                }
-                Action {
-                    objectName: "settings-appearance"
-                    text: "Appearance"
-                    primary: window.settingsTab === "appearance"
-                    onClicked: window.settingsTab = "appearance"
-                }
-                Action {
-                    objectName: "settings-shortcut"
-                    text: "Keyboard shortcut"
-                    primary: window.settingsTab === "shortcut"
-                    onClicked: window.settingsTab = "shortcut"
-                }
-                Action {
-                    objectName: "settings-browser"
-                    text: "Browser"
-                    primary: window.settingsTab === "browser"
-                    onClicked: window.settingsTab = "browser"
-                }
-                Action {
-                    objectName: "settings-calculator"
-                    text: "Calculator"
-                    primary: window.settingsTab === "calculator"
-                    onClicked: window.settingsTab = "calculator"
-                }
-            }
-            Action {
-                objectName: "settings-window-reset"
-                Layout.alignment: Qt.AlignRight
-                text: "Reset window layout"
-                onClicked: geometryCommands.itemAt(0).request("reset")
+                    : window.leaveShortcutForm(null)
             }
         }
         Loader {
@@ -644,82 +623,6 @@ ApplicationWindow {
                     if (window.actionInputAllowed && notifications.item)
                         notifications.item.openDetails(entry, control)
                 })
-            }
-        }
-        Loader {
-            id: networkSettings
-            objectName: "settings-network-panel"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: window.settingsOpen && !window.onboarding && window.settingsTab === "general"
-            sourceComponent: visible ? runixNetworkSettingsComponent : null
-            onItemChanged: window.actionEpoch++
-            onLoaded: {
-                item.footerControl = Qt.binding(function() {
-                    return contextFooter.item ? contextFooter.item.primaryControl : null
-                })
-                item.interactionActive = Qt.binding(function() { return window.visible && networkSettings.visible })
-            }
-        }
-        Loader {
-            id: appearanceSettings
-            objectName: "settings-appearance-panel"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: window.settingsOpen && !window.onboarding && window.settingsTab === "appearance"
-            sourceComponent: visible ? runixAppearanceSettingsComponent : null
-            onItemChanged: window.actionEpoch++
-            onLoaded: {
-                item.footerControl = Qt.binding(function() {
-                    return contextFooter.item ? contextFooter.item.primaryControl : null
-                })
-                if (window.focusScaleOnLoad) {
-                    window.focusScaleOnLoad = false
-                    Qt.callLater(function() {
-                        if (window.visible && !window.confirmationActive && appearanceSettings.item)
-                            appearanceSettings.item.focusScale()
-                    })
-                }
-            }
-        }
-        Loader {
-            id: browserSettings
-            objectName: "settings-browser-panel"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: window.settingsOpen && !window.onboarding && window.settingsTab === "browser"
-            sourceComponent: visible ? runixBrowserSettingsComponent : null
-        }
-        Loader {
-            id: calculatorSettings
-            objectName: "settings-calculator-panel"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: window.settingsOpen && !window.onboarding && window.settingsTab === "calculator"
-            sourceComponent: visible ? runixCalculatorSettingsComponent : null
-            onLoaded: {
-                item.calculatorInfo = Qt.binding(function() { return window.calculatorInfo.settings })
-                item.availabilityStatus = Qt.binding(function() {
-                    return window.calculatorInfo.availability ? window.calculatorInfo.availability.Status : "not-loaded"
-                })
-                item.footerControl = Qt.binding(function() {
-                    return contextFooter.item ? contextFooter.item.primaryControl : null
-                })
-                item.request.connect(function(operation, interval) {
-                    calculatorContext.state.command = JSON.stringify({
-                        action: operation === "refresh-rates" ? "settings-refresh-rates" : operation,
-                        interval: interval, settings_revision: window.calculatorInfo.settings.revision})
-                })
-            }
-            onVisibleChanged: updateActive()
-            function updateActive() {
-                if (calculatorContext && calculatorContext.state)
-                    calculatorContext.state.command = JSON.stringify({action: "settings-active",
-                        active: visible && window.visible})
-            }
-            Connections {
-                target: window
-                function onVisibleChanged() { calculatorSettings.updateActive() }
             }
         }
         Loader {
@@ -754,192 +657,42 @@ ApplicationWindow {
         Repeater {
             id: shortcutPanel
             model: shortcutState
-            delegate: ColumnLayout {
-                id: shortcuts
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: runixControlStyle.spacing
-                visible: window.settingsOpen && (window.onboarding || window.settingsTab === "shortcut")
+            delegate: Item {
                 readonly property var info: JSON.parse(model.snapshot)
-                readonly property var focusControl: window.onboarding ? onboardingSkip.item : backButton.item
-                function record() { request(info.recording ? "cancel" : "record") }
                 function request(action) { model.command = JSON.stringify({action: action}) }
-                function savedStatus(value) {
-                    switch (value) {
-                    case "active": return "Ready to use"
-                    case "inactive": return "Saved, but not active"
-                    case "unassigned": return "No shortcut saved"
-                    case "conflict": return "Also used by another shortcut"
-                    case "degraded": return "Could not check the shortcut"
-                    default: return "Checking..."
-                    }
-                }
-                function candidateStatus(value) {
-                    return value === "owned" || value === "active" ? "Assigned to runix" : "Recorded; checked when you save"
-                }
                 onInfoChanged: {
-                    const wasOnboarding = window.onboarding
                     window.shortcutInfo = info
                     if (window.shortcutStarted && !info.busy) window.shortcutStartupResolved = true
                     window.onboarding = !!info.onboarding
-                    if (window.onboarding) window.settingsOpen = true
-                    if (info.completed && !info.onboarding && wasOnboarding) {
-                        window.settingsOpen = false
-                    }
                 }
-                ScrollView {
-                    id: shortcutScroll
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    ScrollBar.vertical: runixScrollBarComponent.createObject(null)
-                    background: Item {}
-                    clip: true
-                    contentWidth: availableWidth
-                    contentHeight: shortcutContent.implicitHeight + runixControlStyle.spacing
-                ColumnLayout {
-                    id: shortcutContent
-                    x: 4
-                    y: 4
-                    width: Math.max(0, shortcutScroll.availableWidth - 8)
-                    spacing: runixControlStyle.formRowSpacing
-                    Label {
-                        text: window.onboarding ? "Set up your shortcut" : "Keyboard shortcut"
-                        font.pixelSize: runixControlStyle.headingSize
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: "Show or hide runix"
-                        font.bold: true
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: "Saved: " + (shortcuts.info.saved_label || "Not assigned")
-                            + " · " + shortcuts.savedStatus(shortcuts.info.status)
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                    }
-                    Notice {
-                        text: shortcuts.info.error || ""
-                        hue: "red"
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: "The shortcut works while runix is running, even with the window hidden. "
-                            + "Quit disables it until you start runix again."
-                        color: runixControlStyle.secondary
-                        wrapMode: Text.Wrap
-                    }
-                    Loader {
-                        objectName: "shortcut-autostart"
-                        Layout.fillWidth: true
-                        sourceComponent: runixCheckBoxComponent
-                        onLoaded: {
-                            item.text = "Start at login"
-                            item.checked = Qt.binding(function() {
-                                return !!shortcuts.info.autostart && shortcuts.info.autostart.enabled
-                            })
-                            item.enabled = Qt.binding(function() { return !shortcuts.info.busy && !shortcuts.info.recording })
-                            item.toggled.connect(function() {
-                                shortcuts.request(item.checked ? "autostart-on" : "autostart-off")
-                            })
-                        }
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: "Start runix hidden through XDG autostart. Your session must run XDG autostart entries. "
-                            + "Saving a shortcut does not enable this. Remove duplicate runix startup lines yourself."
-                        color: runixControlStyle.secondary
-                        wrapMode: Text.Wrap
-                    }
-                    Notice {
-                        text: shortcuts.info.autostart ? shortcuts.info.autostart.error || "" : ""
-                        hue: "red"
-                    }
-                    Pane {
-                        Layout.fillWidth: true
-                        padding: 10
-                        background: Item {
-                            Rectangle {
-                                anchors.fill: parent
-                                radius: runixControlStyle.radius
-                                color: runixControlStyle.button
-                                border.width: 1
-                                border.color: shortcuts.info.recorder_error || shortcuts.info.candidate_error
-                                    ? runixControlStyle.error : runixControlStyle.separator
-                            }
-                            Rectangle {
-                                anchors.fill: parent
-                                anchors.margins: -2
-                                radius: runixControlStyle.radius + 2
-                                color: "transparent"
-                                border.width: shortcuts.info.recording ? 2 : 0
-                                border.color: runixControlStyle.focus
-                            }
-                        }
-                        Label {
-                            width: parent.width
-                            text: shortcuts.info.recording ? "Press a key combination. Press Escape to cancel."
-                                : shortcuts.info.candidate ? "New shortcut: " + shortcuts.info.candidate_label
-                                    + " · " + shortcuts.candidateStatus(shortcuts.info.candidate_status)
-                                : "Press Record shortcut, then press a key. You can hold Ctrl, Alt, Shift, or Super."
-                            textFormat: Text.PlainText
-                            color: runixControlStyle.text
-                            wrapMode: Text.Wrap
-                        }
-                    }
-                    Action {
-                        objectName: "shortcut-record"
-                        text: shortcuts.info.recording ? "Cancel recording" : "Record shortcut"
-                        enabled: shortcuts.info.recording || (!shortcuts.info.busy && shortcuts.info.available)
-                        onClicked: shortcuts.record()
-                        onLoaded: item.activeFocusChanged.connect(function() {
-                            if (!item.activeFocus) return
-                            const view = shortcutScroll.contentItem
-                            const point = item.mapToItem(view.contentItem, 0, 0)
-                            view.contentY = Math.max(0, Math.min(point.y,
-                                Math.max(0, view.contentHeight - view.height)))
-                        })
-                    }
-                    Notice {
-                        text: shortcuts.info.recorder_error || shortcuts.info.candidate_error || ""
-                        hue: "red"
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: "Shortcuts use key symbols, not physical positions. The compositor decides how they match "
-                            + "across layouts. Recording uses the active layout's unshifted symbol. "
-                            + "Other apps' bindings that bypass shortcut inhibition cannot be suppressed."
-                        color: runixControlStyle.secondary
-                        wrapMode: Text.Wrap
-                    }
-                    Label {
-                        visible: !!shortcuts.info.busy
-                        text: "◌ Checking or saving shortcut..."
-                        color: runixControlStyle.loader
-                    }
-                }
-                }
-                // Onboarding owns its input guard; it is not a background form Actions context.
-                RowLayout {
-                    visible: window.onboarding
-                    Layout.fillWidth: true
-                    Action {
-                        text: "Save and continue"
-                        busy: shortcuts.info.busy
-                        enabled: !shortcuts.info.busy && !shortcuts.info.recording && shortcuts.info.can_save
-                        onClicked: window.dispatchContextAction(window.contextActions[0], window.actionContextKey)
-                    }
-                    Item { Layout.fillWidth: true }
-                    Action {
-                        id: onboardingSkip
-                        text: "Not now"
-                        enabled: !shortcuts.info.busy && !shortcuts.info.recording
-                        onClicked: {
-                            const action = window.contextActions.find(function(value) { return value.id === "leave" })
-                            window.dispatchContextAction(action, window.actionContextKey)
-                        }
-                    }
-                }
+            }
+        }
+        Loader {
+            id: onboardingShortcut
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: window.onboarding
+            sourceComponent: visible ? runixShortcutSettingsComponent : null
+            onLoaded: {
+                item.onboarding = true
+                item.info = Qt.binding(function() { return window.shortcutInfo })
+                item.requested.connect(window.shortcutRequest)
+            }
+        }
+        RowLayout {
+            visible: window.onboarding
+            Layout.fillWidth: true
+            Action {
+                text: "Save and continue"
+                busy: window.shortcutInfo.busy
+                enabled: !window.shortcutInfo.busy && !window.shortcutInfo.recording && window.shortcutInfo.can_save
+                onClicked: window.shortcutRequest("apply")
+            }
+            Item { Layout.fillWidth: true }
+            Action {
+                text: "Not now"
+                enabled: !window.shortcutInfo.busy && !window.shortcutInfo.recording
+                onClicked: window.shortcutRequest("skip")
             }
         }
         Repeater {
@@ -1102,15 +855,14 @@ ApplicationWindow {
                                     ? confirmationDialog.item.cancelControl
                                     : window.shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
                                     : window.historyOpen && historyPanel.item ? historyPanel.item.focusControl
-                                    : window.settingsOpen ? (window.onboarding && shortcutPanel.itemAt(0)
-                                        ? shortcutPanel.itemAt(0).focusControl : backButton.item) : item
+                                    : window.onboarding && onboardingShortcut.item
+                                        ? onboardingShortcut.item.actionFocusControl : item
                                 if (window.visible && !window.confirmationActive && !window.nativePopupActive
                                         && window.usableFocus(launcher.query)) launcher.query.forceActiveFocus()
                             }
                             Connections {
                                 target: window
                                 function onSearchResetSignalChanged() { search.resetSearch() }
-                                function onSettingsOpenChanged() { query.updateFocus() }
                                 function onHistoryOpenChanged() { query.updateFocus() }
                                 function onOnboardingChanged() { query.updateFocus() }
                             }
@@ -1184,22 +936,7 @@ ApplicationWindow {
             Layout.preferredHeight: 36
             sourceComponent: runixActionFooterComponent
             onLoaded: {
-                item.notificationEntry = Qt.binding(function() {
-                    return notifications.item ? notifications.item.currentEntry : null
-                })
-                item.notificationProgress = Qt.binding(function() {
-                    return notifications.item ? notifications.item.progress : -1
-                })
-                item.notificationAllowed = Qt.binding(function() {
-                    return !!notifications.item && notifications.item.toastAllowed
-                })
-                item.reducedMotion = Qt.binding(function() {
-                    return !!notifications.item && notifications.item.reducedMotion
-                })
-                item.notificationOpened.connect(function() { if (notifications.item) notifications.item.focusNotifications() })
-                item.notificationReadingChanged.connect(function(reading) {
-                    if (notifications.item) notifications.item.reading(reading)
-                })
+                window.bindNotificationFooter(item, window)
                 item.contextLabel = Qt.binding(function() {
                     return window.shortcutFormOpen ? window.shortcutFormLabel : ""
                 })
@@ -1233,12 +970,7 @@ ApplicationWindow {
             item.contextKey = Qt.binding(function() { return window.actionContextKey })
             item.allowed = Qt.binding(function() { return window.contextualInputAllowed && !window.onboarding })
             item.fallbackFocus = Qt.binding(function() {
-                return window.actionSurface === "general" && networkSettings.item
-                    ? networkSettings.item.actionFocusControl
-                    : window.actionSurface === "appearance" && appearanceSettings.item
-                        ? appearanceSettings.item.actionFocusControl
-                    : window.actionSurface === "calculator" && calculatorSettings.item
-                        ? calculatorSettings.item.actionFocusControl : launcher.query
+                return launcher.query
             })
             item.bottomInset = Qt.binding(function() { return contextFooter.height + 16 })
             item.triggered.connect(window.dispatchContextAction)
@@ -1250,13 +982,19 @@ ApplicationWindow {
         delegate: Item {
             readonly property var info: JSON.parse(model.snapshot)
             function send(command) { model.command = JSON.stringify(command) }
-            onInfoChanged: { window.confirmationInfo = info; window.presentConfirmation() }
+            onInfoChanged: {
+                window.confirmationInfo = info
+                window.presentConfirmation()
+                if (info.leave_token && settingsWindow)
+                    settingsWindow.completeLeave(info.leave_token, !!info.leave_confirmed)
+            }
             Component.onCompleted: window.updateConfirmationAvailability()
         }
     }
     Loader {
         id: confirmationDialog
         objectName: "confirmation-dialog"
+        parent: window.decisionHost ? window.decisionHost.contentItem : window.contentItem
         sourceComponent: runixConfirmationDialogComponent
         onLoaded: {
             item.hostWindow = window
@@ -1279,16 +1017,22 @@ ApplicationWindow {
     Loader {
         id: notifications
         objectName: "notifications"
+        parent: window.feedbackHost ? window.feedbackHost.contentItem : window.contentItem
         anchors.fill: parent
-        z: actionPanel.item && actionPanel.item.opened ? 40 : 100
+        z: 100
         sourceComponent: runixNotificationsComponent
         onLoaded: {
-            item.hostWindow = window
-            item.searchControl = Qt.binding(function() { return launcher.query })
-            item.footerControl = Qt.binding(function() { return contextFooter.item })
+            item.hostWindow = Qt.binding(function() { return window.feedbackHost })
+            item.presentationVisible = Qt.binding(function() { return window.visible || window.settingsOpen })
+            item.searchControl = Qt.binding(function() {
+                return window.feedbackHost === settingsWindow ? settingsWindow.actionFocusControl : launcher.query
+            })
+            item.footerControl = Qt.binding(function() { return window.feedbackFooter })
             item.guarded = Qt.binding(function() {
                 return window.onboarding || window.confirmationActive || window.nativePopupActive
+                    || !!settingsWindow && settingsWindow.nativePopupActive
                     || !!actionPanel.item && actionPanel.item.opened
+                    || !!settingsWindow && !!settingsWindow.actionsPanel && settingsWindow.actionsPanel.opened
             })
             item.recording = Qt.binding(function() { return !!window.shortcutInfo.recording })
             item.historyAvailable = Qt.binding(function() {

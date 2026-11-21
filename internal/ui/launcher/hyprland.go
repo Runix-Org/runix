@@ -12,10 +12,12 @@ import (
 )
 
 type client struct {
-	Address   string `json:"address"`
-	PID       int    `json:"pid"`
-	Mapped    bool   `json:"mapped"`
-	Workspace struct {
+	Address      string `json:"address"`
+	PID          int    `json:"pid"`
+	Title        string `json:"title"`
+	InitialTitle string `json:"initialTitle"`
+	Mapped       bool   `json:"mapped"`
+	Workspace    struct {
 		ID int `json:"id"`
 	} `json:"workspace"`
 	captured time.Time
@@ -53,7 +55,10 @@ func evaluate(ctx context.Context, code string) error {
 }
 
 func focusOwn(ctx context.Context) error {
-	// Mapping is asynchronous. Wait for our actual client, not a QML visible flag.
+	return focusOwnWindow(ctx, "runix")
+}
+
+func focusOwnWindow(ctx context.Context, title string) error {
 	timer := time.NewTicker(10 * time.Millisecond)
 	defer timer.Stop()
 	for {
@@ -62,13 +67,16 @@ func focusOwn(ctx context.Context) error {
 			return err
 		}
 		for _, c := range clients {
-			if c.PID == os.Getpid() && c.Mapped {
+			if c.PID == os.Getpid() && c.Mapped && c.Address != "" && c.Title == title && c.InitialTitle == title {
 				return evaluate(ctx, fmt.Sprintf(
-					`local w=hl.get_window("pid:%d"); local s=hl.get_active_workspace(); `+
-						`if not w or not w.mapped then error("runix window is not mapped") end; `+
+					`local w=nil; for _,c in ipairs(hl.get_windows()) do `+
+						`if c.pid==%d and c.address=="%s" and c.title=="%s" and c.initialTitle=="%s" `+
+						`and c.mapped then w=c; break end end; `+
+						`if not w then error("runix window is not mapped") end; `+
+						`local s=hl.get_active_workspace(); `+
 						`if s and (not w.workspace or w.workspace.id~=s.id) then `+
 						`hl.dispatch(hl.dsp.window.move({window=w,workspace=s,follow=false})) end; `+
-						`hl.dispatch(hl.dsp.focus({window=w}))`, os.Getpid(),
+						`hl.dispatch(hl.dsp.focus({window=w}))`, os.Getpid(), c.Address, title, title,
 				))
 			}
 		}
@@ -81,12 +89,25 @@ func focusOwn(ctx context.Context) error {
 }
 
 func restoreFocus(ctx context.Context, previous client) error {
-	if previous.PID <= 0 || previous.PID == os.Getpid() || !addressPattern.MatchString(previous.Address) ||
+	if previous.PID <= 0 || !addressPattern.MatchString(previous.Address) ||
 		time.Since(previous.captured) > 30*time.Second {
 		return nil
 	}
-	// Inspect identity, workspace and current focus atomically inside the compositor.
-	// Never override a newly focused unrelated client or switch to an old workspace.
+	if previous.PID == os.Getpid() {
+		if previous.Title != "runix Settings" || previous.InitialTitle != "runix Settings" {
+			return nil
+		}
+		return evaluate(ctx, fmt.Sprintf(
+			`local a=hl.get_active_window(); local s=hl.get_active_workspace(); `+
+				`if (not a or a.pid==%d) and s and s.id==%d then `+
+				`for _,w in ipairs(hl.get_windows()) do `+
+				`if w.address=="%s" and w.pid==%d and w.title=="runix Settings" `+
+				`and w.initialTitle=="runix Settings" and w.workspace and w.workspace.id==s.id then `+
+				`hl.dispatch(hl.dsp.focus({window=w})); break end end end`,
+			os.Getpid(), previous.Workspace.ID, previous.Address, previous.PID,
+		))
+	}
+	// Do not override a newly focused unrelated client or switch to an old workspace.
 	return evaluate(ctx, fmt.Sprintf(
 		`local a=hl.get_active_window(); local s=hl.get_active_workspace(); `+
 			`if (not a or a.pid==%d) and s and s.id==%d then `+

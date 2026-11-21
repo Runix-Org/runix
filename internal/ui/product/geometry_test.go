@@ -43,6 +43,33 @@ func (s *geometrySuite) TestDisconnectedOutputFallsBackAndOversizedWindowFits() 
 	s.Equal(520, height)
 }
 
+func (s *geometrySuite) TestSettingsGeometryDefaultsAndIdentity() {
+	s.T().Setenv("XDG_STATE_HOME", filepath.Join(s.T().TempDir(), "state"))
+	s.T().Setenv("HOME", s.T().TempDir())
+	state := newSettingsGeometryState(false, nil)
+	s.Equal(1000, state.initialWidth)
+	s.Equal(700, state.initialHeight)
+	s.Equal("runix-settings-window", state.objectName())
+	s.Equal("runix Settings", state.windowTitle())
+	state.close()
+}
+
+func (s *geometrySuite) TestOwnGeometryRequiresExactWindowTitles() {
+	directory := s.T().TempDir()
+	helper := filepath.Join(directory, "hyprctl")
+	script := fmt.Sprintf(`#!/bin/sh
+printf '[{"address":"0x1","pid":%d,"title":"runix","initialTitle":"runix","mapped":true},`+
+		`{"address":"0x2","pid":%d,"title":"runix Settings","initialTitle":"runix Settings","mapped":true}]'
+`, os.Getpid(), os.Getpid())
+	s.Require().NoError(os.WriteFile(helper, []byte(script), 0o600))
+	s.Require().NoError(os.Chmod(helper, 0o700))
+	s.T().Setenv("PATH", directory+string(os.PathListSeparator)+os.Getenv("PATH"))
+	client, err := ownGeometryForTitle(context.Background(), "runix Settings")
+	s.Require().NoError(err)
+	s.Require().NotNil(client)
+	s.Equal("0x2", client.Address)
+}
+
 func (s *geometrySuite) TestPlacementNormalizesBeforeMeasuring() {
 	interpreter, err := exec.LookPath("lua")
 	if err != nil {
@@ -94,9 +121,10 @@ local path = os.getenv("RUNIX_GEOMETRY_STATE")
 local file = assert(io.open(path))
 local pid, floating, internal, client, width, height, x, y = file:read("*n", "*n", "*n", "*n", "*n", "*n", "*n", "*n")
 file:close()
-local w = {mapped = true}
+local w = {mapped = true, address = "0x1", title = "runix", initialTitle = "runix", pid = pid}
 if arg[1] == "-j" and arg[2] == "clients" then
-    print(string.format('[{"pid":%d,"mapped":true,"floating":%s,"fullscreen":%d,' ..
+    print(string.format('[{"address":"0x1","pid":%d,"title":"runix","initialTitle":"runix",' ..
+        '"mapped":true,"floating":%s,"fullscreen":%d,' ..
         '"fullscreenClient":%d,"size":[%d,%d],"at":[%d,%d],"monitor":1}]',
         pid, tostring(floating == 1), internal, client, width, height, x, y))
 elseif arg[1] == "-j" and arg[2] == "monitors" then
@@ -106,7 +134,7 @@ elseif arg[1] == "eval" then
         return function(options) options.kind = kind; return options end
     end
     hl = {
-        get_window = function(selector) assert(selector == "pid:" .. pid); return w end,
+        get_windows = function() return {w} end,
         dsp = {window = {fullscreen_state = dispatch("fullscreen"), float = dispatch("float"),
             resize = dispatch("resize"), move = dispatch("move")}},
         dispatch = function(options)

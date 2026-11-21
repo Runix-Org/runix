@@ -15,6 +15,15 @@ var document []byte
 // Install exposes windowPolicy in the engine context. The engine owns its lifetime.
 // Call on the GUI thread before loading the visual tree.
 func Install(engine *qml.QQmlApplicationEngine) error {
+	return install(engine, "windowPolicy", false)
+}
+
+// InstallSettings installs a second policy instance for the independent settings window.
+func InstallSettings(engine *qml.QQmlApplicationEngine) error {
+	return install(engine, "settingsWindowPolicy", true)
+}
+
+func install(engine *qml.QQmlApplicationEngine, property string, settings bool) error {
 	component := qml.NewQQmlComponent2(engine.QQmlEngine)
 	defer component.Delete()
 	url := qt.NewQUrl3("qrc:/runix/windowpolicy/Policy.qml")
@@ -28,6 +37,11 @@ func Install(engine *qml.QQmlApplicationEngine) error {
 		return fmt.Errorf("create window policy: %s", component.ErrorString())
 	}
 	object.SetParent(engine.QObject)
-	engine.RootContext().SetContextProperty("windowPolicy", object)
+	if settings {
+		value := qt.NewQVariant8(true)
+		object.SetProperty("settingsWindow", value)
+		value.Delete()
+	}
+	engine.RootContext().SetContextProperty(property, object)
 	return nil
 }
