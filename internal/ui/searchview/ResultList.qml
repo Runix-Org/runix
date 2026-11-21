@@ -13,7 +13,6 @@ FocusScope {
     property int delegateCount: 0
     readonly property alias view: list
     property bool providerLoading: false
-    property bool providerUnavailable: false
     property bool selectionVisible: true
 
     property var onMoveBoundary: null
@@ -54,7 +53,8 @@ FocusScope {
         }
         rows.sort(function(a, b) { return a.index - b.index })
         return {state: info, delegates: delegateCount, viewport_height: list.height,
-                content_y: list.contentY, visible_rows: rows}
+                content_y: list.contentY, visible_rows: rows,
+                empty_state: emptyState.item && emptyState.visible ? emptyState.item.inspect() : null}
     }
     onInfoChanged: {
         if (!info.loading && info.selected_index >= 0) {
@@ -183,24 +183,35 @@ FocusScope {
             Component.onDestruction: --root.delegateCount
         }
     }
-    Label {
-        anchors.centerIn: parent
-        visible: list.count === 0
-        text: root.info.loading ? "Searching…" : root.providerLoading ? "Loading items…"
-            : root.providerUnavailable ? "Items are unavailable"
-            : root.info.query ? "No query matches" : "No available items"
-        textFormat: Text.PlainText
-        color: runixControlStyle.text
-        padding: 12
+    Loader {
+        id: emptyState
+        anchors.fill: parent
+        active: list.count === 0
+        visible: active
+        sourceComponent: runixEmptyStateComponent
+        onLoaded: {
+            item.kind = Qt.binding(function() {
+                return root.info.loading || root.providerLoading ? "loading"
+                    : root.info.query ? "no-results" : "empty"
+            })
+            item.title = Qt.binding(function() {
+                return root.info.loading ? "Searching…" : root.providerLoading ? "Loading items…"
+                    : root.info.query ? "No results" : "No items yet"
+            })
+            item.description = Qt.binding(function() {
+                return root.info.loading || root.providerLoading ? "Please wait."
+                    : root.info.query ? "Try a different search." : "Available items will appear here."
+            })
+        }
     }
     Label {
         id: providerStatus
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        visible: list.count > 0 && (root.providerLoading || root.providerUnavailable)
-        text: root.providerLoading ? "Loading applications…" : "Some sources are unavailable"
+        visible: list.count > 0 && root.providerLoading
+        text: "Loading applications…"
         textFormat: Text.PlainText
-        color: root.providerLoading ? runixControlStyle.loader : runixControlStyle.secondary
+        color: runixControlStyle.loader
         padding: runixControlStyle.spacing
     }
 }

@@ -2,11 +2,14 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // Diagnostic describes a partial scan failure. Path is always logical when a file is involved.
@@ -106,6 +109,7 @@ type Snapshot struct {
 	records     map[string]Record
 	visible     []Record
 	diagnostics []Diagnostic
+	scanFailed  bool
 }
 
 func (snapshot *Snapshot) Generation() uint64 { return snapshot.generation }
@@ -208,5 +212,8 @@ func (scan *catalogScan) diagnostic(code, path, id, message string) {
 }
 
 func (scan *catalogScan) failure(code, path, id string, err error) {
+	if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		scan.snapshot.scanFailed = true
+	}
 	scan.diagnostic(code, path, id, fmt.Sprintf("Cannot scan application source: %s", err))
 }

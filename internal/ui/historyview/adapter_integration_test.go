@@ -124,6 +124,27 @@ ApplicationWindow {
                             > view.list_control.y + view.list_control.height + 1) {
                     window.finish("numeric progress reset the selected history viewport"); return
                 }
+                window.screen.searchField.text = "no-matching-history-row"
+                window.stage = 10
+                break
+            case 10:
+                if (window.screen.info.entries.length) return
+                if (window.screen.inspect().empty_state.kind !== "no-results") {
+                    window.finish("filtered history was not a no-results state"); return
+                }
+                window.screen.available = false
+                if (window.screen.inspect().empty_state.kind !== "no-results") {
+                    window.finish("a saved-history failure hid usable session filter results"); return
+                }
+                window.screen.available = true
+                window.screen.searchField.text = ""
+                window.stage = 11
+                break
+            case 11:
+                if (window.screen.info.entries.length !== 2) return
+                if (window.screen.inspect().empty_state !== null) {
+                    window.finish("state hid usable history rows"); return
+                }
                 if (!window.screen.dispatchAction("clear")) { window.finish("initial clear did not dispatch"); return }
                 window.stage = 1
                 break
@@ -150,6 +171,9 @@ ApplicationWindow {
                 if (window.screen.info.total_count === 0 && !window.screen.info.busy) {
                     if (window.screen.info.unavailable || !window.screen.info.error) {
                         window.finish("write failure discarded loaded-history availability or its warning"); return
+                    }
+                    if (window.screen.inspect().empty_state.kind !== "empty") {
+                        window.finish("cleared history did not become empty"); return
                     }
                     window.finish("ok")
                 }

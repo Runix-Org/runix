@@ -65,7 +65,8 @@ FocusScope {
             return {x:point.x, y:point.y, width:item.width, height:item.height, visible:item.visible, focused:item.activeFocus}
         }
         return Object.assign({}, info, {query_control:bounds(searchField), filter_control:bounds(severityFilter),
-            list_control:bounds(list), selected_control:bounds(list.currentItem)})
+            list_control:bounds(list), selected_control:bounds(list.currentItem),
+            empty_state:emptyStateLoader.visible && emptyStateLoader.item ? emptyStateLoader.item.inspect() : null})
     }
     function openSelected() { return dispatchAction("details") }
     function moveSelection(offset) {
@@ -151,123 +152,135 @@ FocusScope {
         }
         Label {
             Layout.fillWidth: true
-            visible: root.warning !== ""
+            visible: root.warning !== "" && (root.available || root.totalCount > 0)
             text: root.warning
             textFormat: Text.PlainText
             color: runixControlStyle.secondary
             wrapMode: Text.Wrap
         }
-        Label {
-            Layout.fillWidth: true
-            visible: root.loading && !root.entries.length
-            text: "Loading notifications history…"
-            color: runixControlStyle.secondary
-        }
-        Label {
-            Layout.fillWidth: true
-            visible: !root.loading && !root.entries.length
-            text: !root.available ? "Notifications history is not available."
-                : root.totalCount === 0 ? "No notifications in history." : "No notifications match your search."
-            textFormat: Text.PlainText
-            color: runixControlStyle.secondary
-            wrapMode: Text.Wrap
-        }
-        ListView {
-            id: list
-            objectName: "notification-history-list"
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: runixScrollBarComponent.createObject(null)
-            model: root.entries
-            currentIndex: root.entries.findIndex(entry => entry.id === root.selectedID)
-            delegate: Item {
-                id: entryRow
-                required property var modelData
-                required property int index
-                readonly property bool startsDay: index === 0 || root.entries[index - 1].day !== modelData.day
-                width: list.width
-                height: (startsDay ? 26 : 0) + 58
-                Label {
-                    anchors.top: parent.top
-                    width: parent.width
-                    height: entryRow.startsDay ? 26 : 0
-                    visible: entryRow.startsDay
-                    text: entryRow.modelData.day
-                    color: runixControlStyle.secondary
-                    font.bold: true
-                    verticalAlignment: Text.AlignVCenter
+            ListView {
+                id: list
+                objectName: "notification-history-list"
+                anchors.fill: parent
+                visible: root.entries.length > 0
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: runixScrollBarComponent.createObject(null)
+                model: root.entries
+                currentIndex: root.entries.findIndex(entry => entry.id === root.selectedID)
+                delegate: Item {
+                    id: entryRow
+                    required property var modelData
+                    required property int index
+                    readonly property bool startsDay: index === 0 || root.entries[index - 1].day !== modelData.day
+                    width: list.width
+                    height: (startsDay ? 26 : 0) + 58
+                    Label {
+                        anchors.top: parent.top
+                        width: parent.width
+                        height: entryRow.startsDay ? 26 : 0
+                        visible: entryRow.startsDay
+                        text: entryRow.modelData.day
+                        color: runixControlStyle.secondary
+                        font.bold: true
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    ItemDelegate {
+                        id: rowDelegate
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 58
+                        padding: 8
+                        focusPolicy: Qt.NoFocus
+                        hoverEnabled: true
+                        enabled: root.actionsAllowed
+                        highlighted: entryRow.modelData.id === root.selectedID
+                        Accessible.name: entryRow.modelData.title || entryRow.modelData.message
+                        onClicked: { root.selectedID = entryRow.modelData.id; root.focusTarget = list; list.forceActiveFocus() }
+                        onDoubleClicked: root.openSelected()
+                        background: Rectangle {
+                            color: rowDelegate.highlighted ? activeAppearance.surfaces.selected : runixControlStyle.wash(rowDelegate)
+                            Rectangle {
+                                width: 2
+                                height: parent.height
+                                visible: rowDelegate.highlighted
+                                color: activeAppearance.foregrounds["selection-marker"]
+                            }
+                        }
+                        contentItem: RowLayout {
+                            spacing: 8
+                            Label {
+                                Layout.preferredWidth: 24
+                                text: entryRow.modelData.icon === "success" ? "✓" : entryRow.modelData.icon === "warning" ? "⚠"
+                                    : entryRow.modelData.icon === "error" ? "⊗" : entryRow.modelData.icon === "progress" ? "◌" : "ⓘ"
+                                color: entryRow.modelData.severity === "progress" ? runixControlStyle.loader
+                                    : runixControlStyle.hueIcon(entryRow.modelData.severity === "success" ? "green"
+                                        : entryRow.modelData.severity === "warning" ? "yellow"
+                                            : entryRow.modelData.severity === "error" ? "red" : "blue")
+                            }
+                            Label {
+                                visible: !entryRow.modelData.read
+                                Layout.preferredWidth: 8
+                                text: "●"
+                                font.pixelSize: 10
+                                horizontalAlignment: Text.AlignHCenter
+                                color: activeAppearance.foregrounds["selection-marker"]
+                                Accessible.name: "Unread"
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 3
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: entryRow.modelData.title || entryRow.modelData.message
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    color: runixControlStyle.text
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: entryRow.modelData.source + " · " + entryRow.modelData.local_time
+                                        + (entryRow.modelData.count > 1 ? " · " + entryRow.modelData.count + " times" : "")
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    color: runixControlStyle.secondary
+                                    font.pixelSize: 12
+                                }
+                            }
+                        }
+                    }
                 }
-                ItemDelegate {
-                    id: rowDelegate
-                    anchors.bottom: parent.bottom
-                    width: parent.width
-                    height: 58
-                    padding: 8
-                    focusPolicy: Qt.NoFocus
-                    hoverEnabled: true
-                    enabled: root.actionsAllowed
-                    highlighted: entryRow.modelData.id === root.selectedID
-                    Accessible.name: entryRow.modelData.title || entryRow.modelData.message
-                    onClicked: { root.selectedID = entryRow.modelData.id; root.focusTarget = list; list.forceActiveFocus() }
-                    onDoubleClicked: root.openSelected()
-                    background: Rectangle {
-                        color: rowDelegate.highlighted ? activeAppearance.surfaces.selected : runixControlStyle.wash(rowDelegate)
-                        Rectangle {
-                            width: 2
-                            height: parent.height
-                            visible: rowDelegate.highlighted
-                            color: activeAppearance.foregrounds["selection-marker"]
-                        }
-                    }
-                    contentItem: RowLayout {
-                        spacing: 8
-                        Label {
-                            Layout.preferredWidth: 24
-                            text: entryRow.modelData.icon === "success" ? "✓" : entryRow.modelData.icon === "warning" ? "⚠"
-                                : entryRow.modelData.icon === "error" ? "⊗" : entryRow.modelData.icon === "progress" ? "◌" : "ⓘ"
-                            color: entryRow.modelData.severity === "progress" ? runixControlStyle.loader
-                                : runixControlStyle.hueIcon(entryRow.modelData.severity === "success" ? "green"
-                                    : entryRow.modelData.severity === "warning" ? "yellow"
-                                    : entryRow.modelData.severity === "error" ? "red" : "blue")
-                        }
-                        Label {
-                            visible: !entryRow.modelData.read
-                            Layout.preferredWidth: 8
-                            text: "●"
-                            font.pixelSize: 10
-                            horizontalAlignment: Text.AlignHCenter
-                            color: activeAppearance.foregrounds["selection-marker"]
-                            Accessible.name: "Unread"
-                        }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 3
-                            Label {
-                                Layout.fillWidth: true
-                                text: entryRow.modelData.title || entryRow.modelData.message
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                color: runixControlStyle.text
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                text: entryRow.modelData.source + " · " + entryRow.modelData.local_time
-                                    + (entryRow.modelData.count > 1 ? " · " + entryRow.modelData.count + " times" : "")
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                color: runixControlStyle.secondary
-                                font.pixelSize: 12
-                            }
-                        }
-                    }
+                Keys.onReturnPressed: root.openSelected()
+                Keys.onEnterPressed: root.openSelected()
+                Keys.onUpPressed: root.moveSelection(-1)
+                Keys.onDownPressed: root.moveSelection(1)
+            }
+            Loader {
+                id: emptyStateLoader
+                anchors.fill: parent
+                visible: !root.entries.length
+                sourceComponent: runixEmptyStateComponent
+                onLoaded: {
+                    item.kind = Qt.binding(function() {
+                        return root.loading ? "loading" : root.totalCount > 0 ? "no-results"
+                            : !root.available ? "error" : "empty"
+                    })
+                    item.title = Qt.binding(function() {
+                        return root.loading ? "Loading notifications history…"
+                            : root.totalCount > 0 ? "No matching notifications"
+                            : !root.available ? "Notifications history is not available" : "No notifications yet"
+                    })
+                    item.description = Qt.binding(function() {
+                        return root.loading ? "Please wait."
+                            : root.totalCount > 0 ? "Try a different search or filter."
+                            : !root.available ? "New notifications from this session will appear here."
+                            : "Saved notifications will appear here."
+                    })
                 }
             }
-            Keys.onReturnPressed: root.openSelected()
-            Keys.onEnterPressed: root.openSelected()
-            Keys.onUpPressed: root.moveSelection(-1)
-            Keys.onDownPressed: root.moveSelection(1)
         }
         Shortcut {
             sequence: "Up"

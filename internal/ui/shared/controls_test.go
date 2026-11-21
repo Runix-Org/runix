@@ -39,6 +39,15 @@ ApplicationWindow {
     property string outcome: "pending"
     property int stage: 0
     property int actionCount: 0
+    property int stateActions: 0
+    Loader {
+        id: emptyState
+        width: 240
+        height: 120
+        visible: false
+        sourceComponent: runixEmptyStateComponent
+        onLoaded: item.actionRequested.connect(function() { window.stateActions++ })
+    }
     Loader { id: field; sourceComponent: runixTextFieldComponent; width: 220 }
     Loader { id: fallback; x: 240; sourceComponent: runixTextFieldComponent; width: 120 }
     Loader { id: modalField; x: 240; y: 40; sourceComponent: runixTextFieldComponent; width: 120 }
@@ -136,6 +145,31 @@ ApplicationWindow {
                 break
             case 8:
                 if (!fallback.item.activeFocus) { window.finish("fallback focus was not restored"); return }
+                emptyState.item.title = "Setup needs attention"
+                emptyState.item.description = "Long guidance that must wrap inside a narrow viewport. ".repeat(12)
+                emptyState.item.actionText = "Check again"
+                emptyState.item.actionEnabled = false
+                emptyState.visible = true
+                break
+            case 9:
+                if (!fallback.item.activeFocus) { window.finish("state arrival stole editor focus"); return }
+                const state = emptyState.item
+                if (state.inspect().content_height <= state.height) {
+                    window.finish("long guidance has no scrollable overflow"); return
+                }
+                if (!state.actionControl || state.actionControl.enabled
+                        || state.actionControl.width > state.width) {
+                    window.finish("state action ignored enablement or viewport bounds"); return
+                }
+                state.actionControl.clicked()
+                if (window.stateActions !== 0) { window.finish("disabled state action dispatched"); return }
+                state.actionEnabled = true
+                state.actionControl.clicked()
+                if (window.stateActions !== 1) { window.finish("enabled state action did not dispatch once"); return }
+                state.actionText = ""
+                break
+            case 10:
+                if (emptyState.item.actionControl) { window.finish("missing action retained a button"); return }
                 window.finish("ok")
             }
         }

@@ -268,6 +268,39 @@ func (s *LiveSuite) TestLocalIconInvalidationAndFreshTryExec() {
 	})
 }
 
+func (s *LiveSuite) TestReadFailureRetainsCatalogUntilRecovery() {
+	base := s.T().TempDir()
+	root, target := filepath.Join(base, "applications"), filepath.Join(base, "source")
+	s.write(filepath.Join(target, "app.desktop"), liveEntry("Available"))
+	s.link(target, root)
+	live, capture := s.start(root)
+	s.name(capture, "app.desktop", "Available")
+	generation := capture.latest().Snapshot.Generation()
+	s.Require().NoError(os.Remove(root))
+	s.link(root, root)
+	live.Refresh()
+	s.wait(func() bool {
+		for _, diagnostic := range capture.latest().Snapshot.Diagnostics() {
+			if diagnostic.Code == "resolve" {
+				return true
+			}
+		}
+		return false
+	})
+	retained := capture.latest().Snapshot
+	s.Equal(generation, retained.Generation())
+	application, exists := retained.Lookup("app.desktop")
+	s.Require().True(exists)
+	s.True(application.Visible)
+	s.Equal("Available", application.Entry.Name.Selected)
+	s.write(filepath.Join(target, "app.desktop"), liveEntry("Recovered"))
+	s.Require().NoError(os.Remove(root))
+	s.link(target, root)
+	live.Refresh()
+	s.name(capture, "app.desktop", "Recovered")
+	s.Empty(capture.latest().Snapshot.Diagnostics())
+}
+
 func (s *LiveSuite) TestPeriodicRefreshRechecksExternalExecutable() {
 	base := s.T().TempDir()
 	root := filepath.Join(base, "applications")

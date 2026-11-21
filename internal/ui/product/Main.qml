@@ -699,6 +699,9 @@ ApplicationWindow {
             sourceComponent: visible ? runixCalculatorSettingsComponent : null
             onLoaded: {
                 item.calculatorInfo = Qt.binding(function() { return window.calculatorInfo.settings })
+                item.availabilityStatus = Qt.binding(function() {
+                    return window.calculatorInfo.availability ? window.calculatorInfo.availability.Status : "not-loaded"
+                })
                 item.footerControl = Qt.binding(function() {
                     return contextFooter.item ? contextFooter.item.primaryControl : null
                 })
@@ -947,7 +950,6 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 visible: window.actionSurface === "search"
                 readonly property bool loading: model.loading
-                readonly property bool unavailable: model.unavailable
                 Repeater {
                     model: searchState
                     delegate: ColumnLayout {
@@ -1152,7 +1154,6 @@ ApplicationWindow {
                                     return !window.calculatorInfo.visible || results.item.info.count > 0
                                 })
                                 item.providerLoading = Qt.binding(function() { return catalog.loading })
-                                item.providerUnavailable = Qt.binding(function() { return catalog.unavailable })
                                 item.selectionVisible = Qt.binding(function() {
                                     return window.selectedTarget.kind === "launchable"
                                 })

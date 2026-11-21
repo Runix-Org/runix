@@ -33,6 +33,7 @@ func Install(engine *qml.QQmlApplicationEngine) error {
 		{"ActionFooter", "runixActionFooterComponent"},
 		{"CalculatorCard", "runixCalculatorCardComponent"},
 		{"ConfirmationDialog", "runixConfirmationDialogComponent"},
+		{"EmptyState", "runixEmptyStateComponent"},
 	}
 	for _, resource := range resources {
 		document, err := controls.ReadFile(resource.name + ".qml")

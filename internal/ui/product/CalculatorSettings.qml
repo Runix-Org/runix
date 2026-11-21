@@ -7,6 +7,7 @@ ScrollView {
     property var calculatorInfo: ({revision: 0, busy: false, probing: false, saving: false, available: false,
         policy_ready: false,
         status: "unknown", guidance: "", path: "", version: "", interval: 0, refresh_busy: false, error: "", sources: []})
+    property string availabilityStatus: "not-loaded"
     property Item footerControl: null
     signal request(string action, var interval)
     readonly property var intervals: [0, 3600000000000, 7200000000000, 21600000000000,
@@ -77,29 +78,49 @@ ScrollView {
         Label { text: "Calculator"; font.pixelSize: runixControlStyle.headingSize; font.bold: true }
         Label {
             Layout.fillWidth: true
-            text: "Calculator support is optional. Other runix features remain available without it."
-            color: runixControlStyle.secondary
-            wrapMode: Text.Wrap
-        }
-        Label {
-            Layout.fillWidth: true
             text: root.calculatorInfo.status + (root.calculatorInfo.version ? " · " + root.calculatorInfo.version : "")
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
         }
+        Loader {
+            id: availabilityState
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            visible: root.calculatorInfo.probing || !root.calculatorInfo.available
+            sourceComponent: visible ? runixEmptyStateComponent : null
+            onLoaded: {
+                item.kind = Qt.binding(function() {
+                    return root.calculatorInfo.probing ? "loading"
+                        : root.availabilityStatus === "load-failure" ? "error" : "configuration"
+                })
+                item.title = Qt.binding(function() {
+                    return root.calculatorInfo.probing ? "Checking calculator availability…"
+                        : root.availabilityStatus === "load-failure" ? "Calculator is not available"
+                        : "Calculator setup needs attention"
+                })
+                item.description = Qt.binding(function() { return root.calculatorInfo.guidance })
+                item.actionText = Qt.binding(function() { return root.calculatorInfo.probing ? "" : "Check again" })
+                item.actionEnabled = Qt.binding(function() {
+                    return !root.calculatorInfo.busy && !root.calculatorInfo.refresh_busy
+                })
+                item.actionRequested.connect(function() { root.dispatchAction("check-calculator") })
+                item.actionControlChanged.connect(function() {
+                    if (item.actionControl) root.prepare(item.actionControl)
+                })
+                if (item.actionControl) root.prepare(item.actionControl)
+            }
+        }
         Label {
             Layout.fillWidth: true
-            visible: root.calculatorInfo.guidance.length > 0
-            text: root.calculatorInfo.guidance
+            visible: root.calculatorInfo.available
+            text: root.calculatorInfo.path
             textFormat: Text.PlainText
-            color: runixControlStyle.secondary
             wrapMode: Text.Wrap
         }
         Label {
             Layout.fillWidth: true
-            visible: text.length > 0
-            text: root.calculatorInfo.probing ? "Checking calculator availability…"
-                : root.calculatorInfo.busy ? "Working…"
+            visible: text.length > 0 && !root.calculatorInfo.probing
+            text: root.calculatorInfo.busy ? "Working…"
                 : root.calculatorInfo.refresh_busy ? "Updating exchange rates…" : ""
             color: runixControlStyle.secondary
             wrapMode: Text.Wrap

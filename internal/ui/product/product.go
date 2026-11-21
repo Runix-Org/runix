@@ -263,7 +263,6 @@ func Run(args []string, options Options) error {
 	}
 	defer registry.Close()
 	loading := true
-	unavailable := false
 	state := qt.NewQAbstractListModel()
 	state.OnRowCount(func(parent *qt.QModelIndex) int {
 		if parent.IsValid() {
@@ -272,10 +271,9 @@ func Run(args []string, options Options) error {
 		return 1
 	})
 	const loadingRole = int(qt.UserRole) + 1
-	const unavailableRole = loadingRole + 1
 	state.OnRoleNames(func(_ func() map[int][]byte) map[int][]byte {
 		return map[int][]byte{
-			loadingRole: []byte("loading"), unavailableRole: []byte("unavailable"),
+			loadingRole: []byte("loading"),
 		}
 	})
 	state.OnData(func(index *qt.QModelIndex, role int) *qt.QVariant {
@@ -285,8 +283,6 @@ func Run(args []string, options Options) error {
 		switch role {
 		case loadingRole:
 			return qt.NewQVariant8(loading)
-		case unavailableRole:
-			return qt.NewQVariant8(unavailable)
 		default:
 			return qt.NewQVariant()
 		}
@@ -647,7 +643,6 @@ func Run(args []string, options Options) error {
 				return
 			}
 			loading = current.Loading()
-			unavailable = current.Unavailable()
 			launches.controller.SetCatalog(current)
 			browserPreferences.refresh()
 			if catalogChanged {

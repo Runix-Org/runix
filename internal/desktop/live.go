@@ -176,6 +176,11 @@ func (live *Live) run(ctx context.Context, config CatalogConfig, publish func(Up
 		if err != nil {
 			return
 		}
+		// A failed scan cannot establish that previously usable entries disappeared.
+		// Keep the last complete data, but publish the new diagnostic and watch graph.
+		if snapshot.scanFailed && previous != nil {
+			snapshot.records, snapshot.visible = previous.records, previous.visible
+		}
 		for path, value := range cache {
 			if value.changed {
 				invalidated[value.record.Entry.Icon.Selected] = true

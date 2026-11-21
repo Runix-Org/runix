@@ -419,11 +419,45 @@ ScrollView {
             Loader { id: sectionSample; sourceComponent: runixSupportingComponent; onLoaded: { item.kind = "section"; item.text = "Recent items"; item.detail = "6" } }
             Loader { id: statusSample; sourceComponent: runixSupportingComponent; onLoaded: { item.kind = "status"; item.text = "Connected"; item.hue = "green" } }
             Loader { id: iconSample; sourceComponent: runixSupportingComponent; onLoaded: { item.kind = "glyph"; item.text = "◆"; item.detail = "Monochrome UI glyph" } }
-            Loader { id: emptySample; sourceComponent: runixSupportingComponent; onLoaded: { item.kind = "empty"; item.text = "Nothing here yet"; item.detail = "Items will appear when available." } }
-            Loader { id: loadingSample; sourceComponent: runixSupportingComponent; onLoaded: { item.kind = "loading"; item.text = "Loading items"; item.detail = "Please wait" } }
+            Loader {
+                id: emptySample
+                Layout.fillWidth: true
+                Layout.columnSpan: 2
+                Layout.minimumWidth: 0
+                sourceComponent: runixEmptyStateComponent
+                onLoaded: { item.title = "Nothing here yet"; item.description = "Items will appear when available." }
+            }
+            Loader {
+                id: loadingSample
+                Layout.fillWidth: true
+                Layout.columnSpan: 2
+                Layout.minimumWidth: 0
+                sourceComponent: runixEmptyStateComponent
+                onLoaded: { item.kind = "loading"; item.title = "Loading items"; item.description = "Please wait." }
+            }
             Loader { sourceComponent: runixSupportingComponent; onLoaded: { item.kind = "status"; item.text = "Warning"; item.detail = "Review this value"; item.hue = "yellow" } }
             Loader { sourceComponent: runixSupportingComponent; onLoaded: { item.kind = "status"; item.text = "Error"; item.detail = "The sample action failed"; item.hue = "red" } }
             Loader { sourceComponent: runixSupportingComponent; onLoaded: { item.kind = "status"; item.text = "Information"; item.detail = "No action is needed"; item.hue = "blue" } }
+        }
+        Repeater {
+            id: semanticStates
+            model: [
+                {kind: "no-results", title: "No results", description: "Try a different search."},
+                {kind: "error", title: "Could not load items", description: "Items are not available right now."},
+                {kind: "permission", title: "Permission required", description: "Allow access before loading these items."},
+                {kind: "configuration", title: "Configuration required",
+                    description: "Complete setup before loading these items. Other features remain available."}
+            ]
+            delegate: Loader {
+                required property var modelData
+                Layout.fillWidth: true
+                sourceComponent: runixEmptyStateComponent
+                onLoaded: {
+                    item.kind = modelData.kind
+                    item.title = modelData.title
+                    item.description = modelData.description
+                }
+            }
         }
         Label { text: "Control and sampled contrast inspection"; font.bold: true }
         Loader {
@@ -520,6 +554,10 @@ ScrollView {
             ["gallery-empty", emptySample, "status", "Empty state", false],
             ["gallery-loading", loadingSample, "status", "Loading state", false]
         ]
+        for (let index = 0; index < semanticStates.count; ++index) {
+            const loader = semanticStates.itemAt(index)
+            entries.push(["gallery-state-" + loader.modelData.kind, loader, "status", loader.modelData.title, false])
+        }
         const registered = ({})
         for (const entry of entries) {
             const control = entry[1].item
@@ -532,7 +570,9 @@ ScrollView {
                 : control.readOnly ? ["focus", "select", "key"] : ["focus", "replace", "select", "key"]
             semanticDebug.registerControl(entry[0], control, entry[2], entry[3], actions,
                 button ? function() { control.click() } : null, entry[4])
-            semanticDebug.controls[entry[0]].inspect = function() { return gallery.inspect(control) }
+            semanticDebug.controls[entry[0]].inspect = function() {
+                return typeof control.inspect === "function" ? control.inspect() : gallery.inspect(control)
+            }
         }
         const focusOrder = entries.map(function(entry) { return entry[1].item })
             .filter(function(control) { return control.enabled && (control.activeFocusOnTab || control.kind === "recorder") })

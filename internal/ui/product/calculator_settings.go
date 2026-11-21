@@ -89,7 +89,7 @@ func (v *calculatorView) settingsCommand(c calculatorCommand) bool {
 	if c.Action == "settings-active" {
 		v.settingsActive = c.Active
 		if c.Active && !v.value.Settings.Busy && !v.value.Settings.RefreshBusy {
-			v.probe(false)
+			v.probe()
 		}
 		return true
 	}
@@ -101,7 +101,7 @@ func (v *calculatorView) settingsCommand(c calculatorCommand) bool {
 		if v.value.Settings.RefreshBusy {
 			return false
 		}
-		v.probe(true)
+		v.probe()
 	case "interval":
 		if v.currency == nil {
 			return false
@@ -145,7 +145,7 @@ func (v *calculatorView) settingsError(summary string, err error) {
 	}
 }
 
-func (v *calculatorView) probe(reportFailure bool) {
+func (v *calculatorView) probe() {
 	v.value.Settings.Busy, v.value.Settings.Probing, v.settingsFailure = true, true, ""
 	v.settingsPublish()
 	v.settingsWorker.Add(1)
@@ -167,13 +167,7 @@ func (v *calculatorView) probe(reportFailure bool) {
 			v.value.Availability = availability
 			v.rateSources = sources
 			v.value.Settings.Busy, v.value.Settings.Probing = false, false
-			if availability.Status != calculator.Available && reportFailure && v.publisher != nil {
-				v.publisher.Create(notifications.Message{
-					Source: "calculator", Group: "availability", Severity: notifications.Error,
-					Title: "Calculator is not available", SessionDetails: availability.Detail,
-					Actions: currencySettingsAction(),
-				})
-			} else if availability.Status == calculator.Available {
+			if availability.Status == calculator.Available {
 				v.controller.Refresh()
 			}
 			v.settingsPublish()
