@@ -112,13 +112,11 @@ func (s *State) Themes(appearance theme.Appearance) []theme.Entry {
 // Import adds a validated original JSON theme without changing preferences.
 func (s *State) Import(data []byte) (theme.Entry, error) {
 	entry, err := themeimports.Import(s.root, data)
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err != nil {
-		s.err = err.Error()
-		s.recompute()
 		return theme.Entry{}, err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.catalog == nil {
 		s.err = "theme catalog is unavailable"
 		s.recompute()
@@ -145,10 +143,6 @@ func (s *State) Import(data []byte) (theme.Entry, error) {
 func (s *State) ImportFile(path string) (theme.Entry, error) {
 	data, err := themeimports.ReadLocal(path)
 	if err != nil {
-		s.mu.Lock()
-		s.err = err.Error()
-		s.recompute()
-		s.mu.Unlock()
 		return theme.Entry{}, err
 	}
 	return s.Import(data)

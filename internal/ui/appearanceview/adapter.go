@@ -4,6 +4,7 @@ package appearanceview
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 	"runix/internal/appearance"
 	"runix/internal/notifications"
 	"runix/internal/theme"
+	"runix/internal/themeimports"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
@@ -38,16 +40,17 @@ type themeOption struct {
 
 // Adapter owns the appearance model; Delete must follow destruction of its QML engine.
 type Adapter struct {
-	model         *qt.QAbstractListModel
-	root          *qt.QModelIndex
-	state         *appearance.State
-	lightThemes   []themeOption
-	darkThemes    []themeOption
-	stopped       bool
-	encoded       string
-	importStatus  string
-	notifications notifications.Publisher
-	lastEvent     string
+	model            *qt.QAbstractListModel
+	root             *qt.QModelIndex
+	state            *appearance.State
+	lightThemes      []themeOption
+	darkThemes       []themeOption
+	stopped          bool
+	encoded          string
+	importStatus     string
+	importValidation bool
+	notifications    notifications.Publisher
+	lastEvent        string
 }
 
 type colorValue struct {
@@ -87,17 +90,18 @@ type rolesValue struct {
 }
 
 type payload struct {
-	Preferences    appearance.Preferences `json:"preferences"`
-	Scheme         appearance.Scheme      `json:"scheme"`
-	ActiveID       string                 `json:"active_id"`
-	Name           string                 `json:"name"`
-	Appearance     theme.Appearance       `json:"appearance"`
-	FallbackReason string                 `json:"fallback_reason"`
-	Error          string                 `json:"error"`
-	Roles          rolesValue             `json:"roles"`
-	LightThemes    []themeOption          `json:"light_themes"`
-	DarkThemes     []themeOption          `json:"dark_themes"`
-	ImportStatus   string                 `json:"import_status"`
+	Preferences      appearance.Preferences `json:"preferences"`
+	Scheme           appearance.Scheme      `json:"scheme"`
+	ActiveID         string                 `json:"active_id"`
+	Name             string                 `json:"name"`
+	Appearance       theme.Appearance       `json:"appearance"`
+	FallbackReason   string                 `json:"fallback_reason"`
+	Error            string                 `json:"error"`
+	Roles            rolesValue             `json:"roles"`
+	LightThemes      []themeOption          `json:"light_themes"`
+	DarkThemes       []themeOption          `json:"dark_themes"`
+	ImportStatus     string                 `json:"import_status"`
+	ImportValidation bool                   `json:"import_validation"`
 }
 
 // Install exposes activeAppearance and appearanceStateModel. Qt.styleHints.colorScheme
@@ -159,7 +163,23 @@ func Install(engine *qml.QQmlApplicationEngine) (*Adapter, error) {
 			return false
 		}
 		saved := true
+		a.importValidation = false
 		switch command.Op {
+		case "validate_json":
+			_, importErr := themeimports.ParseOriginal([]byte(command.JSON))
+			a.importStatus = ""
+			if importErr != nil {
+				a.importStatus = importErr.Error()
+			}
+			saved = importErr == nil
+			a.importValidation = !saved
+		case "validate_path":
+			a.importStatus = ""
+			if err := themeimports.ValidatePath(command.Path); err != nil {
+				a.importStatus = err.Error()
+				saved = false
+			}
+			a.importValidation = !saved
 		case "preferences":
 			saved = a.state.SetPreferences(command.Preferences) == nil
 		case "scheme":
@@ -169,17 +189,22 @@ func Install(engine *qml.QQmlApplicationEngine) (*Adapter, error) {
 			var importErr error
 			if command.Op == "import_json" {
 				entry, importErr = a.state.Import([]byte(command.JSON))
-			} else {
+			} else if importErr = themeimports.ValidatePath(command.Path); importErr == nil {
 				entry, importErr = a.state.ImportFile(command.Path)
 			}
 			saved = importErr == nil
+			a.importValidation = errors.Is(importErr, themeimports.ErrValidation)
 			if saved {
 				a.refreshThemes()
 				a.importStatus = fmt.Sprintf("Imported %s. Select it in the %s theme list.",
 					entry.Name, entry.Appearance)
 			} else {
-				a.importStatus = importErr.Error()
-				a.publishImportFailure(importErr)
+				if errors.Is(importErr, themeimports.ErrValidation) {
+					a.importStatus = importErr.Error()
+				} else {
+					a.importStatus = "The theme was not saved. Open notification details, then try again."
+					a.publishImportFailure(importErr)
+				}
 			}
 		default:
 			return false
@@ -289,7 +314,8 @@ func (a *Adapter) snapshot() payload {
 		Preferences: s.Preferences, Scheme: s.Scheme, ActiveID: s.ActiveID, Name: s.Name,
 		Appearance: s.Appearance, FallbackReason: s.FallbackReason, Error: s.Error, Roles: roles,
 		LightThemes: a.lightThemes, DarkThemes: a.darkThemes,
-		ImportStatus: a.importStatus,
+		ImportStatus:     a.importStatus,
+		ImportValidation: a.importValidation,
 	}
 }
 

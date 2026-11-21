@@ -74,6 +74,34 @@ func (s *StateSuite) TestSharedValidationAndDuplicateFocus() {
 	s.True(snapshot.Active)
 }
 
+func (s *StateSuite) TestTouchedValidationAndSubmissionFocusSequence() {
+	state := New()
+	cap := Capabilities{}
+	s.True(state.Open(cap))
+	first := state.Snapshot()
+	s.Empty(first.Errors)
+	urlOnly := Draft{Name: "", URL: "not a URL"}
+	s.True(state.Edit(first.Instance, first.Revision, urlOnly, cap))
+	snapshot := state.Snapshot()
+	s.NotEmpty(snapshot.Errors["url"])
+	s.Empty(snapshot.Errors["name"])
+	corrected := Draft{Name: "", URL: "https://example.test"}
+	s.True(state.Edit(snapshot.Instance, snapshot.Revision, corrected, cap))
+	snapshot = state.Snapshot()
+	s.Empty(snapshot.Errors["url"])
+	_, ok := state.BeginSubmit(snapshot.Instance, snapshot.Revision, cap)
+	s.False(ok)
+	snapshot = state.Snapshot()
+	s.Equal("name", snapshot.FirstInvalid)
+	sequence := snapshot.SubmitSequence
+	_, ok = state.BeginSubmit(snapshot.Instance, snapshot.Revision, cap)
+	s.False(ok)
+	s.Equal(sequence+1, state.Snapshot().SubmitSequence)
+	s.True(state.Discard(snapshot.Instance, snapshot.Revision))
+	s.True(state.Open(cap))
+	s.Empty(state.Snapshot().Errors)
+}
+
 func (s *StateSuite) TestURLPrecedesDescriptionInSharedValidation() {
 	state := New()
 	s.True(state.Open(Capabilities{}))

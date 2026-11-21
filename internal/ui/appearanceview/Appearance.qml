@@ -20,6 +20,7 @@ QtObject {
     readonly property string error: snapshot.error || ""
     readonly property var roles: snapshot.roles || ({})
     readonly property string importStatus: snapshot.import_status || ""
+    readonly property bool importValidation: !!snapshot.import_validation
     readonly property var foregrounds: {
         const result = ({})
         const list = roles.foregrounds || []
@@ -53,6 +54,8 @@ QtObject {
     function setPreferences(value) { return command({op: "preferences", preferences: value}) }
     function setScheme(value) { return command({op: "scheme", scheme: value}) }
     function importJSON(text) { return command({op: "import_json", json: text}) }
+    function validateJSON(text) { return command({op: "validate_json", json: text}) }
+    function validatePath(path) { return command({op: "validate_path", path: path}) }
     function importFile(path) { return command({op: "import_file", path: path}) }
     function observeScheme(scheme) {
         if (scheme === Qt.ColorScheme.Light)

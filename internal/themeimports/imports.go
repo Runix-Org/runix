@@ -16,6 +16,14 @@ import (
 
 const MaxSize = 1 << 20
 
+// ErrValidation marks local input errors rather than file or storage failures.
+var ErrValidation = errors.New("invalid theme input")
+
+type validationError struct{ message string }
+
+func (e validationError) Error() string { return e.message }
+func (e validationError) Unwrap() error { return ErrValidation }
+
 func directory(root string) string { return filepath.Join(root, "runix", "themes", "imports") }
 
 // Load reads valid regular import files without modifying invalid or unsafe files.
@@ -77,10 +85,7 @@ func Load(root string) (map[string][]byte, error) {
 
 // Import validates and publishes original bytes under their content identity.
 func Import(root string, data []byte) (theme.Entry, error) {
-	if len(data) > MaxSize {
-		return theme.Entry{}, fmt.Errorf("theme file is too large")
-	}
-	parsed, err := theme.Parse(data)
+	parsed, err := ParseOriginal(data)
 	if err != nil {
 		return theme.Entry{}, err
 	}
@@ -158,10 +163,30 @@ func Import(root string, data []byte) (theme.Entry, error) {
 	return theme.Entry{ID: id, Theme: parsed}, nil
 }
 
+// ParseOriginal validates a bounded original theme document without writing it.
+func ParseOriginal(data []byte) (theme.Theme, error) {
+	if len(data) > MaxSize {
+		return theme.Theme{}, validationError{"theme file is too large"}
+	}
+	parsed, err := theme.Parse(data)
+	if err != nil {
+		return theme.Theme{}, validationError{err.Error()}
+	}
+	return parsed, nil
+}
+
+// ValidatePath checks the local path syntax without opening the source file.
+func ValidatePath(path string) error {
+	if !filepath.IsAbs(path) {
+		return validationError{"theme file path must be absolute"}
+	}
+	return nil
+}
+
 // ReadLocal accepts only absolute local paths to bounded regular files.
 func ReadLocal(path string) ([]byte, error) {
-	if !filepath.IsAbs(path) {
-		return nil, fmt.Errorf("theme file path must be absolute")
+	if err := ValidatePath(path); err != nil {
+		return nil, err
 	}
 	return readRegular(path)
 }
@@ -179,14 +204,14 @@ func readRegular(path string) ([]byte, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("theme source must be a regular file")
+		return nil, validationError{"theme source must be a regular file"}
 	}
 	if info.Size() > MaxSize {
-		return nil, fmt.Errorf("theme file is too large")
+		return nil, validationError{"theme file is too large"}
 	}
 	data, err := io.ReadAll(io.LimitReader(file, MaxSize+1))
 	if err == nil && len(data) > MaxSize {
-		return nil, fmt.Errorf("theme file is too large")
+		return nil, validationError{"theme file is too large"}
 	}
 	return data, err
 }

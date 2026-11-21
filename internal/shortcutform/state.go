@@ -53,6 +53,7 @@ type Snapshot struct {
 	BrowserHint      string            `json:"browser_hint"`
 	Errors           map[string]string `json:"errors"`
 	FirstInvalid     string            `json:"first_invalid"`
+	SubmitSequence   uint64            `json:"submit_sequence"`
 	Completed        uint64            `json:"completed"`
 	Deletion         DeletionSnapshot  `json:"deletion"`
 }
@@ -61,6 +62,8 @@ type State struct {
 	snapshot   Snapshot
 	baseline   Draft
 	editTarget shortcuts.Shortcut
+	touched    map[string]bool
+	submitted  bool
 }
 
 func New() *State { return &State{} }
@@ -88,6 +91,7 @@ func (s *State) Open(cap Capabilities) bool {
 	s.baseline, s.editTarget = Draft{}, shortcuts.Shortcut{}
 	s.snapshot.Errors = make(map[string]string)
 	s.snapshot.FirstInvalid = ""
+	s.touched, s.submitted = make(map[string]bool), false
 	s.applyDraft(s.baseline)
 	s.applyCapabilities(cap)
 	return true
@@ -108,6 +112,7 @@ func (s *State) OpenEdit(item shortcuts.Shortcut, cap Capabilities) bool {
 		Name: item.Name, URL: item.URL, Description: item.Description, BrowserID: item.BrowserID, Private: item.Private,
 	}
 	s.snapshot.Errors, s.snapshot.FirstInvalid = nil, ""
+	s.touched, s.submitted = make(map[string]bool), false
 	s.applyDraft(s.baseline)
 	s.applyCapabilities(cap)
 	return true
@@ -175,11 +180,22 @@ func (s *State) Edit(instance, revision uint64, draft Draft, cap Capabilities) b
 	if !s.matches(instance, revision) || s.snapshot.Busy {
 		return false
 	}
+	if s.snapshot.Name != draft.Name {
+		s.touched["name"] = true
+	}
+	if s.snapshot.URL != draft.URL {
+		s.touched["url"] = true
+	}
+	if s.snapshot.Description != draft.Description {
+		s.touched["description"] = true
+	}
+	if s.snapshot.Private != draft.Private {
+		s.touched["private"] = true
+	}
 	s.snapshot.Revision++
 	s.applyDraft(draft)
 	s.applyCapabilities(cap)
-	s.snapshot.Errors = nil
-	s.snapshot.FirstInvalid = ""
+	s.refreshValidation()
 	return true
 }
 
@@ -189,18 +205,10 @@ func (s *State) BeginSubmit(instance, revision uint64, cap Capabilities) (Draft,
 	}
 	s.applyCapabilities(cap)
 	draft := s.draft()
-	validation := shortcuts.Validate(shortcuts.Shortcut{
-		Name: draft.Name, URL: draft.URL, Description: draft.Description,
-		BrowserID: draft.BrowserID, Private: draft.Private,
-	})
-	if len(validation) != 0 {
-		s.snapshot.Errors = validation
-		s.snapshot.FirstInvalid = firstField(validation)
-		return Draft{}, false
-	}
-	if draft.Private && !cap.PrivateSupported {
-		s.snapshot.Errors = map[string]string{"private": cap.PrivateHint}
-		s.snapshot.FirstInvalid = "private"
+	s.submitted = true
+	s.refreshValidation()
+	if len(s.snapshot.Errors) != 0 {
+		s.snapshot.SubmitSequence++
 		return Draft{}, false
 	}
 	s.snapshot.Busy = true
@@ -219,6 +227,7 @@ func (s *State) Complete(instance, revision uint64, err error, duplicate bool) b
 		message := "Could not save the shortcut."
 		if duplicate {
 			field, message = "name", "A shortcut with this name already exists."
+			s.snapshot.SubmitSequence++
 		}
 		if errors.Is(err, shortcuts.ErrConflict) {
 			message = "This shortcut changed or was deleted. Your changes have not been saved. " +
@@ -242,6 +251,7 @@ func (s *State) Discard(instance, revision uint64) bool {
 	s.snapshot.Active = false
 	s.snapshot.Errors = nil
 	s.snapshot.FirstInvalid = ""
+	s.touched, s.submitted = nil, false
 	return true
 }
 
@@ -272,6 +282,27 @@ func (s *State) applyCapabilities(cap Capabilities) {
 	s.snapshot.Choices = append([]Choice(nil), cap.Choices...)
 	s.snapshot.PrivateSupported, s.snapshot.PrivateHint = cap.PrivateSupported, cap.PrivateHint
 	s.snapshot.BrowserHint = cap.BrowserHint
+}
+
+func (s *State) refreshValidation() {
+	validation := shortcuts.Validate(shortcuts.Shortcut{
+		Name: s.snapshot.Name, URL: s.snapshot.URL, Description: s.snapshot.Description,
+		BrowserID: s.snapshot.BrowserID, Private: s.snapshot.Private,
+	})
+	if validation == nil {
+		validation = make(map[string]string)
+	}
+	if s.snapshot.Private && !s.snapshot.PrivateSupported {
+		validation["private"] = s.snapshot.PrivateHint
+	}
+	errors := make(map[string]string)
+	for field, message := range validation {
+		if s.submitted || s.touched[field] {
+			errors[field] = message
+		}
+	}
+	s.snapshot.Errors = errors
+	s.snapshot.FirstInvalid = firstField(errors)
 }
 
 func firstField(errors map[string]string) string {

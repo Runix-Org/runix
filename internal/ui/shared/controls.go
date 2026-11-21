@@ -17,6 +17,7 @@ func Install(engine *qml.QQmlApplicationEngine) error {
 		{"ControlStyle", "runixControlStyle"},
 		{"TextField", "runixTextFieldComponent"},
 		{"TextArea", "runixTextAreaComponent"},
+		{"FieldError", "runixFieldErrorComponent"},
 		{"Button", "runixButtonComponent"},
 		{"CheckBox", "runixCheckBoxComponent"},
 		{"RadioButton", "runixRadioButtonComponent"},

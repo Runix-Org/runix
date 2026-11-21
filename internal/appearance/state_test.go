@@ -155,7 +155,7 @@ func (s *stateSuite) TestImportIsImmutableTransactionalAndSurvivesRestart() {
 	s.Error(err)
 	s.Equal(before.ActiveID, restarted.Snapshot().ActiveID)
 	s.Equal(before.Preferences, restarted.Snapshot().Preferences)
-	s.Contains(restarted.Snapshot().Error, "version")
+	s.Empty(restarted.Snapshot().Error)
 }
 
 func (s *stateSuite) TestImportIDsDistinguishDuplicateNamesAndOptionalMetadata() {

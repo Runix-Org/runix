@@ -12,7 +12,6 @@ ScrollView {
     property bool interactionActive: false
     property int navigationSequence: 0
     signal navigationRequested(string route)
-    property int observedRevision: -1
     property int observedInstance: -1
     property bool applyingSnapshot: false
     property Item focusedField: null
@@ -31,19 +30,15 @@ ScrollView {
     }
     function updateSnapshot(value) {
         const newInstance = Number(value.instance)
-        const newRevision = Number(value.revision)
         const newlyActive = !!value.active && (!info.active || newInstance !== observedInstance)
-        const previousInvalid = info.first_invalid
-        const previousErrors = JSON.stringify(info.errors || ({}))
+        const previousSubmitSequence = Number(info.submit_sequence || 0)
+        const submitSequence = Number(value.submit_sequence || 0)
         applyingSnapshot = true
         info = value
         if (newlyActive) Qt.callLater(function() { root.focusFirst() })
-        const invalidChanged = value.first_invalid !== previousInvalid
-            || JSON.stringify(value.errors || ({})) !== previousErrors
-        if (value.active && (invalidChanged || newRevision !== observedRevision))
+        if (value.active && submitSequence > previousSubmitSequence)
             Qt.callLater(function() { root.revealFirstInvalid() })
         observedInstance = newInstance
-        observedRevision = newRevision
         applyingSnapshot = false
         const sequence = Number(value.navigation_sequence || 0)
         if (sequence > navigationSequence) {
@@ -96,7 +91,7 @@ ScrollView {
         const field = info.first_invalid
         const control = field === "name" ? nameField.item : field === "url" ? urlField.item
             : field === "description" ? descriptionField.item : field === "private" ? privateBox.item : null
-        if (control) { control.forceActiveFocus(); reveal(control) }
+        if (control && control.enabled) { control.forceActiveFocus(); reveal(control) }
     }
     function prepare(control, dropdown) {
         control.activeFocusChanged.connect(function() {
@@ -168,8 +163,8 @@ ScrollView {
                 id: nameField; objectName: "shortcut-form-name"
                 Layout.fillWidth: true; sourceComponent: runixTextFieldComponent
                 onLoaded: {
-                    item.Accessible.name = "Name"
                     item.errorText = root.info.errors.name || ""
+                    item.Accessible.name = "Name"
                     item.enabled = Qt.binding(function() { return root.info.active && !root.info.busy })
                     item.text = root.info.name
                     item.textChanged.connect(function() { root.editDraft() })
@@ -183,13 +178,11 @@ ScrollView {
                     }
                 }
             }
-            Label {
+            Loader {
                 Layout.fillWidth: true
                 visible: !!root.info.errors.name
-                text: root.info.errors.name || ""
-                textFormat: Text.PlainText
-                color: runixControlStyle.error
-                wrapMode: Text.Wrap
+                sourceComponent: runixFieldErrorComponent
+                onLoaded: item.text = Qt.binding(function() { return root.info.errors.name || "" })
             }
         }
         FieldRow {
@@ -213,13 +206,11 @@ ScrollView {
                     }
                 }
             }
-            Label {
+            Loader {
                 Layout.fillWidth: true
                 visible: !!root.info.errors.url
-                text: root.info.errors.url || ""
-                textFormat: Text.PlainText
-                color: runixControlStyle.error
-                wrapMode: Text.Wrap
+                sourceComponent: runixFieldErrorComponent
+                onLoaded: item.text = Qt.binding(function() { return root.info.errors.url || "" })
             }
         }
         FieldRow {
@@ -243,13 +234,11 @@ ScrollView {
                     }
                 }
             }
-            Label {
+            Loader {
                 Layout.fillWidth: true
                 visible: !!root.info.errors.description
-                text: root.info.errors.description || ""
-                textFormat: Text.PlainText
-                color: runixControlStyle.error
-                wrapMode: Text.Wrap
+                sourceComponent: runixFieldErrorComponent
+                onLoaded: item.text = Qt.binding(function() { return root.info.errors.description || "" })
             }
         }
         FieldRow {
@@ -317,22 +306,18 @@ ScrollView {
                 color: runixControlStyle.secondary
                 wrapMode: Text.Wrap
             }
-            Label {
+            Loader {
                 Layout.fillWidth: true
                 visible: !!root.info.errors.private
-                text: root.info.errors.private || ""
-                textFormat: Text.PlainText
-                color: runixControlStyle.error
-                wrapMode: Text.Wrap
+                sourceComponent: runixFieldErrorComponent
+                onLoaded: item.text = Qt.binding(function() { return root.info.errors.private || "" })
             }
         }
-        Label {
+        Loader {
             Layout.fillWidth: true
             visible: !!root.info.errors.storage
-            text: root.info.errors.storage || ""
-            textFormat: Text.PlainText
-            color: runixControlStyle.error
-            wrapMode: Text.Wrap
+            sourceComponent: runixFieldErrorComponent
+            onLoaded: item.text = Qt.binding(function() { return root.info.errors.storage || "" })
         }
         Label {
             Layout.fillWidth: true

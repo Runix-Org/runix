@@ -207,7 +207,8 @@ func (scan *catalogScan) candidate(source Source) bool {
 	}
 	record := cached.record
 	if cached.parseErr != nil {
-		scan.failure("parse", source.Path, source.ID, cached.parseErr)
+		// Readable invalid entries still replace the previous winner in live catalogs.
+		scan.diagnostic("parse", source.Path, source.ID, "Cannot scan application source: "+cached.parseErr.Error())
 	} else {
 		record.Visible = record.Entry.Disposition == Visible
 		if record.Visible && record.Entry.TryExec != "" &&

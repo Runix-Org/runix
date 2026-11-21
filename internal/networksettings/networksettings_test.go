@@ -54,6 +54,36 @@ func (s *settingsSuite) TestInvalidSaveLeavesPolicyUnchangedAndIdentifiesFormFee
 	}
 }
 
+func (s *settingsSuite) TestDraftValidationReusesSavedCredentialsWithoutReadingSecrets() {
+	secrets := &memorySecrets{}
+	manager, err := newManager(preferences.New(s.T().TempDir()), secrets)
+	s.Require().NoError(err)
+	defer manager.Close()
+	config := Config{Mode: "custom", URL: "http://proxy.invalid:3128", Username: "alice"}
+	field, err := manager.ValidateDraft(config, "", false)
+	s.Equal("password", field)
+	s.ErrorIs(err, ErrValidation)
+	credentialURL := url.URL{Scheme: "http", Host: "host", User: url.UserPassword("user", "private")}
+	field, err = manager.ValidateDraft(Config{Mode: "custom", URL: credentialURL.String()}, "", false)
+	s.Equal("url", field)
+	s.ErrorIs(err, ErrValidation)
+	s.NotContains(err.Error(), "private")
+	s.Require().NoError(manager.Save(s.T().Context(), config, "private-draft-password", false))
+	secrets.unavailable = true
+	field, err = manager.ValidateDraft(config, "", false)
+	s.Empty(field)
+	s.NoError(err)
+	changed := config
+	changed.URL = "http://other.invalid:3128"
+	field, err = manager.ValidateDraft(changed, "", false)
+	s.Equal("password", field)
+	s.ErrorIs(err, ErrValidation)
+	field, err = manager.ValidateDraft(changed, "replacement-password", false)
+	s.Empty(field)
+	s.NoError(err)
+	s.Equal(config, manager.config)
+}
+
 func (s *settingsSuite) TestStableClientUsesCommittedPolicy() {
 	seen := make(chan string, 2)
 	proxyServer := func(label string) *httptest.Server {

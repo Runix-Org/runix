@@ -7,6 +7,39 @@ ScrollView {
     property var appearance: activeAppearance
     property var scaleInfo: ({percent: 100, error: "", busy: false})
     property real selectedScale: scaleInfo.percent
+    property string jsonError: ""
+    property string pathError: ""
+    property string importFeedback: ""
+    property bool applyingImport: false
+    function validateImport(field) {
+        if (field === "json") {
+            const ok = appearance.validateJSON(jsonInput.item.text)
+            jsonError = ok ? "" : appearance.importStatus
+        } else {
+            const ok = appearance.validatePath(filePath.item.text)
+            pathError = ok ? "" : appearance.importStatus
+        }
+    }
+    function submitImport(field) {
+        importFeedback = ""
+        const control = field === "json" ? jsonInput.item : filePath.item
+        const ok = field === "json" ? appearance.importJSON(control.text) : appearance.importFile(control.text)
+        if (!ok && appearance.importValidation) {
+            if (field === "json") jsonError = appearance.importStatus
+            else pathError = appearance.importStatus
+            control.forceActiveFocus()
+            reveal(control)
+        } else {
+            const feedback = appearance.importStatus
+            if (ok && field === "json") {
+                applyingImport = true
+                control.clear()
+                applyingImport = false
+                jsonError = ""
+            }
+            importFeedback = feedback
+        }
+    }
     readonly property var scaleChoices: Array.from({length: 26}, function(_, index) { return 75 + index * 5 })
     readonly property var contextActions: [
         ({id: "settings-scale-apply", label: "Apply and restart", enabled: !scaleInfo.busy
@@ -30,8 +63,8 @@ ScrollView {
         const action = contextActions.find(function(candidate) { return candidate.id === id })
         if (!action || !action.enabled || action.busy) return false
         if (id === "settings-scale-apply") scaleCommands.itemAt(0).apply(selectedScale)
-        else if (id === "appearance-import-json") importResult(appearance.importJSON(jsonInput.item.text))
-        else if (id === "appearance-import-file") appearance.importFile(filePath.item.text)
+        else if (id === "appearance-import-json") submitImport("json")
+        else if (id === "appearance-import-file") submitImport("path")
         else return false
         return true
     }
@@ -130,18 +163,24 @@ ScrollView {
         return "rgb(" + Math.round(c.r * 255) + ", " + Math.round(c.g * 255)
             + ", " + Math.round(c.b * 255) + ")"
     }
+    function reveal(control) {
+        Qt.callLater(function() {
+            const view = root.contentItem
+            let target = control
+            while (target.parent && target.parent !== content) target = target.parent
+            if (target.parent !== content || target.height > view.height) target = control
+            const point = target.mapToItem(view.contentItem, 0, 0)
+            let y = view.contentY
+            if (point.y - 4 < y) y = point.y - 4
+            else if (point.y + target.height + 4 > y + view.height)
+                y = point.y + target.height + 4 - view.height
+            view.contentY = Math.max(0, Math.min(y, Math.max(0, view.contentHeight - view.height)))
+        })
+    }
     function prepare(control, dropdown) {
         control.activeFocusChanged.connect(function() {
             if (!control.activeFocus) return
-            Qt.callLater(function() {
-                const view = root.contentItem
-                const point = control.mapToItem(view.contentItem, 0, 0)
-                let y = view.contentY
-                if (point.y - 4 < y) y = point.y - 4
-                else if (point.y + control.height + 4 > y + view.height)
-                    y = point.y + control.height + 4 - view.height
-                view.contentY = Math.max(0, Math.min(y, Math.max(0, view.contentHeight - view.height)))
-            })
+            reveal(control)
         })
         if (dropdown) control.popup.height = Qt.binding(function() {
             return Math.min(240, Math.max(100, root.height - 24), control.popup.contentItem.implicitHeight + 8)
@@ -359,8 +398,21 @@ ScrollView {
             onLoaded: {
                 item.Accessible.name = "Original JSON"
                 item.placeholderText = "Paste original theme JSON"
-                item.textChanged.connect(function() { root.actionRevision++ })
+                item.errorText = Qt.binding(function() { return root.jsonError })
+                item.textChanged.connect(function() {
+                    if (root.applyingImport) return
+                    root.actionRevision++
+                    root.importFeedback = ""
+                    root.validateImport("json")
+                })
             }
+        }
+        Loader {
+            Layout.fillWidth: true
+            visible: root.jsonError.length > 0
+            sourceComponent: runixFieldErrorComponent
+            onLoaded: item.text = Qt.binding(function() { return root.jsonError })
+            onHeightChanged: { if (jsonInput.item && jsonInput.item.activeFocus) root.reveal(jsonInput.item) }
         }
         }
         FieldRow {
@@ -373,13 +425,25 @@ ScrollView {
             onLoaded: {
                 item.Accessible.name = "Local JSON file path"
                 item.placeholderText = "Local absolute file path"
-                item.textChanged.connect(function() { root.actionRevision++ })
+                item.errorText = Qt.binding(function() { return root.pathError })
+                item.textChanged.connect(function() {
+                    root.actionRevision++
+                    root.importFeedback = ""
+                    root.validateImport("path")
+                })
             }
+        }
+        Loader {
+            Layout.fillWidth: true
+            visible: root.pathError.length > 0
+            sourceComponent: runixFieldErrorComponent
+            onLoaded: item.text = Qt.binding(function() { return root.pathError })
+            onHeightChanged: { if (filePath.item && filePath.item.activeFocus) root.reveal(filePath.item) }
         }
         }
         Label {
             Layout.fillWidth: true
-            text: root.appearance.importStatus || ""
+            text: root.importFeedback
             visible: text.length > 0; textFormat: Text.PlainText; wrapMode: Text.Wrap
             color: runixControlStyle.text
         }
@@ -401,8 +465,5 @@ ScrollView {
                 color: runixControlStyle.text
             }
         }
-    }
-    function importResult(ok) {
-        if (ok && jsonInput.item) jsonInput.item.text = ""
     }
 }

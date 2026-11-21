@@ -43,7 +43,8 @@ func (s *actionsSuite) TestRootDispatchPreservesInputPriority() {
 	original := document
 	defer func() { document = original }()
 	body := bytes.TrimSpace(original)
-	document = append(append([]byte(nil), body[:len(body)-1]...), []byte(actionsDriver)...)
+	driver := strings.ReplaceAll(actionsDriver, "MISSING_THEME_FIXTURE", filepath.Join(root, "missing-theme.json"))
+	document = append(append([]byte(nil), body[:len(body)-1]...), []byte(driver)...)
 	err = Run([]string{"actions-test", "-platform", "offscreen"}, Options{
 		ActivationSocket: filepath.Join(root, "activation.sock"),
 		Scale:            ScaleOptions{Percent: 100},
@@ -455,7 +456,7 @@ const actionsDriver = `
                     fail("confirmed history navigation lost the invoking search"); return
                 }
                 window.backFromHistory()
-                activeAppearance.importJSON("{}")
+                activeAppearance.importFile("MISSING_THEME_FIXTURE")
                 stage++
                 break
             case 38:
@@ -472,7 +473,7 @@ const actionsDriver = `
                 if (!captured) { fail("real appearance failure has no Settings action"); return }
                 previousInfo = {key: window.actionContextKey}
                 window.toggleActions()
-                activeAppearance.importJSON("{}")
+                activeAppearance.importFile("MISSING_THEME_FIXTURE")
                 stage++
                 break
             case 39:

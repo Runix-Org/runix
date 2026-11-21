@@ -22,6 +22,9 @@ type networkSettingsSnapshot struct {
 	HasPassword   bool                   `json:"has_password"`
 	Warning       string                 `json:"warning"`
 	Error         string                 `json:"error"`
+	FieldErrors   map[string]string      `json:"field_errors"`
+	InvalidSubmit uint64                 `json:"invalid_submit"`
+	Saved         uint64                 `json:"saved"`
 }
 
 type networkSettingsCommand struct {
@@ -94,8 +97,22 @@ func installNetworkSettings(
 		if !o.active || o.state.Busy || command.Revision != o.state.Revision {
 			return false
 		}
-		if command.Action != "save" && command.Action != "check" {
+		if command.Action != "save" && command.Action != "check" && command.Action != "validate" {
 			return false
+		}
+		if command.Action == "save" || command.Action == "validate" {
+			o.state.FieldErrors = nil
+			field, err := o.manager.ValidateDraft(command.Config, command.Password, command.ClearPassword)
+			if err != nil {
+				o.state.FieldErrors = map[string]string{field: err.Error()}
+			}
+			if command.Action == "validate" || err != nil {
+				if command.Action == "save" {
+					o.state.InvalidSubmit++
+				}
+				o.publish()
+				return true
+			}
 		}
 		o.state.Busy, o.state.Error = true, ""
 		o.publish()
@@ -141,6 +158,9 @@ func (o *networkSettings) work(command networkSettingsCommand) {
 			o.state.Config = state.Config
 			o.state.AuthAvailable, o.state.HasPassword = state.AuthAvailable, state.HasPassword
 			o.state.Warning = state.Warning
+			if err == nil && command.Action == "save" {
+				o.state.Saved++
+			}
 			if err != nil {
 				o.state.Error = err.Error()
 				if o.publisher != nil && !errors.Is(err, networksettings.ErrValidation) {

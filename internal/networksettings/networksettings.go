@@ -130,6 +130,28 @@ func validate(c Config) error {
 	}
 	return nil
 }
+
+// ValidateDraft checks local input without accessing Secret Service or changing saved settings.
+// The returned field identifies the editor that can correct the error.
+func (m *Manager) ValidateDraft(c Config, password string, clear bool) (string, error) {
+	if err := validate(c); err != nil {
+		field := "url"
+		if c.Mode != "custom" {
+			field = "mode"
+		}
+		return field, fmt.Errorf("%w: %s", ErrValidation, err.Error())
+	}
+	if clear && c.Username != "" {
+		return "username", fmt.Errorf("%w: username must be empty when removing credentials", ErrValidation)
+	}
+	m.mu.RLock()
+	canReuse := m.secretID != "" && credentialID(m.config) == credentialID(c)
+	m.mu.RUnlock()
+	if c.Username != "" && password == "" && !canReuse {
+		return "password", fmt.Errorf("%w: a password is required for this proxy", ErrValidation)
+	}
+	return "", nil
+}
 func credentialID(c Config) string      { return c.URL + "\x00" + c.Username }
 func (m *Manager) Client() *http.Client { return m.client }
 func (m *Manager) Close() {
@@ -490,11 +512,8 @@ func (m *Manager) State(ctx context.Context) (s State, err error) {
 func (m *Manager) Save(ctx context.Context, c Config, password string, clear bool) error {
 	m.saveMu.Lock()
 	defer m.saveMu.Unlock()
-	if e := validate(c); e != nil {
-		return fmt.Errorf("%w: %s", ErrValidation, e.Error())
-	}
-	if clear && c.Username != "" {
-		return fmt.Errorf("%w: username must be empty when removing credentials", ErrValidation)
+	if _, err := m.ValidateDraft(c, password, clear); err != nil {
+		return err
 	}
 	m.mu.RLock()
 	oldID, oldPass, oldC := m.secretID, m.password, m.config

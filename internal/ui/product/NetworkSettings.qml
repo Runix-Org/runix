@@ -10,6 +10,37 @@ ScrollView {
     property bool interactionActive: false
     property int editRevision: 0
     property string appliedConfig: ""
+    property bool applyingSnapshot: false
+    property var touched: ({})
+    property bool submitted: false
+    property int observedSaved: 0
+    property int observedInvalidSubmit: 0
+    function fieldError(field) {
+        return (submitted || touched[field]) && info.field_errors ? info.field_errors[field] || "" : ""
+    }
+    function draft(remove) {
+        return {mode: ["system", "direct", "custom"][modeBox.item.currentIndex],
+            url: custom ? urlField.item.text : "",
+            username: custom && !remove ? usernameField.item.text : ""}
+    }
+    function updateSnapshot(snapshot) {
+        info = snapshot
+        syncForm()
+        if (Number(info.invalid_submit || 0) !== observedInvalidSubmit) {
+            observedInvalidSubmit = Number(info.invalid_submit || 0)
+            Qt.callLater(function() {
+                const order = [["mode", modeBox.item], ["url", urlField.item],
+                    ["username", usernameField.item], ["password", passwordField.item]]
+                for (const entry of order) {
+                    if (root.fieldError(entry[0]) && entry[1].enabled) {
+                        entry[1].forceActiveFocus()
+                        root.reveal(entry[1])
+                        break
+                    }
+                }
+            })
+        }
+    }
     readonly property bool custom: !!modeBox.item && modeBox.item.currentIndex === 2
     readonly property Item actionFocusControl: modeBox.item
     readonly property string actionRevision: JSON.stringify([info.revision, editRevision, interactionActive])
@@ -29,12 +60,18 @@ ScrollView {
     onInteractionActiveChanged: updateActive()
     function syncForm() {
         if (info.busy) return
-        const key = JSON.stringify(info.config)
-        if (key === appliedConfig) return
-        appliedConfig = key
+        const saved = Number(info.saved || 0)
+        if (appliedConfig.length > 0 && saved === observedSaved) return
+        applyingSnapshot = true
+        appliedConfig = JSON.stringify(info.config)
+        observedSaved = saved
+        touched = ({})
+        submitted = false
         if (modeBox.item) modeBox.item.currentIndex = Math.max(0, ["system", "direct", "custom"].indexOf(info.config.mode))
         if (urlField.item) urlField.item.text = info.config.url
         if (usernameField.item) usernameField.item.text = info.config.username
+        if (passwordField.item) passwordField.item.clear()
+        applyingSnapshot = false
     }
     function dispatchAction(id) {
         if (info.busy || !interactionActive) return false
@@ -45,11 +82,9 @@ ScrollView {
         if (id !== "save" && id !== "remove-credentials") return false
         const remove = id === "remove-credentials"
         if (remove && (!info.auth_available || !custom)) return false
-        const config = {mode: ["system", "direct", "custom"][modeBox.item.currentIndex],
-            url: custom ? urlField.item.text : "",
-            username: custom && !remove ? usernameField.item.text : ""}
+        submitted = true
+        const config = draft(remove)
         const password = custom && !remove ? passwordField.item.text : ""
-        passwordField.item.clear()
         send({action: "save", revision: info.revision, config: config,
             password: password, clear_password: remove})
         return true
@@ -58,12 +93,15 @@ ScrollView {
         Qt.callLater(function() {
             const view = root.contentItem
             if (!view || !view.contentItem) return
-            const point = control.mapToItem(view.contentItem, 0, 0)
+            let target = control
+            while (target.parent && target.parent !== grid && target.parent !== content) target = target.parent
+            if (target.height > view.height) target = control
+            const point = target.mapToItem(view.contentItem, 0, 0)
             const padding = runixControlStyle.spacing
             let y = view.contentY
             if (point.y - padding < y) y = point.y - padding
-            else if (point.y + control.height + padding > y + view.height)
-                y = point.y + control.height + padding - view.height
+            else if (point.y + target.height + padding > y + view.height)
+                y = point.y + target.height + padding - view.height
             view.contentY = Math.max(0, Math.min(y, Math.max(0, view.contentHeight - view.height)))
         })
     }
@@ -71,7 +109,13 @@ ScrollView {
         control.Accessible.name = name
         control.activeFocusChanged.connect(function() { if (control.activeFocus) reveal(control) })
     }
-    function fieldsChanged() { editRevision++ }
+    function fieldsChanged(field) {
+        if (applyingSnapshot || info.busy) return
+        editRevision++
+        touched = Object.assign({}, touched, {[field]: true})
+        send({action: "validate", revision: info.revision, config: draft(false),
+            password: custom ? passwordField.item.text : ""})
+    }
     function focusFirst() { if (modeBox.item) modeBox.item.forceActiveFocus() }
 
     Repeater {
@@ -80,7 +124,7 @@ ScrollView {
         delegate: Item {
             readonly property var snapshot: JSON.parse(model.snapshot)
             function send(payload) { model.command = JSON.stringify(payload) }
-            onSnapshotChanged: { root.info = snapshot; root.syncForm() }
+            onSnapshotChanged: root.updateSnapshot(snapshot)
             Component.onCompleted: root.updateActive()
         }
     }
@@ -130,7 +174,7 @@ ScrollView {
                     item.model = ["From environment", "No proxy", "Custom proxy"]
                     item.currentIndex = Math.max(0, ["system", "direct", "custom"].indexOf(root.info.config.mode))
                     item.enabled = Qt.binding(function() { return !root.info.busy })
-                    item.activated.connect(root.fieldsChanged)
+                    item.activated.connect(function() { root.fieldsChanged("mode") })
                 }
             }
             Label {
@@ -157,8 +201,16 @@ ScrollView {
                         item.text = root.info.config.url
                         item.placeholderText = "socks5h://127.0.0.1:1080"
                         item.enabled = Qt.binding(function() { return !root.info.busy && root.custom })
-                        item.textEdited.connect(root.fieldsChanged)
+                        item.errorText = Qt.binding(function() { return root.fieldError("url") })
+                        item.textChanged.connect(function() { root.fieldsChanged("url") })
                     }
+                }
+                Loader {
+                    Layout.fillWidth: true
+                    visible: !!root.fieldError("url")
+                    sourceComponent: runixFieldErrorComponent
+                    onLoaded: item.text = Qt.binding(function() { return root.fieldError("url") })
+                    onHeightChanged: { if (urlField.item && urlField.item.activeFocus) root.reveal(urlField.item) }
                 }
                 Label {
                     Layout.fillWidth: true
@@ -188,7 +240,7 @@ ScrollView {
                     item.enabled = Qt.binding(function() {
                         return !root.info.busy && root.custom && root.info.auth_available
                     })
-                    item.textEdited.connect(root.fieldsChanged)
+                    item.textChanged.connect(function() { root.fieldsChanged("username") })
                 }
             }
             Label {
@@ -216,9 +268,17 @@ ScrollView {
                         item.enabled = Qt.binding(function() {
                             return !root.info.busy && root.custom && root.info.auth_available
                         })
-                        item.textEdited.connect(root.fieldsChanged)
+                        item.errorText = Qt.binding(function() { return root.fieldError("password") })
+                        item.textChanged.connect(function() { root.fieldsChanged("password") })
                         item.KeyNavigation.tab = Qt.binding(function() { return root.footerControl })
                     }
+                }
+                Loader {
+                    Layout.fillWidth: true
+                    visible: !!root.fieldError("password")
+                    sourceComponent: runixFieldErrorComponent
+                    onLoaded: item.text = Qt.binding(function() { return root.fieldError("password") })
+                    onHeightChanged: { if (passwordField.item && passwordField.item.activeFocus) root.reveal(passwordField.item) }
                 }
                 Label {
                     Layout.fillWidth: true
@@ -256,7 +316,7 @@ ScrollView {
         Label {
             Layout.fillWidth: true
             visible: root.info.error.length > 0
-            text: root.info.error
+            text: "Your changes were not saved. Open notification details, then try again."
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
         }
