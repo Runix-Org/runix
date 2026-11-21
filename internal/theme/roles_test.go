@@ -82,6 +82,28 @@ func (s *RolesSuite) TestGradientSamplesIncludeIntermediateAndExactStop() {
 	s.Less(primary.Diagnostic.Worst.Y, 0.7)
 }
 
+func (s *RolesSuite) TestSettingsGroupContextsUseFieldWashOverRoot() {
+	roles := Derive(s.fixture(), false)
+	samples := neutralSamples(roles.Surfaces)
+	var grouped, popupGroup bool
+	for _, sample := range samples {
+		if sample.Y != 0.5 {
+			continue
+		}
+		if sample.Context == "root/group/field" {
+			grouped = true
+			expected := roles.Surfaces.Field.Over(
+				roles.Surfaces.Field.Over(roles.Surfaces.At(sample.Y)))
+			s.Equal(expected, sample.Color)
+		}
+		popupGroup = popupGroup || sample.Context == "popup/group"
+	}
+	s.True(grouped)
+	s.False(popupGroup)
+	placeholder := s.role(roles, "placeholder")
+	s.Contains(placeholder.Contexts, Context("root/group/field"))
+}
+
 func (s *RolesSuite) TestCorrectionPreservesSourceFillsAndPassingForegrounds() {
 	colors := s.fixture()
 	normal, corrected := Derive(colors, false), Derive(colors, true)

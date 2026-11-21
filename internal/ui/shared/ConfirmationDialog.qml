@@ -62,6 +62,10 @@ Item {
         if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
             const next = target === cancelControl ? confirmControl : cancelControl
             if (next && next.enabled) next.forceActiveFocus(Qt.TabFocusReason)
+        } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Right
+                   || event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+            const next = event.key === Qt.Key_Left || event.key === Qt.Key_Up ? cancelControl : confirmControl
+            if (next && next.enabled) next.forceActiveFocus(Qt.TabFocusReason)
         } else if (event.key === Qt.Key_Escape) resolve("cancelled")
         else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             if (target && target.activeFocus && target.enabled && (target === cancelControl || target === confirmControl))
@@ -145,11 +149,12 @@ Item {
                 id: body
                 Layout.fillWidth: true
                 Layout.preferredHeight: implicitHeight
-                implicitHeight: Math.min(document.implicitHeight, Math.max(0,
+                Layout.minimumHeight: implicitHeight
+                implicitHeight: Math.min(Math.ceil(document.implicitHeight), Math.max(0, Math.floor(
                     (root.hostWindow ? root.hostWindow.height : 420) - 32
-                    - 2 * runixControlStyle.sectionSpacing - content.spacing - buttons.implicitHeight))
+                    - 2 * runixControlStyle.sectionSpacing - content.spacing - buttons.implicitHeight)))
                 contentWidth: width
-                contentHeight: document.implicitHeight
+                contentHeight: Math.ceil(document.implicitHeight)
                 boundsBehavior: Flickable.StopAtBounds
                 clip: true
                 ScrollBar.vertical: runixScrollBarComponent.createObject(body, {policy: ScrollBar.AsNeeded})
@@ -179,7 +184,7 @@ Item {
                             Layout.fillWidth: true
                             text: String(root.presentation.title || "")
                             textFormat: Text.PlainText
-                            wrapMode: Text.WrapAnywhere
+                            wrapMode: Text.Wrap
                             font.pixelSize: runixControlStyle.headingSize
                             font.bold: true
                             color: runixControlStyle.text
@@ -189,7 +194,7 @@ Item {
                         Layout.fillWidth: true
                         text: String(root.presentation.message || "")
                         textFormat: Text.PlainText
-                        wrapMode: Text.WrapAnywhere
+                        wrapMode: Text.Wrap
                         color: runixControlStyle.text
                     }
                     Label {
@@ -197,32 +202,37 @@ Item {
                         visible: !!text
                         text: String(root.presentation.information || "")
                         textFormat: Text.PlainText
-                        wrapMode: Text.WrapAnywhere
+                        wrapMode: Text.Wrap
                         color: runixControlStyle.secondary
                     }
                 }
             }
-            GridLayout {
-                id: buttons
+            Item {
                 Layout.fillWidth: true
-                columns: width >= cancelLoader.implicitWidth + confirmLoader.implicitWidth + columnSpacing ? 2 : 1
-                columnSpacing: runixControlStyle.spacing
-                rowSpacing: runixControlStyle.spacing
-                Loader {
-                    id: cancelLoader
-                    Layout.maximumWidth: content.width
-                    Layout.fillWidth: buttons.columns === 1
-                    Layout.alignment: Qt.AlignLeft
-                    sourceComponent: runixButtonComponent
-                    onLoaded: root.prepareButton(item, false)
-                }
-                Loader {
-                    id: confirmLoader
-                    Layout.maximumWidth: content.width
-                    Layout.fillWidth: buttons.columns === 1
-                    Layout.alignment: Qt.AlignRight
-                    sourceComponent: runixButtonComponent
-                    onLoaded: root.prepareButton(item, true)
+                implicitHeight: buttons.implicitHeight
+                GridLayout {
+                    id: buttons
+                    anchors.right: parent.right
+                    width: Math.min(parent.width, implicitWidth)
+                    columns: parent.width >= cancelLoader.implicitWidth + confirmLoader.implicitWidth + columnSpacing ? 2 : 1
+                    columnSpacing: runixControlStyle.spacing
+                    rowSpacing: runixControlStyle.spacing
+                    Loader {
+                        id: cancelLoader
+                        Layout.maximumWidth: content.width
+                        Layout.fillWidth: buttons.columns === 1
+                        Layout.alignment: Qt.AlignLeft
+                        sourceComponent: runixButtonComponent
+                        onLoaded: root.prepareButton(item, false)
+                    }
+                    Loader {
+                        id: confirmLoader
+                        Layout.maximumWidth: content.width
+                        Layout.fillWidth: buttons.columns === 1
+                        Layout.alignment: Qt.AlignRight
+                        sourceComponent: runixButtonComponent
+                        onLoaded: root.prepareButton(item, true)
+                    }
                 }
             }
         }

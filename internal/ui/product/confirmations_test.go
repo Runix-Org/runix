@@ -49,6 +49,12 @@ ApplicationWindow {
     readonly property bool dialogActive: dialog.item && dialog.item.active
     readonly property bool decisionHitAreas: dialog.item && dialog.item.cancelControl
         && dialog.item.confirmControl && dialog.item.cancelControl.width > 0 && dialog.item.confirmControl.width > 0
+    readonly property bool bodyFits: dialog.item && dialog.item.popup.contentItem.children[0].contentHeight
+        <= dialog.item.popup.contentItem.children[0].height
+        && !dialog.item.popup.contentItem.children[0].ScrollBar.vertical.visible
+    readonly property bool buttonsAtRight: dialog.item && Math.abs(dialog.item.confirmControl.mapToItem(
+        dialog.item.popup.contentItem, dialog.item.confirmControl.width, 0).x
+        - dialog.item.popup.contentItem.width) < 1
     Repeater {
         id: bridge; model: confirmationState
         delegate: Item {
@@ -122,6 +128,12 @@ ApplicationWindow {
 				return
 			}
 			s.True(root.Property("decisionHitAreas").ToBool(), "both decisions need nonzero pointer hit areas")
+			s.True(root.Property("bodyFits").ToBool(), "short confirmation must not scroll")
+			s.True(root.Property("buttonsAtRight").ToBool(), "decision group must align right")
+			key(qt.Key_Right, qt.NoModifier)
+			s.True(root.Property("confirmFocused").ToBool(), "Right focuses the action without accepting")
+			key(qt.Key_Left, qt.NoModifier)
+			s.True(root.Property("cancelFocused").ToBool(), "Left returns to the safe action")
 			key(qt.Key_Tab, qt.NoModifier)
 		case 2:
 			s.True(root.Property("confirmFocused").ToBool(), "Tab remains within the dialog")

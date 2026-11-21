@@ -101,7 +101,8 @@ func Derive(colors Colors, improveContrast bool) Roles {
 	placeholderSamples := make([]BackgroundSample, 0, len(neutral))
 	for _, sample := range neutral {
 		if sample.Context == Root || sample.Context == Popup ||
-			sample.Context == "root/field" || sample.Context == "popup/field" {
+			sample.Context == "root/field" || sample.Context == "popup/field" ||
+			sample.Context == "root/group/field" {
 			placeholderSamples = append(placeholderSamples, sample)
 		}
 	}
@@ -149,7 +150,11 @@ func Derive(colors Colors, improveContrast bool) Roles {
 			var last, tagContext Context
 			for _, sample := range neutral {
 				if sample.Context != Root && sample.Context != Popup &&
-					sample.Context != "root/selected" && sample.Context != "popup/selected" {
+					sample.Context != "root/selected" && sample.Context != "popup/selected" &&
+					sample.Context != "root/group" && sample.Context != "root/group/hover" &&
+					sample.Context != "root/group/press" && sample.Context != "root/group/selected" &&
+					sample.Context != "root/group/selected-hover" &&
+					sample.Context != "root/group/selected-press" {
 					continue
 				}
 				fill := surfaces.Tags[index].Over(sample.Color)
@@ -187,12 +192,14 @@ func neutralSamples(surfaces Surfaces) []BackgroundSample {
 		{"/hover", Color{}, surfaces.Hover},
 		{"/press", Color{}, surfaces.Press},
 		{"/selected", surfaces.Selected, Color{}},
+		{"/selected-hover", surfaces.Selected, surfaces.Hover},
+		{"/selected-press", surfaces.Selected, surfaces.Press},
 		{"/field", surfaces.Field, Color{}},
 		{"/button", surfaces.Button, Color{}},
 		{"/button-hover", surfaces.Button, surfaces.Hover},
 		{"/button-press", surfaces.Button, surfaces.Press},
 	}
-	samples := make([]BackgroundSample, 0, (len(positions)+1)*len(states))
+	samples := make([]BackgroundSample, 0, (len(positions)*len(states)*2)+len(states))
 	for _, base := range [...]Context{Root, Popup} {
 		count := len(positions)
 		if base == Popup {
@@ -210,6 +217,17 @@ func neutralSamples(surfaces Surfaces) []BackgroundSample {
 					context, y, state.wash.Over(state.fill.Over(background)),
 				})
 			}
+		}
+	}
+	// Settings groups are Field washes over each root sample. Popup surfaces stay B1
+	// and are intentionally not nested inside this group context.
+	for _, state := range states {
+		for _, position := range positions {
+			background := surfaces.Field.Over(surfaces.At(position))
+			samples = append(samples, BackgroundSample{
+				Context("root/group" + state.name), position,
+				state.wash.Over(state.fill.Over(background)),
+			})
 		}
 	}
 	return samples

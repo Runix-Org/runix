@@ -15,6 +15,12 @@ ScrollView {
     property bool submitted: false
     property int observedSaved: 0
     property int observedInvalidSubmit: 0
+    property bool savedFeedback: false
+    readonly property string operationMessage: info.busy ? "Checking or saving network settings…"
+        : info.error.length > 0 ? "Your changes were not saved. Open notification details, then try again."
+        : savedFeedback ? info.connection_checked
+            ? "Proxy settings saved. Server connection checked; forwarding and login were not tested."
+            : "Proxy settings saved." : ""
     function fieldError(field) {
         return (submitted || touched[field]) && info.field_errors ? info.field_errors[field] || "" : ""
     }
@@ -25,6 +31,13 @@ ScrollView {
     }
     function updateSnapshot(snapshot) {
         info = snapshot
+        const saved = Number(info.saved || 0)
+        if (saved !== observedSaved) {
+            savedFeedback = true
+            Qt.callLater(function() { root.reveal(operationStatus) })
+        } else if (!info.busy && info.error.length > 0) {
+            Qt.callLater(function() { root.reveal(operationStatus) })
+        }
         syncForm()
         if (Number(info.invalid_submit || 0) !== observedInvalidSubmit) {
             observedInvalidSubmit = Number(info.invalid_submit || 0)
@@ -111,6 +124,7 @@ ScrollView {
     }
     function fieldsChanged(field) {
         if (applyingSnapshot || info.busy) return
+        savedFeedback = false
         editRevision++
         touched = Object.assign({}, touched, {[field]: true})
         send({action: "validate", revision: info.revision, config: draft(false),
@@ -143,6 +157,22 @@ ScrollView {
         Label {
             Layout.fillWidth: true
             text: "Network settings apply to exchange rate updates."
+            color: runixControlStyle.secondary
+            wrapMode: Text.Wrap
+        }
+        Label {
+            id: operationStatus
+            objectName: "network-proxy-status"
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: root.operationMessage
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+        }
+        Label {
+            Layout.fillWidth: true
+            text: "Save checks the custom proxy connection (up to 3 seconds), then saves. "
+                + "HTTPS also checks the certificate. Forwarding and login are not tested."
             color: runixControlStyle.secondary
             wrapMode: Text.Wrap
         }
@@ -304,20 +334,6 @@ ScrollView {
             text: "Local IP addresses, localhost and this machine's hostname bypass the proxy. "
                 + "SOCKS5H resolves other names at the proxy."
             color: runixControlStyle.secondary
-            wrapMode: Text.Wrap
-        }
-        Label {
-            Layout.fillWidth: true
-            visible: root.info.busy
-            text: "Checking or saving network settings…"
-            color: runixControlStyle.secondary
-            wrapMode: Text.Wrap
-        }
-        Label {
-            Layout.fillWidth: true
-            visible: root.info.error.length > 0
-            text: "Your changes were not saved. Open notification details, then try again."
-            textFormat: Text.PlainText
             wrapMode: Text.Wrap
         }
     }

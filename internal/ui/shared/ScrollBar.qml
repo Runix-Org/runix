@@ -3,6 +3,7 @@ import QtQuick.Controls
 
 ScrollBar {
     id: control
+    visible: policy === ScrollBar.AlwaysOn || (policy === ScrollBar.AsNeeded && size < 1)
     x: orientation === Qt.Vertical && parent ? parent.width - width : 0
     y: orientation === Qt.Horizontal && parent ? parent.height - height : 0
     width: orientation === Qt.Horizontal && parent ? parent.width : implicitWidth

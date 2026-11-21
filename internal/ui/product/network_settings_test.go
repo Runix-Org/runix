@@ -1,6 +1,10 @@
 package product
 
 import (
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -32,6 +36,14 @@ func (s *proxyFormSuite) TestLocalErrorsFocusCorrectionAndFailedSaveRetainDraft(
 	manager, err := networksettings.New(preferences.New(root))
 	s.Require().NoError(err)
 	defer manager.Close()
+	reachable := httptest.NewServer(http.NotFoundHandler())
+	defer reachable.Close()
+	replacement := httptest.NewServer(http.NotFoundHandler())
+	defer replacement.Close()
+	unavailable, err := (&net.ListenConfig{}).Listen(s.T().Context(), "tcp", "127.0.0.1:0")
+	s.Require().NoError(err)
+	unavailableURL := "http://" + unavailable.Addr().String()
+	s.Require().NoError(unavailable.Close())
 	// Fail only persistence, after the manager has loaded its valid initial policy.
 	s.Require().NoError(os.MkdirAll(filepath.Join(root, "runix", "config.json"), 0o700))
 	runtime.LockOSThread()
@@ -55,8 +67,16 @@ func (s *proxyFormSuite) TestLocalErrorsFocusCorrectionAndFailedSaveRetainDraft(
 	component.SetData(networkSettingsDocument, url)
 	s.Require().True(component.IsReady(), component.ErrorString())
 	engine.RootContext().SetContextProperty("proxyFormComponent", component.QObject)
-	engine.LoadData([]byte(proxyFormDriver))
+	engine.LoadData([]byte(fmt.Sprintf(proxyFormDriver, reachable.URL, replacement.URL, unavailableURL)))
 	s.Require().Len(engine.RootObjects(), 1)
+	recovery := qt.NewQTimer2(engine.QObject)
+	recovery.OnTimeout(func() {
+		if owner.state.Error != "" {
+			s.NoError(os.Remove(filepath.Join(root, "runix", "config.json")))
+			recovery.Stop()
+		}
+	})
+	recovery.Start(10)
 	s.Equal(0, qt.QApplication_Exec())
 	entries := service.Snapshot()
 	s.Require().Len(entries, 1, "local validation must not create history entries")
@@ -67,6 +87,9 @@ const proxyFormDriver = `import QtQuick
 import QtQuick.Controls
 ApplicationWindow {
     width: 520; height: 360; visible: true
+    readonly property string reachableURL: %q
+    readonly property string replacementURL: %q
+    readonly property string unavailableURL: %q
     Loader {
         id: form
         anchors.fill: parent
@@ -111,14 +134,15 @@ ApplicationWindow {
                 break
             case 2:
                 if (!field("url").activeFocus) { fail("invalid submit focus"); return }
-                field("url").text = "http://proxy.invalid:3128"
+                field("url").text = reachableURL
                 if (form.item.fieldError("url")) { fail("correction retained error"); return }
                 form.item.dispatchAction("save")
                 stage++
                 break
             case 3:
                 if (!form.item.info.error) return
-                if (field("url").text !== "http://proxy.invalid:3128") { fail("failed save lost draft"); return }
+                if (field("url").text !== reachableURL) { fail("failed save lost draft"); return }
+                if (!form.item.operationMessage.includes("not saved")) { fail("missing failure feedback"); return }
                 form.active = false
                 stage++
                 break
@@ -126,6 +150,46 @@ ApplicationWindow {
                 if (form.item.fieldError("url") || field("url").text !== "") {
                     fail("new form retained validation state"); return
                 }
+                field("mode").currentIndex = 2
+                field("mode").activated(2)
+                field("url").text = reachableURL
+                form.item.dispatchAction("save")
+                stage++
+                break
+            case 6:
+                if (!form.item.info.saved) return
+                if (!form.item.operationMessage.includes("Server connection checked")) {
+                    fail("missing persistent save result"); return
+                }
+                if (form.item.info.config.url !== reachableURL) { fail("settings not committed"); return }
+                field("url").text = replacementURL
+                if (form.item.savedFeedback) { fail("edited draft still claims saved"); return }
+                form.item.dispatchAction("save")
+                stage++
+                break
+            case 7:
+                if (form.item.info.config.url !== replacementURL) return
+                if (!form.item.savedFeedback) { fail("second save has no result"); return }
+                field("url").text = unavailableURL
+                form.item.dispatchAction("save")
+                stage++
+                break
+            case 8:
+                if (!form.item.fieldError("url")) return
+                if (form.item.info.config.url !== replacementURL || form.item.info.saved !== 2) {
+                    fail("failed connection changed saved policy"); return
+                }
+                if (field("url").text !== unavailableURL || !field("url").activeFocus) {
+                    fail("failed connection lost draft or editor focus"); return
+                }
+                field("url").text = reachableURL
+                if (form.item.fieldError("url")) { fail("correction retained connection error"); return }
+                form.item.dispatchAction("save")
+                stage++
+                break
+            case 9:
+                if (form.item.info.saved !== 3) return
+                if (form.item.info.error || !form.item.savedFeedback) { fail("retry did not recover"); return }
                 Qt.quit()
             }
         }

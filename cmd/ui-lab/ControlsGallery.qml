@@ -13,6 +13,19 @@ ScrollView {
     readonly property var controlPicker: controlPickerLoader.item
     readonly property var rolePicker: rolePickerLoader.item
     property var controls: ({})
+    readonly property var settingsEditState: runixSettingsEditComponent.createObject(gallery,
+        {committedValue: "A sample label", localValue: "A sample label"})
+    readonly property var settingsChoiceEditState: runixSettingsEditComponent.createObject(gallery,
+        {committedValue: "Comfortable", localValue: "Comfortable"})
+    property var settingsLongRow: null
+    property var settingsChoiceRow: null
+    property var settingsTextRow: null
+    property var settingsLongField: null
+    property var settingsChoice: null
+    property var settingsTextEditor: null
+    property var settingsTextField: null
+    property var settingsResetButton: null
+    property int settingsCommitCount: 0
     property string selectedID: "gallery-search"
     property string selectedRole: "primary"
     readonly property var selectedControl: controls[selectedID]
@@ -61,19 +74,19 @@ ScrollView {
         const result = {
             focused: control.activeFocus, visual_focus: control.visualFocus,
             hovered: control.hovered, pressed: control.pressed,
-            opened: control.opened === undefined ? null : control.opened,
+            opened: control.opened,
             popup_open: control.popup && control.popup.visible !== undefined ? control.popup.visible
                 : control === actionMenuButton.item ? actionMenu.item.opened
                 : control === contextActionsButton.item ? !!contextActions.item && contextActions.item.opened
                 : control === dialogButton.item ? dialogPopup.item.opened
                 : control === popoverButton.item ? popoverPopup.item.opened
-                : control === tooltipButton.item ? tooltipPopup.item.visible : null,
-            checked: control.checked === undefined ? null : control.checked,
-            read_only: control.readOnly === undefined ? null : control.readOnly,
-            value: control.value === undefined ? null : control.value,
-            selection_start: control.selectionStart === undefined ? null : control.selectionStart,
-            selection_end: control.selectionEnd === undefined ? null : control.selectionEnd,
-            busy: control.busy === undefined ? null : control.busy,
+                : control === tooltipButton.item ? tooltipPopup.item.visible : undefined,
+            checked: control.checked,
+            read_only: control.readOnly,
+            value: control.value,
+            selection_start: control.selectionStart,
+            selection_end: control.selectionEnd,
+            busy: control.busy,
             enabled: control.enabled, activations: activationCount
         }
         if (control.currentIndex !== undefined) {
@@ -201,6 +214,166 @@ ScrollView {
             Layout.preferredHeight: 70
             sourceComponent: runixTextAreaComponent
             onLoaded: { item.enabled = false; item.text = "Disabled notes" }
+        }
+        Connections {
+            target: gallery.settingsEditState
+            function onCommitRequested(value, token) {
+                gallery.settingsCommitCount++
+                settingsEditCompletion.completionToken = token
+                settingsEditCompletion.completionValue = value
+                settingsEditCompletion.restart()
+            }
+        }
+        Connections {
+            target: gallery.settingsChoiceEditState
+            function onCommitRequested(value, token) { gallery.settingsChoiceEditState.complete(token, value, "") }
+        }
+        Timer {
+            id: settingsEditCompletion
+            property int completionToken: 0
+            property var completionValue: ""
+            onTriggered: gallery.settingsEditState.complete(completionToken, completionValue,
+                completionValue === "fail" ? "This sample value was not accepted. Try another label." : "")
+        }
+        Loader {
+            id: settingsSpecimen
+            Layout.fillWidth: true
+            sourceComponent: runixSettingsSectionComponent
+            onLoaded: {
+                item.title = "Settings primitives"
+                item.description = "Shared groups, labelled rows, immediate choices, and local text editing."
+                item.contentComponent = settingsRowsComponent
+            }
+        }
+        Component {
+            id: settingsRowsComponent
+            ColumnLayout {
+                Loader {
+                    id: settingsLongRow
+                    Layout.fillWidth: true
+                    sourceComponent: runixSettingsRowComponent
+                    onLoaded: {
+                        item.label = "Long description"
+                        item.description = "This supporting text is intentionally long to show wrapping without clipping in a narrow window."
+                        item.anchorId = "gallery-settings-long-row"
+                        item.separator = false
+                        item.editorComponent = settingsLongEditorComponent
+                        gallery.settingsLongRow = item
+                    }
+                }
+                Loader {
+                    id: settingsChoiceRow
+                    Layout.fillWidth: true
+                    sourceComponent: runixSettingsRowComponent
+                    onLoaded: {
+                        item.label = "Immediate choice"
+                        item.description = "Choose a display example; selection applies immediately."
+                        item.status = Qt.binding(function() { return gallery.settingsChoiceEditState.committedValue })
+                        item.anchorId = "gallery-settings-choice"
+                        item.separator = true
+                        item.editorComponent = settingsChoiceEditorComponent
+                        gallery.settingsChoiceRow = item
+                    }
+                }
+                Loader {
+                    id: settingsTextRow
+                    Layout.fillWidth: true
+                    sourceComponent: runixSettingsRowComponent
+                    onLoaded: {
+                        item.label = "Sample label"
+                        item.description = "Enter a label and finish editing to save. Enter ‘fail’ to show a sample failure."
+                        item.anchorId = "gallery-settings-text"
+                        item.separator = true
+                        item.pending = Qt.binding(function() { return gallery.settingsEditState.pending })
+                        item.errorText = Qt.binding(function() { return gallery.settingsEditState.visibleError })
+                        item.editorComponent = settingsTextEditorComponent
+                        gallery.settingsTextRow = item
+                    }
+                }
+                Loader {
+                    id: settingsSummaryRow
+                    Layout.fillWidth: true
+                    sourceComponent: runixSettingsRowComponent
+                    onLoaded: {
+                        item.label = "Committed value"
+                        item.description = "A read-only summary of the local completion specimen."
+                        item.anchorId = "gallery-settings-summary"
+                        item.separator = true
+                        item.status = Qt.binding(function() {
+                            return gallery.settingsEditState.pending ? "Saving…" : gallery.settingsEditState.committedValue
+                        })
+                        item.editorComponent = settingsResetEditorComponent
+                    }
+                }
+            }
+        }
+        Component {
+            id: settingsLongEditorComponent
+            Loader {
+                sourceComponent: runixTextFieldComponent
+                onLoaded: {
+                    item.placeholderText = "Sample value"
+                    item.Accessible.name = "Long description sample"
+                    gallery.settingsLongField = item
+                }
+            }
+        }
+        Component {
+            id: settingsChoiceEditorComponent
+            Loader {
+                sourceComponent: runixComboBoxComponent
+                onLoaded: {
+                    item.model = ["Compact", "Comfortable", "Expanded"]
+                    item.Accessible.name = "Immediate choice"
+                    item.currentIndex = 1
+                    item.activated.connect(function(index) {
+                        gallery.settingsChoiceEditState.activate(item.model[index])
+                    })
+                    gallery.settingsChoice = item
+                }
+            }
+        }
+        Component {
+            id: settingsTextEditorComponent
+            Loader {
+                sourceComponent: runixSettingsTextEditorComponent
+                onLoaded: {
+                    item.editState = gallery.settingsEditState
+                    item.label = "Sample label"
+                    gallery.settingsTextEditor = item
+                    gallery.settingsTextField = item.field
+                }
+            }
+        }
+        Component {
+            id: settingsResetEditorComponent
+            Loader {
+                sourceComponent: runixButtonComponent
+                onLoaded: {
+                    item.text = "Reset sample"
+                    item.clicked.connect(function() { gallery.settingsEditState.reset("A sample label") })
+                    gallery.settingsResetButton = item
+                }
+            }
+        }
+        Connections {
+            target: gallery.settingsLongRow
+            function onRevealRequested(target) { gallery.reveal(target) }
+        }
+        Connections {
+            target: gallery.settingsTextEditor
+            function onRevealRequested(target) { gallery.reveal(target) }
+        }
+        Connections {
+            target: gallery.settingsChoiceRow
+            function onRevealRequested(target) { gallery.reveal(target) }
+        }
+        Connections {
+            target: gallery.settingsEditState
+            function onLocalValueChanged() {
+                gallery.settingsEditState.valid = String(gallery.settingsEditState.localValue).trim().length > 0
+                gallery.settingsEditState.validationError = gallery.settingsEditState.valid ? "" : "Enter a label."
+            }
         }
         Label { text: "Buttons"; font.bold: true }
         GridLayout {
@@ -519,6 +692,10 @@ ScrollView {
             ["gallery-notes-error", errorNotes, "multiline", "Notes validation", false],
             ["gallery-notes-readonly", readOnlyNotes, "multiline", "Read-only notes", false],
             ["gallery-notes-disabled", disabledNotes, "multiline", "Disabled notes", false],
+            ["gallery-settings-long", gallery.settingsLongField, "textbox", "Long description sample", false],
+            ["gallery-settings-choice", gallery.settingsChoice, "combobox", "Immediate choice", false],
+            ["gallery-settings-text", gallery.settingsTextField, "textbox", "Sample label", false],
+            ["gallery-settings-reset", gallery.settingsResetButton, "button", "Reset sample", false],
             ["gallery-action", actionButton, "button", "Action", false],
             ["gallery-icon", iconButton, "button", "Add", false],
             ["gallery-destructive", destructiveButton, "button", "Delete", false],
@@ -560,7 +737,7 @@ ScrollView {
         }
         const registered = ({})
         for (const entry of entries) {
-            const control = entry[1].item
+            const control = entry[1] && entry[1].item !== undefined ? entry[1].item : entry[1]
             registered[entry[0]] = control
             if (typeof semanticDebug === "undefined") continue
             const button = ["button", "checkbox", "radio", "switch"].indexOf(entry[2]) >= 0
@@ -573,8 +750,27 @@ ScrollView {
             semanticDebug.controls[entry[0]].inspect = function() {
                 return typeof control.inspect === "function" ? control.inspect() : gallery.inspect(control)
             }
+            if (entry[0] === "gallery-settings-text") {
+                semanticDebug.controls[entry[0]].inspect = function() {
+                    return {
+                        focused: control.activeFocus,
+                        enabled: control.enabled,
+                        value: control.text,
+                        committed: gallery.settingsEditState.committedValue,
+                        local: gallery.settingsEditState.localValue,
+                        pending: gallery.settingsEditState.pending,
+                        visible_error: gallery.settingsEditState.visibleError,
+                        touched: gallery.settingsEditState.touched,
+                        submitted: gallery.settingsEditState.submitted,
+                        valid: gallery.settingsEditState.valid,
+                        commits: gallery.settingsCommitCount
+                    }
+                }
+            }
         }
-        const focusOrder = entries.map(function(entry) { return entry[1].item })
+        const focusOrder = entries.map(function(entry) {
+            return entry[1] && entry[1].item !== undefined ? entry[1].item : entry[1]
+        })
             .filter(function(control) { return control.enabled && (control.activeFocusOnTab || control.kind === "recorder") })
         focusOrder.push(controlPicker, rolePicker)
         for (let i = 0; i < focusOrder.length; ++i) {

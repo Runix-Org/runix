@@ -15,16 +15,17 @@ import (
 )
 
 type networkSettingsSnapshot struct {
-	Revision      uint64                 `json:"revision"`
-	Busy          bool                   `json:"busy"`
-	Config        networksettings.Config `json:"config"`
-	AuthAvailable bool                   `json:"auth_available"`
-	HasPassword   bool                   `json:"has_password"`
-	Warning       string                 `json:"warning"`
-	Error         string                 `json:"error"`
-	FieldErrors   map[string]string      `json:"field_errors"`
-	InvalidSubmit uint64                 `json:"invalid_submit"`
-	Saved         uint64                 `json:"saved"`
+	Revision          uint64                 `json:"revision"`
+	Busy              bool                   `json:"busy"`
+	Config            networksettings.Config `json:"config"`
+	AuthAvailable     bool                   `json:"auth_available"`
+	HasPassword       bool                   `json:"has_password"`
+	Warning           string                 `json:"warning"`
+	Error             string                 `json:"error"`
+	FieldErrors       map[string]string      `json:"field_errors"`
+	InvalidSubmit     uint64                 `json:"invalid_submit"`
+	Saved             uint64                 `json:"saved"`
+	ConnectionChecked bool                   `json:"connection_checked"`
 }
 
 type networkSettingsCommand struct {
@@ -143,7 +144,12 @@ func (o *networkSettings) work(command networkSettingsCommand) {
 		defer o.workers.Done()
 		var err error
 		if command.Action == "save" {
-			err = o.manager.Save(o.ctx, command.Config, command.Password, command.ClearPassword)
+			if !command.ClearPassword {
+				err = networksettings.CheckConnection(o.ctx, command.Config)
+			}
+			if err == nil {
+				err = o.manager.Save(o.ctx, command.Config, command.Password, command.ClearPassword)
+			}
 		}
 		command.Password = ""
 		state, stateErr := o.manager.State(o.ctx)
@@ -160,13 +166,20 @@ func (o *networkSettings) work(command networkSettingsCommand) {
 			o.state.Warning = state.Warning
 			if err == nil && command.Action == "save" {
 				o.state.Saved++
+				o.state.ConnectionChecked = command.Config.Mode == "custom" && !command.ClearPassword
 			}
 			if err != nil {
 				o.state.Error = err.Error()
+				message := ""
+				if errors.Is(err, networksettings.ErrConnection) {
+					message = networksettings.ErrConnection.Error()
+					o.state.FieldErrors = map[string]string{"url": networksettings.ErrConnection.Error()}
+					o.state.InvalidSubmit++
+				}
 				if o.publisher != nil && !errors.Is(err, networksettings.ErrValidation) {
 					o.publisher.Create(notifications.Message{
 						Source: "proxy", Group: "settings", Severity: notifications.Error,
-						Title: "Could not update proxy settings", SessionDetails: err.Error(),
+						Title: "Could not update proxy settings", Message: message, SessionDetails: err.Error(),
 					})
 				}
 			}
