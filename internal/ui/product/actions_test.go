@@ -47,7 +47,7 @@ func (s *actionsSuite) TestRootDispatchPreservesInputPriority() {
 	document = append(append([]byte(nil), body[:len(body)-1]...), []byte(driver)...)
 	err = Run([]string{"actions-test", "-platform", "offscreen"}, Options{
 		ActivationSocket: filepath.Join(root, "activation.sock"),
-		Scale:            ScaleOptions{Percent: 100},
+		Scale:            ScaleOptions{Percent: 100, EffectivePercent: 100},
 	})
 	s.Require().NoError(err, "the QML driver asserts rejected dispatch and unchanged context before quitting")
 }
@@ -133,14 +133,16 @@ const actionsDriver = `
                 break
             case 1:
                 if (!settings.currentPanel) return
-                captured = settings.contextActions[0]
+                captured = settings.contextActions.find(value => value.id === "settings-scale-restart")
                 if (captured.enabled || settings.dispatchContextAction(captured, captured.context)) {
-                    fail("disabled scale action executed"); return
+                    fail("disabled restart action executed"); return
+                }
+                if (!settings.requestNavigation({action: "route", route: {page: "appearance", object: "import"}})) {
+                    fail("import editor route was rejected"); return
                 }
                 importEditor(settings.currentPanel).text = "{}"
-                captured = settings.contextActions.` +
-	`find(function(value) { return value.id === "appearance-import-json" })
-                if (!captured.enabled) { fail("import action is not available for guard checks"); return }
+                captured = settings.contextActions.find(value => value.id === "appearance-import-cancel")
+                if (!captured.enabled) { fail("cancel action is not available for guard checks"); return }
                 settings.actionsPanel.open()
                 dialog = runixPopupComponent.createObject(settings.contentItem,
                     {parent: settings.Overlay.overlay, modalScrim: true, width: 200, height: 100})

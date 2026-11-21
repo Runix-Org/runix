@@ -24,8 +24,11 @@ Item {
     signal notificationTriggered(var action)
     signal notificationReadingChanged(bool reading)
     readonly property var primaryAction: actions.length ? actions[0] : null
+    property string secondaryActionID: ""
+    readonly property var secondaryAction: actions.find(action => action.id === secondaryActionID) || null
     property string primaryShortcut: primaryAction ? primaryAction.shortcut || "" : ""
     readonly property alias primaryControl: primaryButton
+    readonly property alias secondaryControl: secondaryButton
     readonly property alias actionsControl: actionsButton
     signal triggered(var action)
     signal toggleRequested()
@@ -317,11 +320,24 @@ Item {
             }
         }
         Target {
+            id: secondaryButton
+            visible: !!root.secondaryAction
+            Layout.minimumWidth: visible ? Math.min(implicitWidth, 80) : 0
+            Layout.maximumWidth: Math.max(0, root.width / 3)
+            text: root.secondaryAction ? root.secondaryAction.label : ""
+            busy: !!root.secondaryAction && !!root.secondaryAction.busy
+            destructive: !!root.secondaryAction && !!root.secondaryAction.destructive
+            enabled: root.allowed && !!root.secondaryAction && root.secondaryAction.enabled && !busy
+            captureTarget: function() { return root.secondaryAction }
+            onInvoked: function(captured) { root.invoke(captured) }
+        }
+        Target {
             id: primaryButton
             visible: !!root.primaryAction
             objectName: root.primaryObjectName
             Layout.minimumWidth: visible ? Math.min(implicitWidth, 100) : 0
             Layout.maximumWidth: Math.max(0, root.width - actionsButton.implicitWidth
+                - (secondaryButton.visible ? secondaryButton.width + parent.spacing : 0)
                 - (root.shownNotification ? 16 : 0) - 2 * parent.spacing)
             text: !root.primaryAction ? "" : root.primaryAction.busy
                 ? root.primaryAction.busyLabel || "Working…" : root.primaryAction.label

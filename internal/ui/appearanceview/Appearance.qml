@@ -21,6 +21,11 @@ QtObject {
     readonly property var roles: snapshot.roles || ({})
     readonly property string importStatus: snapshot.import_status || ""
     readonly property bool importValidation: !!snapshot.import_validation
+    readonly property bool mutationBusy: !!snapshot.mutation_busy
+    readonly property int operationID: snapshot.operation_id || 0
+    readonly property int completedOperationID: snapshot.completed_operation_id || 0
+    readonly property bool operationSuccess: !!snapshot.operation_success
+    readonly property string operationError: snapshot.operation_error || ""
     readonly property var foregrounds: {
         const result = ({})
         const list = roles.foregrounds || []

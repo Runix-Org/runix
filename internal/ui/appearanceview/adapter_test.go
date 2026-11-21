@@ -46,9 +46,7 @@ func (s *importFeedbackSuite) TestValidationIsLocalAndStorageFailureNotifiesOnce
 	}
 	for _, value := range []map[string]string{
 		{"op": "validate_json", "json": "{}"},
-		{"op": "import_json", "json": "{}"},
 		{"op": "validate_path", "path": "relative.json"},
-		{"op": "import_file", "path": "relative.json"},
 	} {
 		s.False(command(value))
 		s.True(adapter.importValidation)
@@ -66,7 +64,28 @@ func (s *importFeedbackSuite) TestValidationIsLocalAndStorageFailureNotifiesOnce
 	imports := filepath.Join(root, "runix", "themes")
 	s.Require().NoError(os.MkdirAll(imports, 0o700))
 	s.Require().NoError(os.WriteFile(filepath.Join(imports, "imports"), []byte("blocked"), 0o600))
-	s.False(command(map[string]string{"op": "import_json", "json": original.Original}))
+	s.True(command(map[string]string{"op": "import_json", "json": original.Original}))
+	s.True(adapter.mutationBusy)
+	loop := qt.NewQEventLoop()
+	defer loop.Delete()
+	poll := qt.NewQTimer()
+	defer poll.Delete()
+	poll.OnTimeout(func() {
+		if adapter.completedID == adapter.operationID {
+			loop.Quit()
+		}
+	})
+	poll.Start(10)
+	timeout := qt.NewQTimer()
+	defer timeout.Delete()
+	timeout.SetSingleShot(true)
+	timeout.OnTimeout(loop.Quit)
+	timeout.Start(3000)
+	loop.Exec()
+	poll.Stop()
+	timeout.Stop()
+	s.Equal(adapter.operationID, adapter.completedID)
+	s.False(adapter.operationSuccess)
 	s.False(adapter.importValidation)
 	s.Contains(adapter.importStatus, "not saved")
 	entries := service.Snapshot()

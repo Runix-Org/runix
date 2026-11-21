@@ -70,7 +70,7 @@ Item {
         })
     }
     function registerFooterControls() {
-        for (const id of ["search-primary-action", "settings-scale-apply", "shortcut-submit"])
+        for (const id of ["search-primary-action", "settings-scale-restart", "appearance-import-cancel", "shortcut-submit"])
             delete semanticDebug.controls[id]
         const footer = control("context-footer")
         if (!footer) return
@@ -78,12 +78,12 @@ Item {
         semanticDebug.registerControl("context-primary-action", footer.primaryControl,
             "button", "Primary settings action", ["focus"], null, false, host)
         if (host === settingsWindow) {
-            if (settingsWindow.contextActions.some(value => value.id === "settings-scale-apply"))
-                semanticDebug.registerControl("settings-scale-apply", footer.primaryControl,
-                    "button", "Apply and restart", ["focus", "activate"], function() {
-                        const action = settingsWindow.contextActions.find(value => value.id === "settings-scale-apply")
-                        settingsWindow.dispatchContextAction(action, settingsWindow.actionContextKey)
-                    }, false, settingsWindow)
+            if (settingsWindow.contextActions.some(value => value.id === "settings-scale-restart"))
+                semanticDebug.registerControl("settings-scale-restart", footer.primaryControl,
+                    "button", "Restart", ["focus"], null, false, settingsWindow)
+            if (footer.secondaryActionID === "appearance-import-cancel")
+                semanticDebug.registerControl("appearance-import-cancel", footer.secondaryControl,
+                    "button", "Cancel import", ["focus"], null, false, settingsWindow)
         } else if (window.actionSurface === "search") {
             semanticDebug.registerControl("search-primary-action", footer.primaryControl,
                 "button", "Primary action", [], null, false, host)
@@ -100,6 +100,7 @@ Item {
     Connections {
         target: debug.settingsWindow
         function onPageChanged() { Qt.callLater(debug.registerShortcutControls) }
+        function onActionContextKeyChanged() { Qt.callLater(debug.registerFooterControls) }
     }
 
     function registerScaleControls() {
@@ -109,6 +110,11 @@ Item {
         registerFooterControls()
         register("appearance-import-json", "textbox", "Original JSON", ["focus", "replace", "select"])
         register("appearance-import-file", "textbox", "Local JSON file path", ["focus", "replace", "select"])
+        for (const id of ["settings-appearance-mode", "settings-light-theme", "settings-dark-theme",
+                          "appearance-import-source"])
+            register(id, "combobox", id, ["focus"])
+        register("settings-improve-contrast", "switch", "Improve contrast", ["focus"])
+        register("settings-import-theme", "button", "Import theme", ["focus"])
     }
     function registerBrowserControls() {
         if (!control("settings-default-browser")) return
@@ -177,9 +183,12 @@ Item {
         function onItemChanged() {
             if (!appearanceChanges.target.item) {
                 delete semanticDebug.controls["settings-interface-scale"]
-                delete semanticDebug.controls["settings-scale-apply"]
+                delete semanticDebug.controls["settings-scale-restart"]
                 delete semanticDebug.controls["appearance-import-json"]
                 delete semanticDebug.controls["appearance-import-file"]
+                for (const id of ["settings-appearance-mode", "settings-light-theme", "settings-dark-theme",
+                                  "appearance-import-source", "settings-improve-contrast", "settings-import-theme"])
+                    delete semanticDebug.controls[id]
             }
         }
     }
@@ -273,6 +282,7 @@ Item {
                         rendering: {frames: settingsFrames, frame_swapped: settingsFrames > 0,
                                     requests: settingsFrameRequests},
                         default_browser: browser && browser.browserInfo ? browser.browserInfo : null,
+                        appearance: appearance && appearance.inspect ? appearance.inspect() : null,
                         proxy: network && network.info ? network.info : null},
                     calculator_settings: window.calculatorInfo.settings}
         }

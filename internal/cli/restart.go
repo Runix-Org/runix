@@ -11,7 +11,7 @@ import (
 	"runix/internal/uiscale"
 )
 
-// restartPlan is prepared on Apply, but executes only after the product's complete teardown.
+// restartPlan validates an explicit restart before the product's complete teardown.
 // Exec keeps the PID and inherited stdio; the election lock is released by close-on-exec.
 type restartPlan struct {
 	command   *Command
@@ -29,24 +29,40 @@ func newRestartPlan(command *Command, endpoint string) *restartPlan {
 }
 
 func (p *restartPlan) scaleOptions() product.ScaleOptions {
-	options := product.ScaleOptions{Percent: 100, Restart: p.prepare}
+	options := product.ScaleOptions{Percent: 100, EffectivePercent: 100, Save: p.save, Restart: p.prepare}
 	options.LoadError = p.rootError
+	saved := false
 	if options.LoadError == nil {
-		percent, saved, err := uiscale.Load(p.root)
+		percent, found, err := uiscale.Load(p.root)
 		options.LoadError = err
-		if err == nil && saved {
+		if err == nil && found {
+			saved = true
+			options.Percent = float64(percent)
 			options.LoadError = os.Setenv("QT_SCALE_FACTOR", strconv.FormatFloat(float64(percent)/100, 'f', -1, 64))
 		}
 	}
-	// Preserve existing QT_SCALE_FACTOR behavior until the user saves a scale choice.
+	// An inherited factor remains the running and next-start value until a scale is saved.
 	if factor, err := strconv.ParseFloat(os.Getenv("QT_SCALE_FACTOR"), 64); err == nil &&
 		factor > 0 && !math.IsInf(factor, 0) {
-		options.Percent = factor * 100
+		options.EffectivePercent = factor * 100
+		if !saved {
+			options.Percent = options.EffectivePercent
+		}
 	}
 	return options
 }
 
-func (p *restartPlan) prepare(percent int) error {
+func (p *restartPlan) save(percent int) error {
+	if p.rootError != nil {
+		return p.rootError
+	}
+	if err := uiscale.Save(p.root, percent); err != nil {
+		return fmt.Errorf("save interface scale: %w", err)
+	}
+	return nil
+}
+
+func (p *restartPlan) prepare() error {
 	if p.rootError != nil {
 		return p.rootError
 	}
@@ -67,9 +83,6 @@ func (p *restartPlan) prepare(percent int) error {
 	}
 	args = p.command.appendDebugRestartArgs(args)
 	args = append(args, "cmd", "full", "--page", "settings", "--section", "appearance")
-	if err := uiscale.Save(p.root, percent); err != nil {
-		return fmt.Errorf("save interface scale: %w", err)
-	}
 	p.path, p.args, p.requested = path, args, true
 	return nil
 }

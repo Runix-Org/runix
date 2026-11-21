@@ -131,6 +131,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             visible: !formMode.checked
             function save(key, value) {
+                if (activeAppearance.mutationBusy) return
                 const next = Object.assign({}, activeAppearance.preferences)
                 next[key] = value
                 activeAppearance.setPreferences(next)

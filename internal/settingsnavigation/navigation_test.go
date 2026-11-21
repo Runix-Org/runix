@@ -21,6 +21,14 @@ func (s *HistorySuite) TestResolveAliasesAndRejectsUnavailableTargets() {
 		s.Require().NoError(resolveErr)
 		s.Equal(page, resolved.Page)
 	}
+	for _, anchor := range []string{"", "import-source", "import-json", "import-file"} {
+		target := Route{Page: Appearance, Object: "import", Anchor: anchor}
+		resolved, resolveErr := Resolve(target)
+		s.Require().NoError(resolveErr)
+		s.Equal(target, resolved)
+	}
+	_, err = Resolve(Route{Page: Appearance, Object: "stale-import"})
+	s.ErrorIs(err, ErrUnknownTarget)
 	_, err = Resolve(Route{Page: General, Anchor: "not-installed"})
 	s.ErrorIs(err, ErrUnknownTarget)
 	_, err = Resolve(Route{Page: General, Object: "stale-object"})

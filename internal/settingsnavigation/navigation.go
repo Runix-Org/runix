@@ -65,6 +65,38 @@ func Settings() []Setting {
 			Route: Route{Page: Appearance, Anchor: "interface-scale"},
 		},
 		{
+			ID: "appearance-mode", Label: "Appearance mode", Description: "Use System, Light or Dark appearance",
+			Route: Route{Page: Appearance, Anchor: "appearance-mode"},
+		},
+		{
+			ID: "light-theme", Label: "Light theme", Description: "Choose the saved light theme",
+			Route: Route{Page: Appearance, Anchor: "light-theme"},
+		},
+		{
+			ID: "dark-theme", Label: "Dark theme", Description: "Choose the saved dark theme",
+			Route: Route{Page: Appearance, Anchor: "dark-theme"},
+		},
+		{
+			ID: "improve-contrast", Label: "Improve contrast", Description: "Adjust text without changing backgrounds",
+			Route: Route{Page: Appearance, Anchor: "improve-contrast"},
+		},
+		{
+			ID: "import-theme", Label: "Import theme", Description: "Add original theme JSON to the theme library",
+			Route: Route{Page: Appearance, Anchor: "import-theme"},
+		},
+		{
+			ID: "import-source", Label: "Import source", Description: "Choose original JSON or a local JSON file",
+			Route: Route{Page: Appearance, Object: "import", Anchor: "import-source"},
+		},
+		{
+			ID: "import-json", Label: "Original JSON", Description: "Paste original theme JSON",
+			Route: Route{Page: Appearance, Object: "import", Anchor: "import-json"},
+		},
+		{
+			ID: "import-file", Label: "Local JSON file", Description: "Import a theme from an absolute local path",
+			Route: Route{Page: Appearance, Object: "import", Anchor: "import-file"},
+		},
+		{
 			ID: "toggle-shortcut", Label: "Keyboard shortcut", Description: "Change the launcher shortcut",
 			Route: Route{Page: Shortcut, Anchor: "toggle-shortcut"},
 		},
@@ -103,7 +135,7 @@ func Resolve(route Route) (Route, error) {
 	if !known {
 		return Route{}, fmt.Errorf("%w: %q", ErrUnknownPage, route.Page)
 	}
-	if route.Object != "" {
+	if route.Object != "" && (route.Page != Appearance || route.Object != "import") {
 		return Route{}, fmt.Errorf("%w: object %q", ErrUnknownTarget, route.Object)
 	}
 	if route.Anchor != "" {

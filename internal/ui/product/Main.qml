@@ -166,6 +166,7 @@ ApplicationWindow {
         || (nativePopupActive || settingsWindow && settingsWindow.nativePopupActive) && !confirmationActive
     property Item confirmationInvokingFocus: null
     property bool confirmationRestorePending: false
+    property string confirmationSettingsRoute: ""
     property int confirmationFocusEpoch: 0
     onConfirmationBlockedChanged: updateConfirmationAvailability()
     onConfirmationActiveChanged: {
@@ -173,7 +174,6 @@ ApplicationWindow {
         if (!confirmationActive) Qt.callLater(function() {
             window.applySettingsRoute()
             window.restoreConfirmationFocus()
-            decisionHost = null
         })
     }
     function updateConfirmationAvailability(visible) {
@@ -190,15 +190,26 @@ ApplicationWindow {
     }
     function restoreConfirmationFocus() {
         const host = decisionHost || window
-        if (!confirmationRestorePending || !host.visible || confirmationActive || nativePopupActive
+        if (!confirmationRestorePending) return
+        if (!host.visible) {
+            confirmationRestorePending = false
+            confirmationInvokingFocus = null
+            decisionHost = null
+            return
+        }
+        if (confirmationActive || nativePopupActive
                 || settingsWindow && settingsWindow.nativePopupActive || shortcutInfo.recording || onboarding) return
-        const target = usableFocus(confirmationInvokingFocus, host) ? confirmationInvokingFocus : null
+        const route = host === settingsWindow && settingsWindow.navigation.current
+            ? JSON.stringify(settingsWindow.navigation.current.route) : ""
+        const target = route === confirmationSettingsRoute && usableFocus(confirmationInvokingFocus, host)
+            ? confirmationInvokingFocus : null
         confirmationRestorePending = false
         confirmationInvokingFocus = null
         if (target) target.forceActiveFocus(Qt.TabFocusReason)
         else if (host === settingsWindow && settingsWindow.actionFocusControl)
             settingsWindow.actionFocusControl.forceActiveFocus(Qt.TabFocusReason)
         else restoreFormOrSearchFocus()
+        decisionHost = null
     }
     function presentConfirmation() {
         if (!confirmationDialog.item) return
@@ -210,6 +221,8 @@ ApplicationWindow {
         if (settingsWindow && settingsWindow.actionsPanel && settingsWindow.actionsPanel.opened)
             settingsWindow.actionsPanel.close(true)
         confirmationInvokingFocus = decisionHost.activeFocusItem
+        confirmationSettingsRoute = decisionHost === settingsWindow && settingsWindow.navigation.current
+            ? JSON.stringify(settingsWindow.navigation.current.route) : ""
         confirmationRestorePending = true
         confirmationFocusEpoch++
         confirmationDialog.item.hostWindow = decisionHost
@@ -451,7 +464,10 @@ ApplicationWindow {
     }
     onShortcutStartupResolvedChanged: Qt.callLater(window.applySettingsRoute)
     onOnboardingChanged: { actionEpoch++; Qt.callLater(window.applySettingsRoute) }
-    onNativePopupActiveChanged: if (!nativePopupActive) Qt.callLater(window.applySettingsRoute)
+    onNativePopupActiveChanged: if (!nativePopupActive) {
+        Qt.callLater(window.applySettingsRoute)
+        Qt.callLater(window.restoreConfirmationFocus)
+    }
     onVisibleChanged: {
         if (visible) Qt.callLater(window.completeDesktopNotification)
         if (!visible && (!settingsWindow || !settingsWindow.active)) shortcutRequest("cancel")

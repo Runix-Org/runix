@@ -18,6 +18,8 @@ ApplicationWindow {
     readonly property var pages: navigation.pages || []
     readonly property var filteredPages: pages.filter(value => value.label.toLowerCase().includes(pageFilter.toLowerCase()))
     readonly property string pageTitle: {
+        if (page === "appearance" && navigation.current && navigation.current.route.object === "import")
+            return "Import theme"
         const value = pages.find(value => value.id === page)
         return value ? value.label : "Settings"
     }
@@ -30,6 +32,7 @@ ApplicationWindow {
     readonly property bool contextualInputAllowed: visible && !nativePopupActive && !owner.confirmationActive
         && !owner.shortcutInfo.recording
     readonly property bool inputAllowed: contextualInputAllowed && !owner.notificationFocused
+    onNativePopupActiveChanged: if (!nativePopupActive) Qt.callLater(owner.restoreConfirmationFocus)
     readonly property var currentPanel: page === "appearance" ? appearanceSettings.item
         : page === "network" ? networkSettings.item : page === "browser" ? browserSettings.item
         : page === "calculator" ? calculatorSettings.item : page === "shortcut" ? shortcutSettings.item : generalPage
@@ -56,8 +59,9 @@ ApplicationWindow {
     readonly property var actionFooter: contextFooter.item
     readonly property var actionsPanel: actionPanel.item
     readonly property bool dirty: !!currentPanel && !!currentPanel.dirty
-    readonly property string draftRevision: page + ":" + (currentPanel && currentPanel.actionRevision !== undefined
-        ? currentPanel.actionRevision : "")
+    readonly property string draftRevision: page + ":" + (!currentPanel ? ""
+        : currentPanel.draftRevision !== undefined ? currentPanel.draftRevision
+        : currentPanel.actionRevision !== undefined ? currentPanel.actionRevision : "")
     property var pendingNavigation: null
     property int leaveToken: 0
     property bool restoringView: false
@@ -97,7 +101,7 @@ ApplicationWindow {
         }
     }
     function find(name, root) {
-        if (!root) return null
+        if (!root || !name) return null
         if (root.objectName === name) return root.item || root
         for (const child of root.children || []) {
             const value = find(name, child)
@@ -200,10 +204,18 @@ ApplicationWindow {
     function revealRoute() {
         if (!navigation.current || !navigation.current.route.anchor) return
         const anchor = navigation.current.route.anchor
+        if (page === "appearance" && currentPanel && navigation.current.route.object === "import") {
+            if (anchor === "import-json") currentPanel.importSource = "json"
+            else if (anchor === "import-file") currentPanel.importSource = "path"
+        }
         const names = {login: "shortcut-autostart", "launcher-layout": "settings-window-reset",
             "interface-scale": "settings-interface-scale", "toggle-shortcut": "shortcut-record",
             "default-browser": "settings-default-browser", "proxy-mode": "network-proxy-mode",
-            "rate-updates": "settings-calculator-interval"}
+            "rate-updates": "settings-calculator-interval", "appearance-mode": "settings-appearance-mode",
+            "light-theme": "settings-light-theme", "dark-theme": "settings-dark-theme",
+            "improve-contrast": "settings-improve-contrast", "import-theme": "settings-import-theme",
+            "import-source": "appearance-import-source", "import-json": "appearance-import-json",
+            "import-file": "appearance-import-file"}
         const target = find(names[anchor] || anchor, contentItem)
         if (!target || !target.visible) return
         if (currentPanel && currentPanel.reveal) currentPanel.reveal(target)
@@ -320,6 +332,10 @@ ApplicationWindow {
         onActivated: {
             if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return }
             if (owner.feedbackHost === settings && owner.closeNotificationDetails()) return
+            if (settings.page === "appearance" && settings.currentPanel && settings.currentPanel.editorOpen) {
+                settings.requestNavigation({action: "route", route: {page: "appearance", anchor: "import-theme"}})
+                return
+            }
             if (settings.navigation.canBack) settings.requestNavigation({action: "back"})
             else settings.requestNavigation({action: "close"})
         }
@@ -535,6 +551,10 @@ ApplicationWindow {
                     sourceComponent: settings.page === "appearance" ? runixAppearanceSettingsComponent : null
                     onLoaded: {
                         item.footerControl = Qt.binding(function() { return contextFooter.item ? contextFooter.item.primaryControl : null })
+                        item.editorOpen = Qt.binding(function() {
+                            return settings.navigation.current && settings.navigation.current.route.object === "import"
+                        })
+                        item.navigate.connect(function(route) { settings.requestNavigation({action: "route", route: route}) })
                         Qt.callLater(settings.restoreView)
                     }
                 }
@@ -591,11 +611,15 @@ ApplicationWindow {
             Layout.preferredHeight: 36
             sourceComponent: runixActionFooterComponent
             onLoaded: {
+                item.secondaryActionID = Qt.binding(function() {
+                    return settings.page === "appearance" && settings.currentPanel && settings.currentPanel.editorOpen
+                        ? "appearance-import-cancel" : ""
+                })
                 item.actions = Qt.binding(function() { return owner.notificationFocused ? [] : settings.baseContextActions })
                 item.actionsAvailable = Qt.binding(function() { return settings.contextActions.length > 0 })
                 item.allowed = Qt.binding(function() { return settings.inputAllowed })
                 item.toggleAllowed = Qt.binding(function() { return settings.contextualInputAllowed })
-                item.triggered.connect(settings.dispatchContextAction)
+                item.triggered.connect(function(action) { settings.dispatchContextAction(action, action.context) })
                 item.toggleRequested.connect(settings.toggleActions)
                 owner.bindNotificationFooter(item, settings)
             }

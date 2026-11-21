@@ -40,6 +40,8 @@ ApplicationWindow {
     property int stage: 0
     property int actionCount: 0
     property int stateActions: 0
+    property int activations: 0
+    property int activatedIndex: -1
     Loader {
         id: emptyState
         width: 240
@@ -55,7 +57,15 @@ ApplicationWindow {
         id: choice
         y: 60
         sourceComponent: runixComboBoxComponent
-        onLoaded: item.model = ["First theme", "Second theme"]
+        onLoaded: {
+            item.searchable = true
+            item.model = ["Amber", "Blue", "Cyan", "Indigo", "Violet"]
+            item.currentIndex = 2
+            item.activated.connect(function(index) {
+                window.activations++
+                window.activatedIndex = index
+            })
+        }
     }
     Loader {
         id: actionPanel
@@ -73,6 +83,10 @@ ApplicationWindow {
         }
     }
     function finish(result) { outcome = result; Qt.quit() }
+    function searchField() {
+        const loader = choice.item.popup.contentItem.children.find(item => item.objectName === "comboSearchFieldLoader")
+        return loader ? loader.item : null
+    }
     Timer {
         interval: 50
         running: true
@@ -87,26 +101,51 @@ ApplicationWindow {
                 choice.item.popup.open()
                 break
             case 2:
-                if (!choice.item.popup.visible) { window.finish("popup did not open"); return }
-                if (choice.item.invokingFocusItem !== field.item) {
-                    window.finish("popup lost the invoking focus item"); return
+                if (!choice.item.popup.visible || choice.item.currentIndex !== 2 || window.activations !== 0) {
+                    window.finish("opening changed or activated the current row"); return
+                }
+                if (choice.item.visibleModelIndices.length !== 5 || choice.item.searchHighlight !== 2) {
+                    window.finish("opening lost the current item"); return
+                }
+                choice.item.filterText = "blue"
+                if (choice.item.visibleModelIndices.length !== 1 || choice.item.visibleModelIndices[0] !== 1) {
+                    window.finish("filter changed original model indices"); return
+                }
+                if (!searchField() || searchField().text !== "blue") {
+                    window.finish("search text did not follow the filter"); return
                 }
                 choice.item.popup.close()
                 break
             case 3:
-                if (choice.item.popup.visible || !field.item.activeFocus) {
-                    window.finish("closing popup did not restore focus"); return
+                if (choice.item.popup.visible || !field.item.activeFocus || window.activations !== 0) {
+                    window.finish("filter close activated or lost focus"); return
                 }
                 if (choice.item.invokingFocusItem !== null) {
                     window.finish("closed popup retained the invoking item"); return
                 }
+                choice.item.popup.open()
+                if (!searchField() || searchField().text !== "" || choice.item.filterText !== "") {
+                    window.finish("reopening retained the previous search text"); return
+                }
+                choice.item.filterText = "violet"
+                choice.item.searchHighlight = 4
+                choice.item.model = ["Amber", "Blue", "Cyan", "Indigo", "Violet", "White"]
+                if (choice.item.filterText !== "violet" || choice.item.searchHighlight !== 4
+                        || choice.item.visibleModelIndices[0] !== 4) {
+                    window.finish("model refresh lost query or stable highlight"); return
+                }
+                choice.item.activateSearchIndex(choice.item.searchHighlight)
+                if (window.activations !== 1 || window.activatedIndex !== 4 || choice.item.currentIndex !== 4
+                        || choice.item.popup.visible || !field.item.activeFocus) {
+                    window.finish("selection did not activate original row and restore focus"); return
+                }
+                break
+            case 4:
                 actionPanel.item.open()
                 actionPanel.item.contextKey = "replacement"
                 if (actionPanel.item.opened || !field.item.activeFocus) {
                     window.finish("stale context did not close and restore focus"); return
                 }
-                break
-            case 4:
                 field.item.forceActiveFocus()
                 actionPanel.item.contextKey = "first"
                 actionPanel.item.open()

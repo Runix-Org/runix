@@ -147,18 +147,23 @@ func Run(args []string, options Options) error {
 		defer currencyService.Close()
 	}
 	engine := qml.NewQQmlApplicationEngine()
+	stopScale := func() {}
+	stopAppearance := func() {}
 	deleteEngine := func() {
+		stopScale()
+		stopAppearance()
 		desktopNotifications.Stop()
 		engine.Delete()
 	}
 	geometry.install(engine)
 	settingsGeometry.install(engine)
-	installScale(engine, options.Scale, notificationService)
+	stopScale = installScale(engine, options.Scale, notificationService)
 	appearance, appearanceErr := appearanceview.Install(engine)
 	if appearanceErr != nil {
 		deleteEngine()
 		return appearanceErr
 	}
+	stopAppearance = appearance.Stop
 	defer appearance.Delete()
 	appearance.SetNotifications(notificationService)
 	if controlsErr := shared.Install(engine); controlsErr != nil {
@@ -386,6 +391,8 @@ func Run(args []string, options Options) error {
 			return
 		}
 		stopped = true
+		stopAppearance()
+		stopScale()
 		if networkUI != nil {
 			networkUI.stop()
 		}

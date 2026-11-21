@@ -30,6 +30,7 @@ func (s *settingsWindowSuite) TestIndependentWindowNavigationAndDirtyDraftGuards
 	entry := "[Desktop Entry]\nType=Application\nName=Aaa Settings Window Fixture\nExec=/bin/true\n"
 	s.Require().NoError(os.WriteFile(filepath.Join(applications, "settings-window-fixture.desktop"),
 		[]byte(entry), 0o600))
+	s.T().Setenv("QT_FORCE_STDERR_LOGGING", "1")
 	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
 	config := filepath.Join(root, "CONFIG", "runix")
 	s.Require().NoError(os.MkdirAll(config, 0o700))
@@ -56,6 +57,12 @@ const settingsWindowDriver = `
         property string retainedQuery: ""
         property string retainedSelection: ""
         property real savedScale: 0
+        property string activeTheme: ""
+        property int themeCount: 0
+        readonly property string importJSON: JSON.stringify({version: 1, name: "Settings Import Fixture",
+            appearance: "dark", colors: {background: "#111111", backgroundSecondary: "#222222", text: "#eeeeee",
+                selection: "#8888ff", loader: "#8888ff", red: "#ff5555", orange: "#ff8855", yellow: "#ffff55",
+                green: "#55ff55", blue: "#5555ff", purple: "#8855ff", magenta: "#ff55ff"}})
         function fail(message) {
             console.error("Settings window regression at stage " + stage + ": " + message)
             Qt.exit(50 + stage)
@@ -197,6 +204,10 @@ const settingsWindowDriver = `
                 break
             case 16:
                 if (settings.page !== "appearance") return
+                if (!settings.currentPanel.editorOpen) {
+                    settings.requestNavigation({action: "route", route: {page: "appearance", object: "import"}})
+                    return
+                }
                 const importField = find("appearance-import-json", settings.contentItem)
                 if (!importField) return
                 importField.text = "{}"
@@ -206,6 +217,12 @@ const settingsWindowDriver = `
                 break
             case 17:
                 if (!window.confirmationActive) return
+                const pending = settings.pendingNavigation
+                activeAppearance.setScheme("light")
+                if (!window.confirmationActive || settings.pendingNavigation !== pending
+                        || find("appearance-import-json", settings.contentItem).text !== "{}") {
+                    fail("theme refresh invalidated the pending import discard decision"); return
+                }
                 confirmationDialog.item.confirmControl.clicked()
                 stage++
                 break
@@ -216,6 +233,89 @@ const settingsWindowDriver = `
                 }
                 if (window.searchInfo.query !== retainedQuery || window.searchInfo.selected_id !== retainedSelection) {
                     fail("dirty Settings close changed launcher selection"); return
+                }
+                window.requestSettingsRoute("appearance")
+                stage++
+                break
+            case 19:
+                if (!settings.visible || settings.page !== "appearance" || !settings.currentPanel) return
+                settings.requestNavigation({action: "route", route: {page: "appearance", object: "import"}})
+                stage++
+                break
+            case 20:
+                if (!settings.currentPanel.editorOpen) return
+                const field = find("appearance-import-json", settings.contentItem)
+                field.text = importJSON
+                settings.actionFooter.secondaryControl.clicked()
+                if (!window.confirmationActive) {
+                    fail("persistent Cancel did not request the dirty import decision"); return
+                }
+                confirmationDialog.item.cancelControl.clicked()
+                stage = 120
+                break
+            case 120:
+                if (window.confirmationActive) return
+                const preservedField = find("appearance-import-json", settings.contentItem)
+                if (preservedField.text !== importJSON || !settings.dirty) {
+                    fail("persistent Cancel lost the retained import draft"); return
+                }
+                preservedField.forceActiveFocus()
+                const scroll = settings.currentPanel.contentItem.contentY
+                activeAppearance.setScheme("light")
+                if (preservedField.text !== importJSON || !preservedField.activeFocus
+                        || settings.currentPanel.contentItem.contentY !== scroll) {
+                    fail("theme refresh lost import draft, focus or scroll"); return
+                }
+                activeTheme = activeAppearance.activeID
+                themeCount = activeAppearance.darkThemes.length
+                settings.currentPanel.dispatchAction("appearance-import-submit")
+                if (!settings.currentPanel.submitting || !settings.currentPanel.editorOpen) {
+                    fail("accepted import closed before confirmed completion"); return
+                }
+                stage = 21
+                break
+            case 21:
+                if (settings.currentPanel.submitting || settings.currentPanel.editorOpen) return
+                if (activeAppearance.activeID !== activeTheme
+                        || activeAppearance.darkThemes.length !== themeCount + 1) {
+                    fail("import selected a theme or did not publish the saved entry"); return
+                }
+                settings.requestNavigation({action: "route", route: {page: "appearance", object: "import"}})
+                stage++
+                break
+            case 22:
+                if (!settings.currentPanel.editorOpen) return
+                find("appearance-import-json", settings.contentItem).text = importJSON
+                settings.currentPanel.dispatchAction("appearance-import-submit")
+                stage++
+                break
+            case 23:
+                if (settings.currentPanel.submitting || settings.currentPanel.editorOpen) return
+                if (activeAppearance.activeID !== activeTheme
+                        || activeAppearance.darkThemes.length !== themeCount + 1) {
+                    fail("duplicate import changed selection or created another entry"); return
+                }
+                settings.requestNavigation({action: "route", route: {page: "appearance", object: "import"}})
+                stage++
+                break
+            case 24:
+                if (!settings.currentPanel.editorOpen) return
+                find("appearance-import-json", settings.contentItem).text = "{}"
+                settings.actionFooter.secondaryControl.clicked()
+                if (!window.confirmationActive) { fail("discard decision did not open"); return }
+                confirmationDialog.item.confirmControl.clicked()
+                stage++
+                break
+            case 25:
+                if (window.confirmationActive || settings.nativePopupActive || window.confirmationRestorePending) return
+                if (settings.currentPanel.editorOpen || settings.dirty
+                        || !settings.currentPanel.importControl.activeFocus) {
+                    fail("Discard did not restore Import theme focus: target="
+                        + (settings.actionFocusControl === settings.currentPanel.importControl)
+                        + " focus=" + (settings.activeFocusItem ? settings.activeFocusItem.objectName : "none")
+                        + " buttonFocus=" + settings.currentPanel.importControl.focus
+                        + " buttonVisible=" + settings.currentPanel.importControl.visible
+                        + " host=" + (window.decisionHost ? window.decisionHost.objectName : "none")); return
                 }
                 Qt.quit()
             }
