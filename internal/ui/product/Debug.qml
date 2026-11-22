@@ -70,8 +70,9 @@ Item {
         })
     }
     function registerFooterControls() {
-        for (const id of ["search-primary-action", "settings-scale-restart", "appearance-import-cancel", "shortcut-submit"])
-            delete semanticDebug.controls[id]
+		for (const id of ["search-primary-action", "settings-scale-restart", "appearance-import-cancel",
+		                  "network-proxy-cancel", "shortcut-submit"])
+			delete semanticDebug.controls[id]
         const footer = control("context-footer")
         if (!footer) return
         const host = controlWindow("context-footer")
@@ -84,6 +85,9 @@ Item {
             if (footer.secondaryActionID === "appearance-import-cancel")
                 semanticDebug.registerControl("appearance-import-cancel", footer.secondaryControl,
                     "button", "Cancel import", ["focus"], null, false, settingsWindow)
+			if (footer.secondaryActionID === "cancel" && settingsWindow.page === "network")
+				semanticDebug.registerControl("network-proxy-cancel", footer.secondaryControl,
+					"button", "Cancel proxy profile", ["focus"], null, false, settingsWindow)
         } else if (window.actionSurface === "search") {
             semanticDebug.registerControl("search-primary-action", footer.primaryControl,
                 "button", "Primary action", [], null, false, host)
@@ -128,16 +132,20 @@ Item {
     }
     function registerNetworkControls() {
         if (!control("settings-network-panel")) return
-        const mode = register("network-proxy-mode", "combobox", "Proxy", ["focus"])
+        const mode = register("network-proxy-mode", "combobox", "Proxy mode", ["focus"])
         mode.readValue = function() { return control("network-proxy-mode").displayText }
-        const url = register("network-proxy-url", "textbox", "Proxy URL", ["focus", "replace", "select"])
-        url.readValue = function() {
-            return String(control("network-proxy-url").text).replace(/^(\w+:\/\/)[^/]*@/, "$1[redacted]@")
-        }
-        register("network-proxy-username", "textbox", "Proxy username", ["focus", "replace", "select"])
+        for (const [id, label] of [["network-proxy-protocol", "Proxy protocol"], ["network-proxy-host", "Proxy host"],
+                                   ["network-proxy-port", "Proxy port"]])
+            semanticDebug.registerControl(id, control(id), "textbox", label,
+                                          ["focus", "replace", "select"], null, true, settingsWindow)
+        semanticDebug.registerControl("network-proxy-username", control("network-proxy-username"),
+                                      "textbox", "Proxy username", ["focus"], null, true, settingsWindow)
         semanticDebug.registerControl("network-proxy-password", control("network-proxy-password"),
                                       "textbox", "Proxy password", ["focus"], null, true, settingsWindow)
+        register("network-proxy-configure", "button", "Configure custom proxy", ["focus"])
+        register("network-proxy-clear-password", "checkbox", "Remove saved credentials", ["focus"])
         register("network-proxy-guidance", "text", "Secret storage guidance", ["focus"])
+        register("network-proxy-status", "text", "Proxy status", ["focus"])
     }
     Connections {
         id: networkChanges
@@ -145,9 +153,11 @@ Item {
         function onLoaded() { debug.registerNetworkControls() }
         function onItemChanged() {
             if (!networkChanges.target.item) {
-                for (const name of ["network-proxy-mode", "network-proxy-url", "network-proxy-username",
-                                    "network-proxy-password", "network-proxy-guidance"])
-                    delete semanticDebug.controls[name]
+				for (const name of ["network-proxy-mode", "network-proxy-protocol", "network-proxy-host",
+				                    "network-proxy-port", "network-proxy-username", "network-proxy-password",
+				                    "network-proxy-configure", "network-proxy-cancel", "network-proxy-clear-password",
+				                    "network-proxy-guidance", "network-proxy-status"])
+					delete semanticDebug.controls[name]
             }
         }
     }
@@ -236,6 +246,19 @@ Item {
             const results = control("search-results")
             const appearance = control("settings-appearance-panel")
             const network = control("settings-network-panel")
+			function safeProxySnapshot() {
+				if (!network || !network.info) return null
+				const value = network.info
+				return {revision: value.revision, busy: value.busy,
+					config: {mode: value.config.mode, url: value.config.url || ""},
+					endpoint: value.endpoint, has_profile: value.has_profile, summary: value.summary,
+					auth_available: value.auth_available, has_password: value.has_password,
+					warning: value.warning, error_present: !!value.error,
+					field_errors: value.field_errors || ({}),
+					saved: value.saved, connection_checked: value.connection_checked,
+					editor_open: network.inspection.editor_open, dirty: network.inspection.dirty,
+					activate: network.inspection.activate}
+			}
             const browser = control("settings-browser-panel")
             return {screen: window.shortcutFormOpen ? (window.shortcutFormInfo.editing ? "edit-shortcut" : "create-shortcut")
                         : window.onboarding ? "onboarding"
@@ -283,7 +306,7 @@ Item {
                                     requests: settingsFrameRequests},
                         default_browser: browser && browser.browserInfo ? browser.browserInfo : null,
                         appearance: appearance && appearance.inspect ? appearance.inspect() : null,
-                        proxy: network && network.info ? network.info : null},
+						proxy: safeProxySnapshot()},
                     calculator_settings: window.calculatorInfo.settings}
         }
         register("search-query", "textbox", "Search applications, shortcuts and commands", ["focus", "replace", "select"])

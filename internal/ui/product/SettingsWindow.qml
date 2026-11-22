@@ -145,6 +145,11 @@ ApplicationWindow {
             if (!owner.confirmationActive) pendingNavigation = null
             return !!pendingNavigation
         }
+        if (command.action === "cancel-network-editor") {
+            if (currentPanel && currentPanel.closeEditor) currentPanel.closeEditor()
+            if (actionFocusControl) actionFocusControl.forceActiveFocus(Qt.TabFocusReason)
+            return true
+        }
         return applyNavigation(command)
     }
     function completeLeave(token, confirmed) {
@@ -163,6 +168,13 @@ ApplicationWindow {
     }
     function applyNavigation(command) {
         saveView()
+        if (page === "network" && currentPanel && currentPanel.editorOpen && currentPanel.closeEditor)
+            currentPanel.closeEditor()
+        if (command.action === "cancel-network-editor") {
+            if (currentPanel && currentPanel.closeEditor) currentPanel.closeEditor()
+            if (actionFocusControl) actionFocusControl.forceActiveFocus(Qt.TabFocusReason)
+            return true
+        }
         if (command.action === "close") {
             hide()
             if (owner.visible) {
@@ -211,6 +223,7 @@ ApplicationWindow {
         const names = {login: "shortcut-autostart", "launcher-layout": "settings-window-reset",
             "interface-scale": "settings-interface-scale", "toggle-shortcut": "shortcut-record",
             "default-browser": "settings-default-browser", "proxy-mode": "network-proxy-mode",
+            "proxy-configure": "network-proxy-configure", "proxy-status": "network-proxy-status",
             "rate-updates": "settings-calculator-interval", "appearance-mode": "settings-appearance-mode",
             "light-theme": "settings-light-theme", "dark-theme": "settings-dark-theme",
             "improve-contrast": "settings-improve-contrast", "import-theme": "settings-import-theme",
@@ -334,6 +347,10 @@ ApplicationWindow {
             if (owner.feedbackHost === settings && owner.closeNotificationDetails()) return
             if (settings.page === "appearance" && settings.currentPanel && settings.currentPanel.editorOpen) {
                 settings.requestNavigation({action: "route", route: {page: "appearance", anchor: "import-theme"}})
+                return
+            }
+            if (settings.page === "network" && settings.currentPanel && settings.currentPanel.editorOpen) {
+                settings.requestNavigation({action: "cancel-network-editor"})
                 return
             }
             if (settings.navigation.canBack) settings.requestNavigation({action: "back"})
@@ -579,8 +596,10 @@ ApplicationWindow {
                     objectName: "settings-network-panel"
                     sourceComponent: settings.page === "network" ? runixNetworkSettingsComponent : null
                     onLoaded: {
-                        item.footerControl = Qt.binding(function() { return contextFooter.item ? contextFooter.item.primaryControl : null })
                         item.interactionActive = Qt.binding(function() { return settings.visible && settings.page === "network" })
+                        item.cancelRequested.connect(function() {
+                            settings.requestNavigation({action: "cancel-network-editor"})
+                        })
                         Qt.callLater(settings.restoreView)
                     }
                 }
@@ -612,8 +631,10 @@ ApplicationWindow {
             sourceComponent: runixActionFooterComponent
             onLoaded: {
                 item.secondaryActionID = Qt.binding(function() {
-                    return settings.page === "appearance" && settings.currentPanel && settings.currentPanel.editorOpen
-                        ? "appearance-import-cancel" : ""
+                    if (settings.page === "appearance" && settings.currentPanel && settings.currentPanel.editorOpen)
+                        return "appearance-import-cancel"
+                    return settings.page === "network" && settings.currentPanel && settings.currentPanel.editorOpen
+                        ? "cancel" : ""
                 })
                 item.actions = Qt.binding(function() { return owner.notificationFocused ? [] : settings.baseContextActions })
                 item.actionsAvailable = Qt.binding(function() { return settings.contextActions.length > 0 })

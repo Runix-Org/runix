@@ -269,6 +269,14 @@ func (s *settingsSuite) TestMissingOrMismatchedReferenceCannotReuseCredentials()
 			s.Empty(restored.password)
 			_, err = proxyRequest(s, restored.Client(), "http://127.0.0.1:1")
 			s.Error(err)
+			retainedID := restored.secretID
+			config.Mode = "direct"
+			s.Require().NoError(restored.Save(s.T().Context(), config, "", false))
+			s.Equal(config, restored.config)
+			s.Equal(retainedID, restored.secretID)
+			config.Mode = "custom"
+			s.ErrorIs(restored.Save(s.T().Context(), config, "", false), ErrValidation)
+			s.Equal("direct", restored.config.Mode)
 		})
 	}
 }
@@ -295,4 +303,107 @@ func (s *settingsSuite) TestCredentialCleanupFailureKeepsCommittedPolicy() {
 	var saved Config
 	s.Require().NoError(json.Unmarshal(values[preferenceKey], &saved))
 	s.Equal(state.Config, saved)
+}
+
+func (s *settingsSuite) TestRetainedAuthenticatedProfileDoesNotBlockDirectMode() {
+	store := preferences.New(s.T().TempDir())
+	secrets := &memorySecrets{}
+	m, err := newManager(store, secrets)
+	s.Require().NoError(err)
+	c := Config{Mode: "custom", URL: "http://proxy.invalid:3128", Username: "alice"}
+	s.Require().NoError(m.Save(s.T().Context(), c, "private-password", false))
+	id := m.secretID
+	secrets.unavailable = true
+	c.Mode = "direct"
+	s.NoError(m.Save(s.T().Context(), c, "", false))
+	s.Equal(id, m.secretID)
+	s.Equal("direct", m.config.Mode)
+	m.Close()
+	reopened, err := newManager(store, secrets)
+	s.Require().NoError(err)
+	secrets.mu.Lock()
+	secrets.unavailable = false
+	secrets.mu.Unlock()
+	activeTransport := reopened.dynamic.current.Load()
+	state, err := reopened.State(s.T().Context())
+	s.Require().NoError(err)
+	s.True(state.HasPassword)
+	s.Same(activeTransport, reopened.dynamic.current.Load())
+	oldID := reopened.secretID
+	s.NoError(reopened.Save(s.T().Context(), c, "replacement-password", false))
+	s.NotEqual(oldID, reopened.secretID)
+	s.Equal("direct", reopened.config.Mode)
+	secret, ok, secretErr := secrets.Get(s.T().Context(), reopened.secretID)
+	s.Require().NoError(secretErr)
+	s.True(ok)
+	s.Equal("replacement-password", secret)
+	secrets.mu.Lock()
+	secrets.unavailable = true
+	secrets.mu.Unlock()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	request, err := http.NewRequestWithContext(s.T().Context(), http.MethodGet, server.URL, nil)
+	s.Require().NoError(err)
+	resp, err := reopened.Client().Do(request)
+	s.Require().NoError(err)
+	s.Equal(http.StatusNoContent, resp.StatusCode)
+	s.NoError(resp.Body.Close())
+}
+
+func (s *settingsSuite) TestEndpointConstructionSupportsIPv6AndRejectsUserinfo() {
+	c, field, err := (Endpoint{Protocol: "https", Host: "2001:db8::1", Port: "443"}).Config("custom", "alice")
+	s.NoError(err)
+	s.Empty(field)
+	s.Equal("https://[2001:db8::1]:443", c.URL)
+	s.Equal(Endpoint{Protocol: "https", Host: "2001:db8::1", Port: "443"}, ParseEndpoint(c))
+	scoped := Endpoint{Protocol: "http", Host: "fe80::1%lo", Port: "8080"}
+	scopedConfig, field, err := scoped.Config("custom", "")
+	s.Require().NoError(err)
+	s.Empty(field)
+	s.Equal("http://[fe80::1%25lo]:8080", scopedConfig.URL)
+	s.Equal(scoped, ParseEndpoint(scopedConfig))
+	_, field, err = (Endpoint{Protocol: "http", Host: "proxy.invalid", Port: "70000"}).Config("custom", "")
+	s.ErrorIs(err, ErrValidation)
+	s.Equal("port", field)
+}
+
+func (s *settingsSuite) TestEndpointKeepsOmittedDefaultPortAndRejectsBadIPv6() {
+	store := preferences.New(s.T().TempDir())
+	m, err := newManager(store, &memorySecrets{})
+	s.Require().NoError(err)
+	defer m.Close()
+	c := Config{Mode: "custom", URL: "http://proxy.invalid", Username: "alice"}
+	s.Require().NoError(m.Save(s.T().Context(), c, "private-password", false))
+	endpoint := ParseEndpoint(c)
+	s.Empty(endpoint.Port)
+	updated, field, err := endpoint.Config("custom", "alice")
+	s.NoError(err)
+	s.Empty(field)
+	s.Equal(c.URL, updated.URL)
+	id := m.secretID
+	s.NoError(m.Save(s.T().Context(), updated, "", false))
+	s.Equal(id, m.secretID)
+	_, field, err = (Endpoint{Protocol: "http", Host: "[invalid:host]"}).Config("custom", "")
+	s.ErrorIs(err, ErrValidation)
+	s.Equal("host", field)
+}
+
+func (s *settingsSuite) TestSavePreservesUnknownNetworkKeys() {
+	store := preferences.New(s.T().TempDir())
+	s.NoError(store.Update(func(v map[string]json.RawMessage) error {
+		v[preferenceKey] = json.RawMessage(`{"mode":"system","legacy":{"keep":true},"future":"value"}`)
+		return nil
+	}))
+	m, err := newManager(store, &memorySecrets{})
+	s.Require().NoError(err)
+	defer m.Close()
+	s.NoError(m.Save(s.T().Context(), Config{Mode: "direct"}, "", false))
+	values, err := store.Read()
+	s.Require().NoError(err)
+	var saved map[string]json.RawMessage
+	s.Require().NoError(json.Unmarshal(values[preferenceKey], &saved))
+	s.JSONEq(`{"keep":true}`, string(saved["legacy"]))
+	s.JSONEq(`"value"`, string(saved["future"]))
 }

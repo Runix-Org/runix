@@ -27,6 +27,12 @@ func (s *HistorySuite) TestResolveAliasesAndRejectsUnavailableTargets() {
 		s.Require().NoError(resolveErr)
 		s.Equal(target, resolved)
 	}
+	for _, anchor := range []string{"proxy-mode", "proxy-configure", "proxy-status"} {
+		target := Route{Page: Network, Anchor: anchor}
+		resolved, resolveErr := Resolve(target)
+		s.Require().NoError(resolveErr)
+		s.Equal(target, resolved)
+	}
 	_, err = Resolve(Route{Page: Appearance, Object: "stale-import"})
 	s.ErrorIs(err, ErrUnknownTarget)
 	_, err = Resolve(Route{Page: General, Anchor: "not-installed"})

@@ -104,92 +104,136 @@ ApplicationWindow {
             const pending = [form.item]
             while (pending.length) {
                 const item = pending.pop()
-                if (item.objectName === "network-proxy-" + name) return item.item
+                if (item.objectName === "network-proxy-" + name) return item.item || item
                 pending.push(...(item.children || []))
             }
             return null
         }
-        function fail(message) { console.error("Proxy validation stage " + stage + ": " + message); Qt.exit(1) }
+        function choose(index) {
+            field("mode").currentIndex = index
+            field("mode").activated(index)
+        }
+        function endpoint(url) {
+            const address = url.substring(url.indexOf("://") + 3).split(":")
+            field("host").text = address[0]
+            field("port").text = address[1]
+        }
+        function errorRevealed(name) {
+            const control = field(name), helper = field(name + "-error"), view = form.item.contentItem
+            return control.mapToItem(view, 0, 0).y >= 0
+                && helper.mapToItem(view, 0, helper.height).y <= view.height
+        }
+        function fail(message) { console.error("Proxy form stage " + stage + ": " + message); Qt.exit(1) }
         onTriggered: {
-            if (++ticks > 150) { fail("timed out"); return }
-            if (stage === 4) { form.active = true; stage++; return }
+            if (++ticks > 300) { fail("timed out"); return }
+            if (stage === 6) { form.active = true; stage++; return }
             if (!form.item || form.item.info.busy) return
             switch (stage) {
             case 0:
-                if (form.item.fieldError("url")) { fail("untouched error"); return }
-                field("mode").currentIndex = 2
-                field("mode").activated(2)
-                if (form.item.fieldError("url")) { fail("mode touched URL"); return }
-                field("url").text = "invalid"
-                if (!form.item.fieldError("url")) { fail("missing edited error"); return }
-                form.item.dispatchAction("check")
+                choose(2)
+                if (!form.item.editorOpen || form.item.info.config.mode !== "system") {
+                    fail("first custom selection changed policy"); return
+                }
+                form.item.dispatchAction("cancel")
+                if (form.item.editorOpen || form.item.info.config.mode !== "system") {
+                    fail("cancel changed policy"); return
+                }
+                form.item.openEditor(true)
+                field("host").text = "invalid/path"
+                field("port").text = "0"
+                form.item.send({action: "check", revision: form.item.info.revision})
                 stage++
                 break
             case 1:
-                if (field("url").text !== "invalid" || !form.item.fieldError("url")) {
-                    fail("snapshot replaced draft or touch state"); return
+                if (field("host").text !== "invalid/path" || !form.item.fieldError("host")) {
+                    fail("probe replaced draft or edited error"); return
                 }
                 form.item.dispatchAction("save")
                 stage++
                 break
             case 2:
-                if (!field("url").activeFocus) { fail("invalid submit focus"); return }
-                field("url").text = reachableURL
-                if (form.item.fieldError("url")) { fail("correction retained error"); return }
+                if (!field("host").activeFocus) { fail("first invalid focus"); return }
+                if (!errorRevealed("host")) { fail("focused host error is outside viewport"); return }
+                endpoint(reachableURL)
+                field("port").text = "65536"
                 form.item.dispatchAction("save")
                 stage++
                 break
             case 3:
+                if (!field("port").activeFocus || !form.item.fieldError("port")) {
+                    fail("port error focus"); return
+                }
+                if (!errorRevealed("port")) { fail("focused port error is outside viewport"); return }
+                endpoint(reachableURL)
+                form.item.dispatchAction("save")
+                stage++
+                break
+            case 4:
                 if (!form.item.info.error) return
-                if (field("url").text !== reachableURL) { fail("failed save lost draft"); return }
-                if (!form.item.operationMessage.includes("not saved")) { fail("missing failure feedback"); return }
+                if (!form.item.editorOpen || field("host").text !== "127.0.0.1"
+                    || form.item.info.config.mode !== "system") {
+                    fail("failed persistence lost draft or changed policy"); return
+                }
                 form.active = false
-                stage++
-                break
-            case 5:
-                if (form.item.fieldError("url") || field("url").text !== "") {
-                    fail("new form retained validation state"); return
-                }
-                field("mode").currentIndex = 2
-                field("mode").activated(2)
-                field("url").text = reachableURL
-                form.item.dispatchAction("save")
-                stage++
-                break
-            case 6:
-                if (!form.item.info.saved) return
-                if (!form.item.operationMessage.includes("Server connection checked")) {
-                    fail("missing persistent save result"); return
-                }
-                if (form.item.info.config.url !== reachableURL) { fail("settings not committed"); return }
-                field("url").text = replacementURL
-                if (form.item.savedFeedback) { fail("edited draft still claims saved"); return }
-                form.item.dispatchAction("save")
-                stage++
+                stage = 6
                 break
             case 7:
-                if (form.item.info.config.url !== replacementURL) return
-                if (!form.item.savedFeedback) { fail("second save has no result"); return }
-                field("url").text = unavailableURL
+                if (form.item.editorOpen || form.item.dirty) { fail("recreated stale editor"); return }
+                form.item.openEditor(true)
+                endpoint(reachableURL)
                 form.item.dispatchAction("save")
                 stage++
                 break
             case 8:
-                if (!form.item.fieldError("url")) return
-                if (form.item.info.config.url !== replacementURL || form.item.info.saved !== 2) {
-                    fail("failed connection changed saved policy"); return
+                if (form.item.info.saved !== 1) return
+                if (form.item.editorOpen || form.item.info.config.mode !== "custom"
+                    || form.item.info.config.url !== reachableURL) {
+                    fail("profile save did not activate and close"); return
                 }
-                if (field("url").text !== unavailableURL || !field("url").activeFocus) {
-                    fail("failed connection lost draft or editor focus"); return
-                }
-                field("url").text = reachableURL
-                if (form.item.fieldError("url")) { fail("correction retained connection error"); return }
-                form.item.dispatchAction("save")
+                choose(1)
                 stage++
                 break
             case 9:
+                if (form.item.info.config.mode !== "direct") return
+                if (form.item.info.config.url !== reachableURL) { fail("mode switch deleted profile"); return }
+                form.item.openEditor(false)
+                endpoint(replacementURL)
+                form.item.dispatchAction("save")
+                stage++
+                break
+            case 10:
+                if (form.item.info.saved !== 2) return
+                if (form.item.editorOpen || form.item.info.config.mode !== "direct"
+                    || form.item.info.config.url !== replacementURL) {
+                    fail("inactive edit activated proxy or lost profile"); return
+                }
+                form.item.openEditor(false)
+                endpoint(unavailableURL)
+                form.item.dispatchAction("save")
+                stage++
+                break
+            case 11:
+                if (!form.item.fieldError("host")) return
+                if (!form.item.editorOpen || !field("host").activeFocus
+                    || form.item.info.config.url !== replacementURL || form.item.info.saved !== 2
+                    || form.item.info.config.mode !== "direct") {
+                    fail("failed connection changed policy or lost draft focus"); return
+                }
+                endpoint(reachableURL)
+                form.item.dispatchAction("save")
+                stage++
+                break
+            case 12:
                 if (form.item.info.saved !== 3) return
-                if (form.item.info.error || !form.item.savedFeedback) { fail("retry did not recover"); return }
+                choose(2)
+                stage++
+                break
+            case 13:
+                if (form.item.info.config.mode !== "custom") return
+                if (form.item.info.error || form.item.editorOpen
+                    || form.item.info.config.url !== reachableURL) {
+                    fail("retained activation did not recover"); return
+                }
                 Qt.quit()
             }
         }

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -91,7 +92,8 @@ func newManager(store *preferences.Store, secrets secretStore) (*Manager, error)
 			return m, errors.New("invalid saved credential reference")
 		}
 	}
-	if m.config.Username != "" && !strings.HasPrefix(m.secretID, credentialPrefix(m.config)) {
+	if m.config.Mode == "custom" && m.config.Username != "" &&
+		!strings.HasPrefix(m.secretID, credentialPrefix(m.config)) {
 		return m, errors.New("saved proxy credentials do not match this proxy; re-enter the password")
 	}
 	m.dynamic.set(m.makeTransport(m.config, m.password))
@@ -100,35 +102,125 @@ func newManager(store *preferences.Store, secrets secretStore) (*Manager, error)
 
 func validate(c Config) error {
 	switch c.Mode {
-	case "system", "direct":
-		if c.URL != "" || c.Username != "" {
-			return errors.New("URL and username are only valid in custom mode")
-		}
-		return nil
-	case "custom":
+	case "system", "direct", "custom":
 	default:
 		return errors.New("unknown proxy mode")
 	}
 	if c.URL == "" {
-		return errors.New("proxy URL is required")
+		if c.Username != "" {
+			return errors.New("username requires a saved proxy profile")
+		}
+		if c.Mode == "custom" {
+			return errors.New("proxy URL is required")
+		}
+		return nil
 	}
-	u, e := url.Parse(c.URL)
-	if e != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" ||
+	if _, _, err := endpointParts(c); err != nil {
+		return err
+	}
+	return nil
+}
+
+func endpointParts(c Config) (Endpoint, string, error) {
+	u, err := url.Parse(c.URL)
+	if err != nil || c.URL == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" ||
 		(u.Path != "" && u.Path != "/") {
-		return errors.New("invalid proxy URL; credentials must use separate fields")
+		return Endpoint{}, "url", errors.New("invalid proxy URL; credentials must use separate fields")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return Endpoint{}, "protocol", errors.New("unsupported proxy scheme")
+	}
+	host := u.Hostname()
+	if err := validateEndpointHost(host); err != nil {
+		return Endpoint{}, "host", err
 	}
 	if port := u.Port(); port != "" {
 		n, portErr := strconv.Atoi(port)
 		if portErr != nil || n < 1 || n > 65535 {
-			return errors.New("proxy port must be between 1 and 65535")
+			return Endpoint{}, "port", errors.New("proxy port must be between 1 and 65535")
 		}
 	}
-	switch strings.ToLower(u.Scheme) {
-	case "http", "https", "socks5", "socks5h":
-	default:
-		return errors.New("unsupported proxy scheme")
+	return ParseEndpoint(c), "", nil
+}
+
+func validateEndpointHost(host string) error {
+	if host == "" || strings.ContainsAny(host, " \t\r\n/\\?#@[]") {
+		return errors.New("invalid proxy host")
+	}
+	if strings.Contains(host, ":") {
+		if _, err := netip.ParseAddr(host); err != nil {
+			return errors.New("invalid proxy IPv6 host")
+		}
 	}
 	return nil
+}
+
+// Endpoint is the typed, credential-free address of a retained custom proxy.
+type Endpoint struct {
+	Protocol string `json:"protocol"`
+	Host     string `json:"host"`
+	Port     string `json:"port"`
+}
+
+// ParseEndpoint extracts the supported endpoint from a retained profile.
+func ParseEndpoint(c Config) Endpoint {
+	u, err := url.Parse(c.URL)
+	if err != nil || c.URL == "" || u.Hostname() == "" || u.User != nil {
+		return Endpoint{}
+	}
+	return Endpoint{Protocol: strings.ToLower(u.Scheme), Host: u.Hostname(), Port: u.Port()}
+}
+
+// Config constructs a complete retained profile and returns the invalid field on failure.
+
+func (e Endpoint) Config(mode, username string) (Config, string, error) {
+	c := Config{Mode: mode, Username: username}
+	protocol := strings.ToLower(e.Protocol)
+	switch protocol {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		if e.Protocol != "" {
+			return Config{}, "protocol", fmt.Errorf("%w: unsupported proxy protocol", ErrValidation)
+		}
+		if mode != "custom" && e.Host == "" && e.Port == "" {
+			return c, "", nil
+		}
+		return Config{}, "protocol", fmt.Errorf("%w: proxy protocol is required", ErrValidation)
+	}
+	host := normalizeEndpointHost(e.Host)
+	if err := validateEndpointHost(host); err != nil {
+		return Config{}, "host", fmt.Errorf("%w: %s", ErrValidation, err.Error())
+	}
+	if e.Port != "" {
+		port, err := strconv.Atoi(e.Port)
+		if err != nil || port < 1 || port > 65535 {
+			return Config{}, "port", fmt.Errorf("%w: proxy port must be between 1 and 65535", ErrValidation)
+		}
+	}
+	if e.Port != "" {
+		host = net.JoinHostPort(host, e.Port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	c.URL = (&url.URL{Scheme: protocol, Host: host}).String()
+	if err := validate(c); err != nil {
+		_, field, _ := endpointParts(c)
+		return Config{}, field, fmt.Errorf("%w: %s", ErrValidation, err.Error())
+	}
+	return c, "", nil
+}
+
+func normalizeEndpointHost(host string) string {
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		inner := strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+		if _, err := netip.ParseAddr(inner); err == nil {
+			return inner
+		}
+	}
+	return host
 }
 
 // ValidateDraft checks local input without accessing Secret Service or changing saved settings.
@@ -136,8 +228,14 @@ func validate(c Config) error {
 func (m *Manager) ValidateDraft(c Config, password string, clear bool) (string, error) {
 	if err := validate(c); err != nil {
 		field := "url"
-		if c.Mode != "custom" {
+		if c.Mode != "system" && c.Mode != "direct" && c.Mode != "custom" {
 			field = "mode"
+		}
+		if c.URL != "" {
+			_, invalidField, _ := endpointParts(c)
+			if invalidField != "" {
+				field = invalidField
+			}
 		}
 		return field, fmt.Errorf("%w: %s", ErrValidation, err.Error())
 	}
@@ -145,9 +243,11 @@ func (m *Manager) ValidateDraft(c Config, password string, clear bool) (string, 
 		return "username", fmt.Errorf("%w: username must be empty when removing credentials", ErrValidation)
 	}
 	m.mu.RLock()
-	canReuse := m.secretID != "" && credentialID(m.config) == credentialID(c)
+	sameProfile := credentialID(m.config) == credentialID(c)
+	canReuse := strings.HasPrefix(m.secretID, credentialPrefix(c)) && sameProfile
+	retainingInactive := c.Mode != "custom" && sameProfile && !clear
 	m.mu.RUnlock()
-	if c.Username != "" && password == "" && !canReuse {
+	if c.Username != "" && password == "" && !canReuse && !retainingInactive {
 		return "password", fmt.Errorf("%w: a password is required for this proxy", ErrValidation)
 	}
 	return "", nil
@@ -219,7 +319,7 @@ func (r *redactingTransport) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 func (m *Manager) makeTransport(c Config, password string) http.RoundTripper {
-	if c.Username != "" && password == "" {
+	if c.Mode == "custom" && c.Username != "" && password == "" {
 		return unavailableTransport{}
 	}
 	base, ok := http.DefaultTransport.(*http.Transport)
@@ -426,7 +526,7 @@ func (m *Manager) loadSavedCredentials(ctx context.Context) error {
 	if closed {
 		return errors.New("network settings manager is closed")
 	}
-	if c.Username == "" {
+	if c.Mode != "custom" || c.Username == "" {
 		return nil
 	}
 	if !strings.HasPrefix(id, credentialPrefix(c)) {
@@ -496,7 +596,8 @@ func (m *Manager) State(ctx context.Context) (s State, err error) {
 	if s.HasPassword {
 		m.saveMu.Lock()
 		m.mu.Lock()
-		if !m.closed && m.secretID == id && credentialID(m.config) == credentialID(c) {
+		if !m.closed && m.config.Mode == "custom" && m.secretID == id &&
+			credentialID(m.config) == credentialID(c) && m.password != p {
 			m.password = p
 			m.dynamic.set(m.makeTransport(m.config, p))
 		}
@@ -525,7 +626,9 @@ func (m *Manager) Save(ctx context.Context, c Config, password string, clear boo
 	id := ""
 	next := ""
 	staged := false
-	if c.Username != "" {
+	if c.Mode != "custom" && !clear && password == "" && credentialID(oldC) == credentialID(c) {
+		id, next = oldID, oldPass
+	} else if c.Username != "" {
 		if password != "" {
 			var e error
 			id, e = newSecretRef(c)
@@ -538,11 +641,9 @@ func (m *Manager) Save(ctx context.Context, c Config, password string, clear boo
 			if e != nil {
 				return errors.New("could not update Secret Service credentials")
 			}
-			next = password
-			staged = true
-		} else if oldID != "" && credentialID(oldC) == credentialID(c) {
-			id = oldID
-			next = oldPass
+			next, staged = password, true
+		} else if strings.HasPrefix(oldID, credentialPrefix(c)) && credentialID(oldC) == credentialID(c) {
+			id, next = oldID, oldPass
 			if next == "" {
 				readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 				p, ok, e := m.secrets.Get(readCtx, id)
@@ -556,12 +657,30 @@ func (m *Manager) Save(ctx context.Context, c Config, password string, clear boo
 			return fmt.Errorf("%w: a password is required for this proxy", ErrValidation)
 		}
 	}
+	prepared := m.makeTransport(c, next)
 	raw, e := json.Marshal(c)
 	if e != nil {
 		return e
 	}
 	e = m.store.Update(func(v map[string]json.RawMessage) error {
-		v[preferenceKey] = raw
+		var merged map[string]json.RawMessage
+		if len(v[preferenceKey]) != 0 {
+			_ = json.Unmarshal(v[preferenceKey], &merged)
+		}
+		if merged == nil {
+			merged = make(map[string]json.RawMessage)
+		}
+		var known map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &known); err != nil {
+			return err
+		}
+		for key, value := range known {
+			merged[key] = value
+		}
+		v[preferenceKey], e = json.Marshal(merged)
+		if e != nil {
+			return e
+		}
 		if id == "" {
 			delete(v, secretRefKey)
 		} else {
@@ -577,23 +696,24 @@ func (m *Manager) Save(ctx context.Context, c Config, password string, clear boo
 		}
 		return e
 	}
-	cleanupWarning := ""
+	m.mu.Lock()
+	m.config = c
+	m.secretID = id
+	m.password = next
+	m.warning = ""
+	m.dynamic.set(prepared)
+	m.mu.Unlock()
 	if oldID != "" && oldID != id {
 		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		cleanupErr := m.secrets.Delete(cleanup, oldID)
 		cancel()
 		if cleanupErr != nil {
-			cleanupWarning = "Proxy settings were saved, but old credentials could not be removed. " +
+			m.mu.Lock()
+			m.warning = "Proxy settings were saved, but old credentials could not be removed. " +
 				"Remove the old runix proxy entry in your keyring."
+			m.mu.Unlock()
 		}
 	}
-	m.mu.Lock()
-	m.config = c
-	m.secretID = id
-	m.password = next
-	m.warning = cleanupWarning
-	m.dynamic.set(m.makeTransport(c, next))
-	m.mu.Unlock()
 	return nil
 }
 

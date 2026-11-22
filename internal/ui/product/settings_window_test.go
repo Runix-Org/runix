@@ -164,8 +164,9 @@ const settingsWindowDriver = `
             case 11:
                 if (settings.page !== "network" || !settings.currentPanel.info
                         || settings.currentPanel.info.busy) return
-                find("network-proxy-mode", settings.contentItem).currentIndex = 2
-                find("network-proxy-url", settings.contentItem).text = "socks5h://127.0.0.1:1080"
+                settings.currentPanel.openEditor(false)
+                find("network-proxy-host", settings.contentItem).text = "127.0.0.1"
+                find("network-proxy-port", settings.contentItem).text = "1080"
                 if (!settings.dirty) { fail("network editor did not become dirty"); return }
                 if (window.requestSettingsRoute("not-a-settings-page") || !settings.dirty
                         || window.confirmationActive) {
@@ -185,7 +186,7 @@ const settingsWindowDriver = `
             case 13:
                 if (window.confirmationActive) return
                 if (!settings.visible || settings.page !== "network" || !settings.dirty
-                        || find("network-proxy-url", settings.contentItem).text !== "socks5h://127.0.0.1:1080") {
+                        || find("network-proxy-host", settings.contentItem).text !== "127.0.0.1") {
                     fail("Keep editing did not retain the network draft"); return
                 }
                 settings.requestNavigation({action: "route", route: {page: "browser"}})

@@ -109,6 +109,14 @@ func Settings() []Setting {
 			Route: Route{Page: Network, Anchor: "proxy-mode"},
 		},
 		{
+			ID: "proxy-configure", Label: "Custom proxy", Description: "Configure the saved custom proxy profile",
+			Route: Route{Page: Network, Anchor: "proxy-configure"},
+		},
+		{
+			ID: "proxy-status", Label: "Proxy status", Description: "View proxy save and connection status",
+			Route: Route{Page: Network, Anchor: "proxy-status"},
+		},
+		{
 			ID: "rate-updates", Label: "Automatic rate updates", Description: "Set how often rates are refreshed",
 			Route: Route{Page: Calculator, Anchor: "rate-updates"},
 		},

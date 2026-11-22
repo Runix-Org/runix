@@ -15,26 +15,32 @@ import (
 )
 
 type networkSettingsSnapshot struct {
-	Revision          uint64                 `json:"revision"`
-	Busy              bool                   `json:"busy"`
-	Config            networksettings.Config `json:"config"`
-	AuthAvailable     bool                   `json:"auth_available"`
-	HasPassword       bool                   `json:"has_password"`
-	Warning           string                 `json:"warning"`
-	Error             string                 `json:"error"`
-	FieldErrors       map[string]string      `json:"field_errors"`
-	InvalidSubmit     uint64                 `json:"invalid_submit"`
-	Saved             uint64                 `json:"saved"`
-	ConnectionChecked bool                   `json:"connection_checked"`
+	Revision          uint64                   `json:"revision"`
+	Busy              bool                     `json:"busy"`
+	Config            networksettings.Config   `json:"config"`
+	Endpoint          networksettings.Endpoint `json:"endpoint"`
+	HasProfile        bool                     `json:"has_profile"`
+	Summary           string                   `json:"summary"`
+	AuthAvailable     bool                     `json:"auth_available"`
+	HasPassword       bool                     `json:"has_password"`
+	Warning           string                   `json:"warning"`
+	Error             string                   `json:"error"`
+	FieldErrors       map[string]string        `json:"field_errors"`
+	InvalidSubmit     uint64                   `json:"invalid_submit"`
+	Saved             uint64                   `json:"saved"`
+	ConnectionChecked bool                     `json:"connection_checked"`
 }
 
 type networkSettingsCommand struct {
-	Action        string                 `json:"action"`
-	Revision      uint64                 `json:"revision"`
-	Config        networksettings.Config `json:"config"`
-	Password      string                 `json:"password"`
-	ClearPassword bool                   `json:"clear_password"`
-	Active        bool                   `json:"active"`
+	Action        string                   `json:"action"`
+	Revision      uint64                   `json:"revision"`
+	Config        networksettings.Config   `json:"config"`
+	Endpoint      networksettings.Endpoint `json:"endpoint"`
+	Username      string                   `json:"username"`
+	Activate      bool                     `json:"activate"`
+	Password      string                   `json:"password"`
+	ClearPassword bool                     `json:"clear_password"`
+	Active        bool                     `json:"active"`
 }
 
 type networkSettings struct {
@@ -98,12 +104,38 @@ func installNetworkSettings(
 		if !o.active || o.state.Busy || command.Revision != o.state.Revision {
 			return false
 		}
-		if command.Action != "save" && command.Action != "check" && command.Action != "validate" {
+		if command.Action != "save" && command.Action != "mode" &&
+			command.Action != "check" && command.Action != "validate" {
 			return false
+		}
+		if command.Action == "mode" {
+			mode := command.Config.Mode
+			if mode != "system" && mode != "direct" && mode != "custom" {
+				return false
+			}
+			if mode == o.state.Config.Mode {
+				return true
+			}
+			if mode == "custom" && !o.state.HasProfile {
+				return false
+			}
+			command.Config = o.state.Config
+			command.Config.Mode = mode
 		}
 		if command.Action == "save" || command.Action == "validate" {
 			o.state.FieldErrors = nil
-			field, err := o.manager.ValidateDraft(command.Config, command.Password, command.ClearPassword)
+			mode := o.state.Config.Mode
+			if command.Activate {
+				mode = "custom"
+			}
+			config, field, err := command.Endpoint.Config(mode, command.Username)
+			if err == nil && command.Endpoint == o.state.Endpoint && o.state.HasProfile {
+				// Preserve valid legacy spelling (including an omitted port or trailing slash).
+				config.URL = o.state.Config.URL
+			}
+			if err == nil {
+				field, err = o.manager.ValidateDraft(config, command.Password, command.ClearPassword)
+			}
 			if err != nil {
 				o.state.FieldErrors = map[string]string{field: err.Error()}
 			}
@@ -114,6 +146,7 @@ func installNetworkSettings(
 				o.publish()
 				return true
 			}
+			command.Config = config
 		}
 		o.state.Busy, o.state.Error = true, ""
 		o.publish()
@@ -143,9 +176,12 @@ func (o *networkSettings) work(command networkSettingsCommand) {
 	go func() {
 		defer o.workers.Done()
 		var err error
-		if command.Action == "save" {
-			if !command.ClearPassword {
-				err = networksettings.CheckConnection(o.ctx, command.Config)
+		if command.Action == "save" || command.Action == "mode" {
+			if !command.ClearPassword && (command.Action == "save" || command.Config.Mode == "custom") {
+				// An inactive profile is checked in isolation without activating it.
+				checked := command.Config
+				checked.Mode = "custom"
+				err = networksettings.CheckConnection(o.ctx, checked)
 			}
 			if err == nil {
 				err = o.manager.Save(o.ctx, command.Config, command.Password, command.ClearPassword)
@@ -162,18 +198,28 @@ func (o *networkSettings) work(command networkSettingsCommand) {
 			}
 			o.state.Busy = false
 			o.state.Config = state.Config
+			o.state.Endpoint = networksettings.ParseEndpoint(state.Config)
+			_, _, profileErr := o.state.Endpoint.Config("custom", state.Config.Username)
+			o.state.HasProfile = state.Config.URL != "" && profileErr == nil
+			o.state.Summary = "No saved custom proxy"
+			if o.state.HasProfile {
+				o.state.Summary = state.Config.URL
+				if state.Config.Username != "" {
+					o.state.Summary += " · Authentication configured"
+				}
+			}
 			o.state.AuthAvailable, o.state.HasPassword = state.AuthAvailable, state.HasPassword
 			o.state.Warning = state.Warning
 			if err == nil && command.Action == "save" {
 				o.state.Saved++
-				o.state.ConnectionChecked = command.Config.Mode == "custom" && !command.ClearPassword
+				o.state.ConnectionChecked = !command.ClearPassword
 			}
 			if err != nil {
 				o.state.Error = err.Error()
 				message := ""
 				if errors.Is(err, networksettings.ErrConnection) {
 					message = networksettings.ErrConnection.Error()
-					o.state.FieldErrors = map[string]string{"url": networksettings.ErrConnection.Error()}
+					o.state.FieldErrors = map[string]string{"host": networksettings.ErrConnection.Error()}
 					o.state.InvalidSubmit++
 				}
 				if o.publisher != nil && !errors.Is(err, networksettings.ErrValidation) {
