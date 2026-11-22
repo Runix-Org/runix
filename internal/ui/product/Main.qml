@@ -357,11 +357,10 @@ ApplicationWindow {
         }
         if (actionSurface === "shortcut" && shortcutContext) {
             const info = shortcutInfo, ready = !info.busy && !info.recording
-            const values = [action("apply", onboarding ? "Save and continue" : "Save",
-                ready && info.can_save, info.busy)]
+            const values = []
             if (info.saved) values.push(action("remove", "Remove", ready, info.busy, true))
             values.push(action("check", "Check again", ready && info.check_again, info.busy))
-            values.push(action("leave", onboarding ? "Not now" : "Back to applications", ready, false))
+            values.push(action("leave", "Not now", ready, false))
             return values
         }
         return [] // Browser settings commit immediately; there is no Submit transaction.
@@ -698,12 +697,6 @@ ApplicationWindow {
         RowLayout {
             visible: window.onboarding
             Layout.fillWidth: true
-            Action {
-                text: "Save and continue"
-                busy: window.shortcutInfo.busy
-                enabled: !window.shortcutInfo.busy && !window.shortcutInfo.recording && window.shortcutInfo.can_save
-                onClicked: window.shortcutRequest("apply")
-            }
             Item { Layout.fillWidth: true }
             Action {
                 text: "Not now"

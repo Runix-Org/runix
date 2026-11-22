@@ -3,6 +3,7 @@ package hotkeysettings
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -32,9 +33,10 @@ type (
 		err     error
 	}
 	testBackend struct {
-		results  []requestResult
-		requests []waylandhotkey.Combination
-		events   chan Event
+		results      []requestResult
+		requests     []waylandhotkey.Combination
+		afterRequest func()
+		events       chan Event
 	}
 )
 
@@ -45,6 +47,9 @@ func (b *testBackend) Request(ctx context.Context, combination waylandhotkey.Com
 	}
 	if len(b.results) == 0 {
 		return nil, errors.New("unexpected native request")
+	}
+	if b.afterRequest != nil {
+		b.afterRequest()
 	}
 	r := b.results[0]
 	b.results = b.results[1:]
@@ -160,6 +165,97 @@ func (s *controllerSuite) TestRecorderSuspensionAndResume() {
 	s.False(actual.Suspended)
 	s.Same(resumed, c.active)
 	s.Equal(1, resumed.activated)
+}
+
+func (s *controllerSuite) TestUnchangedRecordingRebindsWithoutWriting() {
+	c, b := newTestController(s.T())
+	first, rebound := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true}
+	b.results = append(b.results, requestResult{binding: first}, requestResult{binding: rebound})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	c.Run(context.Background(), UICommand{Action: "suspend"})
+	c.store.write = func(string, []byte) (bool, error) {
+		s.Fail("an unchanged recording must not rewrite the assignment")
+		return false, errors.New("unexpected write")
+	}
+	s.True(saveCandidate(c, context.Background(), 'p').Completed)
+	c.Run(context.Background(), UICommand{Action: "resume"})
+	s.Same(rebound, c.active)
+	s.Len(b.requests, 2)
+}
+
+func (s *controllerSuite) TestRefusedRecordingRestoresOldIntentAndReportsFailure() {
+	c, b := newTestController(s.T())
+	first, restored := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true}
+	b.results = append(b.results, requestResult{binding: first},
+		requestResult{err: errors.New("compositor denied this shortcut")}, requestResult{binding: restored})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	before, err := os.ReadFile(c.store.path)
+	s.Require().NoError(err)
+	c.Run(context.Background(), UICommand{Action: "suspend"})
+	s.False(saveCandidate(c, context.Background(), 'q').Completed)
+	actual := c.Run(context.Background(), UICommand{Action: "resume"})
+	s.Same(restored, c.active)
+	s.Equal("active", actual.Status)
+	s.Contains(actual.Error, "compositor denied")
+	after, err := os.ReadFile(c.store.path)
+	s.Require().NoError(err)
+	s.Equal(before, after)
+}
+
+func (s *controllerSuite) TestCommittedDurabilityFailureKeepsNewBinding() {
+	c, b := newTestController(s.T())
+	first, replacement := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true}
+	b.results = append(b.results, requestResult{binding: first}, requestResult{binding: replacement})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	write := c.store.write
+	c.store.write = func(path string, data []byte) (bool, error) {
+		committed, err := write(path, data)
+		s.Require().NoError(err)
+		return committed, errors.New("directory sync failed")
+	}
+	actual := saveCandidate(c, context.Background(), 'q')
+	s.True(actual.Completed)
+	s.Same(replacement, c.active)
+	s.Equal(uint32('q'), actual.Saved.Keysym)
+	s.Contains(actual.Error, "saved, but durability")
+	s.Equal(1, first.closed)
+}
+
+func (s *controllerSuite) TestCancelledConfirmationKeepsOldBytesAndBinding() {
+	c, b := newTestController(s.T())
+	first, candidate := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true}
+	b.results = append(b.results, requestResult{binding: first}, requestResult{binding: candidate})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	before, err := os.ReadFile(c.store.path)
+	s.Require().NoError(err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b.afterRequest = cancel
+	actual := saveCandidate(c, ctx, 'q')
+	s.False(actual.Completed)
+	s.Same(first, c.active)
+	s.Equal(1, candidate.closed)
+	s.Zero(candidate.activated)
+	after, err := os.ReadFile(c.store.path)
+	s.Require().NoError(err)
+	s.Equal(before, after)
+}
+
+func (s *controllerSuite) TestFailedRestorationRequiresExplicitRecovery() {
+	c, b := newTestController(s.T())
+	b.results = append(b.results, requestResult{binding: &testBinding{id: 1, valid: true}},
+		requestResult{err: errors.New("candidate denied")}, requestResult{err: errors.New("saved binding denied")})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	c.Run(context.Background(), UICommand{Action: "suspend"})
+	s.False(saveCandidate(c, context.Background(), 'q').Completed)
+	actual := c.Run(context.Background(), UICommand{Action: "resume"})
+	s.Equal("inactive", actual.Status)
+	s.True(actual.CheckAgain)
+	s.Contains(actual.Error, "candidate denied")
+	s.Contains(actual.Error, "Could not restore the saved shortcut")
+	s.Nil(c.active)
+	s.Require().NotNil(actual.Saved)
+	s.Equal(uint32('p'), actual.Saved.Keysym)
 }
 
 func (s *controllerSuite) TestExternalFileChangeBlocksReplacement() {

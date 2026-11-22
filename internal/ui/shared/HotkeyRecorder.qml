@@ -1,0 +1,132 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Popup {
+    id: root
+    property string label: ""
+    property string phase: "waiting"
+    property int countdownMs: 1500
+    property string error: ""
+    signal cancelled()
+    signal confirmed()
+    property bool explicitClose: false
+    property var invokingFocus: null
+    modal: true
+    focus: true
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    padding: 16
+    width: Math.min(360, Math.max(0, (parent ? parent.width : 360) - 32))
+    height: content.implicitHeight + topPadding + bottomPadding
+    x: parent ? Math.round((parent.width - width) / 2) : 0
+    y: parent ? Math.round((parent.height - height) / 2) : 0
+    background: Rectangle {
+        color: runixControlStyle.popup
+        border.color: runixControlStyle.popupBorder
+        border.width: 1
+        radius: runixControlStyle.radius
+    }
+    function dismiss() {
+        explicitClose = true
+        close()
+    }
+    onAboutToShow: invokingFocus = parent && parent.Window ? parent.Window.activeFocusItem : null
+    onOpened: Qt.callLater(() => { if (cancelButton.item) cancelButton.item.forceActiveFocus() })
+    onClosed: {
+        if (!explicitClose) cancelled()
+        explicitClose = false
+        if (invokingFocus) invokingFocus.forceActiveFocus()
+        invokingFocus = null
+    }
+    onActiveFocusChanged: if (visible && !activeFocus) Qt.callLater(() => {
+        if (visible && !activeFocus) close()
+    })
+    contentItem: ColumnLayout {
+        id: content
+        spacing: 10
+        Label {
+            Layout.fillWidth: true
+            text: "Record shortcut"
+            font.bold: true
+            color: runixControlStyle.text
+        }
+        Loader {
+            Layout.fillWidth: true
+            sourceComponent: runixKeycapsComponent
+            visible: root.label.length > 0
+            onLoaded: item.text = Qt.binding(() => root.label)
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: root.label.length === 0
+            text: "No shortcut selected"
+            color: runixControlStyle.secondary
+        }
+        Label {
+            Layout.fillWidth: true
+            text: root.phase === "saving" ? "Saving shortcut…"
+                : root.phase === "held" ? "Release all keys to continue."
+                : root.phase === "ready" ? "Shortcut ready to save."
+                : "Press the shortcut you want to use."
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: root.phase === "saving" ? runixControlStyle.loader : runixControlStyle.secondary
+        }
+        Label {
+            Layout.fillWidth: true
+            text: "Runix may pause its own shortcut while recording. Other applications may still receive keys if the compositor does not block them."
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: runixControlStyle.secondary
+        }
+        Label {
+            objectName: "recorder-countdown"
+            Layout.fillWidth: true
+            visible: root.phase === "ready"
+            text: "Saving in " + (Math.max(0, root.countdownMs) / 1000).toFixed(1) + " s. Enter saves now."
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: runixControlStyle.secondary
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: root.error.length > 0
+            text: root.error
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: runixControlStyle.error
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Item { Layout.fillWidth: true }
+            Loader {
+                id: cancelButton
+                sourceComponent: runixButtonComponent
+                onLoaded: {
+                    item.text = "Cancel"
+                    item.objectName = "recorder-cancel"
+                    item.clicked.connect(() => root.close())
+                }
+            }
+            Loader {
+                id: confirmButton
+                sourceComponent: runixButtonComponent
+                onLoaded: {
+                    item.text = "Confirm"
+                    item.enabled = Qt.binding(() => root.phase === "ready")
+                    item.busy = Qt.binding(() => root.phase === "saving")
+                    item.clicked.connect(() => root.confirmed())
+                    item.objectName = "recorder-confirm"
+                }
+            }
+        }
+    }
+    Keys.onPressed: event => {
+        if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+            event.accepted = true
+            const forward = event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier)
+            if (forward) confirmButton.item.forceActiveFocus()
+            else cancelButton.item.forceActiveFocus()
+        }
+    }
+}

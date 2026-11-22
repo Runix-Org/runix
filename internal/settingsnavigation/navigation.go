@@ -97,8 +97,9 @@ func Settings() []Setting {
 			Route: Route{Page: Appearance, Object: "import", Anchor: "import-file"},
 		},
 		{
-			ID: "toggle-shortcut", Label: "Keyboard shortcut", Description: "Change the launcher shortcut",
-			Route: Route{Page: Shortcut, Anchor: "toggle-shortcut"},
+			ID: "toggle-shortcut", Label: "Keyboard shortcut",
+			Description: "Record and confirm the runix toggle shortcut",
+			Route:       Route{Page: Shortcut, Anchor: "toggle-shortcut"},
 		},
 		{
 			ID: "default-browser", Label: "Default browser", Description: "Choose the default browser",

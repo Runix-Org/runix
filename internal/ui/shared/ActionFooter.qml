@@ -71,19 +71,14 @@ Item {
                 color: !control.enabled ? runixControlStyle.disabled
                     : control.destructive ? runixControlStyle.error : runixControlStyle.text
             }
-            Rectangle {
+            Loader {
                 id: keycap
                 visible: control.shortcut.length > 0
-                implicitWidth: visible ? keyLabel.implicitWidth + 16 : 0
-                implicitHeight: 22
-                radius: runixControlStyle.radius
-                color: runixControlStyle.button
-                Label {
-                    id: keyLabel
-                    anchors.centerIn: parent
-                    text: control.shortcut
-                    textFormat: Text.PlainText
-                    color: runixControlStyle.foreground(control)
+                sourceComponent: runixKeycapsComponent
+                onLoaded: {
+                    item.width = Qt.binding(() => keycap.width)
+                    item.compact = true
+                    item.text = Qt.binding(() => control.shortcut)
                 }
             }
         }

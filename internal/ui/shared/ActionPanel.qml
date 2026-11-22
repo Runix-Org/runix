@@ -248,9 +248,13 @@ Item {
                         Loader {
                             id: keycap
                             anchors.verticalCenter: parent.verticalCenter
-                            sourceComponent: runixSupportingComponent
+                            sourceComponent: runixKeycapsComponent
                             visible: !!row.modelData.shortcut
-                            onLoaded: { item.kind = "keycap"; item.text = Qt.binding(() => row.modelData.shortcut || "") }
+                            onLoaded: {
+                                item.text = Qt.binding(() => row.modelData.shortcut || "")
+                                item.compact = true
+                                item.enabled = Qt.binding(() => root.eligible(row.modelData))
+                            }
                         }
                     }
                     MouseArea {

@@ -46,7 +46,7 @@ ApplicationWindow {
         const panel = currentPanel
         if (page === "shortcut") {
             const info = owner.shortcutInfo, ready = !info.busy && !info.recording
-            const values = [{id: "apply", label: "Save", enabled: ready && info.can_save, busy: info.busy}]
+            const values = []
             if (info.saved) values.push({id: "remove", label: "Remove", enabled: ready, busy: info.busy, destructive: true})
             values.push({id: "check", label: "Check again", enabled: ready && info.check_again, busy: info.busy})
             return values.map(value => Object.assign({}, value, {context: actionContextKey}))

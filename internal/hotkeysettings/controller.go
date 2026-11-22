@@ -201,6 +201,8 @@ func (c *Controller) record(combination waylandhotkey.Combination) {
 }
 
 func (c *Controller) apply(ctx context.Context) {
+	c.snapshot.Error = ""
+	c.snapshot.ErrorEvent = false
 	if c.snapshot.Candidate == nil {
 		c.fail("Record a shortcut before saving.")
 		return
@@ -252,8 +254,17 @@ func (c *Controller) apply(ctx context.Context) {
 		c.fail("The shortcut file changed externally or the native request became stale; refresh and try again.")
 		return
 	}
+	if err = requestCtx.Err(); err != nil {
+		binding.Close()
+		c.fail(err.Error())
+		return
+	}
 	desired := &Assignment{Action: "toggle", Combination: combination}
-	committed, writeErr := c.store.save(desired)
+	committed := true
+	var writeErr error
+	if c.snapshot.Saved == nil || c.snapshot.Saved.Combination != combination {
+		committed, writeErr = c.store.save(desired)
+	}
 	if !committed {
 		binding.Close()
 		if writeErr == nil {
@@ -393,7 +404,16 @@ func (c *Controller) resume(ctx context.Context) {
 	c.suspended = false
 	c.snapshot.Suspended = false
 	if !c.revoked && c.snapshot.Saved != nil {
+		previousError, previousEvent := c.snapshot.Error, c.snapshot.ErrorEvent
 		c.bindSaved(ctx)
+		if previousError != "" {
+			if c.snapshot.Error != "" && c.snapshot.Error != previousError {
+				c.snapshot.Error = previousError + " Could not restore the saved shortcut: " + c.snapshot.Error
+			} else {
+				c.snapshot.Error = previousError
+			}
+			c.snapshot.ErrorEvent = previousEvent
+		}
 	} else if c.snapshot.Saved != nil {
 		c.snapshot.Status = "inactive"
 	}

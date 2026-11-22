@@ -284,6 +284,11 @@ Item {
                     shortcut_form: window.shortcutFormInfo,
                     shortcut_deletion: window.shortcutDeletion,
                     shortcut_settings: window.shortcutInfo,
+                    hotkey_recorder: {recording: !!window.shortcutInfo.recording,
+                        label: window.shortcutInfo.recorder_label || "",
+                        phase: window.shortcutInfo.recorder_phase || "waiting",
+                        countdown_ms: window.shortcutInfo.recorder_countdown_ms || 0,
+                        error: window.shortcutInfo.recorder_error || ""},
                     action_context: {surface: window.feedbackHost === settingsWindow
                             ? settingsWindow.page : window.actionSurface,
                         key: (window.feedbackHost === settingsWindow ? settingsWindow : window).actionContextKey,

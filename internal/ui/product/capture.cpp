@@ -82,6 +82,10 @@ void *runix_capture_new(uintptr_t handle) {
     return capture;
 }
 
+void *runix_capture_focus_window(void) {
+    return QGuiApplication::focusWindow();
+}
+
 int runix_capture_start(void *value) {
     auto *capture = static_cast<Capture *>(value);
     auto *native = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();

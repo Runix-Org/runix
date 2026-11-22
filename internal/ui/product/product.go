@@ -491,7 +491,7 @@ func Run(args []string, options Options) error {
 			return
 		}
 		shortcutSetup.activate(serial)
-	}, notificationService)
+	}, notificationService, confirmationService)
 	browserPreferences = installBrowserSettings(engine, desktopProvider.Browsers(), notificationService)
 	shortcutForm = installShortcutForm(engine, shortcutProvider, desktopProvider.Browsers(),
 		defaultBrowserID, func() bool { return browserPreferences.preference != nil },

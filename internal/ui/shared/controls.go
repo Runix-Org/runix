@@ -15,6 +15,8 @@ var controls embed.FS
 func Install(engine *qml.QQmlApplicationEngine) error {
 	resources := [...]struct{ name, context string }{
 		{"ControlStyle", "runixControlStyle"},
+		{"Keycaps", "runixKeycapsComponent"},
+		{"HotkeyRecorder", "runixHotkeyRecorderComponent"},
 		{"TextField", "runixTextFieldComponent"},
 		{"TextArea", "runixTextAreaComponent"},
 		{"FieldError", "runixFieldErrorComponent"},
