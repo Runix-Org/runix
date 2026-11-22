@@ -70,7 +70,7 @@ func focusOwnWindow(ctx context.Context, title string) error {
 			if c.PID == os.Getpid() && c.Mapped && c.Address != "" && c.Title == title && c.InitialTitle == title {
 				return evaluate(ctx, fmt.Sprintf(
 					`local w=nil; for _,c in ipairs(hl.get_windows()) do `+
-						`if c.pid==%d and c.address=="%s" and c.title=="%s" and c.initialTitle=="%s" `+
+						`if c.pid==%d and c.address=="%s" and c.title=="%s" and c.initial_title=="%s" `+
 						`and c.mapped then w=c; break end end; `+
 						`if not w then error("runix window is not mapped") end; `+
 						`local s=hl.get_active_workspace(); `+
@@ -102,7 +102,7 @@ func restoreFocus(ctx context.Context, previous client) error {
 				`if (not a or a.pid==%d) and s and s.id==%d then `+
 				`for _,w in ipairs(hl.get_windows()) do `+
 				`if w.address=="%s" and w.pid==%d and w.title=="runix Settings" `+
-				`and w.initialTitle=="runix Settings" and w.workspace and w.workspace.id==s.id then `+
+				`and w.initial_title=="runix Settings" and w.workspace and w.workspace.id==s.id then `+
 				`hl.dispatch(hl.dsp.focus({window=w})); break end end end`,
 			os.Getpid(), previous.Workspace.ID, previous.Address, previous.PID,
 		))

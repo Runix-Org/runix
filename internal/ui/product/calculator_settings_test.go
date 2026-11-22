@@ -1,0 +1,136 @@
+package product
+
+import (
+	"runtime"
+	"testing"
+
+	qt "github.com/mappu/miqt/qt6"
+	"github.com/mappu/miqt/qt6/qml"
+	"github.com/stretchr/testify/suite"
+	"runix/internal/ui/appearanceview"
+	"runix/internal/ui/shared"
+)
+
+type calculatorSettingsSuite struct{ suite.Suite }
+
+func TestCalculatorSettingsSuite(t *testing.T) { suite.Run(t, new(calculatorSettingsSuite)) }
+
+func (s *calculatorSettingsSuite) TestCommittedPolicySurvivesUnavailablePendingAndFailure() {
+	if runQtTestSubprocess(s.T()) {
+		return
+	}
+	s.T().Setenv("XDG_CONFIG_HOME", s.T().TempDir())
+	s.T().Setenv("QT_QUICK_BACKEND", "software")
+	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	app := qt.NewQApplication([]string{"calculator-settings-test", "-platform", "offscreen"})
+	defer app.Delete()
+	engine := qml.NewQQmlApplicationEngine()
+	appearance, err := appearanceview.Install(engine)
+	s.Require().NoError(err)
+	defer appearance.Delete()
+	defer engine.Delete()
+	s.Require().NoError(shared.Install(engine))
+	component := qml.NewQQmlComponent2(engine.QQmlEngine)
+	component.SetParent(engine.QObject)
+	url := qt.NewQUrl3("qrc:/runix/product/CalculatorSettings.qml")
+	defer url.Delete()
+	component.SetData(calculatorSettingsDocument, url)
+	s.Require().True(component.IsReady(), component.ErrorString())
+	engine.RootContext().SetContextProperty("calculatorSettingsComponent", component.QObject)
+	engine.LoadData([]byte(calculatorSettingsDriver))
+	s.Require().Len(engine.RootObjects(), 1)
+	window := engine.RootObjects()[0]
+	s.Equal(0, qt.QApplication_Exec())
+	s.Equal("ok", window.Property("outcome").ToString())
+}
+
+const calculatorSettingsDriver = `import QtQuick
+import QtQuick.Controls
+ApplicationWindow {
+    id: window
+    width: 420; height: 480; visible: true
+    property string outcome: "incomplete"
+    property int requests: 0
+    property var lastInterval: -1
+    property var panel: null
+    function find(name, parent) {
+        if (parent.objectName === name) return parent.item || parent
+        for (const child of parent.children || []) {
+            const found = find(name, child)
+            if (found) return found
+        }
+        return null
+    }
+    function snapshot(changes) {
+        return Object.assign({revision: 1, busy: false, probing: false, saving: false, available: false,
+            policy_ready: true, status: "Calculator not available", guidance: "Check the runtime.",
+            path: "", version: "Runtime version: unknown.", interval: 0, refresh_busy: false,
+            error: "", sources: [{index: 1, label: "ECB", quote: "unknown", checked: "unknown",
+                available: "2026-11-30 12:00 UTC", pending: false, error: ""}]}, changes)
+    }
+    Component.onCompleted: {
+        panel = calculatorSettingsComponent.createObject(contentItem, {width: width, height: height})
+        panel.request.connect(function(action, interval) { requests++; lastInterval = interval })
+        panel.calculatorInfo = snapshot({})
+    }
+    Timer {
+        interval: 20; running: true; repeat: true
+        property int stage: 0
+        function fail(message) { console.error(message); Qt.exit(1) }
+        onTriggered: {
+            if (!panel) return
+            const interval = find("settings-calculator-interval", panel)
+            if (!interval) return
+            const refresh = find("settings-calculator-refresh", panel)
+            if (!refresh) return
+            switch (stage++) {
+            case 0:
+                if (!interval.enabled || interval.displayText !== "Off" || refresh.enabled || requests !== 0) {
+                    fail("Unavailable runtime hid committed policy or rendering executed work"); return
+                }
+                interval.activated(3)
+                if (requests !== 1 || lastInterval !== 21600000000000 || interval.displayText !== "Off") {
+                    fail("Interval intent changed the displayed committed value"); return
+                }
+                panel.calculatorInfo = snapshot({busy: true, saving: true})
+                break
+            case 1:
+                if (interval.enabled || interval.displayText !== "Off" || requests !== 1) {
+                    fail("Pending save lost committed Off or repeated work"); return
+                }
+                panel.calculatorInfo = snapshot({error: "Could not save update policy."})
+                break
+            case 2:
+                if (!interval.enabled || interval.displayText !== "Off" || requests !== 1) {
+                    fail("Failed save lost committed policy"); return
+                }
+                panel.calculatorInfo = snapshot({available: true, interval: 21600000000000})
+                break
+            case 3:
+                if (interval.displayText !== "6 hours" || !refresh.enabled || requests !== 1) {
+                    fail("Confirmed policy did not reach the control"); return
+                }
+                interval.forceActiveFocus(Qt.TabFocusReason)
+                panel.calculatorInfo = snapshot({available: true, interval: 21600000000000, revision: 2})
+                break
+            case 4:
+                if (!interval.activeFocus || requests !== 1) {
+                    fail("Snapshot refresh lost editor focus or executed work"); return
+                }
+                panel.calculatorInfo = snapshot({available: true})
+                break
+            case 5:
+                if (!refresh.enabled || interval.displayText !== "Off") {
+                    fail("Manual refresh depends on automatic policy"); return
+                }
+                refresh.clicked()
+                if (requests !== 2 || lastInterval !== 0) { fail("Manual refresh changed policy"); return }
+                outcome = "ok"
+                Qt.quit()
+            }
+        }
+    }
+    Timer { interval: 3000; running: true; onTriggered: { console.error("Calculator rows timed out"); Qt.exit(2) } }
+}`

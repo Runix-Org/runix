@@ -52,7 +52,6 @@ ApplicationWindow {
     property int searchResetSignal: 0
     property var settingsWindow: runixSettingsWindowComponent.createObject(window, {owner: window})
     readonly property bool settingsOpen: !!settingsWindow && settingsWindow.visible
-    readonly property string settingsTab: settingsWindow ? settingsWindow.page : "general"
     property var feedbackHost: window
     property var decisionHost: null
     readonly property var feedbackFooter: feedbackHost === settingsWindow && settingsWindow ? settingsWindow.actionFooter : contextFooter.item

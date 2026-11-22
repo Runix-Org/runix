@@ -129,6 +129,8 @@ Item {
         if (!control("settings-calculator-interval")) return
         const interval = register("settings-calculator-interval", "combobox", "Automatic rate updates", ["focus"])
         interval.readValue = function() { return control("settings-calculator-interval").displayText }
+        register("settings-calculator-probe", "button", "Check again", ["focus"])
+        register("settings-calculator-refresh", "button", "Update exchange rates", ["focus"])
     }
     function registerNetworkControls() {
         if (!control("settings-network-panel")) return
@@ -166,7 +168,11 @@ Item {
         target: debug.find("settings-calculator-panel", settingsWindow.contentItem)
         function onLoaded() { debug.registerCalculatorControls() }
         function onItemChanged() {
-            if (!calculatorChanges.target.item) delete semanticDebug.controls["settings-calculator-interval"]
+            if (!calculatorChanges.target.item) {
+                for (const id of ["settings-calculator-interval", "settings-calculator-probe",
+                                  "settings-calculator-refresh"])
+                    delete semanticDebug.controls[id]
+            }
         }
     }
     function registerShortcutFormControls() {
@@ -370,7 +376,7 @@ Item {
         register("settings-calculator", "button", "Calculator", ["focus", "activate"], function() {
             control("settings-calculator").clicked()
         })
-        register("settings-window-reset", "button", "Reset window layout", ["focus", "activate"], function() {
+        register("settings-window-reset", "button", "Reset launcher layout", ["focus", "activate"], function() {
             control("settings-window-reset").clicked()
         })
         semanticDebug.registerControl("settings-anchor", settingsWindow.contentItem, "navigation",

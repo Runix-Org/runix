@@ -318,6 +318,34 @@ const settingsWindowDriver = `
                         + " buttonVisible=" + settings.currentPanel.importControl.visible
                         + " host=" + (window.decisionHost ? window.decisionHost.objectName : "none")); return
                 }
+                settings.requestNavigation({action: "route", route: {page: "general", anchor: "launcher-layout"}})
+                stage++
+                break
+            case 26:
+                if (settings.page !== "general" || settings.highlightedAnchor !== "launcher-layout") return
+                settings.width = 820
+                settings.height = 520
+                window.width = 800
+                window.height = 560
+                find("settings-window-reset", settings.contentItem).clicked()
+                stage++
+                break
+            case 27:
+                if (window.width !== 640 || window.height !== 420) return
+                if (settings.width !== 820 || settings.height !== 520
+                        || window.searchInfo.query !== retainedQuery
+                        || window.searchInfo.selected_id !== retainedSelection) {
+                    fail("launcher reset changed Settings bounds or search state"); return
+                }
+                settings.requestNavigation({action: "route", route: {page: "calculator", anchor: "rate-updates"}})
+                stage++
+                break
+            case 28:
+                if (settings.page !== "calculator" || settings.highlightedAnchor !== "rate-updates") return
+                if (!find("settings-calculator-interval", settings.contentItem)) return
+                if (window.searchInfo.query !== retainedQuery || window.searchInfo.selected_id !== retainedSelection) {
+                    fail("Calculator navigation reset launcher search"); return
+                }
                 Qt.quit()
             }
         }

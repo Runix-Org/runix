@@ -245,8 +245,9 @@ func (g *geometryState) run() {
 						continue
 					}
 				}
+				g.saved = nil
 			}
-			if g.hyprland {
+			if g.hyprland && request.Visible {
 				if err := placeGeometryForTitle(g.ctx, request, g.saved, g.qtSize, g.windowTitle()); err != nil &&
 					g.ctx.Err() == nil {
 					g.report("restore", "Could not restore window layout", err)

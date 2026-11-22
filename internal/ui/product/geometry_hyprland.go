@@ -76,7 +76,7 @@ func stableGeometryForTitle(ctx context.Context, title string, readQt func(conte
 			if !prepared {
 				// Normalize before measuring: fullscreen dimensions are not the floating Qt/compositor ratio.
 				code := fmt.Sprintf(`local w=nil; for _,c in ipairs(hl.get_windows()) do `+
-					`if c.pid==%d and c.address=="%s" and c.title=="%s" and c.initialTitle=="%s" `+
+					`if c.pid==%d and c.address=="%s" and c.title=="%s" and c.initial_title=="%s" `+
 					`and c.mapped then w=c; break end end; `+
 					`if not w then error("runix window is not mapped") end; `+
 					`hl.dispatch(hl.dsp.window.fullscreen_state(`+
@@ -147,7 +147,7 @@ func placeGeometryForTitle(parent context.Context, request geometryRequest, save
 	height := int(math.Round(float64(request.Height) * scale))
 	x, y, width, height := restoredBounds(saved, monitors, *current, width, height)
 	code := fmt.Sprintf(`local w=nil; for _,c in ipairs(hl.get_windows()) do `+
-		`if c.pid==%d and c.address=="%s" and c.title=="%s" and c.initialTitle=="%s" `+
+		`if c.pid==%d and c.address=="%s" and c.title=="%s" and c.initial_title=="%s" `+
 		`and c.mapped then w=c; break end end; `+
 		`if not w then error("runix window is not mapped") end; `+
 		`hl.dispatch(hl.dsp.window.resize({x=%d,y=%d,relative=false,window=w})); `+

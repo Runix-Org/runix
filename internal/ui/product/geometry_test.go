@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/notifications"
 	"runix/internal/usage"
 )
 
@@ -52,6 +54,42 @@ func (s *geometrySuite) TestSettingsGeometryDefaultsAndIdentity() {
 	s.Equal("runix-settings-window", state.objectName())
 	s.Equal("runix Settings", state.windowTitle())
 	state.close()
+}
+
+func (s *geometrySuite) TestHiddenLauncherResetClearsRememberedPositionOnly() {
+	s.T().Setenv("XDG_STATE_HOME", s.T().TempDir())
+	publisher := notifications.New()
+	defer publisher.Close()
+	state := newGeometryState(true, publisher)
+	s.Require().NotNil(state.store)
+	ctx := s.T().Context()
+	launcher := usage.WindowGeometry{Width: 800, Height: 600, X: 20, Y: 40, Positioned: true}
+	settings := usage.WindowGeometry{Width: 900, Height: 640, X: 60, Y: 80, Positioned: true}
+	s.Require().NoError(state.store.SaveWindowGeometry(ctx, launcher))
+	s.Require().NoError(state.store.SaveSettingsWindowGeometry(ctx, settings))
+	state.saved = &launcher
+	completed := make(chan struct{}, 1)
+	state.publish = func() { completed <- struct{}{} }
+	go state.run()
+	defer func() {
+		state.cancel()
+		close(state.stop)
+		<-state.done
+	}()
+	state.commands <- geometryRequest{Action: "reset", Width: 640, Height: 420}
+	select {
+	case <-completed:
+	case <-time.After(time.Second):
+		s.FailNow("hidden reset did not complete")
+	}
+	s.Nil(state.saved, "the next launcher placement must not reuse the old position")
+	stored, err := state.store.LoadWindowGeometry(ctx)
+	s.Require().NoError(err)
+	s.Nil(stored)
+	stored, err = state.store.LoadSettingsWindowGeometry(ctx)
+	s.Require().NoError(err)
+	s.Equal(&settings, stored)
+	s.Empty(publisher.Snapshot(), "reset must not try to place an unmapped launcher")
 }
 
 func (s *geometrySuite) TestOwnGeometryRequiresExactWindowTitles() {
@@ -121,7 +159,7 @@ local path = os.getenv("RUNIX_GEOMETRY_STATE")
 local file = assert(io.open(path))
 local pid, floating, internal, client, width, height, x, y = file:read("*n", "*n", "*n", "*n", "*n", "*n", "*n", "*n")
 file:close()
-local w = {mapped = true, address = "0x1", title = "runix", initialTitle = "runix", pid = pid}
+local w = {mapped = true, address = "0x1", title = "runix", initial_title = "runix", pid = pid}
 if arg[1] == "-j" and arg[2] == "clients" then
     print(string.format('[{"address":"0x1","pid":%d,"title":"runix","initialTitle":"runix",' ..
         '"mapped":true,"floating":%s,"fullscreen":%d,' ..

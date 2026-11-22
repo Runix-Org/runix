@@ -225,6 +225,7 @@ ApplicationWindow {
             "default-browser": "settings-default-browser", "proxy-mode": "network-proxy-mode",
             "proxy-configure": "network-proxy-configure", "proxy-status": "network-proxy-status",
             "rate-updates": "settings-calculator-interval", "appearance-mode": "settings-appearance-mode",
+            "calculator-runtime": "settings-calculator-probe", "refresh-rates": "settings-calculator-refresh",
             "light-theme": "settings-light-theme", "dark-theme": "settings-dark-theme",
             "improve-contrast": "settings-improve-contrast", "import-theme": "settings-import-theme",
             "import-source": "appearance-import-source", "import-json": "appearance-import-json",
@@ -514,51 +515,113 @@ ApplicationWindow {
                 ScrollView {
                     id: generalPage
                     readonly property Item actionFocusControl: settings.find("shortcut-autostart", generalPage)
+                    readonly property string actionRevision: JSON.stringify([owner.shortcutInfo.busy,
+                        owner.shortcutInfo.recording])
+                    readonly property var contextActions: [{id: "reset-launcher-layout", label: "Reset launcher layout",
+                        enabled: true, busy: false}]
+                    function dispatchAction(id) {
+                        if (id !== "reset-launcher-layout") return false
+                        owner.resetLauncherLayout()
+                        return true
+                    }
+                    function reveal(control) {
+                        const view = contentItem
+                        const y = control.mapToItem(generalContent, 0, 0).y + generalContent.y
+                        const inset = runixControlStyle.spacing
+                        const height = Math.min(control.height, Math.max(0, availableHeight - inset * 2))
+                        if (y - inset < view.contentY) view.contentY = Math.max(0, y - inset)
+                        else if (y + height + inset > view.contentY + availableHeight)
+                            view.contentY = Math.min(Math.max(0, contentHeight - availableHeight),
+                                y + height + inset - availableHeight)
+                    }
                     contentWidth: availableWidth
+                    contentHeight: generalContent.implicitHeight + runixControlStyle.spacing
                     clip: true
                     ScrollBar.vertical: runixScrollBarComponent.createObject(null)
                     ColumnLayout {
-                        width: Math.max(0, generalPage.availableWidth - 8)
-                        spacing: runixControlStyle.formRowSpacing
-                        Label { text: "Login"; font.bold: true; color: runixControlStyle.text }
+                        id: generalContent
+                        x: runixControlStyle.spacing / 2
+                        y: runixControlStyle.spacing / 2
+                        width: Math.max(0, generalPage.availableWidth - runixControlStyle.spacing)
+                        spacing: runixControlStyle.sectionSpacing
+                        Loader {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
+                            Layout.minimumWidth: 0
+                            sourceComponent: runixSettingsSectionComponent
+                            onLoaded: {
+                                item.title = "Startup"
+                                item.contentComponent = loginRow
+                            }
+                        }
+                        Loader {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
+                            Layout.minimumWidth: 0
+                            sourceComponent: runixSettingsSectionComponent
+                            onLoaded: {
+                                item.title = "Launcher"
+                                item.contentComponent = layoutRow
+                            }
+                        }
+                    }
+                    Component {
+                        id: loginRow
+                        Loader {
+                            sourceComponent: runixSettingsRowComponent
+                            onLoaded: {
+                                item.label = "Start at login"
+                                item.anchorId = "login"
+                                item.description = "Start runix hidden through XDG autostart. Your session must run "
+                                    + "XDG autostart entries. Saving a shortcut does not enable this. "
+                                    + "Remove duplicate runix startup lines yourself."
+                                item.errorText = Qt.binding(function() {
+                                    return owner.shortcutInfo.autostart ? owner.shortcutInfo.autostart.error || "" : ""
+                                })
+                                item.editorComponent = loginEditor
+                                item.revealRequested.connect(generalPage.reveal)
+                            }
+                        }
+                    }
+                    Component {
+                        id: loginEditor
                         Loader {
                             objectName: "shortcut-autostart"
-                            Layout.fillWidth: true
                             sourceComponent: runixCheckBoxComponent
                             onLoaded: {
                                 item.text = "Start at login"
                                 item.checked = Qt.binding(function() {
                                     return !!owner.shortcutInfo.autostart && owner.shortcutInfo.autostart.enabled
                                 })
-                                item.enabled = Qt.binding(function() { return !owner.shortcutInfo.busy && !owner.shortcutInfo.recording })
-                                item.toggled.connect(function() { owner.shortcutRequest(item.checked ? "autostart-on" : "autostart-off") })
+                                item.enabled = Qt.binding(function() {
+                                    return !owner.shortcutInfo.busy && !owner.shortcutInfo.recording
+                                })
+                                item.toggled.connect(function() {
+                                    owner.shortcutRequest(item.checked ? "autostart-on" : "autostart-off")
+                                })
                             }
                         }
-                        Label {
-                            Layout.fillWidth: true
-                            text: "Start runix hidden through XDG autostart. Your session must run XDG autostart entries. "
-                                + "Saving a shortcut does not enable this. Remove duplicate runix startup lines yourself."
-                            color: runixControlStyle.secondary
-                            wrapMode: Text.Wrap
+                    }
+                    Component {
+                        id: layoutRow
+                        Loader {
+                            sourceComponent: runixSettingsRowComponent
+                            onLoaded: {
+                                item.label = "Launcher layout"
+                                item.anchorId = "launcher-layout"
+                                item.description = "Restore the launcher's default size and position. "
+                                    + "Settings keeps its own layout. Other settings do not change."
+                                item.editorComponent = layoutEditor
+                                item.revealRequested.connect(generalPage.reveal)
+                            }
                         }
-                        Label {
-                            Layout.fillWidth: true
-                            text: owner.shortcutInfo.autostart ? owner.shortcutInfo.autostart.error || "" : ""
-                            visible: text.length > 0
-                            color: runixControlStyle.error
-                            wrapMode: Text.Wrap
-                        }
-                        Label { text: "Launcher layout"; font.bold: true; color: runixControlStyle.text }
+                    }
+                    Component {
+                        id: layoutEditor
                         Action {
                             objectName: "settings-window-reset"
                             text: "Reset launcher layout"
-                            onClicked: owner.resetLauncherLayout()
-                        }
-                        Label {
-                            Layout.fillWidth: true
-                            text: "Restore the launcher's default size and position. Settings keeps its own layout."
-                            color: runixControlStyle.secondary
-                            wrapMode: Text.Wrap
+                            onClicked: generalPage.dispatchAction("reset-launcher-layout")
                         }
                     }
                 }
@@ -612,7 +675,6 @@ ApplicationWindow {
                         item.availabilityStatus = Qt.binding(function() {
                             return owner.calculatorInfo.availability ? owner.calculatorInfo.availability.Status : "not-loaded"
                         })
-                        item.footerControl = Qt.binding(function() { return contextFooter.item ? contextFooter.item.primaryControl : null })
                         item.request.connect(function(operation, interval) {
                             owner.calculatorContext.state.command = JSON.stringify({
                                 action: operation === "refresh-rates" ? "settings-refresh-rates" : operation,

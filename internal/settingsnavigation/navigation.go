@@ -121,6 +121,16 @@ func Settings() []Setting {
 			ID: "rate-updates", Label: "Automatic rate updates", Description: "Set how often rates are refreshed",
 			Route: Route{Page: Calculator, Anchor: "rate-updates"},
 		},
+		{
+			ID: "calculator-runtime", Label: "Calculator runtime",
+			Description: "Check calculator availability and view runtime setup guidance",
+			Route:       Route{Page: Calculator, Anchor: "calculator-runtime"},
+		},
+		{
+			ID: "refresh-rates", Label: "Update exchange rates",
+			Description: "Download rates now without changing automatic updates",
+			Route:       Route{Page: Calculator, Anchor: "refresh-rates"},
+		},
 	}
 }
 
