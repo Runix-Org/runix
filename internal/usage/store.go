@@ -150,14 +150,15 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version < 0 || version > 6 {
-		return fmt.Errorf("unsupported history schema version %d; this build supports version 6", version)
+	if version < 0 || version > 7 {
+		return fmt.Errorf("unsupported history schema version %d; this build supports version 7", version)
 	}
 	var unexpected, tables int
 	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema
  		WHERE name NOT LIKE 'sqlite_%'
  		AND (name NOT IN ('launch_usage', 'window_geometry', 'settings_window_geometry', 'browser_preference',
- 		'notification_meta', 'notification_history', 'notification_owners', 'notification_tombstones')
+ 		'notification_meta', 'notification_history', 'notification_owners', 'notification_tombstones',
+		'favorite_preferences')
  		OR type != 'table')`).Scan(&unexpected)
 	if err != nil {
 		return err
@@ -260,6 +261,17 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 6"); err != nil {
 			return err
 		}
+	}
+	if version < 7 {
+		if _, err = tx.ExecContext(ctx, createFavoritePreferences); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 7"); err != nil {
+			return err
+		}
+	}
+	if err = validateFavoriteSchema(ctx, tx); err != nil {
+		return err
 	}
 	if err = validateSchema(ctx, tx, true); err != nil {
 		return err

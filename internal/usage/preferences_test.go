@@ -1,0 +1,248 @@
+package usage
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/suite"
+	"runix/internal/launchable"
+)
+
+type preferenceCall struct {
+	id     launchable.Identity
+	pinned bool
+}
+
+type gatedPreferenceStore struct {
+	loadStarted chan struct{}
+	loadGate    chan struct{}
+	loadResult  []launchable.Identity
+	loadErr     error
+	writeStart  chan preferenceCall
+	writeGate   chan struct{}
+	writeResult []launchable.Identity
+	writeErr    error
+}
+
+func newGatedPreferenceStore() *gatedPreferenceStore {
+	return &gatedPreferenceStore{
+		loadStarted: make(chan struct{}), loadGate: make(chan struct{}),
+		writeStart: make(chan preferenceCall, 1), writeGate: make(chan struct{}),
+	}
+}
+
+func (s *gatedPreferenceStore) LoadFavorites(ctx context.Context) ([]launchable.Identity, error) {
+	close(s.loadStarted)
+	select {
+	case <-s.loadGate:
+		return append([]launchable.Identity(nil), s.loadResult...), s.loadErr
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *gatedPreferenceStore) SetFavorite(
+	ctx context.Context, id launchable.Identity, pinned bool,
+) ([]launchable.Identity, error) {
+	s.writeStart <- preferenceCall{id: id, pinned: pinned}
+	select {
+	case <-s.writeGate:
+		return append([]launchable.Identity(nil), s.writeResult...), s.writeErr
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+type PreferencesSuite struct{ suite.Suite }
+
+func TestPreferencesSuite(t *testing.T) { suite.Run(t, new(PreferencesSuite)) }
+
+func awaitPreference[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for preference worker")
+		var zero T
+		return zero
+	}
+}
+
+func (s *PreferencesSuite) close(p *Preferences) {
+	s.T().Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	s.Require().NoError(p.Close(ctx))
+}
+
+func (s *PreferencesSuite) changed() chan struct{} {
+	return make(chan struct{}, 4)
+}
+
+func (s *PreferencesSuite) newPreferences(store *gatedPreferenceStore, changed chan struct{}) *Preferences {
+	p := newPreferences(store, func() { changed <- struct{}{} })
+	s.T().Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := p.Close(ctx); err != nil {
+			s.T().Errorf("closing preferences: %v", err)
+		}
+	})
+	return p
+}
+
+func (s *PreferencesSuite) startKnown(
+	store *gatedPreferenceStore, order []launchable.Identity,
+) (*Preferences, chan struct{}) {
+	s.T().Helper()
+	store.loadResult = append([]launchable.Identity(nil), order...)
+	changed := s.changed()
+	p := s.newPreferences(store, changed)
+	awaitPreference(s.T(), store.loadStarted)
+	close(store.loadGate)
+	awaitPreference(s.T(), changed)
+	s.True(p.Snapshot().Known())
+	return p, changed
+}
+
+func (s *PreferencesSuite) TestInitialUnknownRejectsMutationWithoutOverwritingSavedPins() {
+	store := newGatedPreferenceStore()
+	changed := s.changed()
+	p := s.newPreferences(store, changed)
+	awaitPreference(s.T(), store.loadStarted)
+	id := launchable.Identity{ProviderID: "desktop", ItemID: "new"}
+	operation, err := p.Set(id, true)
+	s.Zero(operation)
+	s.ErrorIs(err, ErrPreferencesUnknown)
+	select {
+	case call := <-store.writeStart:
+		s.Fail("write issued before initial load", call)
+	default:
+	}
+	store.loadResult = []launchable.Identity{{ProviderID: "desktop", ItemID: "saved"}}
+	close(store.loadGate)
+	awaitPreference(s.T(), changed)
+	s.Equal("saved", p.Snapshot().At(0).ItemID)
+	s.close(p)
+}
+
+func (s *PreferencesSuite) TestLoadFailureStaysExplicitlyUnknownAndNeverWrites() {
+	store := newGatedPreferenceStore()
+	store.loadErr = errors.New("load failed")
+	changed := s.changed()
+	p := s.newPreferences(store, changed)
+	awaitPreference(s.T(), store.loadStarted)
+	close(store.loadGate)
+	awaitPreference(s.T(), changed)
+	s.False(p.Snapshot().Known())
+	s.ErrorIs(p.Snapshot().Err(), store.loadErr)
+	_, err := p.Set(launchable.Identity{ProviderID: "desktop", ItemID: "saved"}, false)
+	s.ErrorIs(err, ErrPreferencesUnknown)
+	select {
+	case call := <-store.writeStart:
+		s.Fail("write issued after failed load", call)
+	default:
+	}
+	s.close(p)
+}
+
+func (s *PreferencesSuite) TestPendingOperationKeepsCommittedSequenceAndRejectsOtherWrites() {
+	first := launchable.Identity{ProviderID: "desktop", ItemID: "first"}
+	second := launchable.Identity{ProviderID: "links", ItemID: "second"}
+	store := newGatedPreferenceStore()
+	p, changed := s.startKnown(store, []launchable.Identity{first})
+	id, err := p.Set(second, true)
+	s.Require().NoError(err)
+	awaitPreference(s.T(), changed)
+	call := awaitPreference(s.T(), store.writeStart)
+	s.Equal(preferenceCall{id: second, pinned: true}, call)
+	before := p.Snapshot()
+	s.Equal([]launchable.Identity{first}, snapshotOrder(before))
+	s.True(before.Operation().Pending)
+	s.Equal(id, before.Operation().ID)
+	for _, candidate := range []launchable.Identity{second, first} {
+		_, err = p.Set(candidate, !before.Contains(candidate))
+		s.ErrorIs(err, ErrPreferencesBusy)
+	}
+	s.Equal([]launchable.Identity{first}, snapshotOrder(p.Snapshot()))
+	store.writeResult = []launchable.Identity{first, second}
+	close(store.writeGate)
+	awaitPreference(s.T(), changed)
+	s.close(p)
+}
+
+func (s *PreferencesSuite) TestFailedMutationRetainsOrderAndOperationIdentity() {
+	first := launchable.Identity{ProviderID: "desktop", ItemID: "saved"}
+	requested := launchable.Identity{ProviderID: "links", ItemID: "requested"}
+	store := newGatedPreferenceStore()
+	p, changed := s.startKnown(store, []launchable.Identity{first})
+	old := p.Snapshot()
+	store.writeErr = errors.New("commit failed")
+	op, err := p.Set(requested, true)
+	s.Require().NoError(err)
+	awaitPreference(s.T(), changed)
+	close(store.writeGate)
+	awaitPreference(s.T(), changed)
+	now := p.Snapshot()
+	s.False(now.Operation().Pending)
+	s.Equal(op, now.Operation().ID)
+	s.Equal(requested, now.Operation().Identity)
+	s.ErrorIs(now.Operation().Err, store.writeErr)
+	s.ErrorIs(now.Err(), store.writeErr)
+	s.Equal([]launchable.Identity{first}, snapshotOrder(now))
+	s.Equal([]launchable.Identity{first}, snapshotOrder(old))
+	s.close(p)
+}
+
+func (s *PreferencesSuite) TestSuccessfulCommitPublishesOrderWithoutMutatingPriorSnapshot() {
+	first := launchable.Identity{ProviderID: "desktop", ItemID: "one"}
+	second := launchable.Identity{ProviderID: "desktop", ItemID: "two"}
+	store := newGatedPreferenceStore()
+	p, changed := s.startKnown(store, []launchable.Identity{first})
+	old := p.Snapshot()
+	store.writeResult = []launchable.Identity{first, second}
+	op, err := p.Set(second, true)
+	s.Require().NoError(err)
+	awaitPreference(s.T(), changed)
+	close(store.writeGate)
+	awaitPreference(s.T(), changed)
+	committed := p.Snapshot()
+	s.True(committed.Known())
+	s.Equal([]launchable.Identity{first, second}, snapshotOrder(committed))
+	s.Equal(op, committed.Operation().ID)
+	s.NoError(committed.Err())
+	s.Equal([]launchable.Identity{first}, snapshotOrder(old))
+	s.False(old.Contains(second))
+	s.close(p)
+}
+
+func (s *PreferencesSuite) TestShutdownCancelsAcceptedOperationAndRejectsLaterWrites() {
+	first := launchable.Identity{ProviderID: "desktop", ItemID: "saved"}
+	requested := launchable.Identity{ProviderID: "desktop", ItemID: "pending"}
+	store := newGatedPreferenceStore()
+	p, changed := s.startKnown(store, []launchable.Identity{first})
+	op, err := p.Set(requested, true)
+	s.Require().NoError(err)
+	awaitPreference(s.T(), changed)
+	s.close(p)
+	terminal := p.Snapshot()
+	s.False(terminal.Operation().Pending)
+	s.Equal(op, terminal.Operation().ID)
+	s.Equal(requested, terminal.Operation().Identity)
+	s.ErrorIs(terminal.Operation().Err, context.Canceled)
+	s.ErrorIs(terminal.Err(), context.Canceled)
+	s.Equal([]launchable.Identity{first}, snapshotOrder(terminal))
+	_, err = p.Set(first, false)
+	s.ErrorIs(err, ErrClosed)
+}
+
+func snapshotOrder(snapshot *PreferenceSnapshot) []launchable.Identity {
+	order := make([]launchable.Identity, snapshot.Len())
+	for i := range order {
+		order[i] = snapshot.At(i)
+	}
+	return order
+}

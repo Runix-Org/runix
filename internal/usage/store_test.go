@@ -239,7 +239,7 @@ func (s *StoreSuite) TestLegacyMigrationPreservesCounts() {
 	s.Equal(int64(7), counts[launchable.Identity{ProviderID: "links", ItemID: "missing.desktop"}].Count)
 	var version int
 	s.Require().NoError(store.db.QueryRowContext(context.Background(), "PRAGMA user_version").Scan(&version))
-	s.Equal(6, version)
+	s.Equal(7, version)
 	s.Require().NoError(store.Increment(context.Background(), SuccessEvent{
 		Identity: launchable.Identity{ProviderID: "desktop", ItemID: "missing.desktop"},
 		UnixMS:   1,
@@ -254,7 +254,7 @@ func (s *StoreSuite) TestRejectedDatabasesRemainUnchanged() {
 			switch kind {
 			case "newer":
 				s.exec(db, createUsage+`; INSERT INTO launch_usage VALUES ('desktop', 'app', 9);
-					PRAGMA user_version = 7`)
+					PRAGMA user_version = 8`)
 			case "negative version":
 				s.exec(db, "PRAGMA user_version = -1")
 			case "foreign":
@@ -430,7 +430,7 @@ func (s *StoreSuite) TestPopulatedV4AndV5UpgradePreservesAllState() {
 				"SELECT entry FROM notification_history WHERE id=9").Scan(&saved))
 			s.Equal(string(encoded), saved)
 			s.Require().NoError(store.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-			s.Equal(6, version)
+			s.Equal(7, version)
 			s.Require().NoError(store.Increment(ctx, SuccessEvent{Identity: id, UnixMS: 123}))
 			stats, err = store.Load(ctx)
 			s.Require().NoError(err)
