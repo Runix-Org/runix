@@ -17,11 +17,11 @@ type stalledSessionStore struct {
 	writeErr error
 }
 
-func (f *stalledSessionStore) Load(context.Context) (map[launchable.Identity]int64, error) {
+func (f *stalledSessionStore) Load(context.Context) (map[launchable.Identity]Statistics, error) {
 	return nil, nil
 }
 
-func (f *stalledSessionStore) Increment(ctx context.Context, _ launchable.Identity) error {
+func (f *stalledSessionStore) Increment(ctx context.Context, _ SuccessEvent) error {
 	if f.writes.Add(1) == 1 {
 		close(f.started)
 	}

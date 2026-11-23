@@ -2,7 +2,9 @@ package usage
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -16,45 +18,43 @@ type SessionSuite struct{ suite.Suite }
 
 func TestSessionSuite(t *testing.T) { suite.Run(t, new(SessionSuite)) }
 
-func (s *SessionSuite) TestCountsPersistAcrossRestart() {
+func (s *SessionSuite) TestCountsAndLastSuccessPersistAcrossRestart() {
 	env := Environment{StateHome: filepath.Join(s.T().TempDir(), "state")}
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
 	first := NewSession(env, nil)
 	first.Success(id)
 	first.Close()
+	firstSnapshot := first.Snapshot()
 
 	second := NewSession(env, nil)
 	defer second.Close()
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if second.Snapshot().Counts[id.String()] == 1 {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	s.Equal(int64(1), second.Snapshot().Counts[id.String()])
+	s.Eventually(func() bool { return second.Snapshot().Counts[id.String()] == 1 }, time.Second, time.Millisecond)
+	s.Equal(firstSnapshot.LastSuccess[id.String()], second.Snapshot().LastSuccess[id.String()])
 }
 
-func (s *SessionSuite) TestSnapshotOwnsCountsMap() {
+func (s *SessionSuite) TestSnapshotOwnsBothMaps() {
 	session := NewSession(Environment{StateHome: filepath.Join(s.T().TempDir(), "state")}, nil)
 	defer session.Close()
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
 	session.Success(id)
 	snapshot := session.Snapshot()
+	firstTime := snapshot.LastSuccess[id.String()]
 	session.Success(id)
 	s.Equal(int64(1), snapshot.Counts[id.String()])
+	s.Equal(firstTime, snapshot.LastSuccess[id.String()])
 	s.Equal(int64(2), session.Snapshot().Counts[id.String()])
+	s.GreaterOrEqual(session.Snapshot().LastSuccess[id.String()], firstTime)
 }
 
 type blockingStore struct {
 	loadStarted chan struct{}
 	loadRelease chan struct{}
-	loads       map[launchable.Identity]int64
+	loads       map[launchable.Identity]Statistics
 	writeErr    error
-	writes      int
+	writes      []SuccessEvent
 }
 
-func (b *blockingStore) Load(ctx context.Context) (map[launchable.Identity]int64, error) {
+func (b *blockingStore) Load(ctx context.Context) (map[launchable.Identity]Statistics, error) {
 	close(b.loadStarted)
 	select {
 	case <-b.loadRelease:
@@ -64,8 +64,8 @@ func (b *blockingStore) Load(ctx context.Context) (map[launchable.Identity]int64
 	}
 }
 
-func (b *blockingStore) Increment(context.Context, launchable.Identity) error {
-	b.writes++
+func (b *blockingStore) Increment(_ context.Context, event SuccessEvent) error {
+	b.writes = append(b.writes, event)
 	return b.writeErr
 }
 
@@ -75,7 +75,7 @@ func (s *SessionSuite) TestStartupLoadMergesSuccessOnceAndNotifies() {
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
 	store := &blockingStore{
 		loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
-		loads: map[launchable.Identity]int64{id: 7},
+		loads: map[launchable.Identity]Statistics{id: {Count: 7, LastSuccess: sql.NullInt64{Int64: 500, Valid: true}}},
 	}
 	changed := make(chan struct{}, 8)
 	session := newSession(func() { changed <- struct{}{} },
@@ -90,8 +90,58 @@ func (s *SessionSuite) TestStartupLoadMergesSuccessOnceAndNotifies() {
 	case <-time.After(time.Second):
 		s.Fail("load did not notify changed callback")
 	}
+	s.Greater(session.Snapshot().LastSuccess[id.String()], int64(500))
 	session.Close()
-	s.Equal(1, store.writes)
+	s.Len(store.writes, 1)
+}
+
+func (s *SessionSuite) TestStartupKeepsLatestLoadedTimeAndOmitsUnknown() {
+	later := launchable.Identity{ProviderID: "desktop", ItemID: "later.desktop"}
+	earlier := launchable.Identity{ProviderID: "desktop", ItemID: "earlier.desktop"}
+	unknown := launchable.Identity{ProviderID: "desktop", ItemID: "unknown.desktop"}
+	store := &blockingStore{
+		loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
+		loads: map[launchable.Identity]Statistics{
+			later:   {Count: 3, LastSuccess: sql.NullInt64{Int64: math.MaxInt64, Valid: true}},
+			earlier: {Count: 2, LastSuccess: sql.NullInt64{Int64: 400, Valid: true}},
+			unknown: {Count: 1},
+		},
+	}
+	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
+	<-store.loadStarted
+	session.Success(later)
+	beforeLoad := session.Snapshot()
+	captured := beforeLoad.LastSuccess[later.String()]
+	close(store.loadRelease)
+	s.Eventually(func() bool { return session.Snapshot().Counts[later.String()] == 4 }, time.Second, time.Millisecond)
+	snapshot := session.Snapshot()
+	s.Equal(int64(math.MaxInt64), snapshot.LastSuccess[later.String()])
+	s.Equal(int64(400), snapshot.LastSuccess[earlier.String()])
+	s.NotContains(snapshot.LastSuccess, unknown.String())
+	s.Equal(int64(1), beforeLoad.Counts[later.String()])
+	s.Equal(captured, beforeLoad.LastSuccess[later.String()])
+	session.Close()
+}
+
+func (s *SessionSuite) TestSuccessEventTimeIsCapturedBeforeDelayedWrite() {
+	id := launchable.Identity{ProviderID: "desktop", ItemID: "delayed.desktop"}
+	store := &blockingStore{
+		loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
+		loads: make(map[launchable.Identity]Statistics),
+	}
+	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
+	<-store.loadStarted
+	before := time.Now().UnixMilli()
+	session.Success(id)
+	captured := session.Snapshot().LastSuccess[id.String()]
+	after := time.Now().UnixMilli()
+	close(store.loadRelease)
+	session.Close()
+	s.Require().Len(store.writes, 1)
+	s.Equal(captured, store.writes[0].UnixMS)
+	s.GreaterOrEqual(store.writes[0].UnixMS, before)
+	s.LessOrEqual(store.writes[0].UnixMS, after)
+	s.Equal(id, store.writes[0].Identity)
 }
 
 func (s *SessionSuite) TestLoadFailureRetainsAndWritesSuccess() {
@@ -110,12 +160,12 @@ type failingLoadStore struct {
 	writes      int
 }
 
-func (f *failingLoadStore) Load(context.Context) (map[launchable.Identity]int64, error) {
+func (f *failingLoadStore) Load(context.Context) (map[launchable.Identity]Statistics, error) {
 	close(f.loadStarted)
 	return nil, errors.New("load failed")
 }
 
-func (f *failingLoadStore) Increment(context.Context, launchable.Identity) error {
+func (f *failingLoadStore) Increment(context.Context, SuccessEvent) error {
 	f.writes++
 	return nil
 }

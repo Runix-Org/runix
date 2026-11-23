@@ -40,7 +40,7 @@ func (s *durableHistorySuite) TestRestartKeepsSafeFeedbackAndExistingState() {
 	service, store, closeSession := s.open(environment)
 	identity := launchable.Identity{ProviderID: "desktop", ItemID: "example.desktop"}
 	geometry := usage.WindowGeometry{X: 10, Y: 20, Width: 640, Height: 420, Positioned: true}
-	s.Require().NoError(store.Increment(ctx, identity))
+	s.Require().NoError(store.Increment(ctx, usage.SuccessEvent{Identity: identity, UnixMS: 1234}))
 	s.Require().NoError(store.SaveWindowGeometry(ctx, geometry))
 	s.Require().NoError(store.SaveDefaultBrowser(ctx, "browser.desktop"))
 	id, accepted := service.Create(notifications.Message{
@@ -81,7 +81,9 @@ func (s *durableHistorySuite) TestRestartKeepsSafeFeedbackAndExistingState() {
 	}
 	counts, err := reopened.Load(ctx)
 	s.Require().NoError(err)
-	s.Equal(int64(1), counts[identity])
+	s.Equal(int64(1), counts[identity].Count)
+	s.True(counts[identity].LastSuccess.Valid)
+	s.Equal(int64(1234), counts[identity].LastSuccess.Int64)
 	loadedGeometry, err := reopened.LoadWindowGeometry(ctx)
 	s.Require().NoError(err)
 	s.Equal(&geometry, loadedGeometry)

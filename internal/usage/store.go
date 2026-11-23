@@ -106,6 +106,14 @@ const createUsage = `CREATE TABLE launch_usage (
 	PRIMARY KEY(provider_id, item_id)
 ) STRICT`
 
+const createUsageCurrent = `CREATE TABLE launch_usage (
+	provider_id TEXT NOT NULL CHECK(length(provider_id) > 0),
+	item_id TEXT NOT NULL CHECK(length(item_id) > 0),
+	launch_count INTEGER NOT NULL CHECK(launch_count > 0),
+	last_success_ms INTEGER,
+	PRIMARY KEY(provider_id, item_id)
+) STRICT`
+
 const createWindowGeometry = `CREATE TABLE window_geometry (
  	id INTEGER PRIMARY KEY CHECK(id = 1),
  	x INTEGER NOT NULL,
@@ -142,8 +150,8 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version < 0 || version > 5 {
-		return fmt.Errorf("unsupported history schema version %d; this build supports version 5", version)
+	if version < 0 || version > 6 {
+		return fmt.Errorf("unsupported history schema version %d; this build supports version 6", version)
 	}
 	var unexpected, tables int
 	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema
@@ -161,12 +169,20 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
  		WHERE name = 'launch_usage' AND type = 'table'`).Scan(&tables); err != nil {
 		return err
 	}
+	if version > 0 && version < 6 {
+		if err = validateUsageColumns(ctx, tx, 3, true); err != nil {
+			return err
+		}
+		if _, err = loadLegacy(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if version == 0 {
 		if tables != 0 {
-			if err = validateSchema(ctx, tx, false); err != nil {
+			if err = validateLegacySchema(ctx, tx); err != nil {
 				return err
 			}
-			if _, err = load(ctx, tx); err != nil {
+			if _, err = loadLegacy(ctx, tx); err != nil {
 				return err
 			}
 			if _, err = tx.ExecContext(ctx, "ALTER TABLE launch_usage RENAME TO launch_usage_old"); err != nil {
@@ -227,7 +243,28 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 			return err
 		}
 	}
+	if version < 6 {
+		if _, err = tx.ExecContext(ctx, "ALTER TABLE launch_usage RENAME TO launch_usage_old"); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, createUsageCurrent); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(
+			ctx,
+			`INSERT INTO launch_usage(provider_id,item_id,launch_count,last_success_ms)
+			SELECT provider_id,item_id,launch_count,NULL FROM launch_usage_old; DROP TABLE launch_usage_old`,
+		); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 6"); err != nil {
+			return err
+		}
+	}
 	if err = validateSchema(ctx, tx, true); err != nil {
+		return err
+	}
+	if _, err = load(ctx, tx); err != nil {
 		return err
 	}
 	if err = validateGeometrySchema(ctx, tx); err != nil {
@@ -313,13 +350,22 @@ func validateNotificationSchema(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+func validateLegacySchema(ctx context.Context, tx *sql.Tx) error {
+	return validateUsageColumns(ctx, tx, 3, false)
+}
+
 func validateSchema(ctx context.Context, tx *sql.Tx, requireStrict bool) error {
+	return validateUsageColumns(ctx, tx, 4, requireStrict)
+}
+
+func validateUsageColumns(ctx context.Context, tx *sql.Tx, expected int, requireStrict bool) error {
 	var columns, matching, strict int
 	err := tx.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(
 		(name = 'provider_id' AND type = 'TEXT' AND "notnull" = 1 AND pk = 1) OR
 		(name = 'item_id' AND type = 'TEXT' AND "notnull" = 1 AND pk = 2) OR
-		(name = 'launch_count' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0)), 0)
-		FROM pragma_table_info('launch_usage')`).Scan(&columns, &matching)
+		(name = 'launch_count' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0) OR
+		(name = 'last_success_ms' AND type = 'INTEGER' AND "notnull" = 0 AND pk = 0 AND ? = 4)), 0)
+		FROM pragma_table_info('launch_usage')`, expected).Scan(&columns, &matching)
 	if err != nil {
 		return err
 	}
@@ -328,7 +374,7 @@ func validateSchema(ctx context.Context, tx *sql.Tx, requireStrict bool) error {
 	if err != nil {
 		return err
 	}
-	if columns != 3 || matching != 3 || (requireStrict && strict != 1) {
+	if columns != expected || matching != expected || (requireStrict && strict != 1) {
 		return errors.New("history database has an incompatible launch_usage table")
 	}
 	return nil
@@ -361,6 +407,14 @@ func validateGeometryTable(ctx context.Context, tx *sql.Tx, table string) error 
 	if columns != 6 || matching != 6 || strict != 1 {
 		return fmt.Errorf("history database has an incompatible %s table", table)
 	}
+	if err := tx.QueryRowContext(ctx,
+		`SELECT count(*) FROM `+table+` WHERE id<>1 OR width<=0 OR height<=0 OR positioned NOT IN (0,1)`,
+	).Scan(&columns); err != nil {
+		return err
+	}
+	if columns != 0 {
+		return fmt.Errorf("history database contains invalid %s data", table)
+	}
 	return nil
 }
 
@@ -372,30 +426,44 @@ type queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func load(ctx context.Context, q queryer) (counts map[launchable.Identity]int64, err error) {
-	rows, err := q.QueryContext(ctx, `SELECT provider_id, item_id, launch_count,
-		typeof(provider_id), typeof(item_id), typeof(launch_count) FROM launch_usage`)
+func load(ctx context.Context, q queryer) (statistics map[launchable.Identity]Statistics, err error) {
+	return loadUsage(ctx, q, true)
+}
+
+func loadLegacy(ctx context.Context, q queryer) (map[launchable.Identity]Statistics, error) {
+	return loadUsage(ctx, q, false)
+}
+
+func loadUsage(ctx context.Context, q queryer, dated bool) (statistics map[launchable.Identity]Statistics, err error) {
+	stampColumn := "NULL"
+	if dated {
+		stampColumn = "last_success_ms"
+	}
+	rows, err := q.QueryContext(ctx, `SELECT provider_id, item_id, launch_count, `+stampColumn+`,
+		typeof(provider_id), typeof(item_id), typeof(launch_count), typeof(`+stampColumn+`) FROM launch_usage`)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
-	counts = make(map[launchable.Identity]int64)
+	statistics = make(map[launchable.Identity]Statistics)
 	for rows.Next() {
 		var id launchable.Identity
-		var count int64
-		var providerType, itemType, countType string
-		if err = rows.Scan(&id.ProviderID, &id.ItemID, &count, &providerType, &itemType, &countType); err != nil {
+		var value Statistics
+		var providerType, itemType, countType, stampType string
+		if err = rows.Scan(&id.ProviderID, &id.ItemID, &value.Count, &value.LastSuccess,
+			&providerType, &itemType, &countType, &stampType); err != nil {
 			return nil, err
 		}
-		if providerType != "text" || itemType != "text" || countType != "integer" || count <= 0 || !validIdentity(id) {
-			return nil, errors.New("history contains an invalid identity or launch count")
+		if providerType != "text" || itemType != "text" || countType != "integer" ||
+			value.Count <= 0 || !validIdentity(id) || (stampType != "integer" && stampType != "null") {
+			return nil, errors.New("history contains an invalid identity, launch count, or last-success timestamp")
 		}
-		if _, exists := counts[id]; exists {
+		if _, exists := statistics[id]; exists {
 			return nil, errors.New("history contains duplicate identities")
 		}
-		counts[id] = count
+		statistics[id] = value
 	}
-	return counts, rows.Err()
+	return statistics, rows.Err()
 }
 
 func (s *Store) acquire(ctx context.Context) error {
@@ -411,7 +479,7 @@ func (s *Store) acquire(ctx context.Context) error {
 	}
 }
 
-func (s *Store) Load(ctx context.Context) (map[launchable.Identity]int64, error) {
+func (s *Store) Load(ctx context.Context) (map[launchable.Identity]Statistics, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	if err := s.acquire(ctx); err != nil {
@@ -421,14 +489,15 @@ func (s *Store) Load(ctx context.Context) (map[launchable.Identity]int64, error)
 	if s.closed {
 		return nil, ErrClosed
 	}
-	counts, err := load(ctx, s.db)
+	values, err := load(ctx, s.db)
 	if err != nil {
 		return nil, fmt.Errorf("load history: %w", err)
 	}
-	return counts, nil
+	return values, nil
 }
 
-func (s *Store) Increment(ctx context.Context, id launchable.Identity) error {
+func (s *Store) Increment(ctx context.Context, event SuccessEvent) error {
+	id := event.Identity
 	if !validIdentity(id) {
 		return errors.New("history needs a valid provider and a nonempty item ID")
 	}
@@ -441,10 +510,13 @@ func (s *Store) Increment(ctx context.Context, id launchable.Identity) error {
 	if s.closed {
 		return ErrClosed
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT INTO launch_usage(provider_id, item_id, launch_count)
-		VALUES (?, ?, 1) ON CONFLICT(provider_id, item_id) DO UPDATE SET launch_count = launch_count + 1
+	result, err := s.db.ExecContext(ctx, `INSERT INTO launch_usage(provider_id,item_id,launch_count,last_success_ms)
+		VALUES (?, ?, 1, ?) ON CONFLICT(provider_id,item_id) DO UPDATE SET
+		launch_count = launch_count + 1,
+		last_success_ms = CASE WHEN last_success_ms IS NULL OR last_success_ms < excluded.last_success_ms
+			THEN excluded.last_success_ms ELSE last_success_ms END
 		WHERE typeof(launch_count) = 'integer' AND launch_count > 0 AND launch_count < ?`,
-		id.ProviderID, id.ItemID, int64(math.MaxInt64))
+		id.ProviderID, id.ItemID, event.UnixMS, int64(math.MaxInt64))
 	if err != nil {
 		return fmt.Errorf("increment history: %w", err)
 	}
