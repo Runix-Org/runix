@@ -4,6 +4,8 @@ package settingsnavigation
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 )
 
 // Page identifies a canonical settings category.
@@ -26,9 +28,20 @@ type Route struct {
 }
 
 type Setting struct {
+	ID          string   `json:"id"`
+	Label       string   `json:"label"`
+	Description string   `json:"description"`
+	Category    string   `json:"category"`
+	Keywords    []string `json:"keywords,omitempty"`
+	Route       Route    `json:"route"`
+}
+
+// SearchResult is a safe settings-search destination.
+type SearchResult struct {
 	ID          string `json:"id"`
 	Label       string `json:"label"`
 	Description string `json:"description"`
+	Path        string `json:"path"`
 	Route       Route  `json:"route"`
 }
 type PageInfo struct {
@@ -51,87 +64,215 @@ func Pages() []PageInfo { return append([]PageInfo(nil), pages...) }
 
 // Settings returns stable metadata for current real setting targets.
 func Settings() []Setting {
-	return []Setting{
-		{
-			ID: "login", Label: "Start at login", Description: "Open runix when you sign in",
-			Route: Route{Page: General, Anchor: "login"},
-		},
-		{
-			ID: "launcher-layout", Label: "Launcher layout", Description: "Reset the launcher layout",
-			Route: Route{Page: General, Anchor: "launcher-layout"},
-		},
-		{
-			ID: "interface-scale", Label: "Interface scale", Description: "Change interface size",
-			Route: Route{Page: Appearance, Anchor: "interface-scale"},
-		},
-		{
-			ID: "appearance-mode", Label: "Appearance mode", Description: "Use System, Light or Dark appearance",
-			Route: Route{Page: Appearance, Anchor: "appearance-mode"},
-		},
-		{
-			ID: "light-theme", Label: "Light theme", Description: "Choose the saved light theme",
-			Route: Route{Page: Appearance, Anchor: "light-theme"},
-		},
-		{
-			ID: "dark-theme", Label: "Dark theme", Description: "Choose the saved dark theme",
-			Route: Route{Page: Appearance, Anchor: "dark-theme"},
-		},
-		{
-			ID: "improve-contrast", Label: "Improve contrast", Description: "Adjust text without changing backgrounds",
-			Route: Route{Page: Appearance, Anchor: "improve-contrast"},
-		},
-		{
-			ID: "import-theme", Label: "Import theme", Description: "Add original theme JSON to the theme library",
-			Route: Route{Page: Appearance, Anchor: "import-theme"},
-		},
-		{
-			ID: "import-source", Label: "Import source", Description: "Choose original JSON or a local JSON file",
-			Route: Route{Page: Appearance, Object: "import", Anchor: "import-source"},
-		},
-		{
-			ID: "import-json", Label: "Original JSON", Description: "Paste original theme JSON",
-			Route: Route{Page: Appearance, Object: "import", Anchor: "import-json"},
-		},
-		{
-			ID: "import-file", Label: "Local JSON file", Description: "Import a theme from an absolute local path",
-			Route: Route{Page: Appearance, Object: "import", Anchor: "import-file"},
-		},
-		{
-			ID: "toggle-shortcut", Label: "Keyboard shortcut",
-			Description: "Record and confirm the runix toggle shortcut",
-			Route:       Route{Page: Shortcut, Anchor: "toggle-shortcut"},
-		},
-		{
-			ID: "default-browser", Label: "Default browser", Description: "Choose the default browser",
-			Route: Route{Page: Browser, Anchor: "default-browser"},
-		},
-		{
-			ID: "proxy-mode", Label: "Proxy mode", Description: "Choose how network traffic uses a proxy",
-			Route: Route{Page: Network, Anchor: "proxy-mode"},
-		},
-		{
-			ID: "proxy-configure", Label: "Custom proxy", Description: "Configure the saved custom proxy profile",
-			Route: Route{Page: Network, Anchor: "proxy-configure"},
-		},
-		{
-			ID: "proxy-status", Label: "Proxy status", Description: "View proxy save and connection status",
-			Route: Route{Page: Network, Anchor: "proxy-status"},
-		},
-		{
-			ID: "rate-updates", Label: "Automatic rate updates", Description: "Set how often rates are refreshed",
-			Route: Route{Page: Calculator, Anchor: "rate-updates"},
-		},
-		{
-			ID: "calculator-runtime", Label: "Calculator runtime",
-			Description: "Check calculator availability and view runtime setup guidance",
-			Route:       Route{Page: Calculator, Anchor: "calculator-runtime"},
-		},
-		{
-			ID: "refresh-rates", Label: "Update exchange rates",
-			Description: "Download rates now without changing automatic updates",
-			Route:       Route{Page: Calculator, Anchor: "refresh-rates"},
-		},
+	result := make([]Setting, len(settings))
+	copy(result, settings)
+	for i := range result {
+		result[i].Keywords = slices.Clone(settings[i].Keywords)
 	}
+	return result
+}
+
+var settings = []Setting{
+	{
+		ID: "login", Label: "Start at login", Description: "Open runix when you sign in", Category: "General",
+		Keywords: []string{"startup", "autostart", "запуск", "автозапуск"},
+		Route:    Route{Page: General, Anchor: "login"},
+	},
+	{
+		ID: "launcher-layout", Label: "Launcher layout", Description: "Reset the launcher layout", Category: "General",
+		Keywords: []string{"launcher", "layout", "сетка", "макет"},
+		Route:    Route{Page: General, Anchor: "launcher-layout"},
+	},
+	{
+		ID: "interface-scale", Label: "Interface scale",
+		Description: "Change interface size; restart separately to apply a saved scale", Category: "Appearance",
+		Keywords: []string{
+			"scale", "size", "масштаб", "размер", "restart", "restart required", "перезапуск", "перезагрузка",
+		},
+		Route: Route{Page: Appearance, Anchor: "interface-scale"},
+	},
+	{
+		ID: "appearance-mode", Label: "Appearance mode",
+		Description: "Use System, Light or Dark appearance", Category: "Appearance",
+		Keywords: []string{"theme", "color", "тема", "цвет"},
+		Route:    Route{Page: Appearance, Anchor: "appearance-mode"},
+	},
+	{
+		ID: "light-theme", Label: "Light theme", Description: "Choose the saved light theme", Category: "Appearance",
+		Keywords: []string{"тема", "светлая"}, Route: Route{Page: Appearance, Anchor: "light-theme"},
+	},
+	{
+		ID: "dark-theme", Label: "Dark theme", Description: "Choose the saved dark theme", Category: "Appearance",
+		Keywords: []string{"тема", "тёмная", "темная"}, Route: Route{Page: Appearance, Anchor: "dark-theme"},
+	},
+	{
+		ID: "improve-contrast", Label: "Improve contrast",
+		Description: "Adjust text without changing backgrounds", Category: "Appearance",
+		Keywords: []string{"contrast", "контраст"}, Route: Route{Page: Appearance, Anchor: "improve-contrast"},
+	},
+	{
+		ID: "import-theme", Label: "Import theme",
+		Description: "Add original theme JSON to the theme library", Category: "Appearance",
+		Keywords: []string{"import", "импорт"}, Route: Route{Page: Appearance, Anchor: "import-theme"},
+	},
+	{
+		ID: "import-source", Label: "Import source",
+		Description: "Choose original JSON or a local JSON file", Category: "Appearance",
+		Keywords: []string{"импорт", "источник"},
+		Route:    Route{Page: Appearance, Object: "import", Anchor: "import-source"},
+	},
+	{
+		ID: "import-json", Label: "Original JSON", Description: "Paste original theme JSON", Category: "Appearance",
+		Keywords: []string{"json", "импорт", "вставить"},
+		Route:    Route{Page: Appearance, Object: "import", Anchor: "import-json"},
+	},
+	{
+		ID: "import-file", Label: "Local JSON file",
+		Description: "Import a theme from an absolute local path", Category: "Appearance",
+		Keywords: []string{"file", "файл", "импорт"},
+		Route:    Route{Page: Appearance, Object: "import", Anchor: "import-file"},
+	},
+	{
+		ID: "toggle-shortcut", Label: "Keyboard shortcut",
+		Description: "Record and confirm the runix toggle shortcut; Remove and Check again depend on saved state",
+		Category:    "Keyboard shortcut",
+		Keywords: []string{
+			"hotkey", "горячая клавиша", "сочетание", "remove shortcut", "check again",
+			"проверить снова", "удалить сочетание",
+		},
+		Route: Route{Page: Shortcut, Anchor: "toggle-shortcut"},
+	},
+	{
+		ID: "default-browser", Label: "Default browser", Description: "Choose the default browser", Category: "Browser",
+		Keywords: []string{"browser", "браузер"}, Route: Route{Page: Browser, Anchor: "default-browser"},
+	},
+	{
+		ID: "proxy-mode", Label: "Proxy mode",
+		Description: "Choose how network traffic uses a proxy", Category: "Network",
+		Keywords: []string{"proxy", "прокси"}, Route: Route{Page: Network, Anchor: "proxy-mode"},
+	},
+	{
+		ID: "proxy-configure", Label: "Custom proxy",
+		Description: "Configure the saved custom proxy profile", Category: "Network",
+		Keywords: []string{
+			"proxy", "прокси", "custom", "protocol", "host", "port", "профиль", "протокол", "узел", "порт",
+			"secret storage", "secret service", "check secret storage",
+			"хранилище секретов", "проверить хранилище секретов",
+		},
+		Route: Route{Page: Network, Anchor: "proxy-configure"},
+	},
+	{
+		ID: "proxy-status", Label: "Proxy status",
+		Description: "View proxy save and connection status, including secret-storage checks", Category: "Network",
+		Keywords: []string{
+			"proxy", "прокси", "connection", "подключение", "check secret storage",
+			"secret service", "хранилище секретов",
+		},
+		Route: Route{Page: Network, Anchor: "proxy-status"},
+	},
+	{
+		ID: "rate-updates", Label: "Automatic rate updates",
+		Description: "Set how often rates are refreshed", Category: "Calculator",
+		Keywords: []string{"currency", "exchange", "обновление курса", "валюта"},
+		Route:    Route{Page: Calculator, Anchor: "rate-updates"},
+	},
+	{
+		ID: "calculator-runtime", Label: "Calculator runtime",
+		Description: "Check calculator availability and view runtime setup guidance", Category: "Calculator",
+		Keywords: []string{"runtime", "availability", "доступность", "вычислитель"},
+		Route:    Route{Page: Calculator, Anchor: "calculator-runtime"},
+	},
+	{
+		ID: "refresh-rates", Label: "Update exchange rates",
+		Description: "Download rates now without changing automatic updates", Category: "Calculator",
+		Keywords: []string{"currency", "exchange", "обновить курс", "валюта"},
+		Route:    Route{Page: Calculator, Anchor: "refresh-rates"},
+	},
+}
+
+// Search matches every query word across safe metadata, prioritizing visible labels.
+// The launcher index is intentionally not rebuilt per snapshot; these fixed records
+// use deterministic token matching without its fuzzy/usage ranking policy.
+func Search(query string) []SearchResult {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return []SearchResult{}
+	}
+	words := strings.Fields(query)
+	type rankedResult struct {
+		result SearchResult
+		rank   int
+	}
+	ranked := make([]rankedResult, 0, len(settings))
+	for _, setting := range settings {
+		label := strings.ToLower(setting.Label)
+		allLabelWords, allLabelText, allMetadata := true, true, true
+		for _, word := range words {
+			labelWord, labelText := matchesWord(label, word), strings.Contains(label, word)
+			allLabelWords = allLabelWords && labelWord
+			allLabelText = allLabelText && labelText
+			allMetadata = allMetadata && (labelWord || labelText || matchesMetadata(setting, word))
+		}
+		rank := -1
+		switch {
+		case label == query:
+			rank = 0
+		case allLabelWords:
+			rank = 1
+		case allLabelText:
+			rank = 2
+		case allMetadata:
+			rank = 3
+		}
+		if rank >= 0 {
+			candidate := rankedResult{result: SearchResult{
+				ID: setting.ID, Label: setting.Label,
+				Description: setting.Description, Path: setting.Category, Route: setting.Route,
+			}, rank: rank}
+			duplicate := false
+			for i := range ranked {
+				if ranked[i].result.Route == candidate.result.Route {
+					duplicate = true
+					if rank < ranked[i].rank {
+						ranked[i] = candidate
+					}
+					break
+				}
+			}
+			if !duplicate {
+				ranked = append(ranked, candidate)
+			}
+		}
+	}
+	slices.SortStableFunc(ranked, func(a, b rankedResult) int { return a.rank - b.rank })
+	results := make([]SearchResult, len(ranked))
+	for i := range ranked {
+		results[i] = ranked[i].result
+	}
+	return results
+}
+
+func matchesMetadata(setting Setting, word string) bool {
+	return matchesWord(setting.Description, word) || matchesWord(setting.Category, word) ||
+		matchesAny(setting.Keywords, word)
+}
+
+func matchesAny(values []string, word string) bool {
+	for _, value := range values {
+		if matchesWord(value, word) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesWord(value, query string) bool {
+	for _, word := range strings.Fields(strings.ToLower(value)) {
+		if strings.HasPrefix(word, query) {
+			return true
+		}
+	}
+	return false
 }
 
 var (
@@ -158,7 +299,7 @@ func Resolve(route Route) (Route, error) {
 		return Route{}, fmt.Errorf("%w: object %q", ErrUnknownTarget, route.Object)
 	}
 	if route.Anchor != "" {
-		for _, setting := range Settings() {
+		for _, setting := range settings {
 			if setting.Route == route {
 				return route, nil
 			}

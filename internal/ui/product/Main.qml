@@ -205,8 +205,8 @@ ApplicationWindow {
         confirmationRestorePending = false
         confirmationInvokingFocus = null
         if (target) target.forceActiveFocus(Qt.TabFocusReason)
-        else if (host === settingsWindow && settingsWindow.actionFocusControl)
-            settingsWindow.actionFocusControl.forceActiveFocus(Qt.TabFocusReason)
+        else if (host === settingsWindow)
+            settingsWindow.restoreView()
         else restoreFormOrSearchFocus()
         decisionHost = null
     }
@@ -293,6 +293,10 @@ ApplicationWindow {
         : actionSurface === "notifications-history" ? (historyPanel.item ? historyPanel.item.actionRevision : "")
         : actionSurface === "shortcut" ? JSON.stringify([onboarding, shortcutInfo.saved, shortcutInfo.candidate,
                                                          shortcutInfo.can_save, shortcutInfo.recording]) : "")
+    // Stable launchable.Identity encoding of the registered runix/settings command.
+    function isSettingsCommand(info) {
+        return info.selected_provider === "runix" && info.selected_id === "cnVuaXg.c2V0dGluZ3M"
+    }
     function action(id, label, enabled, busy, destructive, shortcut) {
         return {id: id, label: label, enabled: !!enabled, busy: !!busy, destructive: !!destructive,
                 shortcut: shortcut || "", context: actionContextKey,
@@ -340,12 +344,15 @@ ApplicationWindow {
                     action("put-answer", "Put answer in search", true)] : []
                 if (calculatorInfo.currency) values.push(action("refresh-rates", "Update exchange rates",
                     !calculatorInfo.refresh_busy, !!calculatorInfo.refresh_busy))
+                values.push(action("configure-calculator", "Configure", true))
                 return values
             }
             if (!searchInfo.selected_id) return []
             const ready = searchInfo.activation_enabled && !searchInfo.loading
             const values = [action("primary", searchInfo.primary_action || "Open item",
                 ready, launchInfo.busy, false, "↵")]
+            if (isSettingsCommand(searchInfo))
+                values.push(action("configure-settings", "Configure", ready, launchInfo.busy))
             if (searchInfo.selected_provider === "shortcut") {
                 values.push(action("edit-shortcut", "Edit shortcut", ready,
                     launchInfo.busy || shortcutDeletion.busy))
@@ -374,8 +381,13 @@ ApplicationWindow {
                 : historyOpen && historyPanel.item ? historyPanel.item.selectedEntry : notifications.item.currentEntry
             return notifications.item.dispatchFor(captured.notificationAction, entry)
         }
-        if (actionSurface === "search" && selectedTarget.kind === "calculator") {
+        if (actionSurface === "search" && current.id === "configure-settings") {
+            if (onboarding || !searchContext || !isSettingsCommand(searchInfo)
+                    || searchInfo.loading || !searchInfo.activation_enabled) return false
+            return requestSettingsRoute("general")
+        } else if (actionSurface === "search" && selectedTarget.kind === "calculator") {
             if (onboarding || !searchContext || !calculatorContext || !calculatorInfo.visible) return false
+            if (current.id === "configure-calculator") return requestSettingsRoute("calculator")
             const operation = ({copy: "copy", "copy-expression": "copy-expression",
                 "put-answer": "put-answer", "refresh-rates": "refresh-rates"})[current.id]
             if (!operation) return false

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/alecthomas/kong"
+	"runix/internal/settingsnavigation"
 )
 
 // Request is one local CLI request.
@@ -90,13 +91,24 @@ func Resolve(request Request) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if command.Page == "settings" {
-			if command.Section != "" {
-				return "settings:" + command.Section, nil
-			}
+		if command.Page != "settings" {
+			return "toggle", nil
+		}
+		route := settingsnavigation.Route{Page: settingsnavigation.General}
+		switch command.Section {
+		case "appearance":
+			route.Page = settingsnavigation.Appearance
+		case "shortcut":
+			route.Page = settingsnavigation.Shortcut
+		}
+		resolved, err := settingsnavigation.Resolve(route)
+		if err != nil {
+			return "", err
+		}
+		if resolved.Page == settingsnavigation.General {
 			return "settings", nil
 		}
-		return "toggle", nil
+		return "settings:" + string(resolved.Page), nil
 	default:
 		return "", fmt.Errorf("unknown request kind %q", request.Kind)
 	}

@@ -48,6 +48,8 @@ const calculatorSelectionDriver = `
         property int stage: 0
         property int ticks: 0
         property var captured: null
+        property var previousRevisions: null
+        property var previousRouteRevision: 0
         function fail(message) {
             console.error("Calculator selection regression at stage " + stage + ": " + message)
             Qt.exit(30 + stage)
@@ -88,8 +90,9 @@ const calculatorSelectionDriver = `
                 if (!window.dispatchContextAction(captured, captured.context)) {
                     fail("current primary copy was rejected"); return
                 }
-                if (!window.visible || window.searchInfo.query !== "2+3" || window.launchInfo.busy) {
-                    fail("copy altered launch lifecycle or query"); return
+                if (!window.visible || window.searchInfo.query !== "2+3"
+                        || window.launchInfo.busy || window.settingsOpen) {
+                    fail("copy altered launch lifecycle, query or Settings navigation"); return
                 }
                 window.searchContext.submitQuery("100 +")
                 if (window.dispatchContextAction(captured, captured.context)) {
@@ -98,9 +101,49 @@ const calculatorSelectionDriver = `
                 stage++
                 break
             case 3:
-                if (window.calculatorInfo.status === "loading" || window.searchInfo.loading) return
-                if (window.calculatorInfo.visible || window.selectedTarget.kind === "calculator") {
-                    fail("incomplete input retained calculator layout or selection"); return
+                window.searchContext.submitQuery("2+3")
+                stage++
+                break
+            case 4:
+                if (window.calculatorInfo.status !== "ready" || window.searchInfo.loading
+                        || window.selectedTarget.kind !== "calculator") return
+                if (window.settingsOpen) { window.settingsWindow.requestNavigation({action: "close"}); return }
+                captured = window.contextActions.find(value => value.id === "configure-calculator")
+                if (!captured) { fail("calculator card has no Configure action"); return }
+                previousRevisions = [window.calculatorInfo.input_revision, window.calculatorInfo.result_revision]
+                previousRouteRevision = window.settingsWindow.navigation.revision
+                window.toggleActions()
+                if (!actionPanel.item.opened) { fail("calculator Actions did not open"); return }
+                stage++
+                break
+            case 5:
+                window.searchContext.submitQuery("4+4")
+                stage++
+                break
+            case 6:
+                if (window.searchInfo.query !== "4+4" || window.searchInfo.loading
+                        || window.calculatorInfo.input_revision === previousRevisions[0]) return
+                const accepted = window.dispatchContextAction(captured, captured.context)
+                if (accepted || window.settingsOpen || actionPanel.item.opened
+                        || window.settingsWindow.navigation.revision !== previousRouteRevision) {
+                    fail("stale Configure changed the Settings route"); return
+                }
+                stage++
+                break
+            case 7:
+                if (window.calculatorInfo.status !== "ready" || window.searchInfo.loading
+                        || window.selectedTarget.kind !== "calculator") return
+                captured = window.contextActions.find(value => value.id === "configure-calculator")
+                window.toggleActions()
+                if (!actionPanel.item.invoke(captured) || actionPanel.item.opened) {
+                    fail("calculator Configure did not close Actions before navigation"); return
+                }
+                stage++
+                break
+            case 8:
+                if (!window.settingsOpen) return
+                if (window.settingsWindow.page !== "calculator") {
+                    fail("calculator Configure returned the wrong destination"); return
                 }
                 Qt.quit()
             }

@@ -312,6 +312,7 @@ Item {
                         width: settingsWindow.width, height: settingsWindow.height,
                         page: settingsWindow.page, navigation: settingsWindow.navigation,
                         highlighted_anchor: settingsWindow.highlightedAnchor,
+                        search: settingsWindow.inspectSearch(),
                         geometry: {width: settingsWindow.width, height: settingsWindow.height},
                         rendering: {frames: settingsFrames, frame_swapped: settingsFrames > 0,
                                     requests: settingsFrameRequests},
@@ -349,6 +350,12 @@ Item {
         }
         registerShortcutControls()
         register("shortcut-autostart", "checkbox", "Start at login", ["focus"])
+        register("settings-search", "textbox", "Search settings", ["focus", "replace", "select"])
+        const settingsResults = register("settings-search-results", "list", "Settings search results", ["focus", "select"])
+        settingsResults.inspect = function() { return settingsWindow.inspectSearch() }
+        settingsResults.select = function(text) {
+            return /^[0-9]+$/.test(text) && settingsWindow.selectSearch(Number(text))
+        }
         register("settings-back", "button", "Back", ["focus", "activate"], function() {
             control("settings-back").clicked()
         })

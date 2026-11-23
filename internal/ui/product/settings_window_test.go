@@ -14,6 +14,14 @@ type settingsWindowSuite struct{ suite.Suite }
 func TestSettingsWindowSuite(t *testing.T) { suite.Run(t, new(settingsWindowSuite)) }
 
 func (s *settingsWindowSuite) TestIndependentWindowNavigationAndDirtyDraftGuards() {
+	s.runSettingsWindow(settingsWindowDriver)
+}
+
+func (s *settingsWindowSuite) TestGlobalSearchPreservesDraftsAndNavigatesWithoutWrites() {
+	s.runSettingsWindow(settingsSearchDriver)
+}
+
+func (s *settingsWindowSuite) runSettingsWindow(driver string) {
 	if runQtTestSubprocess(s.T()) {
 		return
 	}
@@ -39,10 +47,15 @@ func (s *settingsWindowSuite) TestIndependentWindowNavigationAndDirtyDraftGuards
 	original := document
 	defer func() { document = original }()
 	body := bytes.TrimSpace(original)
-	document = append(append([]byte(nil), body[:len(body)-1]...), []byte(settingsWindowDriver)...)
+	document = append(append([]byte(nil), body[:len(body)-1]...), []byte(driver)...)
 	s.Require().NoError(Run([]string{"settings-window-test", "-platform", "offscreen"}, Options{
 		ActivationSocket: filepath.Join(root, "activation.sock"), InitialOperation: "show",
 	}))
+	if driver == settingsSearchDriver {
+		committed, readErr := os.ReadFile(filepath.Join(config, "config.json"))
+		s.Require().NoError(readErr)
+		s.Equal(`{"shortcut_onboarding_dismissed":true}`, string(committed))
+	}
 }
 
 const settingsWindowDriver = `

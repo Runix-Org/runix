@@ -517,6 +517,47 @@ const actionsDriver = `
                 break
             case 42:
                 if (!window.searchContext.queryControl.activeFocus) return
+                stage++
+                break
+            case 43:
+                window.searchContext.submitQuery("Settings")
+                stage++
+                break
+            case 44:
+                if (window.searchInfo.loading || window.searchInfo.selected_provider !== "runix") return
+                captured = window.contextActions.find(value => value.id === "configure-settings")
+                if (!captured || !captured.enabled) return
+                actionPanel.item.open()
+                if (!actionPanel.item.opened) { fail("Settings Actions did not open"); return }
+                stage++
+                break
+            case 45:
+                window.searchContext.submitQuery("Settings stale target")
+                stage++
+                break
+            case 46:
+                if (window.searchInfo.loading) return
+                if (window.dispatchContextAction(captured, captured.context) || window.settingsOpen) {
+                    fail("stale Settings Configure action navigated"); return
+                }
+                window.searchContext.submitQuery("Settings")
+                stage++
+                break
+            case 47:
+                if (window.searchInfo.loading || window.searchInfo.selected_provider !== "runix") return
+                captured = window.contextActions.find(value => value.id === "configure-settings")
+                if (!captured) return
+                actionPanel.item.open()
+                if (!actionPanel.item.invoke(captured) || actionPanel.item.opened) {
+                    fail("Settings Configure did not close Actions before navigation"); return
+                }
+                stage++
+                break
+            case 48:
+                if (!window.settingsOpen) return
+                if (window.settingsWindow.page !== "general") {
+                    fail("Settings Configure did not resolve to General"); return
+                }
                 Qt.quit()
             }
         }

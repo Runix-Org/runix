@@ -12,6 +12,54 @@ func TestHistorySuite(t *testing.T) {
 
 type HistorySuite struct{ suite.Suite }
 
+func (s *HistorySuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonyms() {
+	results := Search("proxy")
+	s.Require().NotEmpty(results)
+	s.Equal(Route{Page: Network, Anchor: "proxy-mode"}, results[0].Route)
+	s.Equal("Network", results[0].Path)
+	s.Equal("Start at login", Search("start at login")[0].Label)
+	s.Equal(Route{Page: General, Anchor: "login"}, Search("автозапуск")[0].Route)
+	s.Equal(Route{Page: Calculator, Anchor: "refresh-rates"}, Search("обновить курс")[0].Route)
+	s.Equal(Route{Page: Browser, Anchor: "default-browser"}, Search("браузер")[0].Route)
+	s.Equal(Route{Page: Appearance, Anchor: "interface-scale"}, Search("restart required")[0].Route)
+	s.Equal(Route{Page: Shortcut, Anchor: "toggle-shortcut"}, Search("check again")[0].Route)
+	s.Equal(Route{Page: Shortcut, Anchor: "toggle-shortcut"}, Search("remove shortcut")[0].Route)
+	s.Contains(Search("check secret storage"), SearchResult{
+		ID: "proxy-configure", Label: "Custom proxy", Description: "Configure the saved custom proxy profile",
+		Path: "Network", Route: Route{Page: Network, Anchor: "proxy-configure"},
+	})
+	s.Equal(Route{Page: Network, Anchor: "proxy-configure"}, Search("protocol host")[0].Route)
+	s.Equal(Route{Page: Network, Anchor: "proxy-configure"}, Search("host profile")[0].Route)
+	s.Equal(Route{Page: Appearance, Anchor: "light-theme"}, Search("theme")[0].Route)
+	s.Empty(Search(""))
+	s.Empty(Search("credential-password"))
+	s.Empty(Search("secret-endpoint-value"))
+}
+
+func (s *HistorySuite) TestSearchRanksExactLabelBeforePrefixAndMetadata() {
+	results := Search("custom proxy")
+	s.Require().NotEmpty(results)
+	s.Equal("Custom proxy", results[0].Label)
+	settings := Settings()
+	for i := range settings {
+		if settings[i].ID == "proxy-configure" {
+			settings[i].Keywords[0] = "mutated"
+		}
+	}
+	s.Equal(Route{Page: Network, Anchor: "proxy-configure"}, Search("custom proxy")[0].Route)
+}
+
+func (s *HistorySuite) TestSearchDeduplicatesStableRoutes() {
+	results := Search("import")
+	seen := make(map[Route]bool)
+	for _, result := range results {
+		s.False(seen[result.Route])
+		seen[result.Route] = true
+	}
+	_, err := Resolve(Route{Page: Appearance, Anchor: "missing-target"})
+	s.ErrorIs(err, ErrUnknownTarget)
+}
+
 func (s *HistorySuite) TestResolveAliasesAndRejectsUnavailableTargets() {
 	route, err := Resolve(Route{Page: "settings"})
 	s.Require().NoError(err)

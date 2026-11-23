@@ -17,25 +17,29 @@ const (
 
 // Adapter owns the GUI-thread model and route history.
 type Adapter struct {
-	model    *qt.QAbstractListModel
-	history  *settingsnavigation.History
-	revision uint64
-	resolved *settingsnavigation.Route
+	model       *qt.QAbstractListModel
+	history     *settingsnavigation.History
+	revision    uint64
+	resolved    *settingsnavigation.Route
+	searchQuery string
 }
 type snapshot struct {
-	Pages        []settingsnavigation.PageInfo `json:"pages"`
-	Entries      []settingsnavigation.Entry    `json:"entries"`
-	Current      settingsnavigation.Entry      `json:"current"`
-	CurrentIndex int                           `json:"currentIndex"`
-	CanBack      bool                          `json:"canBack"`
-	CanForward   bool                          `json:"canForward"`
-	Revision     uint64                        `json:"revision"`
-	Resolved     *settingsnavigation.Route     `json:"resolved"`
+	Pages         []settingsnavigation.PageInfo     `json:"pages"`
+	Entries       []settingsnavigation.Entry        `json:"entries"`
+	Current       settingsnavigation.Entry          `json:"current"`
+	CurrentIndex  int                               `json:"currentIndex"`
+	CanBack       bool                              `json:"canBack"`
+	CanForward    bool                              `json:"canForward"`
+	Revision      uint64                            `json:"revision"`
+	Resolved      *settingsnavigation.Route         `json:"resolved"`
+	SearchQuery   string                            `json:"searchQuery"`
+	SearchResults []settingsnavigation.SearchResult `json:"searchResults"`
 }
 type command struct {
 	Action string                   `json:"action"`
 	Route  settingsnavigation.Route `json:"route"`
 	View   settingsnavigation.View  `json:"view"`
+	Query  string                   `json:"query"`
 }
 
 // Install exposes settingsNavigation. Commands are assigned through OnSetData.
@@ -76,7 +80,9 @@ func Install(engine *qml.QQmlApplicationEngine) *Adapter {
 		}
 		accepted := a.dispatch(c)
 		if accepted {
-			a.revision++
+			if c.Action != "search" {
+				a.revision++
+			}
 			parent := qt.NewQModelIndex()
 			defer parent.Delete()
 			row := model.Index(0, 0, parent)
@@ -102,11 +108,15 @@ func (a *Adapter) state() snapshot {
 	return snapshot{
 		Pages: settingsnavigation.Pages(), Entries: entries, Current: a.history.Current(), CurrentIndex: current,
 		CanBack: a.history.CanBack(), CanForward: a.history.CanForward(), Revision: a.revision, Resolved: a.resolved,
+		SearchQuery: a.searchQuery, SearchResults: settingsnavigation.Search(a.searchQuery),
 	}
 }
 
 func (a *Adapter) dispatch(c command) bool {
 	switch c.Action {
+	case "search":
+		a.searchQuery = c.Query
+		return true
 	case "resolve":
 		route, err := settingsnavigation.Resolve(c.Route)
 		if err != nil {

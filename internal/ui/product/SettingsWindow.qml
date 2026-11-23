@@ -16,7 +16,14 @@ ApplicationWindow {
     readonly property var navigation: routeBridge.count ? routeBridge.itemAt(0).info : ({})
     readonly property string page: navigation.current ? navigation.current.route.page : "general"
     readonly property var pages: navigation.pages || []
-    readonly property var filteredPages: pages.filter(value => value.label.toLowerCase().includes(pageFilter.toLowerCase()))
+    readonly property var searchResults: navigation.searchResults || []
+    readonly property bool searching: searchQuery.trim().length > 0
+    property string searchQuery: ""
+    property string selectedSearchID: ""
+    readonly property int selectedSearchIndex: searchResults.findIndex(value => value.id === selectedSearchID)
+    onSearchResultsChanged: {
+        if (selectedSearchIndex < 0) selectedSearchID = searchResults.length ? searchResults[0].id : ""
+    }
     readonly property string pageTitle: {
         if (page === "appearance" && navigation.current && navigation.current.route.object === "import")
             return "Import theme"
@@ -36,13 +43,14 @@ ApplicationWindow {
     readonly property var currentPanel: page === "appearance" ? appearanceSettings.item
         : page === "network" ? networkSettings.item : page === "browser" ? browserSettings.item
         : page === "calculator" ? calculatorSettings.item : page === "shortcut" ? shortcutSettings.item : generalPage
-    readonly property var actionFocusControl: currentPanel && currentPanel.actionFocusControl
-        ? currentPanel.actionFocusControl : categoryPicker.item
+    readonly property var actionFocusControl: searching ? settingsSearch.item
+        : currentPanel && currentPanel.actionFocusControl ? currentPanel.actionFocusControl : categoryPicker.item
     readonly property string actionContextKey: owner.notificationFocused && owner.feedbackHost === settings
-        ? owner.actionContextKey : page + ":" + (navigation.revision || 0) + ":"
+        ? owner.actionContextKey : searchQuery + ":" + page + ":" + (navigation.revision || 0) + ":"
         + (currentPanel && currentPanel.actionRevision !== undefined ? currentPanel.actionRevision : "")
         + ":" + JSON.stringify([owner.shortcutInfo.busy, owner.shortcutInfo.recording, owner.shortcutInfo.candidate])
     readonly property var baseContextActions: {
+        if (searching) return []
         const panel = currentPanel
         if (page === "shortcut") {
             const info = owner.shortcutInfo, ready = !info.busy && !info.recording
@@ -67,7 +75,6 @@ ApplicationWindow {
     property bool restoringView: false
     property string highlightedAnchor: ""
     property var highlightedControl: null
-    property string pageFilter: ""
     property string pageFocusID: ""
     onActiveFocusItemChanged: {
         let belongs = false
@@ -124,6 +131,68 @@ ApplicationWindow {
             scroll: view && view.contentY !== undefined ? Math.max(0, view.contentY) : 0,
             focusId: pageFocusID}})
     }
+    function updateSearch(query) {
+        if (!inputAllowed) return false
+        if (!searching && query.trim().length) saveView()
+        searchQuery = query
+        selectedSearchID = ""
+        routeBridge.itemAt(0).search(query)
+        return true
+    }
+    function clearSearch(restore) {
+        searchQuery = ""
+        routeBridge.itemAt(0).search("")
+        if (restore) Qt.callLater(restoreView)
+    }
+    function focusSearch() {
+        if (!inputAllowed || actionPanel.item && actionPanel.item.opened) return false
+        if (settingsSearch.item) {
+            settingsSearch.item.forceActiveFocus(Qt.ShortcutFocusReason)
+            settingsSearch.item.selectAll()
+        }
+        return true
+    }
+    function selectSearch(index) {
+        if (!searching || index < 0 || index >= searchResults.length) return false
+        selectedSearchID = searchResults[index].id
+        searchList.positionViewAtIndex(index, ListView.Contain)
+        return true
+    }
+    function sameRoute(left, right) {
+        return !!left && !!right && left.page === right.page
+            && (left.object || "") === (right.object || "")
+            && (left.anchor || "") === (right.anchor || "")
+    }
+    function activateSearch(result, query) {
+        if (!inputAllowed || query !== searchQuery || !result) return false
+        const current = searchResults.find(value => value.id === result.id)
+        if (!current || !sameRoute(current.route, result.route)) return false
+        return requestNavigation({action: "route", route: current.route})
+    }
+    function inspectSearch() {
+        return {query: searchQuery, active: searching, selected_index: selectedSearchIndex,
+            results: searchResults.map(function(value, index) {
+                const row = searchList.itemAtIndex(index)
+                const point = row ? row.mapToItem(settings.contentItem, 0, 0) : null
+                return Object.assign({}, value, {hovered: !!row && row.hovered, pressed: !!row && row.pressed,
+                    bounds: point ? {x: point.x, y: point.y, width: row.width, height: row.height} : null})
+            })}
+    }
+    function searchKey(event) {
+        if (!inputAllowed || event.modifiers !== Qt.NoModifier || !searching) return
+        if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+            if (searchResults.length)
+                selectSearch((selectedSearchIndex + (event.key === Qt.Key_Down ? 1 : searchResults.length - 1))
+                    % searchResults.length)
+            event.accepted = true
+        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            if (!event.isAutoRepeat) activateSearch(searchResults[selectedSearchIndex], searchQuery)
+            event.accepted = true
+        } else if (event.key === Qt.Key_Escape) {
+            clearSearch(true)
+            event.accepted = true
+        }
+    }
     function requestNavigation(command) {
         if (!visible || !inputAllowed || owner.onboarding) return false
         if (currentPanel && currentPanel.info && currentPanel.info.busy) return false
@@ -133,7 +202,9 @@ ApplicationWindow {
             command = {action: "route", route: route}
         }
         if (command.action === "route" && navigation.current
-                && JSON.stringify(navigation.current.route) === JSON.stringify(command.route)) {
+                && sameRoute(navigation.current.route, command.route)
+                && !(page === "network" && currentPanel && currentPanel.editorOpen)) {
+            if (searching) clearSearch(false)
             revealRoute()
             return true
         }
@@ -167,7 +238,7 @@ ApplicationWindow {
         }
     }
     function applyNavigation(command) {
-        saveView()
+        if (!searching) saveView()
         if (page === "network" && currentPanel && currentPanel.editorOpen && currentPanel.closeEditor)
             currentPanel.closeEditor()
         if (command.action === "cancel-network-editor") {
@@ -176,6 +247,7 @@ ApplicationWindow {
             return true
         }
         if (command.action === "close") {
+            clearSearch(false)
             hide()
             if (owner.visible) {
                 owner.requestActivate()
@@ -184,7 +256,10 @@ ApplicationWindow {
             return true
         }
         const accepted = routeBridge.itemAt(0).send(command)
-        if (accepted) Qt.callLater(restoreView)
+        if (accepted) {
+            clearSearch(false)
+            Qt.callLater(restoreView)
+        }
         return accepted
     }
     function openRoute(route) {
@@ -200,7 +275,7 @@ ApplicationWindow {
         return true
     }
     function restoreView() {
-        if (!visible || !navigation.current || owner.confirmationActive) return
+        if (!visible || searching || !navigation.current || owner.confirmationActive) return
         const entry = navigation.current
         pageFocusID = entry.view.focusId || ""
         const view = currentPanel && currentPanel.contentItem
@@ -214,7 +289,7 @@ ApplicationWindow {
         revealRoute()
     }
     function revealRoute() {
-        if (!navigation.current || !navigation.current.route.anchor) return
+        if (searching || !navigation.current || !navigation.current.route.anchor) return
         const anchor = navigation.current.route.anchor
         if (page === "appearance" && currentPanel && navigation.current.route.object === "import") {
             if (anchor === "import-json") currentPanel.importSource = "json"
@@ -243,6 +318,7 @@ ApplicationWindow {
         }
         highlightedAnchor = anchor
         highlightedControl = target
+        if (target.enabled) target.forceActiveFocus(Qt.TabFocusReason)
         highlightTimer.restart()
     }
     function dispatchContextAction(captured, key) {
@@ -346,6 +422,7 @@ ApplicationWindow {
         onActivated: {
             if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return }
             if (owner.feedbackHost === settings && owner.closeNotificationDetails()) return
+            if (settings.searching) { settings.clearSearch(true); return }
             if (settings.page === "appearance" && settings.currentPanel && settings.currentPanel.editorOpen) {
                 settings.requestNavigation({action: "route", route: {page: "appearance", anchor: "import-theme"}})
                 return
@@ -366,6 +443,8 @@ ApplicationWindow {
         onActivated: settings.toggleActions() }
     Shortcut { sequence: "Ctrl+,"; autoRepeat: false; enabled: settings.inputAllowed
         onActivated: { if (settings.actionFocusControl) settings.actionFocusControl.forceActiveFocus() } }
+    Shortcut { sequence: "Ctrl+F"; autoRepeat: false; enabled: settings.inputAllowed
+        onActivated: settings.focusSearch() }
     Repeater {
         id: routeBridge
         model: settingsNavigation
@@ -379,6 +458,7 @@ ApplicationWindow {
             function resolveRoute(route) {
                 return send({action: "resolve", route: route}) ? info.resolved : null
             }
+            function search(query) { model.command = JSON.stringify({action: "search", query: query}) }
         }
     }
     ColumnLayout {
@@ -411,34 +491,44 @@ ApplicationWindow {
             Action { objectName: "settings-close"; text: "Close"; onClicked: settings.requestNavigation({action: "close"}) }
         }
         Loader {
-            visible: settings.narrow
+            id: settingsSearch
+            objectName: "settings-search"
             Layout.fillWidth: true
-            sourceComponent: settings.narrow ? runixTextFieldComponent : null
+            sourceComponent: runixTextFieldComponent
             onLoaded: {
-                item.placeholderText = "Filter pages…"
-                item.Accessible.name = "Filter settings pages"
-                item.text = Qt.binding(function() { return settings.pageFilter })
-                item.textEdited.connect(function() { settings.pageFilter = item.text })
+                item.search = true
+                item.placeholderText = "Search settings"
+                item.Accessible.name = "Search settings"
+                item.text = Qt.binding(function() { return settings.searchQuery })
+                item.textEdited.connect(function() { settings.updateSearch(item.text) })
+                item.Keys.pressed.connect(settings.searchKey)
+                item.Keys.shortcutOverride.connect(function(event) {
+                    if (settings.searching && event.modifiers === Qt.NoModifier
+                            && [Qt.Key_Escape, Qt.Key_Up, Qt.Key_Down, Qt.Key_Return, Qt.Key_Enter].includes(event.key))
+                        event.accepted = true
+                })
+                item.KeyNavigation.tab = Qt.binding(function() { return settings.searching ? searchList : null })
             }
         }
         Loader {
             id: categoryPicker
             objectName: "settings-category"
-            visible: settings.narrow
+            visible: settings.narrow && !settings.searching
             Layout.fillWidth: true
             sourceComponent: runixComboBoxComponent
             onLoaded: {
                 item.Accessible.name = "Settings page"
-                item.model = Qt.binding(function() { return settings.filteredPages.map(value => value.label) })
-                item.currentIndex = Qt.binding(function() { return settings.filteredPages.findIndex(value => value.id === settings.page) })
+                item.model = Qt.binding(function() { return settings.pages.map(value => value.label) })
+                item.currentIndex = Qt.binding(function() { return settings.pages.findIndex(value => value.id === settings.page) })
                 item.activated.connect(function(index) {
-                    const target = settings.filteredPages[index]
+                    const target = settings.pages[index]
                     if (target) settings.requestNavigation({action: "route", route: {page: target.id}})
-                    item.currentIndex = Qt.binding(function() { return settings.filteredPages.findIndex(value => value.id === settings.page) })
+                    item.currentIndex = Qt.binding(function() { return settings.pages.findIndex(value => value.id === settings.page) })
                 })
             }
         }
         RowLayout {
+            visible: !settings.searching
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: runixControlStyle.contentInset
@@ -446,16 +536,6 @@ ApplicationWindow {
                 visible: !settings.narrow
                 Layout.preferredWidth: 224
                 Layout.fillHeight: true
-                Loader {
-                    Layout.fillWidth: true
-                    sourceComponent: runixTextFieldComponent
-                    onLoaded: {
-                        item.placeholderText = "Filter pages…"
-                        item.Accessible.name = "Filter settings pages"
-                        item.text = Qt.binding(function() { return settings.pageFilter })
-                        item.textEdited.connect(function() { settings.pageFilter = item.text })
-                    }
-                }
                 ScrollView {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -470,8 +550,7 @@ ApplicationWindow {
                                 id: category
                                 required property var modelData
                                 Layout.fillWidth: true
-                                implicitHeight: visible ? 38 : 0
-                                visible: modelData.label.toLowerCase().includes(settings.pageFilter.toLowerCase())
+                                implicitHeight: 38
                                 readonly property bool selected: modelData.id === settings.page
                                 Rectangle {
                                     anchors.fill: parent
@@ -682,6 +761,115 @@ ApplicationWindow {
                         })
                         Qt.callLater(settings.restoreView)
                     }
+                }
+            }
+        }
+        Item {
+            visible: settings.searching
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            ListView {
+                id: searchList
+                objectName: "settings-search-results"
+                anchors.fill: parent
+                clip: true
+                model: settings.searchResults
+                activeFocusOnTab: settings.searching
+                Accessible.role: Accessible.List
+                Accessible.name: "Settings search results"
+                KeyNavigation.backtab: settingsSearch.item
+                Keys.onPressed: event => settings.searchKey(event)
+                ScrollBar.vertical: runixScrollBarComponent.createObject(searchList, {orientation: Qt.Vertical})
+                delegate: Item {
+                    id: searchRow
+                    required property var modelData
+                    required property int index
+                    property var pressedResult: null
+                    property string pressedQuery: ""
+                    readonly property bool selected: modelData.id === settings.selectedSearchID
+                    readonly property bool hovered: resultMouse.containsMouse
+                    readonly property bool pressed: resultMouse.pressed
+                    width: searchList.width
+                    height: resultText.implicitHeight + 2 * runixControlStyle.formRowSpacing
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: modelData.label
+                    Accessible.description: modelData.path + ". " + modelData.description
+                    Accessible.selected: selected
+                    Accessible.onPressAction: settings.activateSearch(modelData, settings.searchQuery)
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: runixControlStyle.radius
+                        color: searchRow.selected ? runixControlStyle.selectedRow
+                            : resultMouse.pressed ? runixControlStyle.press
+                            : resultMouse.containsMouse ? runixControlStyle.hover : "transparent"
+                    }
+                    Rectangle {
+                        width: 2
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        visible: searchRow.selected
+                        color: runixControlStyle.selectionMarker
+                    }
+                    Column {
+                        id: resultText
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.margins: runixControlStyle.contentInset
+                        spacing: runixControlStyle.settingsDescriptionGap
+                        Label {
+                            width: parent.width
+                            text: searchRow.modelData.label
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.bold: true
+                            color: runixControlStyle.text
+                        }
+                        Label {
+                            width: parent.width
+                            text: searchRow.modelData.path
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: runixControlStyle.secondary
+                        }
+                        Label {
+                            width: parent.width
+                            text: searchRow.modelData.description
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: runixControlStyle.secondary
+                        }
+                    }
+                    MouseArea {
+                        id: resultMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onPressed: {
+                            searchRow.pressedResult = {id: searchRow.modelData.id,
+                                route: Object.assign({}, searchRow.modelData.route)}
+                            searchRow.pressedQuery = settings.searchQuery
+                        }
+                        onClicked: {
+                            const captured = searchRow.pressedResult
+                            const query = searchRow.pressedQuery
+                            searchRow.pressedResult = null
+                            if (captured && captured.id === searchRow.modelData.id)
+                                settings.activateSearch(captured, query)
+                        }
+                        onCanceled: searchRow.pressedResult = null
+                        onDoubleClicked: mouse => { mouse.accepted = true }
+                    }
+                }
+            }
+            Loader {
+                anchors.fill: parent
+                active: settings.searching && settings.searchResults.length === 0
+                sourceComponent: active ? runixEmptyStateComponent : null
+                onLoaded: {
+                    item.kind = "no-results"
+                    item.title = "No Results"
+                    item.description = "Try another settings name or keyword."
                 }
             }
         }
