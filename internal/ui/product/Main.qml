@@ -761,6 +761,7 @@ ApplicationWindow {
                             && window.actionSurface === "search" && !window.onboarding
                         onCalculatorActiveChanged: updateCalculatorActive()
                         function submitQuery(text) {
+                            if (text === info.query) return
                             calculatorInputRevision++
                             window.selectedTarget = {kind: "launchable"}
                             if (calculatorContext && calculatorContext.state)

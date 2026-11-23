@@ -35,6 +35,10 @@ type snapshot struct {
 	Generation        uint64       `json:"generation"`
 	AppliedGeneration uint64       `json:"applied_generation"`
 	Query             string       `json:"query"`
+	QueryRevision     uint64       `json:"query_revision"`
+	RowsRevision      uint64       `json:"rows_revision"`
+	RevealRevision    uint64       `json:"reveal_revision"`
+	RowIDs            []string     `json:"row_ids"`
 	Loading           bool         `json:"loading"`
 	Count             int          `json:"count"`
 	SelectedIndex     int          `json:"selected_index"`
@@ -129,14 +133,16 @@ func Install(
 			a.Reset()
 			return true
 		case "query":
-			a.value.Query = command.Text
-			a.value.Loading = true
+			if !a.changeQuery(command.Text) {
+				return true
+			}
 			a.value.Generation = a.controller.Submit(command.Text)
 			a.value.ReceivedMS = time.Now().UnixMilli()
 		case "select":
 			if a.value.Loading || command.Index < 0 || command.Index >= len(a.records) {
 				return false
 			}
+			a.value.RevealRevision++
 			a.selectRow(command.Index)
 		case "activate":
 			if !a.activateTarget(command.ID, command.Generation) {
@@ -144,10 +150,8 @@ func Install(
 			}
 		case "icons-refresh", "icons-theme":
 			a.icons.Refresh(command.Op == "icons-theme")
-			a.rows.BeginResetModel()
-			a.rows.EndResetModel()
+			a.resetRows()
 		case "icons-stats":
-			// Publish current cache counters without changing rows.
 		default:
 			return false
 		}
@@ -236,17 +240,49 @@ func refreshIndex(records []search.Record, selected string, previous int) int {
 	return previous
 }
 
+// changeQuery compares committed text, not its normalized search representation.
+func (a *Adapter) changeQuery(text string) bool {
+	if text == a.value.Query {
+		return false
+	}
+	a.value.Query = text
+	a.value.QueryRevision++
+	a.value.Loading = true
+	a.selectRow(-1)
+	return true
+}
+
+func (a *Adapter) beginRowsReset() {
+	a.value.RowsRevision++
+	// Let QML capture the old identity-relative viewport before Qt drops delegates.
+	a.publish()
+	a.rows.BeginResetModel()
+}
+
+func (a *Adapter) resetRows() {
+	a.beginRowsReset()
+	a.rows.EndResetModel()
+}
+
 func (a *Adapter) apply(update search.Update) {
-	if a.stopped {
+	if a.stopped || update.Generation != a.value.Generation {
 		return
 	}
 	selected := a.value.SelectedID
 	previous := a.value.SelectedIndex
-	a.rows.BeginResetModel()
+	a.beginRowsReset()
 	a.records = update.Records
+	if cap(a.value.RowIDs) < len(a.records) {
+		a.value.RowIDs = make([]string, len(a.records))
+	} else {
+		clear(a.value.RowIDs)
+		a.value.RowIDs = a.value.RowIDs[:len(a.records)]
+	}
+	for index, record := range a.records {
+		a.value.RowIDs[index] = record.ID
+	}
 	a.rows.EndResetModel()
-	index := refreshIndex(a.records, selected, previous)
-	a.selectRow(index)
+	a.selectRow(refreshIndex(a.records, selected, previous))
 	a.value.Loading = false
 	a.value.Count = len(a.records)
 	a.value.AppliedGeneration = update.Generation
@@ -310,6 +346,7 @@ func (a *Adapter) SetActivationEnabled(enabled bool) {
 func (a *Adapter) Reset() {
 	a.selectRow(-1)
 	a.value.Query = ""
+	a.value.QueryRevision++
 	a.value.Loading = true
 	a.value.Generation = a.controller.Submit("")
 	a.value.ReceivedMS = time.Now().UnixMilli()
@@ -324,8 +361,7 @@ func (a *Adapter) RefreshCatalog(invalidateIcons bool) {
 	}
 	if invalidateIcons {
 		a.icons.Refresh(false)
-		a.rows.BeginResetModel()
-		a.rows.EndResetModel()
+		a.resetRows()
 	}
 	a.value.Loading = true
 	a.value.Generation = a.controller.Submit(a.value.Query)
@@ -339,8 +375,7 @@ func (a *Adapter) RefreshIcons() {
 		return
 	}
 	a.icons.Refresh(false)
-	a.rows.BeginResetModel()
-	a.rows.EndResetModel()
+	a.resetRows()
 	a.publish()
 }
 

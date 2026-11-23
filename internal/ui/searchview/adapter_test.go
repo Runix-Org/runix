@@ -79,6 +79,8 @@ func (s *ActivationSuite) TestRefreshFallsBackToNearestPreviousPosition() {
 	s.Equal(2, refreshIndex(records, "removed", 8))
 	s.Equal(0, refreshIndex(records, "removed", -1))
 	s.Equal(-1, refreshIndex(nil, "removed", 1))
+	s.Equal(2, refreshIndex(records, "last", 0))
+	s.Equal(0, refreshIndex([]search.Record{{ID: "last"}, {ID: "first"}}, "last", 2))
 }
 
 func (s *ActivationSuite) TestStalePressNeverActivatesReplacement() {
@@ -105,4 +107,40 @@ func (s *ActivationSuite) TestStalePressNeverActivatesReplacement() {
 			s.Zero(calls)
 		})
 	}
+}
+
+func (s *ActivationSuite) TestCommittedTextStartsFreshSelectionButSameTextDoesNot() {
+	records := []search.Record{{ID: "first"}, {ID: "last"}}
+	a := &Adapter{records: records, value: snapshot{Query: "item", SelectedIndex: 1, SelectedID: "last"}}
+	s.False(a.changeQuery("item"))
+	s.Equal("last", a.value.SelectedID)
+	s.False(a.value.Loading)
+	for _, text := range []string{"ITEM", "ITEM ", ""} {
+		a.selectRow(1)
+		revision := a.value.QueryRevision
+		s.True(a.changeQuery(text))
+		s.Equal(revision+1, a.value.QueryRevision)
+		s.Empty(a.value.SelectedID)
+		s.Equal(-1, a.value.SelectedIndex)
+		s.True(a.value.Loading)
+		// A catalog refresh of this pending query must still choose the first fresh row.
+		s.Equal(0, refreshIndex(records, a.value.SelectedID, a.value.SelectedIndex))
+		s.False(a.changeQuery(text))
+		s.Equal(revision+1, a.value.QueryRevision)
+	}
+}
+
+func (s *ActivationSuite) TestObsoleteCompletionCannotReplaceCurrentProjection() {
+	a := &Adapter{
+		records: []search.Record{{ID: "current"}},
+		value: snapshot{
+			Generation: 8, AppliedGeneration: 7, Loading: true,
+			SelectedIndex: -1, Query: "new",
+		},
+	}
+	a.apply(search.Update{Generation: 7, Records: []search.Record{{ID: "obsolete"}}})
+	s.Equal([]search.Record{{ID: "current"}}, a.records)
+	s.True(a.value.Loading)
+	s.Equal("new", a.value.Query)
+	s.Empty(a.value.SelectedID)
 }

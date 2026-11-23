@@ -17,14 +17,44 @@ FocusScope {
 
     property var onMoveBoundary: null
     property var onPointerSelection: null
+    property int queryRevision: -1
+    property int rowsRevision: -1
+    property int revealRevision: -1
+    property var viewportAnchor: null
+    property int restoreEpoch: 0
+    property bool queryPending: false
+    function beginning() {
+        list.cancelFlick()
+        list.positionViewAtBeginning()
+    }
+    function captureViewport() {
+        // Keep the first intersecting identity and its clipped offset, not a row index.
+        let first = null
+        for (const child of list.contentItem.children) {
+            if (child.recordKey !== undefined && child.y + child.height > list.contentY
+                    && (!first || child.y < first.y)) first = child
+        }
+        if (first) viewportAnchor = {id: first.recordKey, index: first.rowIndex,
+            offset: list.contentY - first.y}
+    }
+    function restoreViewport() {
+        const ids = info.row_ids || []
+        if (!ids.length || !viewportAnchor) { beginning(); return }
+        let index = ids.indexOf(viewportAnchor.id)
+        if (index < 0) index = Math.min(viewportAnchor.index, ids.length - 1)
+        list.positionViewAtIndex(index, ListView.Beginning)
+        list.forceLayout()
+        const row = list.itemAtIndex(index)
+        if (row) list.contentY = Math.max(list.originY,
+            Math.min(row.y + viewportAnchor.offset,
+                list.originY + Math.max(0, list.contentHeight - list.height)))
+    }
     function command(op, text, index) {
         if (state) state.command = JSON.stringify({op: op, text: text || "", index: index || 0})
     }
     function select(index) {
         if (index < 0 || index >= list.count || info.loading) return false
-        list.cancelFlick()
         command("select", "", index)
-        list.positionViewAtIndex(index, ListView.Contain)
         return true
     }
     function move(delta) {
@@ -57,9 +87,38 @@ FocusScope {
                 empty_state: emptyState.item && emptyState.visible ? emptyState.item.inspect() : null}
     }
     onInfoChanged: {
-        if (!info.loading && info.selected_index >= 0) {
-            list.cancelFlick()
-            list.positionViewAtIndex(info.selected_index, ListView.Contain)
+        if (queryRevision !== info.query_revision) {
+            queryRevision = info.query_revision
+            queryPending = true
+            viewportAnchor = null
+            ++restoreEpoch
+            beginning()
+        }
+        if (rowsRevision !== info.rows_revision) {
+            rowsRevision = info.rows_revision
+            if (!queryPending) captureViewport()
+            // The adapter publishes this intent before resetting the Qt model.
+        }
+        if (revealRevision !== info.reveal_revision) {
+            revealRevision = info.reveal_revision
+            if (!info.loading && info.selected_index >= 0) {
+                ++restoreEpoch
+                list.cancelFlick()
+                list.positionViewAtIndex(info.selected_index, ListView.Contain)
+                captureViewport()
+            }
+        }
+        if (!info.loading) queryPending = false
+    }
+    Connections {
+        target: searchRows
+        function onModelReset() {
+            const epoch = ++root.restoreEpoch
+            Qt.callLater(function() {
+                if (epoch !== root.restoreEpoch) return
+                list.forceLayout()
+                root.restoreViewport()
+            })
         }
     }
     Keys.onUpPressed: move(-1)
@@ -73,7 +132,8 @@ FocusScope {
         anchors.bottomMargin: providerStatus.visible ? providerStatus.height : 0
         clip: true
         model: searchRows
-        currentIndex: root.info.selected_index
+        // Selection is controller-owned; Qt must not reveal it during data refresh.
+        currentIndex: -1
         cacheBuffer: 0
         reuseItems: true
         boundsBehavior: Flickable.StopAtBounds
