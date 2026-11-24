@@ -49,12 +49,27 @@ void inspect_syntax(const MathStructure &value, uint32_t &flags, bool explicit_o
     if (value.isSymbolic() && !single_symbol(value.symbol())) flags |= RUNIX_SYNTAX_UNKNOWN_WORD;
     if (value.isVariable() && !value.variable()->isKnown() &&
         !single_symbol(value.variable()->referenceName())) flags |= RUNIX_SYNTAX_UNKNOWN_WORD;
-    if (value.isFunction() && value.size()) flags |= RUNIX_SYNTAX_FUNCTION;
+    // Resolved zero-argument functions are still structural intent, unlike an
+    // arbitrary identifier. Policy validation has already rejected unsafe ones.
+    if (value.isFunction()) flags |= RUNIX_SYNTAX_FUNCTION;
+    if (value.isVariable()) {
+        switch (value.variable()->id()) {
+        case VARIABLE_ID_TODAY: case VARIABLE_ID_TOMORROW:
+        case VARIABLE_ID_YESTERDAY: case VARIABLE_ID_NOW:
+            flags |= RUNIX_SYNTAX_FUNCTION;
+        }
+    }
     if (value.isVector()) flags |= RUNIX_SYNTAX_VECTOR;
     if (value.isUnit() && value.unit()->isCurrency()) flags |= RUNIX_SYNTAX_CURRENCY;
     if (explicit_operator && value.size() >= 2 && !value.isFunction() && !value.isVector())
         flags |= RUNIX_SYNTAX_OPERATION;
-    for (size_t i = 0; i < value.size(); ++i) inspect_syntax(value[i], flags, explicit_operator);
+    for (size_t i = 0; i < value.size(); ++i) {
+        // Literal builtin text (for example date's calendar name) is data, not
+        // an unknown search word. It remains covered by policy/tree validation.
+        auto *argument = value.isFunction() ? value.function()->getArgumentDefinition(i + 1) : nullptr;
+        if (argument && argument->type() == ARGUMENT_TYPE_TEXT) continue;
+        inspect_syntax(value[i], flags, explicit_operator);
+    }
 }
 
 bool contains_currency(const MathStructure &value, const Unit *except = nullptr) {

@@ -228,6 +228,48 @@ func (s *controllerSuite) TestSuspendResumeAndExplicitRefresh() {
 	s.Empty(c.State().CopyAnswer)
 }
 
+func (s *controllerSuite) TestDynamicResultLifecycleIsRequestBound() {
+	c := s.controller
+	c.Submit(4, "rand()")
+	first := s.call()
+	first.result <- eligible(first.input, "0.125")
+	s.callback()()
+	shown := c.State()
+	s.Equal(QueryReady, shown.Status)
+	s.Equal("0.125", shown.Answer)
+	s.Equal("0.125", shown.CopyAnswer)
+
+	c.Submit(4, "rand()") // Same input revision is a catalog/usage update, not a request.
+	c.SelectionMoved(4)
+	s.Equal(shown.CalculationRevision, c.State().CalculationRevision)
+	s.Equal("0.125", c.State().CopyAnswer)
+	s.Equal(ControllerStats{}, c.Stats())
+	c.RefreshCurrency(1) // Ordinary dynamic expressions do not depend on rates.
+	s.Equal(ControllerStats{}, c.Stats())
+	s.Equal("0.125", c.State().CopyAnswer)
+
+	c.Refresh()
+	s.Empty(c.State().CopyAnswer)
+	refreshed := s.call()
+	refreshed.result <- eligible(refreshed.input, "0.875")
+	s.callback()()
+	s.Equal("0.875", c.State().CopyAnswer)
+
+	c.Submit(5, "rand()+1")
+	edited := s.call()
+	edited.result <- eligible(edited.input, "1.25")
+	s.callback()()
+	s.Equal("1.25", c.State().CopyAnswer)
+
+	c.SetActive(false)
+	s.Empty(c.State().CopyAnswer)
+	c.SetActive(true)
+	resumed := s.call()
+	resumed.result <- eligible(resumed.input, "1.75")
+	s.callback()()
+	s.Equal("1.75", c.State().CopyAnswer)
+}
+
 func (s *controllerSuite) TestCloseJoinsCancellation() {
 	c := s.controller
 	c.Submit(1, "expensive")

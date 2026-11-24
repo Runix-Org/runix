@@ -47,6 +47,23 @@ bool parser_safe(const std::string &text) {
     return true;
 }
 
+// Random builtins resize their result vectors before checking cancellation;
+// Monte Carlo retains every sample for its uncertainty calculation. Enforce the
+// existing tree budget through native argument validation, including computed
+// counts, aliases and calls made from immutable system formulas.
+void bound_random_samples(Calculator &calculator) {
+    const Number maximum(static_cast<long int>(node_limit - 1), 1);
+    for (const auto &[id, index] : {std::pair{FUNCTION_ID_RAND, 2},
+         std::pair{FUNCTION_ID_RANDN, 3}, std::pair{FUNCTION_ID_RAND_POISSON, 2},
+         std::pair{FUNCTION_ID_MONTE_CARLO, 4}}) {
+        auto *function = calculator.getFunctionById(id);
+        if (!function) throw std::runtime_error("A required random function is missing.");
+        auto *argument = dynamic_cast<IntegerArgument *>(function->getArgumentDefinition(index));
+        if (!argument) throw std::runtime_error("A random sample limit cannot be applied.");
+        argument->setMax(&maximum);
+    }
+}
+
 bool forbidden_function(MathFunction *function) {
     if (function->subtype() == SUBTYPE_DATA_SET) return true; // Lazy external data files.
     switch (function->id()) {
@@ -58,8 +75,6 @@ bool forbidden_function(MathFunction *function) {
     case FUNCTION_ID_ROMAN: case FUNCTION_ID_BIJECTIVE: case FUNCTION_ID_BINARY_DECIMAL:
     case FUNCTION_ID_IEEE754_FLOAT:
     case FUNCTION_ID_ERROR: case FUNCTION_ID_WARNING: case FUNCTION_ID_MESSAGE:
-    case FUNCTION_ID_RAND: case FUNCTION_ID_RANDN: case FUNCTION_ID_RAND_POISSON:
-    case FUNCTION_ID_MONTE_CARLO: case FUNCTION_ID_TIME:
     case FUNCTION_ID_REGISTER: case FUNCTION_ID_STACK:
         return true;
     default:
@@ -123,8 +138,7 @@ public:
         for (size_t index = 0; auto *variable = calculator.getVariable(index); ++index) {
             auto &node = graph[variable];
             const int id = variable->id();
-            if (id == VARIABLE_ID_TODAY || id == VARIABLE_ID_TOMORROW || id == VARIABLE_ID_YESTERDAY ||
-                id == VARIABLE_ID_NOW || id == VARIABLE_ID_UPTIME) { node.forbidden = true; continue; }
+            if (id == VARIABLE_ID_UPTIME) { node.forbidden = true; continue; }
             if (variable->isKnown()) {
                 auto *known = static_cast<KnownVariable *>(variable);
                 if (known->isExpression()) formula(calculator, node, known->expression());
@@ -173,6 +187,7 @@ public:
         if (value.isFunction() && !allowed.count(value.function())) return false;
         if (value.isVariable() && !allowed.count(value.variable())) return false;
         if (value.isUnit() && !allowed.count(value.unit())) return false;
+        if (value.isDateTime() && !accurate_date_offset(*value.datetime())) return false;
         for (size_t i = 0; i < value.size(); ++i) {
             if (!validate(value[i], count, depth + 1)) return false;
         }

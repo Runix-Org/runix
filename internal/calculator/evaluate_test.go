@@ -58,13 +58,15 @@ func (s *runtimeSuite) TestReadOnlyPolicyRejectsEffectsAndKeepsEngineUsable() {
 		"save(42,runix_written)", "sqrt(save(42,runix_written))", "runix_written:=42", "runix_written=:42",
 		"load(\"" + path + "\")", "export([1,2],\"" + path + "\")",
 		"command(\"touch " + filepath.Join(dir, "executed") + "\")", "plot(x,0,1)",
+		"addDays(command(\"touch " + filepath.Join(dir, "executed") + "\"),1)",
+		"timestamp(load(\"" + path + "\"))", "days(today,export([1],\"" + path + "\"))",
 		"function(\"save(42,runix_written)\",0)", "latex(\"save(42,runix_written)\",0)",
 		"bin(\"save(42,runix_written)\")", "dec(\"save(42,runix_written)\")",
 		"hex(\"save(42,runix_written)\",0,1)", "geodistance(\"save(42,runix_written)\",0,1,1)",
 		"roman(\"runix_written:=7\",1)", "bijective(\"runix_written:=7\",1)",
 		"bcd(\"runix_written:=7\",1)", "float(\"runix_written:=7\")",
 		"message(\"%s%s%s%s\")", "warning(\"%s%s%s%s\")", "error(\"%s%s%s%s\")",
-		"rand(10)", "randnorm(0,1)", "now+1", "uptime+1",
+		"uptime+1", "register(1)", "stack()",
 		"sum(save(42,runix_written),1,2,x)", "$\\frac{1}{2}$",
 	} {
 		s.Run(input, func() {
@@ -120,7 +122,7 @@ func (s *runtimeSuite) TestDiagnosticMetadataAndInvalidText() {
 	s.Contains(result.Diagnostics[0].Message, "zero")
 }
 
-const expensiveExpression = "sum(sin(x),1,1000000000,x)"
+const expensiveExpression = "sum(sqrt(x),1,1000000000,x)"
 
 func (s *runtimeSuite) TestTimeoutCancellationAndRecovery() {
 	s.eval("1+1")

@@ -18,6 +18,7 @@
 #include <mutex>
 #include <new>
 #include <stdexcept>
+#include "dates.h"
 #include "policy.h"
 #include "intent.h"
 #include "bases.h"
@@ -110,7 +111,9 @@ void evaluate_expression(const std::string &input, runix_calculator_result &resu
     MathStructure parsed, target;
     calculator.parse(&parsed, expression, evaluation.parse_options);
     if (unit_conversion) calculator.parse(&target, target_text, evaluation.parse_options);
-    if (!complete_delimiters(input) || unfinished.isFunction()) result.syntax |= RUNIX_SYNTAX_INCOMPLETE;
+    if (!complete_delimiters(input) ||
+        (unfinished.isFunction() && unfinished.function()->minargs() != 0))
+        result.syntax |= RUNIX_SYNTAX_INCOMPLETE;
     if (stopped()) return;
     size_t count = 0;
     if (!printable(parsed, count)) { result.outcome = RUNIX_INPUT_LIMIT; return; }
@@ -248,6 +251,8 @@ extern "C" int runix_calculator_open(char **error) {
             return 3;
         }
         disable_parse_time_latex(*instance);
+        bound_random_samples(*instance);
+        guard_date_arguments(*instance);
         policy.build(*instance);
         instance_owner = std::move(instance);
         poisoned = false;
