@@ -61,6 +61,7 @@ type calculatorView struct {
 	settingsActive  bool
 	settingsWorker  sync.WaitGroup
 	rateSources     []calculator.CurrencySource
+	help            *calculatorHelp
 	settingsFailure string
 }
 
@@ -137,6 +138,8 @@ func (v *calculatorView) command(c calculatorCommand) bool {
 		v.controller.SelectionMoved(c.InputRevision)
 	case "copy", "copy-expression", "put-answer":
 		return v.act(c)
+	case "help":
+		return v.active && v.value.Visible && v.help != nil && v.help.open()
 	case "refresh-rates":
 		state := v.controller.State()
 		if !v.active || v.currency == nil || v.value.RefreshBusy ||
@@ -273,6 +276,9 @@ func (v *calculatorView) stop() {
 		return
 	}
 	v.stopped = true
+	if v.help != nil {
+		v.help.stop()
+	}
 	if v.refreshCancel != nil {
 		v.refreshCancel()
 		<-v.refreshDone

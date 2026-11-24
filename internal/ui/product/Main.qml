@@ -282,7 +282,8 @@ ApplicationWindow {
     }
     readonly property bool nativePopupActive: {
         const children = Overlay.overlay ? Overlay.overlay.children : []
-        for (const child of children) if (child.visible) return true
+        for (const child of children)
+            if (child.visible && !(child.children || []).some(item => item.runixTooltipContent)) return true
         return false
     }
     readonly property bool notificationFocused: !!notifications.item
@@ -924,6 +925,11 @@ ApplicationWindow {
                                 onLoaded: {
                                     item.state = model
                                     item.selected = Qt.binding(function() { return window.selectedTarget.kind === "calculator" })
+                                    item.helpAllowed = Qt.binding(function() { return window.actionInputAllowed })
+                                    item.helpRequested.connect(function() {
+                                        if (window.actionInputAllowed && window.calculatorInfo.visible)
+                                            model.command = JSON.stringify({action: "help"})
+                                    })
                                     item.moved.connect(search.moveSelection)
                                     item.activated.connect(search.activateCalculator)
                                     item.selectionRequested.connect(function() {

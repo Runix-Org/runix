@@ -2,17 +2,25 @@ package shared
 
 import (
 	"embed"
+	"encoding/base64"
 	"fmt"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
 )
 
-//go:embed *.qml
+//go:embed *.qml *.svg
 var controls embed.FS
 
 // Install exposes the shared native controls to one engine. The engine owns all Qt resources.
 func Install(engine *qml.QQmlApplicationEngine) error {
+	icon, err := controls.ReadFile("calculator-help.svg")
+	if err != nil {
+		return fmt.Errorf("read calculator help icon: %w", err)
+	}
+	iconURL := qt.NewQVariant14("data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(icon))
+	engine.RootContext().SetContextProperty2("runixCalculatorHelpIcon", iconURL)
+	iconURL.Delete()
 	resources := [...]struct{ name, context string }{
 		{"ControlStyle", "runixControlStyle"},
 		{"Keycaps", "runixKeycapsComponent"},

@@ -502,6 +502,9 @@ func Run(args []string, options Options) error {
 		shortcutSetup.activate(serial)
 	}, notificationService, confirmationService)
 	browserPreferences = installBrowserSettings(engine, desktopProvider.Browsers(), notificationService)
+	calculatorUI.help = &calculatorHelp{
+		browsers: desktopProvider.Browsers(), preference: browserPreferences.preference, publisher: notificationService,
+	}
 	shortcutForm = installShortcutForm(engine, shortcutProvider, desktopProvider.Browsers(),
 		defaultBrowserID, func() bool { return browserPreferences.preference != nil },
 		notificationService, confirmationService)

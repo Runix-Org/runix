@@ -323,6 +323,7 @@ Item {
         }
         register("search-query", "textbox", "Search applications, shortcuts and commands", ["focus", "replace", "select"])
         register("calculator-card", "button", "Calculator answer", [])
+        register("calculator-help", "button", "Calculator help", ["focus"])
         semanticDebug.registerControl("footer-notification", control("context-footer").notificationControl,
                                       "button", "Notification details", [], null, false)
         const results = register("search-results", "list", "Search results", ["focus", "select"])

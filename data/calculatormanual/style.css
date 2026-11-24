@@ -1,0 +1,22 @@
+* { box-sizing: border-box; }
+:root { color-scheme: light dark; font: 100%/1.55 system-ui, sans-serif; }
+body { margin: 0; color: CanvasText; background: Canvas; }
+.top, .layout, footer { width: min(68rem, 100% - 2rem); margin-inline: auto; }
+.top { padding: 2rem 0 1.25rem; border-bottom: 1px solid color-mix(in srgb, CanvasText 18%, transparent); }
+.eyebrow { color: #176b58; font-size: .75rem; font-weight: 700; letter-spacing: .12em; }
+h1 { margin: .2rem 0; font-size: clamp(2rem, 7vw, 3rem); line-height: 1.1; }
+h2 { margin: 0 0 .8rem; font-size: 1.45rem; }
+ .layout { display: grid; grid-template-columns: minmax(0, 12rem) minmax(0, 1fr); gap: 2rem; padding: 1.5rem 0 3rem; }
+nav { align-self: start; position: sticky; top: 1rem; display: grid; gap: .45rem; font-size: .9rem; }
+a { color: #176b58; }
+a:focus-visible, code:focus-visible { outline: 3px solid #d78300; outline-offset: 3px; }
+main { min-width: 0; }
+section { scroll-margin-top: 1rem; margin: 0 0 2.5rem; }
+ .example { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, .8fr); gap: .4rem 1rem; align-items: baseline; padding: .65rem 0; border-bottom: 1px solid color-mix(in srgb, CanvasText 14%, transparent); }
+ .math, output { min-width: 0; overflow-wrap: anywhere; }
+ code { min-width: 0; overflow-wrap: anywhere; font: .9em/1.5 ui-monospace, "Cascadia Mono", monospace; background: color-mix(in srgb, CanvasText 7%, Canvas); padding: .12em .3em; border-radius: .2rem; }
+ output { color: color-mix(in srgb, CanvasText 78%, transparent); }
+footer { padding: 1rem 0 2rem; border-top: 1px solid color-mix(in srgb, CanvasText 18%, transparent); font-size: .85rem; }
+@media (prefers-color-scheme: dark) { .eyebrow { color: #8bd5b9; } a { color: #8bd5b9; } }
+ @media (max-width: 56rem) { .layout { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; } nav { position: static; grid-template-columns: repeat(2, minmax(0, 1fr)); } nav strong { grid-column: 1 / -1; } .example { grid-template-columns: minmax(0, 1fr); gap: .2rem; } }
+@media print { :root { color-scheme: light; } body { color: #111; background: white; } .top, .layout, footer { width: 100%; } .layout { display: block; } nav { display: none; } a { color: inherit; text-decoration: none; } section { break-inside: avoid; } .example { grid-template-columns: 1fr 1.2fr .8fr; } }

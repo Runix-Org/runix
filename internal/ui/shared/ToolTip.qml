@@ -4,6 +4,7 @@ import QtQuick.Controls
 ToolTip {
     id: control
     contentItem: Text {
+        readonly property bool runixTooltipContent: true
         text: control.text
         font: control.font
         textFormat: Text.PlainText

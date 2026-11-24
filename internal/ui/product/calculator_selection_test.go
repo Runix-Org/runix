@@ -54,6 +54,47 @@ const calculatorSelectionDriver = `
             console.error("Calculator selection regression at stage " + stage + ": " + message)
             Qt.exit(30 + stage)
         }
+        function find(name, owner) {
+            if (owner.objectName === name) return owner
+            for (const child of owner.children || []) {
+                const found = find(name, child)
+                if (found) return found
+            }
+            return null
+        }
+        function checkHelpInput() {
+            const loader = find("calculator-card", window.contentItem)
+            const card = loader.item, button = card.helpControl
+            let helps = 0, copies = 0, selections = 0
+            const countHelp = function() { helps++ }
+            const countCopy = function() { copies++ }
+            const countSelection = function() { selections++ }
+            card.helpRequested.connect(countHelp)
+            card.activated.connect(countCopy)
+            card.selectionRequested.connect(countSelection)
+            const before = JSON.stringify(window.calculatorInfo)
+            const events = Qt.createQmlObject('import QtTest; TestEvent {}', button)
+            events.mouseMove(button, button.width / 2, button.height / 2, 0, Qt.NoButton, Qt.NoModifier)
+            events.mousePress(button, button.width / 2, button.height / 2, Qt.LeftButton, Qt.NoModifier, 0)
+            events.mouseRelease(button, button.width / 2, button.height / 2, Qt.LeftButton, Qt.NoModifier, 0)
+            window.searchContext.queryControl.forceActiveFocus()
+            for (let i = 0; i < 4 && !button.activeFocus; i++)
+                events.keyClick(Qt.Key_Tab, Qt.NoModifier, 0)
+            if (!button.activeFocus) { fail("help is not reachable with Tab"); return false }
+            events.keyClick(Qt.Key_Return, Qt.NoModifier, 0)
+            events.keyClick(Qt.Key_Space, Qt.NoModifier, 0)
+            events.destroy()
+            card.helpRequested.disconnect(countHelp)
+            card.activated.disconnect(countCopy)
+            card.selectionRequested.disconnect(countSelection)
+            window.searchContext.queryControl.forceActiveFocus()
+            if (helps !== 3 || copies !== 0 || selections !== 0
+                    || window.selectedTarget.kind !== "launchable"
+                    || window.searchInfo.query !== "2+3" || JSON.stringify(window.calculatorInfo) !== before) {
+                fail("help input propagated into Copy, selection or evaluation"); return false
+            }
+            return true
+        }
         onTriggered: {
             if (++ticks > 300) { fail("timed out"); return }
             switch (stage) {
@@ -84,6 +125,7 @@ const calculatorSelectionDriver = `
                         || !window.searchInfo.selected_id) {
                     fail("late answer stole deliberate ordinary selection"); return
                 }
+                if (!checkHelpInput()) return
                 window.searchContext.moveSelection(-1)
                 if (window.selectedTarget.kind !== "calculator") { fail("Up did not enter card"); return }
                 captured = window.contextActions[0]
