@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"runix/internal/formattinglocale"
 	"runix/internal/notifications"
 )
 
@@ -22,18 +23,18 @@ func MessageText(entry notifications.Entry) string {
 	return entry.Title + "\n\n" + entry.Message
 }
 
-func newDetailSnapshot(entry notifications.Entry, missing bool) *detailSnapshot {
+func newDetailSnapshot(entry notifications.Entry, missing bool, format formattinglocale.Formatter) *detailSnapshot {
 	state := map[notifications.Severity]string{
 		notifications.Info: "Information", notifications.Success: "Success",
 		notifications.Warning: "Warning", notifications.Error: "Error", notifications.Progress: "In progress",
 	}[entry.Severity]
 	if entry.Severity == notifications.Progress && entry.Progress != nil {
-		state += fmt.Sprintf(" (%.0f%%)", *entry.Progress*100)
+		state += " (" + format.Percent(*entry.Progress, 0) + ")"
 	}
-	metadata := fmt.Sprintf("Type: %s\nSource: %s\nTime: %s\nOccurrences: %d", state, entry.Source,
-		entry.CreatedAt.Local().Format("2006-01-02 15:04:05 MST (Z07:00)"), entry.Count)
+	metadata := fmt.Sprintf("Type: %s\nSource: %s\nTime: %s\nOccurrences: %s", state, entry.Source,
+		format.DateTime(entry.CreatedAt.Local(), true), format.Unsigned(entry.Count))
 	if !entry.CompletedAt.IsZero() {
-		metadata += "\nCompleted: " + entry.CompletedAt.Local().Format("2006-01-02 15:04:05 MST (Z07:00)")
+		metadata += "\nCompleted: " + format.DateTime(entry.CompletedAt.Local(), true)
 	}
 	parts := make([]string, 0, 3)
 	if entry.Code != "" {
@@ -48,8 +49,8 @@ func newDetailSnapshot(entry notifications.Entry, missing bool) *detailSnapshot 
 }
 
 // DetailText returns the complete readable clipboard content, including available diagnostics.
-func DetailText(entry notifications.Entry) string {
-	detail := newDetailSnapshot(entry, false)
+func DetailText(entry notifications.Entry, format formattinglocale.Formatter) string {
+	detail := newDetailSnapshot(entry, false, format)
 	text := MessageText(entry) + "\n\n" + detail.Metadata
 	if detail.Technical != "" {
 		text += "\n\nTechnical details\n" + detail.Technical

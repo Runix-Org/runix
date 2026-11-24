@@ -21,7 +21,7 @@ bool expect(uint64_t token, const char *input, int outcome, const char *answer =
 
 int main() {
     char *error = nullptr;
-    if (runix_calculator_open(&error) != 0) {
+    if (runix_calculator_open(nullptr, &error) != 0) {
         std::cerr << (error ? error : "Native open failed") << '\n';
         runix_calculator_release(error);
         return 1;

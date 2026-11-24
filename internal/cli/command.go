@@ -84,6 +84,7 @@ func (command *Command) Run(parsed *kong.Context) error {
 	restart := newRestartPlan(command, endpoint)
 	options.Scale = restart.scaleOptions()
 	options.RestartContentLanguage = func() error { return restart.prepare("general", "content-language") }
+	options.RestartFormattingLocale = func() error { return restart.prepare("general", "formatting-locale") }
 	if runErr := product.Run([]string{os.Args[0]}, options); runErr != nil {
 		return runErr
 	}

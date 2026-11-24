@@ -8,8 +8,10 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
 	"github.com/stretchr/testify/suite"
+	"runix/internal/formattinglocale"
 	"runix/internal/notifications"
 	"runix/internal/ui/appearanceview"
+	"runix/internal/ui/localeformat"
 	"runix/internal/ui/notificationview"
 	"runix/internal/ui/shared"
 )
@@ -34,7 +36,9 @@ func (s *NotificationsSuite) TestReadingCopyAndFocusRoundTrip() {
 	s.Require().NoError(shared.Install(engine))
 	service := notifications.New()
 	defer service.Close()
-	adapter, err := notificationview.Install(engine, service)
+	format := localeformat.New(formattinglocale.Policy{Time: "ru-RU", Numeric: "ru-RU", Monetary: "ru-RU"})
+	defer format.Close()
+	adapter, err := notificationview.Install(engine, service, format)
 	s.Require().NoError(err)
 	defer adapter.Stop()
 	published := make(chan uint64, 1)
@@ -224,8 +228,8 @@ ApplicationWindow {
 	s.Equal(fmt.Sprintf("Could not open fixture\n\nTry again.\n\nType: Error\nSource: fixture\n"+
 		"Time: %s\nOccurrences: 1\nCompleted: %s\n\nTechnical details\nError code: FIXTURE_OPEN\n\n"+
 		"Safe diagnostic\n\n<plain text>\nFull diagnostic",
-		publishedEntry.CreatedAt.Local().Format("2006-01-02 15:04:05 MST (Z07:00)"),
-		publishedEntry.CompletedAt.Local().Format("2006-01-02 15:04:05 MST (Z07:00)")),
+		format.DateTime(publishedEntry.CreatedAt.Local(), true),
+		format.DateTime(publishedEntry.CompletedAt.Local(), true)),
 		qt.QGuiApplication_Clipboard().Text())
 	s.True(publishedEntry.Read, "opening details acknowledges the notification")
 	s.Empty(service.Snapshot(), "details do not recreate deleted history")

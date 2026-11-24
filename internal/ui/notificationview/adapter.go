@@ -12,6 +12,7 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
+	"runix/internal/formattinglocale"
 	"runix/internal/notifications"
 )
 
@@ -21,6 +22,7 @@ var document []byte
 // Adapter owns the delivery worker; Stop must precede engine destruction.
 type Adapter struct {
 	service      *notifications.Service
+	format       formattinglocale.Formatter
 	model        *qt.QAbstractListModel
 	timer        *qt.QTimer
 	done         chan struct{}
@@ -36,8 +38,11 @@ type Adapter struct {
 }
 
 // Install exposes a model and an embedded component without creating another window.
-func Install(engine *qml.QQmlApplicationEngine, service *notifications.Service) (*Adapter, error) {
+func Install(engine *qml.QQmlApplicationEngine, service *notifications.Service,
+	format formattinglocale.Formatter,
+) (*Adapter, error) {
 	a := &Adapter{
+		format:  format,
 		service: service, model: qt.NewQAbstractListModel2(engine.QObject),
 		done: make(chan struct{}), stop: make(chan struct{}), last: time.Now(),
 	}
@@ -137,7 +142,7 @@ func Install(engine *qml.QQmlApplicationEngine, service *notifications.Service) 
 			}
 			text := MessageText(entry)
 			if command.Op == "copy-details" {
-				text = DetailText(entry)
+				text = DetailText(entry, a.format)
 			}
 			qt.QGuiApplication_Clipboard().SetText(text)
 		default:
@@ -218,7 +223,7 @@ func (a *Adapter) refresh() {
 		if available {
 			a.viewed = &entry
 		}
-		detail = newDetailSnapshot(*a.viewed, !retained && a.viewed.Persistence != notifications.Ephemeral)
+		detail = newDetailSnapshot(*a.viewed, !retained && a.viewed.Persistence != notifications.Ephemeral, a.format)
 	}
 	data, _ := json.Marshal(struct {
 		Entries       []notifications.Entry `json:"entries"`

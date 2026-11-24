@@ -69,20 +69,24 @@ func (v *calculatorView) settingsPublish() {
 		for _, source := range freshness {
 			label := currencySourceLabel(source.Index)
 			s.Sources = append(s.Sources, calculatorSettingsSource{
-				Index: source.Index, Label: label, Quote: calculatorDate(source.QuoteTime),
-				Checked: calculatorDate(source.CheckedAt), Available: calculatorDate(source.AvailableAt),
-				Error: source.Error, Pending: source.Pending,
+				Index: source.Index, Label: label, Quote: v.calculatorDate(source.QuoteTime, true),
+				Checked:   v.calculatorDate(source.CheckedAt, false),
+				Available: v.calculatorDate(source.AvailableAt, false),
+				Error:     source.Error, Pending: source.Pending,
 			})
 		}
 	}
 	v.publish()
 }
 
-func calculatorDate(value time.Time) string {
+func (v *calculatorView) calculatorDate(value time.Time, dateOnly bool) string {
 	if value.IsZero() {
 		return "unknown"
 	}
-	return value.UTC().Format("2006-01-02 15:04 UTC")
+	if dateOnly {
+		return v.format.Date(value.UTC())
+	}
+	return v.format.DateTime(value.UTC(), false)
 }
 
 func (v *calculatorView) settingsCommand(c calculatorCommand) bool {

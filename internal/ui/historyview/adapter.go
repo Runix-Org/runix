@@ -16,6 +16,7 @@ import (
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
 	"runix/internal/confirmation"
+	"runix/internal/formattinglocale"
 	"runix/internal/notifications"
 	"runix/internal/ui/notificationview"
 )
@@ -35,6 +36,7 @@ type row struct {
 	Icon      string `json:"icon"`
 	LocalTime string `json:"local_time"`
 	Day       string `json:"day"`
+	CountText string `json:"count_text"`
 }
 
 type state struct {
@@ -61,6 +63,7 @@ type command struct {
 // Adapter owns GUI-thread models and bounded background history refreshes.
 type Adapter struct {
 	service           *notifications.Service
+	format            formattinglocale.Formatter
 	confirmations     *confirmation.Service
 	model             *qt.QAbstractListModel
 	state             state
@@ -86,11 +89,13 @@ type Adapter struct {
 // Install exposes historyState and runixHistoryComponent. Stop before engine destruction.
 func Install(
 	engine *qml.QQmlApplicationEngine, service *notifications.Service, confirmations *confirmation.Service,
+	format formattinglocale.Formatter,
 ) (*Adapter, error) {
 	workContext, workCancel := context.WithCancel(context.Background())
 	a := &Adapter{
 		service: service, confirmations: confirmations, model: qt.NewQAbstractListModel2(engine.QObject),
-		state: state{Loading: true, Filter: "All"}, inputAllowed: true, filter: "All", workContext: workContext,
+		format: format,
+		state:  state{Loading: true, Filter: "All"}, inputAllowed: true, filter: "All", workContext: workContext,
 		workCancel: workCancel, instance: nextOwner.Add(1),
 	}
 	a.model.OnRowCount(func(parent *qt.QModelIndex) int {
@@ -208,8 +213,8 @@ func (a *Adapter) refreshAsync() {
 	}()
 }
 
-func project(entries []notifications.Entry, now time.Time) []row {
-	location := now.In(time.Local)
+func project(entries []notifications.Entry, now time.Time, format formattinglocale.Formatter) []row {
+	location := now
 	today := location.Format("2006-01-02")
 	yesterday := location.AddDate(0, 0, -1).Format("2006-01-02")
 	rows := make([]row, 0, len(entries))
@@ -223,7 +228,7 @@ func project(entries []notifications.Entry, now time.Time) []row {
 			}
 			completed++
 		}
-		local := e.CreatedAt.Local()
+		local := e.CreatedAt.In(now.Location())
 		day := "Earlier"
 		if local.Format("2006-01-02") == today {
 			day = "Today"
@@ -231,7 +236,10 @@ func project(entries []notifications.Entry, now time.Time) []row {
 			day = "Yesterday"
 		}
 		icon := string(e.Severity)
-		rows = append(rows, row{Entry: e, Icon: icon, LocalTime: local.Format("Jan 2, 3:04 PM"), Day: day})
+		rows = append(rows, row{
+			Entry: e, Icon: icon, LocalTime: format.DateTime(local, false), Day: day,
+			CountText: format.Unsigned(e.Count),
+		})
 	}
 	return rows
 }
@@ -268,7 +276,7 @@ func (a *Adapter) apply(entries, all []notifications.Entry, loadErr error, unsav
 			unread++
 		}
 	}
-	rows := project(entries, time.Now())
+	rows := project(entries, time.Now(), a.format)
 	if sameActions(rows, a.state.Entries) && len(all) == a.state.TotalCount && unread == a.state.UnreadCount &&
 		!a.state.Loading && a.state.Available == available && (!storageUnavailable || a.warned) {
 		a.state.Entries = rows
@@ -486,7 +494,7 @@ func (a *Adapter) confirmClear() {
 func (a *Adapter) copy(op string, entry notifications.Entry) {
 	text := notificationview.MessageText(entry)
 	if op == "copy-details" {
-		text = notificationview.DetailText(entry)
+		text = notificationview.DetailText(entry, a.format)
 	}
 	qt.QGuiApplication_Clipboard().SetText(text)
 }

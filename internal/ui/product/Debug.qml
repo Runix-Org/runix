@@ -71,7 +71,7 @@ Item {
     }
     function registerFooterControls() {
 		for (const id of ["search-primary-action", "settings-scale-restart", "appearance-import-cancel",
-		                  "network-proxy-cancel", "shortcut-submit"])
+		                  "network-proxy-cancel", "shortcut-submit", "settings-formatting-locale"])
 			delete semanticDebug.controls[id]
         const footer = control("context-footer")
         if (!footer) return
@@ -82,6 +82,9 @@ Item {
             if (settingsWindow.contextActions.some(value => value.id === "settings-scale-restart"))
                 semanticDebug.registerControl("settings-scale-restart", footer.primaryControl,
                     "button", "Restart", ["focus"], null, false, settingsWindow)
+            if (settingsWindow.page === "general" && control("settings-formatting-locale"))
+                semanticDebug.registerControl("settings-formatting-locale", control("settings-formatting-locale"),
+                    "combobox", "Formatting locale", ["focus"], null, false, settingsWindow)
             if (footer.secondaryActionID === "appearance-import-cancel")
                 semanticDebug.registerControl("appearance-import-cancel", footer.secondaryControl,
                     "button", "Cancel import", ["focus"], null, false, settingsWindow)
@@ -328,6 +331,25 @@ Item {
                                 index: index, code: control("settings-content-language").model[index].code,
                                 label: control("settings-content-language").model[index].label})),
                             current_index: control("settings-content-language").currentIndex},
+                        formatting_locale: {
+                            info: {committed: settingsWindow.formattingLocaleInfo.committed,
+                                effective: settingsWindow.formattingLocaleInfo.effective,
+                                pending: settingsWindow.formattingLocaleInfo.pending,
+                                restart_required: settingsWindow.formattingLocaleInfo.restart_required,
+                                invalid: settingsWindow.formattingLocaleInfo.invalid,
+                                categories: settingsWindow.formattingLocaleInfo.categories,
+                                preview: settingsWindow.formattingLocaleInfo.preview,
+                                running_preview: settingsWindow.formattingLocaleInfo.running_preview,
+                                status: settingsWindow.formattingLocaleInfo.status,
+                                error: settingsWindow.formattingLocaleInfo.error,
+                                operation_error: settingsWindow.formattingLocaleInfo.operation_error},
+                            value: control("settings-formatting-locale").displayText,
+                            popup: control("settings-formatting-locale").popup.visible,
+                            filter: control("settings-formatting-locale").filterText,
+                            matches: control("settings-formatting-locale").visibleModelIndices.slice(0, 8).map(index => ({
+                                index: index, code: control("settings-formatting-locale").model[index].code,
+                                label: control("settings-formatting-locale").model[index].label})),
+                            current_index: control("settings-formatting-locale").currentIndex},
                         geometry: {width: settingsWindow.width, height: settingsWindow.height},
                         rendering: {frames: settingsFrames, frame_swapped: settingsFrames > 0,
                                     requests: settingsFrameRequests},

@@ -65,6 +65,15 @@ typedef struct {
     uint32_t source_count;
 } runix_calculator_result;
 
+typedef struct {
+    const char *decimal_point;
+    const char *argument_separator;
+    const char *zero_digit;
+    const char *time_locale;
+    const char *monetary_decimal_point;
+    const char *monetary_zero_digit;
+} runix_calculator_print_options;
+
 /* Ordinary calls are serialized by the host. begin starts the shared 150 ms
  * control window. cancel alone may run concurrently, scoped to that token.
  * evaluate always finishes control before returning; the host joins cancel
@@ -79,7 +88,8 @@ RUNIX_CALCULATOR_API uint32_t runix_calculator_abi(void);
 /* Header version used at build time; libqalculate has no runtime version API. */
 RUNIX_CALCULATOR_API const char *runix_calculator_version(void);
 /* 0: ready, 1: initialization, 2: header version unsupported, 3: missing definitions. */
-RUNIX_CALCULATOR_API int runix_calculator_open(char **error);
+RUNIX_CALCULATOR_API int runix_calculator_open(
+    const runix_calculator_print_options *options, char **error);
 RUNIX_CALCULATOR_API void runix_calculator_release(char *message);
 RUNIX_CALCULATOR_API void runix_calculator_close(void);
 

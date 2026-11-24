@@ -32,6 +32,19 @@ func (s *runtimeSuite) command(program string, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, program, args...)
 }
 
+func (s *runtimeSuite) TestFormattingOptionsBecomeImmutableAtFirstProbe() {
+	runtime := Runtime{}
+	options := PrintOptions{
+		DecimalPoint: ",", ArgumentSeparator: ";", ZeroDigit: "0", TimeLocale: "de-DE",
+	}
+	s.Require().NoError(runtime.SetFormatting(options))
+	s.Require().NoError(runtime.SetFormatting(options))
+	runtime.Probe()
+	s.Require().NoError(runtime.SetFormatting(options))
+	options.DecimalPoint = "."
+	s.Error(runtime.SetFormatting(options))
+}
+
 func (s *runtimeSuite) TestRepeatedLifetimeAndCacheRecovery() {
 	r := Shared()
 	for range 3 {
@@ -85,7 +98,8 @@ func (s *runtimeSuite) TestABIAndInitializationFailures() {
 #include <string.h>
 uint32_t runix_calculator_abi(void) { return ABI; }
 const char *runix_calculator_version(void) { return "fixture"; }
-int runix_calculator_open(char **error) { *error = strdup("fixture failure"); return STATUS; }
+int runix_calculator_open(const void *options, char **error) { ` +
+		`(void)options; *error = strdup("fixture failure"); return STATUS; }
 void runix_calculator_close(void) {}
 void runix_calculator_release(char *error) { free(error); }
 `
@@ -96,13 +110,13 @@ void runix_calculator_release(char *error) { free(error); }
 	}{
 		{"abi", "#define ABI 1\n#define STATUS 0\n" + symbols, IncompatibleABI},
 		{"symbols", "int unrelated(void) { return 0; }", IncompatibleABI},
-		{"initialization", "#define ABI 4\n#define STATUS 1\n" + symbols, Initialization},
-		{"version", "#define ABI 4\n#define STATUS 2\n" + symbols, VersionMismatch},
-		{"definitions", "#define ABI 4\n#define STATUS 3\n" + symbols, Definitions},
+		{"initialization", "#define ABI 5\n#define STATUS 1\n" + symbols, Initialization},
+		{"version", "#define ABI 5\n#define STATUS 2\n" + symbols, VersionMismatch},
+		{"definitions", "#define ABI 5\n#define STATUS 3\n" + symbols, Definitions},
 	}
 	for _, item := range cases {
 		s.Run(item.name, func() {
-			module, status, detail := loadModule(s.compileShared(item.source))
+			module, status, detail := loadModule(s.compileShared(item.source), PrintOptions{})
 			s.Nil(module)
 			s.Equal(item.status, status, detail)
 			s.NotEmpty(detail)

@@ -22,8 +22,12 @@
 #include "policy.h"
 #include "intent.h"
 #include "bases.h"
+#include "presentation.h"
 
 namespace {
+std::string decimal_point = ".";
+std::string argument_separator = ",";
+Presentation presentation;
 std::unique_ptr<Calculator> instance_owner;
 ReadOnlyPolicy policy;
 std::mutex control_mutex;
@@ -173,10 +177,10 @@ void evaluate_expression(const std::string &input, runix_calculator_result &resu
     print.twos_complement = false;
     print.hexadecimal_twos_complement = false;
     if (base) print.min_exp = EXP_NONE;
-    print.decimalpoint_sign = ".";
-    print.comma_sign = ",";
-    print.digit_grouping = DIGIT_GROUPING_NONE;
+    print.decimalpoint_sign = base ? "." : decimal_point;
+    print.comma_sign = base ? "," : argument_separator;
     print.interval_display = INTERVAL_DISPLAY_SIGNIFICANT_DIGITS;
+    print.digit_grouping = DIGIT_GROUPING_NONE;
     print.use_reference_names = true;
     print.number_fraction_format = approximate ? FRACTION_DECIMAL : FRACTION_FRACTIONAL;
     print.is_approximate = &approximate;
@@ -186,11 +190,21 @@ void evaluate_expression(const std::string &input, runix_calculator_result &resu
     if (stopped()) return;
     count = 0;
     if (!printable(answer, count)) { result.outcome = RUNIX_OUTPUT_LIMIT; return; }
+    size_t rendered_bytes = 0;
+    if (!base && !presentation.render(answer, print, rendered_bytes)) {
+        result.outcome = RUNIX_OUTPUT_LIMIT;
+        return;
+    }
+    print.preserve_format = rendered_bytes != 0;
+    print.allow_non_usable = rendered_bytes != 0;
     auto text = base ? answer.number().print(print) : answer.print(print);
     if (base) text += " (base " + std::to_string(base) + ")";
     if (stopped()) return;
     if (text.size() > payload_limit) { result.outcome = RUNIX_OUTPUT_LIMIT; return; }
     print.is_approximate = nullptr;
+    print.allow_non_usable = false;
+    print.decimalpoint_sign = ".";
+    print.comma_sign = ",";
     print.base = 10;
     print.min_exp = EXP_PRECISION;
     print.preserve_format = true;
@@ -226,7 +240,7 @@ void collect_messages(runix_calculator_result &result) {
 }
 }
 
-extern "C" uint32_t runix_calculator_abi(void) { return 4; }
+extern "C" uint32_t runix_calculator_abi(void) { return 5; }
 
 extern "C" const char *runix_calculator_version(void) {
     return RUNIX_VERSION_PART(QALCULATE_MAJOR_VERSION) "."
@@ -234,7 +248,7 @@ extern "C" const char *runix_calculator_version(void) {
         RUNIX_VERSION_PART(QALCULATE_MICRO_VERSION);
 }
 
-extern "C" int runix_calculator_open(char **error) {
+extern "C" int runix_calculator_open(const runix_calculator_print_options *options, char **error) {
     if (QALCULATE_MAJOR_VERSION != 5) {
         set_error(error, "unsupported libqalculate major version");
         return 2;
@@ -242,7 +256,11 @@ extern "C" int runix_calculator_open(char **error) {
     try {
         if (instance_owner) return 0;
         auto instance = std::make_unique<Calculator>();
-        instance->useDecimalPoint(false);
+		decimal_point = options && options->decimal_point && *options->decimal_point
+			? options->decimal_point : ".";
+		argument_separator = options && options->argument_separator && *options->argument_separator
+			? options->argument_separator : ",";
+        presentation.configure(options);
         instance->setPrecision(16);
         instance->setExchangeRatesWarningEnabled(false);
         instance->loadExchangeRates(); // Local data only, before currency definitions.
@@ -318,9 +336,9 @@ extern "C" void runix_calculator_evaluate(uint64_t token, const char *input,
             for (int index = 1; index <= 4; ++index) {
                 const bool selected = index < 3 ? (mask & (1 << (index - 1))) != 0 :
                     index == 3 ? (mask & 4) && (used == 3 || used == 5) : used >= 4;
-                if (selected) result->sources[result->source_count++] =
-                    {index, instance_owner->getExchangeRatesTime(index)};
-            }
+				if (selected) result->sources[result->source_count++] =
+					runix_calculator_currency_source{index, instance_owner->getExchangeRatesTime(index)};
+			}
         }
     } catch (...) { result->outcome = RUNIX_INTERNAL; }
     try {

@@ -243,7 +243,8 @@ FocusScope {
                                 Label {
                                     Layout.fillWidth: true
                                     text: entryRow.modelData.source + " · " + entryRow.modelData.local_time
-                                        + (entryRow.modelData.count > 1 ? " · " + entryRow.modelData.count + " times" : "")
+                                        + (entryRow.modelData.count > 1 ? " · "
+                                            + entryRow.modelData.count_text + " times" : "")
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
                                     color: runixControlStyle.secondary

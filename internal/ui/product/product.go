@@ -21,6 +21,7 @@ import (
 	"runix/internal/contentlanguage"
 	"runix/internal/desktop"
 	"runix/internal/desktopintegration"
+	"runix/internal/formattinglocale"
 	"runix/internal/launchable"
 	"runix/internal/networksettings"
 	"runix/internal/notificationdesktop"
@@ -34,6 +35,7 @@ import (
 	"runix/internal/ui/historyview"
 	"runix/internal/ui/icons"
 	"runix/internal/ui/launcher"
+	"runix/internal/ui/localeformat"
 	"runix/internal/ui/notificationview"
 	"runix/internal/ui/searchview"
 	"runix/internal/ui/shared"
@@ -63,16 +65,18 @@ var shortcutFormDocument []byte
 // Options contains the product's explicit window and activation integrations.
 type Options struct {
 	DebugOptions
-	ActivationSocket       string
-	StartHidden            bool
-	WindowControl          bool
-	InitialOperation       string
-	Scale                  ScaleOptions
-	RestartContentLanguage func() error
+	ActivationSocket        string
+	StartHidden             bool
+	WindowControl           bool
+	InitialOperation        string
+	Scale                   ScaleOptions
+	RestartContentLanguage  func() error
+	RestartFormattingLocale func() error
 }
 
 // Run owns the GUI thread and startup scan until explicit Quit or native close.
 func Run(args []string, options Options) error {
+	formattingEnvironment := formattinglocale.CaptureEnvironment()
 	if options.ActivationSocket == "" {
 		return fmt.Errorf("an activation socket is required")
 	}
@@ -100,6 +104,10 @@ func Run(args []string, options Options) error {
 		return fmt.Errorf("find network settings: %w", configErr)
 	}
 	contentPolicy := contentlanguage.New(configRoot)
+	localeCatalog := localeformat.Catalog()
+	formattingPolicy := formattinglocale.New(configRoot, localeCatalog, formattingEnvironment)
+	displayFormat := localeformat.New(formattingPolicy.Effective())
+	defer displayFormat.Close()
 	networkManager, networkErr := networksettings.New(preferences.New(configRoot))
 	if networkErr != nil {
 		notificationService.Create(notifications.Message{
@@ -110,6 +118,9 @@ func Run(args []string, options Options) error {
 	defer networkManager.Close()
 	calculatorRuntime := calculator.Shared()
 	defer calculatorRuntime.Close()
+	if formatErr := configureCalculatorFormatting(calculatorRuntime, displayFormat); formatErr != nil {
+		return fmt.Errorf("configure calculator formatting: %w", formatErr)
+	}
 	var calculatorUI *calculatorView
 	stopped := false
 	var currencyDelivery atomic.Bool
@@ -155,9 +166,11 @@ func Run(args []string, options Options) error {
 	stopScale := func() {}
 	stopAppearance := func() {}
 	stopContentLanguage := func() {}
+	stopFormattingLocale := func() {}
 	deleteEngine := func() {
 		stopScale()
 		stopContentLanguage()
+		stopFormattingLocale()
 		stopAppearance()
 		desktopNotifications.Stop()
 		engine.Delete()
@@ -168,6 +181,12 @@ func Run(args []string, options Options) error {
 	stopContentLanguage = installContentLanguage(
 		engine, contentPolicy, options.RestartContentLanguage, notificationService,
 	)
+	stopFormattingLocale = installFormattingLocale(
+		engine, formattingPolicy, localeCatalog, options.RestartFormattingLocale, notificationService,
+	)
+	numberLocale := qt.NewQVariant14(formattingPolicy.Effective().Numeric)
+	engine.RootContext().SetContextProperty2("runixNumberLocale", numberLocale)
+	numberLocale.Delete()
 	appearance, appearanceErr := appearanceview.Install(engine)
 	if appearanceErr != nil {
 		deleteEngine()
@@ -180,7 +199,7 @@ func Run(args []string, options Options) error {
 		deleteEngine()
 		return controlsErr
 	}
-	notificationUI, notificationErr := notificationview.Install(engine, notificationService)
+	notificationUI, notificationErr := notificationview.Install(engine, notificationService, displayFormat)
 	if notificationErr != nil {
 		deleteEngine()
 		return notificationErr
@@ -491,11 +510,11 @@ func Run(args []string, options Options) error {
 	if err != nil {
 		return err
 	}
-	historyUI, err = historyview.Install(engine, notificationService, confirmationService)
+	historyUI, err = historyview.Install(engine, notificationService, confirmationService, displayFormat)
 	if err != nil {
 		return err
 	}
-	calculatorUI = installCalculatorView(engine, calculatorRuntime, currencyService, notificationService)
+	calculatorUI = installCalculatorView(engine, calculatorRuntime, currencyService, notificationService, displayFormat)
 	networkUI = installNetworkSettings(engine, networkManager, notificationService)
 	launches = installLaunch(engine, results, lifecycle, registry, notificationService)
 	favorites = installFavorites(engine, history, results, registry.Catalog)

@@ -18,6 +18,7 @@ ApplicationWindow {
     readonly property var pages: navigation.pages || []
     readonly property var searchResults: navigation.searchResults || []
     readonly property var contentLanguageInfo: generalPage.languageInfo
+    readonly property var formattingLocaleInfo: generalPage.formattingInfo
     readonly property bool searching: searchQuery.trim().length > 0
     property string searchQuery: ""
     property string selectedSearchID: ""
@@ -298,6 +299,7 @@ ApplicationWindow {
         }
         const names = {login: "shortcut-autostart", "launcher-layout": "settings-window-reset",
             "content-language": "settings-content-language",
+            "formatting-locale": "settings-formatting-locale",
             "interface-scale": "settings-interface-scale", "toggle-shortcut": "shortcut-record",
             "default-browser": "settings-default-browser", "proxy-mode": "network-proxy-mode",
             "proxy-configure": "network-proxy-configure", "proxy-status": "network-proxy-status",
@@ -597,6 +599,20 @@ ApplicationWindow {
                     id: generalPage
                     property var languageInfo: ({choices: [], committed: "en", effective: "en"})
                     property var languageBox: null
+                    property var formattingInfo: ({choices: [], committed: "system", effective: "system"})
+                    property var formattingBox: null
+                    Repeater {
+                        id: formattingCommands
+                        model: formattingLocaleState
+                        delegate: Item {
+                            readonly property var info: JSON.parse(model.snapshot)
+                            onInfoChanged: {
+                                generalPage.formattingInfo = info
+                                if (generalPage.formattingBox) generalPage.formattingBox.refresh()
+                            }
+                            function send(value) { model.command = JSON.stringify(value) }
+                        }
+                    }
                     Repeater {
                         id: languageCommands
                         model: contentLanguageState
@@ -612,15 +628,22 @@ ApplicationWindow {
                     readonly property Item actionFocusControl: settings.find("shortcut-autostart", generalPage)
                     readonly property string actionRevision: JSON.stringify([owner.shortcutInfo.busy,
                         owner.shortcutInfo.recording, languageInfo.committed, languageInfo.effective,
-                        languageInfo.pending, languageInfo.restart_required, languageInfo.operation_error])
+                        languageInfo.pending, languageInfo.restart_required, languageInfo.operation_error,
+                        formattingInfo.committed, formattingInfo.effective, formattingInfo.pending,
+                        formattingInfo.restart_required, formattingInfo.operation_error])
                     readonly property var contextActions: (languageInfo.restart_required ? [
                         {id: "settings-content-language-restart", label: "Restart",
-                            enabled: !languageInfo.pending, busy: !!languageInfo.pending}] : []).concat([
+                            enabled: !languageInfo.pending, busy: !!languageInfo.pending}] : []).concat(
+                        formattingInfo.restart_required ? [{id: "settings-formatting-locale-restart", label: "Restart",
+                            enabled: !formattingInfo.pending, busy: !!formattingInfo.pending}] : []).concat([
                         {id: "reset-launcher-layout", label: "Reset launcher layout", enabled: true, busy: false}])
                     function dispatchAction(id) {
                         if (id === "settings-content-language-restart") {
                             if (!languageInfo.restart_required || languageInfo.pending) return false
                             languageCommands.itemAt(0).send({action: "restart"})
+                        } else if (id === "settings-formatting-locale-restart") {
+                            if (!formattingInfo.restart_required || formattingInfo.pending) return false
+                            formattingCommands.itemAt(0).send({action: "restart"})
                         } else if (id === "reset-launcher-layout") owner.resetLauncherLayout()
                         else return false
                         return true
@@ -655,6 +678,17 @@ ApplicationWindow {
                                 item.description = "Choose the language for application names and descriptions. "
                                     + "Date and number formats stay unchanged. Missing translations use original text."
                                 item.contentComponent = languageRow
+                            }
+                        }
+                        Loader {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
+                            Layout.minimumWidth: 0
+                            sourceComponent: runixSettingsSectionComponent
+                            onLoaded: {
+                                item.title = "Formatting"
+                                item.description = "Choose date, time and number formats. Application names and the interface language stay unchanged."
+                                item.contentComponent = formattingRow
                             }
                         }
                         Loader {
@@ -703,6 +737,72 @@ ApplicationWindow {
                     function languageLabel(code) {
                         const choice = (languageInfo.choices || []).find(value => value.code === code)
                         return choice ? choice.label : code
+                    }
+                    Component {
+                        id: formattingRow
+                        Loader {
+                            sourceComponent: runixSettingsRowComponent
+                            onLoaded: {
+                                item.label = "Formatting locale"
+                                item.anchorId = "formatting-locale"
+                                item.description = "Choose date, time and number formats. Saving applies after an explicit restart."
+                                item.pending = Qt.binding(function() { return !!generalPage.formattingInfo.pending })
+                                item.status = Qt.binding(function() {
+                                    const info = generalPage.formattingInfo
+                                    const selected = info.preview || {}
+                                    const running = info.running_preview || {}
+                                    const restart = info.restart_required
+                                        ? "Restart required. Running " + generalPage.formattingLabel(info.effective) + ": "
+                                            + (running.date || "") + " · " + (running.number || "") + ". " : ""
+                                    return restart + "Selected preview: " + (selected.date || "") + " · "
+                                        + (selected.date_time || "") + " · " + (selected.number || "") + " · "
+                                        + (selected.percent || "") + (info.status ? " · " + info.status : "")
+                                })
+                                item.errorText = Qt.binding(function() {
+                                    return generalPage.formattingInfo.operation_error || generalPage.formattingInfo.error || ""
+                                })
+                                item.editorComponent = formattingEditor
+                                item.revealRequested.connect(generalPage.reveal)
+                            }
+                        }
+                    }
+                    function formattingLabel(code) {
+                        const choice = (formattingInfo.choices || []).find(value => value.code === code)
+                        return choice ? choice.label : code
+                    }
+                    Component {
+                        id: formattingEditor
+                        Loader {
+                            id: formattingPicker
+                            objectName: "settings-formatting-locale"
+                            sourceComponent: runixComboBoxComponent
+                            onLoaded: {
+                                generalPage.formattingBox = formattingPicker
+                                item.Accessible.name = "Formatting locale"
+                                item.Accessible.description = Qt.binding(function() {
+                                    return generalPage.formattingInfo.error || "Choose a format locale. Restart to apply."
+                                })
+                                item.searchable = true
+                                item.textRole = "label"
+                                item.searchRole = "search"
+                                item.enabled = Qt.binding(function() { return !generalPage.formattingInfo.pending })
+                                item.activated.connect(function(index) {
+                                    const choice = generalPage.formattingInfo.choices[index]
+                                    if (choice && !generalPage.formattingInfo.pending)
+                                        formattingCommands.itemAt(0).send({action: "save", code: choice.code})
+                                    refresh()
+                                })
+                                refresh()
+                            }
+                            function refresh() {
+                                if (!item) return
+                                const info = generalPage.formattingInfo
+                                if (JSON.stringify(item.model) !== JSON.stringify(info.choices)) item.model = info.choices
+                                item.currentIndex = info.invalid ? -1 : info.choices.findIndex(value => value.code === info.committed)
+                                item.displayText = info.invalid ? "Invalid saved value; choose a supported locale"
+                                    : generalPage.formattingLabel(info.committed)
+                            }
+                        }
                     }
                     Component {
                         id: languageEditor

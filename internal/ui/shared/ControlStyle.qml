@@ -1,6 +1,13 @@
 import QtQuick
 
 QtObject {
+    // Per-engine startup policy; laboratory fixtures use the deterministic neutral locale.
+    readonly property var numberLocale: Qt.locale(typeof runixNumberLocale !== "undefined" ? runixNumberLocale : "C")
+    function number(value, precision) { return Number(value).toLocaleString(numberLocale, "f", precision) }
+    function integer(value) { return number(value, 0) }
+    function percent(ratio, precision) {
+        return number(ratio * 100, precision) + numberLocale.percent
+    }
     readonly property color text: activeAppearance.foregrounds.primary
     readonly property color secondary: activeAppearance.foregrounds.secondary
     readonly property color placeholder: activeAppearance.foregrounds.placeholder

@@ -22,7 +22,8 @@ static int fail(char **error, int status, const char *message) {
     return status;
 }
 
-int runix_loader_open(const char *path, runix_calculator_module **module, char **error) {
+int runix_loader_open(const char *path, const runix_calculator_print_options *options,
+                      runix_calculator_module **module, char **error) {
     *module = NULL;
     *error = NULL;
     void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
@@ -30,14 +31,15 @@ int runix_loader_open(const char *path, runix_calculator_module **module, char *
 
     uint32_t (*abi)(void) = (uint32_t (*)(void))dlsym(handle, "runix_calculator_abi");
     const char *(*version)(void) = (const char *(*)(void))dlsym(handle, "runix_calculator_version");
-    int (*open)(char **) = (int (*)(char **))dlsym(handle, "runix_calculator_open");
+    int (*open)(const runix_calculator_print_options *, char **) =
+        (int (*)(const runix_calculator_print_options *, char **))dlsym(handle, "runix_calculator_open");
     void (*close)(void) = (void (*)(void))dlsym(handle, "runix_calculator_close");
     void (*release)(char *) = (void (*)(char *))dlsym(handle, "runix_calculator_release");
     if (!abi || !version || !open || !close || !release) {
         dlclose(handle);
         return fail(error, 2, "The calculator bridge is missing required ABI symbols. Rebuild runix.");
     }
-    if (abi() != 4) {
+    if (abi() != 5) {
         dlclose(handle);
         return fail(error, 2, "The calculator bridge ABI is not supported. Rebuild runix.");
     }
@@ -47,7 +49,7 @@ int runix_loader_open(const char *path, runix_calculator_module **module, char *
         return fail(error, 3, "Not enough memory to load the calculator bridge.");
     }
     char *native_error = NULL;
-    int status = open(&native_error);
+    int status = open(options, &native_error);
     if (status != 0) {
         int result = fail(error, status == 2 ? 4 : status == 3 ? 5 : 3, native_error);
         release(native_error);

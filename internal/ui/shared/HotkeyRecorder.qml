@@ -83,7 +83,7 @@ Popup {
             objectName: "recorder-countdown"
             Layout.fillWidth: true
             visible: root.phase === "ready"
-            text: "Saving in " + (Math.max(0, root.countdownMs) / 1000).toFixed(1) + " s. Enter saves now."
+            text: "Saving in " + runixControlStyle.number(Math.max(0, root.countdownMs) / 1000, 1) + " s. Enter saves now."
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: runixControlStyle.secondary

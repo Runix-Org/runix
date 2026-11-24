@@ -13,6 +13,7 @@ import (
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
 	"runix/internal/calculator"
+	"runix/internal/formattinglocale"
 	"runix/internal/notifications"
 )
 
@@ -49,6 +50,7 @@ type calculatorSnapshot struct {
 type calculatorView struct {
 	model           *qt.QAbstractListModel
 	runtime         *calculator.Runtime
+	format          formattinglocale.Formatter
 	currency        *calculator.CurrencyService
 	publisher       notifications.Publisher
 	controller      *calculator.Controller
@@ -73,9 +75,11 @@ const (
 func installCalculatorView(
 	engine *qml.QQmlApplicationEngine, native *calculator.Runtime,
 	currency *calculator.CurrencyService, publisher notifications.Publisher,
+	format formattinglocale.Formatter,
 ) *calculatorView {
 	v := &calculatorView{
 		model: qt.NewQAbstractListModel(), runtime: native, currency: currency, publisher: publisher,
+		format: format,
 	}
 	v.value.Availability.Status = calculator.NotLoaded
 	v.model.OnRowCount(func(parent *qt.QModelIndex) int {
@@ -176,12 +180,12 @@ func (v *calculatorView) apply(s calculator.Snapshot) {
 	if s.Reason == calculator.IntentCurrencyAbsent {
 		v.value.Answer = "Exchange rates are unavailable. Update exchange rates to try again."
 	} else if s.CurrencyUsed && v.currency != nil {
-		v.value.Warning = currencyWarning(v.currency.StateForSources(s.CurrencySources))
+		v.value.Warning = currencyWarning(v.currency.StateForSources(s.CurrencySources), v.format)
 	}
 	v.settingsPublish()
 }
 
-func currencyWarning(sources []calculator.CurrencyFreshness) string {
+func currencyWarning(sources []calculator.CurrencyFreshness, format formattinglocale.Formatter) string {
 	var lines []string
 	for _, source := range sources {
 		if !source.Stale {
@@ -191,7 +195,7 @@ func currencyWarning(sources []calculator.CurrencyFreshness) string {
 			if value.IsZero() {
 				return "unknown"
 			}
-			return value.UTC().Format("2006-01-02")
+			return format.Date(value.UTC())
 		}
 		lines = append(lines, fmt.Sprintf("Rates may be old. Quote date: %s. Last checked: %s. Available data: %s.",
 			date(source.QuoteTime), date(source.CheckedAt), date(source.AvailableAt)))

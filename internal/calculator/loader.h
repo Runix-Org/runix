@@ -5,7 +5,8 @@
 
 typedef struct runix_calculator_module runix_calculator_module;
 /* Loader-owned messages must be released with runix_loader_release. */
-int runix_loader_open(const char *path, runix_calculator_module **module, char **error);
+int runix_loader_open(const char *path, const runix_calculator_print_options *options,
+                      runix_calculator_module **module, char **error);
 const char *runix_loader_version(runix_calculator_module *module);
 void runix_loader_begin(runix_calculator_module *module, uint64_t token);
 void runix_loader_evaluate(runix_calculator_module *module, uint64_t token,

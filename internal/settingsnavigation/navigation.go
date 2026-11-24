@@ -80,6 +80,14 @@ var settings = []Setting{
 		Route:       Route{Page: General, Anchor: "content-language"},
 	},
 	{
+		ID: "formatting-locale", Label: "Formatting locale", Category: "General",
+		Description: "Choose date, time and number formats; restart separately to apply",
+		Keywords: []string{
+			"locale", "region", "format", "date", "time", "number", "локаль", "формат", "даты", "время", "числа",
+		},
+		Route: Route{Page: General, Anchor: "formatting-locale"},
+	},
+	{
 		ID: "login", Label: "Start at login", Description: "Open runix when you sign in", Category: "General",
 		Keywords: []string{"startup", "autostart", "запуск", "автозапуск"},
 		Route:    Route{Page: General, Anchor: "login"},

@@ -11,8 +11,10 @@ import (
 	"github.com/mappu/miqt/qt6/qml"
 	"github.com/stretchr/testify/suite"
 	"runix/internal/confirmation"
+	"runix/internal/formattinglocale"
 	"runix/internal/notifications"
 	"runix/internal/ui/appearanceview"
+	"runix/internal/ui/localeformat"
 	"runix/internal/ui/shared"
 	"runix/internal/usage"
 )
@@ -74,7 +76,9 @@ func (s *HistoryConfirmationSuite) TestCancelHideAndConfirmClearUseFreshRequests
 	s.Require().NoError(err)
 	presenter.SetVisible(true)
 	defer presenter.Close()
-	adapter, err := Install(engine, service, confirmations)
+	format := localeformat.New(formattinglocale.Policy{Time: "C", Numeric: "C", Monetary: "C"})
+	defer format.Close()
+	adapter, err := Install(engine, service, confirmations, format)
 	s.Require().NoError(err)
 	defer adapter.Stop()
 

@@ -318,12 +318,12 @@ ScrollView {
                     required property var modelData
                     Layout.fillWidth: true
                     readonly property var diagnostic: modelData.diagnostic
-                    text: modelData.name + ": " + Number(diagnostic.minimum).toFixed(2)
-                        + ":1 / target " + Number(diagnostic.target).toFixed(1)
+                    text: modelData.name + ": " + runixControlStyle.number(diagnostic.minimum, 2)
+                        + ":1 / target " + runixControlStyle.number(diagnostic.target, 1)
                         + ":1 · " + (diagnostic.target === 0 ? "Not rated" : diagnostic.passing ? "Pass" : "Below target")
                         + " · " + (diagnostic.changed ? "Adjusted" : "Original")
                         + "\nWorst sample: " + diagnostic.worst.context + " on " + root.colorLabel(diagnostic.worst.color)
-                        + " · y=" + Number(diagnostic.worst.y).toFixed(3)
+                        + " · y=" + runixControlStyle.number(diagnostic.worst.y, 3)
                     textFormat: Text.PlainText; wrapMode: Text.Wrap; color: runixControlStyle.text
                 }
             }
@@ -430,17 +430,18 @@ ScrollView {
                 separator: false
                 pending: root.scaleInfo.busy
                 errorText: root.scaleInfo.error
-                statusText: root.scaleInfo.restart_required ? "Restart required. Running scale: "
-                    + root.scaleInfo.effective_percent + "%" : "Running scale: " + root.scaleInfo.effective_percent + "%"
+                statusText: (root.scaleInfo.restart_required ? "Restart required. Running scale: " : "Running scale: ")
+                    + runixControlStyle.percent(root.scaleInfo.effective_percent / 100, 0)
                 editor: Component {
                     Loader {
                         objectName: "settings-interface-scale"
                         sourceComponent: runixComboBoxComponent
                         onLoaded: {
                             root.scaleControl = item
-                            item.model = root.scaleChoices.map(percent => percent + "%")
+                            item.model = root.scaleChoices.map(percent => runixControlStyle.percent(percent / 100, 0))
                             item.currentIndex = Qt.binding(() => root.scaleChoices.indexOf(root.scaleInfo.percent))
-                            item.displayText = Qt.binding(() => Number(root.scaleInfo.percent.toFixed(2)) + "%")
+                            item.displayText = Qt.binding(() => runixControlStyle.percent(root.scaleInfo.percent / 100,
+                                Number.isInteger(root.scaleInfo.percent) ? 0 : 2))
                             item.enabled = Qt.binding(() => !root.scaleInfo.busy)
                             item.Accessible.name = "Interface scale"
                             item.activated.connect(index => scaleCommands.itemAt(0).send({action: "save", percent: root.scaleChoices[index]}))

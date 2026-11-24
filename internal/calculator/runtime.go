@@ -11,6 +11,7 @@ package calculator
 import "C"
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -102,13 +103,25 @@ func DescribeAvailability(state Availability) (string, string) {
 	return status, guidance
 }
 
+type PrintOptions struct {
+	DecimalPoint         string
+	ArgumentSeparator    string
+	ZeroDigit            string
+	TimeLocale           string
+	MonetaryDecimalPoint string
+	MonetaryZeroDigit    string
+}
+
 // Runtime serializes the lifetime of the process-wide Calculator instance.
 // Use Shared; a zero Runtime has no embedded payload.
 type Runtime struct {
-	mu      sync.Mutex
-	payload []byte
-	module  *C.runix_calculator_module
-	state   Availability
+	mu            sync.Mutex
+	payload       []byte
+	module        *C.runix_calculator_module
+	state         Availability
+	formatting    PrintOptions
+	formattingSet bool
+	probed        bool
 }
 
 var processRuntime = Runtime{payload: calculatordata.Source, state: Availability{Status: NotLoaded}}
@@ -131,14 +144,31 @@ func (r *Runtime) Probe() Availability {
 	return r.probeLocked()
 }
 
+// SetFormatting configures native printing before the runtime is first probed.
+// Reapplying identical options is safe at any time; changing them requires restart.
+func (r *Runtime) SetFormatting(options PrintOptions) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.formattingSet && r.formatting == options {
+		return nil
+	}
+	if r.probed || r.module != nil {
+		return errors.New("calculator formatting is immutable after the first probe")
+	}
+	r.formatting = options
+	r.formattingSet = true
+	return nil
+}
+
 func (r *Runtime) probeLocked() Availability {
+	r.probed = true
 	path, err := extractPayload(r.payload)
 	if err != nil {
 		r.state = Availability{Status: CacheFailure, Detail: err.Error(), Path: path}
 		return r.state
 	}
 	if r.module == nil {
-		module, status, detail := loadModule(path)
+		module, status, detail := loadModule(path, r.formatting)
 		if status != Available {
 			r.state = Availability{Status: status, Detail: detail, Path: path}
 			return r.state
@@ -160,12 +190,29 @@ func (r *Runtime) Close() {
 	r.state = Availability{Status: NotLoaded}
 }
 
-func loadModule(path string) (*C.runix_calculator_module, Status, string) {
+func loadModule(path string, options PrintOptions) (*C.runix_calculator_module, Status, string) {
 	cpath := C.CString(path)
 	defer C.free(unsafe.Pointer(cpath))
+	decimal := C.CString(options.DecimalPoint)
+	separator := C.CString(options.ArgumentSeparator)
+	zero := C.CString(options.ZeroDigit)
+	timeLocale := C.CString(options.TimeLocale)
+	monetaryDecimal := C.CString(options.MonetaryDecimalPoint)
+	monetaryZero := C.CString(options.MonetaryZeroDigit)
+	defer C.free(unsafe.Pointer(decimal))
+	defer C.free(unsafe.Pointer(separator))
+	defer C.free(unsafe.Pointer(zero))
+	defer C.free(unsafe.Pointer(timeLocale))
+	defer C.free(unsafe.Pointer(monetaryDecimal))
+	defer C.free(unsafe.Pointer(monetaryZero))
+	nativeOptions := C.runix_calculator_print_options{
+		decimal_point: decimal, argument_separator: separator,
+		zero_digit: zero, time_locale: timeLocale,
+		monetary_decimal_point: monetaryDecimal, monetary_zero_digit: monetaryZero,
+	}
 	var module *C.runix_calculator_module
 	var message *C.char
-	code := C.runix_loader_open(cpath, &module, &message)
+	code := C.runix_loader_open(cpath, &nativeOptions, &module, &message)
 	defer C.runix_loader_release(message)
 	if code == 0 {
 		return module, Available, ""

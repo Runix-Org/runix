@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/suite"
 	"runix/internal/calculator"
+	"runix/internal/formattinglocale"
+	"runix/internal/ui/localeformat"
 )
 
 type calculatorViewSuite struct{ suite.Suite }
@@ -38,12 +40,14 @@ func (s *calculatorViewSuite) TestCapturedCommandsRejectReplacedOrInactiveAnswer
 
 func (s *calculatorViewSuite) TestStaleWarningKeepsUnknownDatesAndAvailableDataSeparate() {
 	available := time.Date(2026, time.November, 20, 0, 0, 0, 0, time.UTC)
-	warning := currencyWarning([]calculator.CurrencyFreshness{{Stale: true, AvailableAt: available}})
+	format := localeformat.New(formattinglocale.Policy{Time: "de-DE", Numeric: "de-DE", Monetary: "de-DE"})
+	defer format.Close()
+	warning := currencyWarning([]calculator.CurrencyFreshness{{Stale: true, AvailableAt: available}}, format)
 	s.Contains(warning, "Quote date: unknown")
 	s.Contains(warning, "Last checked: unknown")
-	s.Contains(warning, "Available data: 2026-11-20")
+	s.Contains(warning, "Available data: "+format.Date(available))
 	s.NotContains(warning, "0001")
-	s.Empty(currencyWarning([]calculator.CurrencyFreshness{{Fresh: true, AvailableAt: available}}))
+	s.Empty(currencyWarning([]calculator.CurrencyFreshness{{Fresh: true, AvailableAt: available}}, format))
 }
 
 func (s *calculatorViewSuite) TestSettingsRejectsStaleHiddenAndBusyCommands() {

@@ -272,7 +272,7 @@ func (s *runtimeSuite) TestSupplementaryBYNRefreshTracksItsActualSource() {
 }
 
 func (s *runtimeSuite) TestNativeDefinitionClosureAndTokenIsolation() {
-	flags, err := s.command("pkg-config", "--cflags", "--libs", "libqalculate", "gmp", "mpfr").Output()
+	flags, err := s.command("pkg-config", "--cflags", "--libs", "libqalculate", "gmp", "mpfr", "Qt6Core").Output()
 	s.Require().NoError(err)
 	path := filepath.Join(s.T().TempDir(), "native-policy")
 	args := []string{"-std=c++17", "-O2", "-pthread", "testdata/native_policy.cpp", "-o", path}

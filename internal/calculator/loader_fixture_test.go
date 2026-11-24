@@ -39,7 +39,7 @@ int main(int argc, char **argv) {
         prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program)) return 2;
     runix_calculator_module *module = NULL;
     char *error = NULL;
-    int status = runix_loader_open(argv[1], &module, &error);
+    int status = runix_loader_open(argv[1], NULL, &module, &error);
     printf("status=%d: %s\n", status, error ? error : "");
     runix_loader_release(error);
     runix_loader_close(module);

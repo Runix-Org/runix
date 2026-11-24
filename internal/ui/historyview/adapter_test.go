@@ -5,7 +5,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/formattinglocale"
 	"runix/internal/notifications"
+	"runix/internal/ui/localeformat"
 )
 
 type HistoryProjectionSuite struct{ suite.Suite }
@@ -14,13 +16,15 @@ func TestHistoryProjectionSuite(t *testing.T) { suite.Run(t, new(HistoryProjecti
 
 func (s *HistoryProjectionSuite) TestProjectionUsesNewestFirstAndLocalCalendarGroups() {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.Local)
+	format := localeformat.New(formattinglocale.Policy{Time: "en-GB", Numeric: "en-GB", Monetary: "en-GB"})
+	defer format.Close()
 	entries := []notifications.Entry{
 		{ID: 3, Severity: notifications.Error, CreatedAt: now},
 		{ID: 2, Severity: notifications.Warning, CreatedAt: now.AddDate(0, 0, -1)},
 		{ID: 1, Severity: notifications.Info, CreatedAt: now.AddDate(0, 0, -2)},
 	}
 
-	rows := project(entries, now)
+	rows := project(entries, now, format)
 	s.Require().Len(rows, 3)
 	s.Equal(uint64(3), rows[0].ID)
 	s.Equal("error", rows[0].Icon)
@@ -29,23 +33,62 @@ func (s *HistoryProjectionSuite) TestProjectionUsesNewestFirstAndLocalCalendarGr
 	s.Equal("Yesterday", rows[1].Day)
 	s.Equal(uint64(1), rows[2].ID)
 	s.Equal("Earlier", rows[2].Day)
+	s.Equal(format.DateTime(now, false), rows[0].LocalTime)
+}
+
+func (s *HistoryProjectionSuite) TestMaximumUnsignedCountKeepsExactLocalizedValue() {
+	now := time.Now()
+	format := localeformat.New(formattinglocale.Policy{Time: "en-GB", Numeric: "en-GB", Monetary: "en-GB"})
+	defer format.Close()
+	const maximum = ^uint64(0)
+	entries := []notifications.Entry{{ID: 1, CreatedAt: now, Count: maximum}}
+	rows := project(entries, now, format)
+	s.Require().Len(rows, 1)
+	s.Equal("18,446,744,073,709,551,615", rows[0].CountText)
+	s.Equal(maximum, rows[0].Count)
+	s.Equal(maximum, entries[0].Count)
+}
+
+func (s *HistoryProjectionSuite) TestLocaleKeepsDSTDayMembershipAndStoredInstants() {
+	zone, err := time.LoadLocation("America/New_York")
+	s.Require().NoError(err)
+	now := time.Date(2026, 11, 2, 0, 30, 0, 0, zone)
+	firstFold := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)
+	secondFold := firstFold.Add(time.Hour)
+	entries := []notifications.Entry{
+		{ID: 3, CreatedAt: now.UTC()},
+		{ID: 2, CreatedAt: secondFold},
+		{ID: 1, CreatedAt: firstFold},
+	}
+	format := localeformat.New(formattinglocale.Policy{Time: "ru-RU", Numeric: "ru-RU", Monetary: "ru-RU"})
+	defer format.Close()
+	rows := project(entries, now, format)
+	s.Require().Len(rows, 3)
+	s.Equal("Today", rows[0].Day)
+	s.Equal("Yesterday", rows[1].Day)
+	s.Equal("Yesterday", rows[2].Day)
+	s.Equal(format.DateTime(secondFold.In(zone), false), rows[1].LocalTime)
+	s.Equal(secondFold, rows[1].CreatedAt)
+	s.Equal(firstFold, rows[2].CreatedAt)
 }
 
 func (s *HistoryProjectionSuite) TestProjectionBoundsCompletedHistoryAndRetainsLiveProgress() {
 	now := time.Now()
+	format := localeformat.New(formattinglocale.Policy{Time: "C", Numeric: "C", Monetary: "C"})
+	defer format.Close()
 	entries := make([]notifications.Entry, 501)
 	for i := range entries {
 		entries[i] = notifications.Entry{
 			ID: uint64(501 - i), Severity: notifications.Success, CreatedAt: now, CompletedAt: now,
 		}
 	}
-	rows := project(entries, now)
+	rows := project(entries, now, format)
 	s.Require().Len(rows, 500)
 	s.Equal(uint64(501), rows[0].ID)
 	s.Equal(uint64(2), rows[len(rows)-1].ID)
 
 	entries[len(entries)-1] = notifications.Entry{ID: 900, Severity: notifications.Progress, CreatedAt: now}
-	rows = project(entries, now)
+	rows = project(entries, now, format)
 	s.Require().Len(rows, 501)
 	s.Equal(uint64(900), rows[len(rows)-1].ID)
 }

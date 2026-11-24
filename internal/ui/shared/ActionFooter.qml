@@ -281,7 +281,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     visible: statusIcon.severity === "progress" && root.notificationProgress >= 0
                         && leading.width >= 80
-                    text: Math.round(Math.max(0, Math.min(1, root.notificationProgress)) * 100) + "%"
+                    text: runixControlStyle.percent(Math.max(0, Math.min(1, root.notificationProgress)), 0)
                     color: runixControlStyle.secondary
                     opacity: toast.reveal
                 }
