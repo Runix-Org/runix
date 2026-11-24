@@ -334,7 +334,7 @@ func Run(args []string, options Options) error {
 				if warning != "" {
 					notificationService.Create(notifications.Message{
 						Source: "usage", Group: "history", Severity: notifications.Warning,
-						Title: "Usage history could not be saved", SessionDetails: warning,
+						Title: "Could not load or save launcher state", SessionDetails: warning,
 					})
 				}
 			}
@@ -356,7 +356,7 @@ func Run(args []string, options Options) error {
 		if current == nil {
 			return nil
 		}
-		return current.Search(queryContext, query, history.Snapshot().Counts)
+		return catalogResults(queryContext, current, query, history.Snapshot(), history.Favorites())
 	}
 	var launches *launchAdapter
 	var shortcutSetup *shortcutAdapter

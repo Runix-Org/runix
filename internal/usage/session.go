@@ -30,17 +30,19 @@ type sessionStore interface {
 }
 
 type Session struct {
-	mu          sync.Mutex
-	counts      map[string]int64
-	lastSuccess map[string]int64
-	warning     string
-	view        atomic.Pointer[Snapshot]
-	queue       chan SuccessEvent
-	stop        chan struct{}
-	done        chan struct{}
-	closed      bool
-	changed     func()
-	cancel      context.CancelFunc
+	mu                sync.Mutex
+	counts            map[string]int64
+	lastSuccess       map[string]int64
+	warning           string
+	preferenceWarning string
+	view              atomic.Pointer[Snapshot]
+	preferencesView   atomic.Pointer[PreferenceSnapshot]
+	queue             chan SuccessEvent
+	stop              chan struct{}
+	done              chan struct{}
+	closed            bool
+	changed           func()
+	cancel            context.CancelFunc
 }
 
 // NewSession starts one background owner for loading and serialized writes.
@@ -56,6 +58,7 @@ func newSession(changed func(), open func(context.Context) (sessionStore, error)
 		stop:  make(chan struct{}), done: make(chan struct{}), changed: changed, cancel: cancel,
 	}
 	s.publishLocked()
+	s.preferencesView.Store(&PreferenceSnapshot{})
 	go s.run(root, open)
 	return s
 }
@@ -92,9 +95,19 @@ func (s *Session) Success(id launchable.Identity) {
 
 func (s *Session) Snapshot() *Snapshot { return s.view.Load() }
 
+// Favorites returns the latest immutable committed preference snapshot.
+func (s *Session) Favorites() *PreferenceSnapshot { return s.preferencesView.Load() }
+
 func (s *Session) publishLocked() {
+	warning := s.warning
+	if s.preferenceWarning != "" {
+		if warning != "" {
+			warning += " "
+		}
+		warning += s.preferenceWarning
+	}
 	s.view.Store(&Snapshot{
-		Counts: maps.Clone(s.counts), LastSuccess: maps.Clone(s.lastSuccess), Warning: s.warning,
+		Counts: maps.Clone(s.counts), LastSuccess: maps.Clone(s.lastSuccess), Warning: warning,
 	})
 }
 
@@ -110,7 +123,35 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 		s.setWarning("Launch statistics could not be opened. Session statistics remain unsaved.", err)
 		return
 	}
+	var preferences *Preferences
+	if storeWithPreferences, ok := store.(preferenceStore); ok {
+		preferencesReady := make(chan struct{})
+		preferences = newPreferences(storeWithPreferences, func() {
+			<-preferencesReady
+			snapshot := preferences.Snapshot()
+			s.preferencesView.Store(snapshot)
+			s.mu.Lock()
+			if snapshot.Err() != nil {
+				s.preferenceWarning = "Favorites could not be loaded. Check the state database and restart runix. " +
+					snapshot.Err().Error()
+			} else {
+				s.preferenceWarning = ""
+			}
+			s.publishLocked()
+			cb := s.changed
+			s.mu.Unlock()
+			if cb != nil {
+				cb()
+			}
+		})
+		close(preferencesReady)
+	}
 	defer func() {
+		if preferences != nil {
+			if closeErr := preferences.Close(context.Background()); closeErr != nil {
+				<-preferences.done
+			}
+		}
 		if closeErr := store.Close(context.Background()); closeErr != nil {
 			s.setWarning("Launch statistics could not be closed. Some statistics may remain unsaved.", closeErr)
 		}

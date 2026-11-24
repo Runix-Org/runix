@@ -44,6 +44,10 @@ type Record struct {
 	Fields []Field
 	// IconName and IconPath are mutually exclusive trusted presentation data.
 	IconName, IconPath string
+	// Section labels a presentation group and is empty for ordinary search results.
+	Section string
+	// Pinned marks a saved favorite without affecting search ranking.
+	Pinned bool
 }
 
 // Find performs a query and returns matching records. Implementations may ignore

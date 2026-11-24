@@ -79,11 +79,13 @@ FocusScope {
                     && child.y < list.contentY + list.height)
                 rows.push({index: child.rowIndex, id: child.recordKey, title: child.rowTitle,
                     icon_status: child.iconStatus, icon_width: child.iconWidth,
+                    section: child.homeSection, pinned: child.pinned,
+                    y: child.y, height: child.height,
                     selected: child.highlighted, hovered: child.hovered, pressed: child.pressed})
         }
         rows.sort(function(a, b) { return a.index - b.index })
         return {state: info, delegates: delegateCount, viewport_height: list.height,
-                content_y: list.contentY, visible_rows: rows,
+                content_y: list.contentY, origin_y: list.originY, visible_rows: rows,
                 empty_state: emptyState.item && emptyState.visible ? emptyState.item.inspect() : null}
     }
     onInfoChanged: {
@@ -138,6 +140,30 @@ FocusScope {
         reuseItems: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: runixScrollBarComponent.createObject(null)
+        section.property: "homeSection"
+        section.criteria: ViewSection.FullString
+        section.labelPositioning: ViewSection.InlineLabels
+        section.delegate: Item {
+            required property string section
+            width: list.width
+            height: section.length ? sectionLabel.implicitHeight + runixControlStyle.resultSectionSpacing : 0
+            visible: section.length > 0
+            Label {
+                id: sectionLabel
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: root.rowPadding
+                anchors.rightMargin: root.rowPadding
+                anchors.verticalCenter: parent.verticalCenter
+                text: parent.section
+                textFormat: Text.PlainText
+                font.pixelSize: runixControlStyle.resultSectionSize
+                font.bold: true
+                color: runixControlStyle.secondary
+                elide: Text.ElideRight
+                maximumLineCount: 1
+            }
+        }
         delegate: ItemDelegate {
             id: row
             required property int index
@@ -146,6 +172,8 @@ FocusScope {
             required property string subtitle
             required property string type
             required property string iconSource
+            required property string homeSection
+            required property bool pinned
             readonly property int iconStatus: rowImage.status
             readonly property int iconWidth: rowImage.implicitWidth
             readonly property string recordKey: recordID

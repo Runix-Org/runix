@@ -22,6 +22,7 @@ func (s *SessionSuite) TestCountsAndLastSuccessPersistAcrossRestart() {
 	env := Environment{StateHome: filepath.Join(s.T().TempDir(), "state")}
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
 	first := NewSession(env, nil)
+	s.False(first.Favorites().Known())
 	first.Success(id)
 	first.Close()
 	firstSnapshot := first.Snapshot()
@@ -29,6 +30,7 @@ func (s *SessionSuite) TestCountsAndLastSuccessPersistAcrossRestart() {
 	second := NewSession(env, nil)
 	defer second.Close()
 	s.Eventually(func() bool { return second.Snapshot().Counts[id.String()] == 1 }, time.Second, time.Millisecond)
+	s.Eventually(func() bool { return second.Favorites().Known() }, time.Second, time.Millisecond)
 	s.Equal(firstSnapshot.LastSuccess[id.String()], second.Snapshot().LastSuccess[id.String()])
 }
 
@@ -71,6 +73,11 @@ func (b *blockingStore) Increment(_ context.Context, event SuccessEvent) error {
 
 func (b *blockingStore) Close(context.Context) error { return nil }
 
+type preferenceSessionStore struct {
+	*blockingStore
+	*gatedPreferenceStore
+}
+
 func (s *SessionSuite) TestStartupLoadMergesSuccessOnceAndNotifies() {
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
 	store := &blockingStore{
@@ -93,6 +100,40 @@ func (s *SessionSuite) TestStartupLoadMergesSuccessOnceAndNotifies() {
 	s.Greater(session.Snapshot().LastSuccess[id.String()], int64(500))
 	session.Close()
 	s.Len(store.writes, 1)
+}
+
+func (s *SessionSuite) TestFavoritesPublishCommittedOrderAndNotify() {
+	favorite := launchable.Identity{ProviderID: "desktop", ItemID: "saved.desktop"}
+	store := &preferenceSessionStore{
+		blockingStore: &blockingStore{
+			loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
+			loads: map[launchable.Identity]Statistics{},
+		},
+		gatedPreferenceStore: newGatedPreferenceStore(),
+	}
+	store.loadResult = []launchable.Identity{favorite}
+	changed := make(chan struct{}, 4)
+	session := newSession(func() { changed <- struct{}{} },
+		func(context.Context) (sessionStore, error) { return store, nil })
+	s.NotNil(session.Favorites())
+	s.False(session.Favorites().Known())
+	<-store.gatedPreferenceStore.loadStarted
+	<-store.blockingStore.loadStarted
+	close(store.loadGate)
+	s.Eventually(func() bool {
+		snapshot := session.Favorites()
+		return snapshot.Known() && snapshot.Len() == 1 && snapshot.Contains(favorite)
+	}, time.Second, time.Millisecond)
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		s.Fail("committed favorites did not notify the session callback")
+	}
+	before := session.Favorites()
+	close(store.loadRelease)
+	session.Close()
+	s.Equal(favorite, before.At(0))
+	s.True(before.Contains(favorite))
 }
 
 func (s *SessionSuite) TestStartupKeepsLatestLoadedTimeAndOmitsUnknown() {
@@ -170,3 +211,38 @@ func (f *failingLoadStore) Increment(context.Context, SuccessEvent) error {
 	return nil
 }
 func (f *failingLoadStore) Close(context.Context) error { return nil }
+
+type failingPreferenceSessionStore struct{ *failingLoadStore }
+
+func (f *failingPreferenceSessionStore) LoadFavorites(context.Context) ([]launchable.Identity, error) {
+	return nil, errors.New("favorites load failed")
+}
+
+func (f *failingPreferenceSessionStore) SetFavorite(
+	context.Context, launchable.Identity, bool,
+) ([]launchable.Identity, error) {
+	return nil, errors.New("unexpected favorite write")
+}
+
+func (s *SessionSuite) TestPreferenceLoadFailureKeepsUsageWarning() {
+	store := &failingPreferenceSessionStore{failingLoadStore: &failingLoadStore{loadStarted: make(chan struct{})}}
+	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
+	session.Success(launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"})
+	s.Eventually(func() bool { return session.Favorites().Err() != nil }, time.Second, time.Millisecond)
+	session.Close()
+	s.Contains(session.Snapshot().Warning, "Launch statistics could not be loaded")
+	s.Contains(session.Snapshot().Warning, "Favorites could not be loaded")
+}
+
+func (s *SessionSuite) TestLegacySessionStoreKeepsFavoritesUnknown() {
+	store := &blockingStore{
+		loadStarted: make(chan struct{}), loadRelease: make(chan struct{}), loads: map[launchable.Identity]Statistics{},
+	}
+	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
+	s.False(session.Favorites().Known())
+	<-store.loadStarted
+	close(store.loadRelease)
+	s.Eventually(func() bool { return session.Snapshot() != nil }, time.Second, time.Millisecond)
+	session.Close()
+	s.False(session.Favorites().Known())
+}

@@ -29,6 +29,8 @@ const (
 	subtitleRole
 	iconRole
 	typeRole
+	sectionRole
+	pinnedRole
 )
 
 type snapshot struct {
@@ -168,7 +170,7 @@ func Install(
 		return map[int][]byte{
 			idRole: []byte("recordID"), titleRole: []byte("title"),
 			subtitleRole: []byte("subtitle"), typeRole: []byte("type"),
-			iconRole: []byte("iconSource"),
+			iconRole: []byte("iconSource"), sectionRole: []byte("homeSection"), pinnedRole: []byte("pinned"),
 		}
 	})
 	a.rows.OnData(func(index *qt.QModelIndex, role int) *qt.QVariant {
@@ -187,6 +189,10 @@ func Install(
 			return qt.NewQVariant14(record.Type)
 		case iconRole:
 			return qt.NewQVariant14(a.icons.URL(record.IconName, record.IconPath))
+		case sectionRole:
+			return qt.NewQVariant14(record.Section)
+		case pinnedRole:
+			return qt.NewQVariant8(record.Pinned)
 		default:
 			return qt.NewQVariant()
 		}
