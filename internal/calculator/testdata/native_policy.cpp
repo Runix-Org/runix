@@ -66,11 +66,18 @@ int main() {
     for (const char *input : {"native_alias_save(7,native_written)", "sqrt(nativeindirect())",
          "nativecyclea()", "nativecycleb()", "nativesub()", "nativecondition(1)",
          "nativeargument(1)", "nativedefault()", "nativeunsafevar+1",
-         "1 nativeunsafeunit to m", "1 nativeinverseunit to m"}) {
+         "1 nativeunsafeunit to m", "1 nativeinverseunit to m",
+         "native_alias_save(7,native_written) to hex", "nativeindirect() to bin",
+         "nativeunsafevar to base 3", "1 nativeunsafeunit to oct",
+         "hex(\"save(7,native_written)\") to dec"}) {
         correct = expect(token++, input, RUNIX_UNSAFE) && correct;
     }
     correct = expect(token++, "nativesafe(4)", RUNIX_OK, "5") && correct;
     correct = expect(token++, "1 nativesafeunit to m", RUNIX_OK, "2 m") && correct;
+    correct = expect(token++, "255 to hex", RUNIX_OK, "FF (base 16)", 0,
+        RUNIX_SYNTAX_CONVERSION) && correct;
+    correct = expect(token++, "255 to hex save(7,native_written)", RUNIX_INVALID) && correct;
+    correct = expect(token++, "255 to base nativeunsafe()", RUNIX_INVALID) && correct;
     correct = expect(token++, "1 nativemissingrate to EUR", RUNIX_OK, "EUR * undefined", 0,
         RUNIX_SYNTAX_CURRENCY | RUNIX_SYNTAX_MISSING_RATES) && correct;
     correct = expect(token++, "1 EUR to nativemissingrate", RUNIX_OK, "nativemissingrate 1 / undefined", 0,

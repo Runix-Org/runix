@@ -10,6 +10,7 @@ FocusScope {
     readonly property int textSpacing: 8
     readonly property int rowPadding: 8
     readonly property int rowHeight: Math.max(44, iconSize + 12)
+    readonly property int keyboardContextRows: 2
     property int delegateCount: 0
     readonly property alias view: list
     property bool providerLoading: false
@@ -48,6 +49,41 @@ FocusScope {
         if (row) list.contentY = Math.max(list.originY,
             Math.min(row.y + viewportAnchor.offset,
                 list.originY + Math.max(0, list.contentHeight - list.height)))
+    }
+    function revealSelection() {
+        const index = info.selected_index
+        if (index < 0 || index >= list.count || list.height <= 0) return
+        list.cancelFlick()
+        list.forceLayout()
+        // Contain is only an explicit reveal intent, never a generic publication.
+        // It also materializes distant targets and their bounded context margins.
+        let selected = list.itemAtIndex(index)
+        if (!selected || selected.y < list.contentY
+                || selected.y + selected.height > list.contentY + list.height) {
+            list.positionViewAtIndex(index, ListView.Contain)
+            list.forceLayout()
+            selected = list.itemAtIndex(index)
+        }
+        if (!selected) return
+        let top = selected.y
+        let bottom = top + selected.height
+        for (let margin = keyboardContextRows; margin > 0; --margin) {
+            const first = list.itemAtIndex(Math.max(0, index - margin))
+            const last = list.itemAtIndex(Math.min(list.count - 1, index + margin))
+            // Actual delegate coordinates include intervening inline headers;
+            // positionViewAtIndex's section-attached extent is not row geometry.
+            if (first && last && last.y + last.height - first.y <= list.height) {
+                top = first.y
+                bottom = last.y + last.height
+                break
+            }
+        }
+        let next = list.contentY
+        if (bottom > next + list.height) next = bottom - list.height
+        if (top < next) next = top
+        list.contentY = Math.max(list.originY, Math.min(next,
+            list.originY + Math.max(0, list.contentHeight - list.height)))
+        captureViewport()
     }
     function command(op, text, index) {
         if (state) state.command = JSON.stringify({op: op, text: text || "", index: index || 0})
@@ -105,9 +141,7 @@ FocusScope {
             revealRevision = info.reveal_revision
             if (!info.loading && info.selected_index >= 0) {
                 ++restoreEpoch
-                list.cancelFlick()
-                list.positionViewAtIndex(info.selected_index, ListView.Contain)
-                captureViewport()
+                revealSelection()
             }
         }
         if (!info.loading) queryPending = false
@@ -136,6 +170,12 @@ FocusScope {
         model: searchRows
         // Selection is controller-owned; Qt must not reveal it during data refresh.
         currentIndex: -1
+        // Unlike the asynchronously populated cache, display margins materialize
+        // neighbor geometry during forceLayout, even for rapid repeated keys.
+        // Clipping stays at the viewport; these add no scrollable whitespace.
+        displayMarginBeginning: root.keyboardContextRows * (root.rowHeight + sectionMetrics.height
+            + runixControlStyle.resultSectionSpacing)
+        displayMarginEnd: displayMarginBeginning
         cacheBuffer: 0
         reuseItems: true
         boundsBehavior: Flickable.StopAtBounds
@@ -289,6 +329,11 @@ FocusScope {
             Component.onCompleted: ++root.delegateCount
             Component.onDestruction: --root.delegateCount
         }
+    }
+    FontMetrics {
+        id: sectionMetrics
+        font.pixelSize: runixControlStyle.resultSectionSize
+        font.bold: true
     }
     Loader {
         id: emptyState

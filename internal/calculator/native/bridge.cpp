@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include "policy.h"
 #include "intent.h"
+#include "bases.h"
 
 namespace {
 std::unique_ptr<Calculator> instance_owner;
@@ -103,16 +104,19 @@ void evaluate_expression(const std::string &input, runix_calculator_result &resu
     evaluation.mixed_units_conversion = MIXED_UNITS_CONVERSION_NONE;
     std::string expression = input, target_text;
     calculator.separateToExpression(expression, target_text, evaluation, true);
+    const int base = output_base(target_text);
+    if (base < 0) { result.outcome = RUNIX_INVALID; return; }
+    const bool unit_conversion = !target_text.empty() && !base;
     MathStructure parsed, target;
     calculator.parse(&parsed, expression, evaluation.parse_options);
-    if (!target_text.empty()) calculator.parse(&target, target_text, evaluation.parse_options);
+    if (unit_conversion) calculator.parse(&target, target_text, evaluation.parse_options);
     if (!complete_delimiters(input) || unfinished.isFunction()) result.syntax |= RUNIX_SYNTAX_INCOMPLETE;
     if (stopped()) return;
     size_t count = 0;
     if (!printable(parsed, count)) { result.outcome = RUNIX_INPUT_LIMIT; return; }
     count = 0;
     if (!policy.validate(parsed, count)) { result.outcome = RUNIX_UNSAFE; return; }
-    if (!target_text.empty()) {
+    if (unit_conversion) {
         count = 0;
         if (!printable(target, count)) { result.outcome = RUNIX_INPUT_LIMIT; return; }
         count = 0;
@@ -121,10 +125,8 @@ void evaluate_expression(const std::string &input, runix_calculator_result &resu
     }
     const bool explicit_operator = explicit_math_operator(expression);
     inspect_syntax(parsed, result.syntax, explicit_operator);
-    if (!target_text.empty()) {
-        result.syntax |= RUNIX_SYNTAX_CONVERSION;
-        inspect_syntax(target, result.syntax, false);
-    }
+    if (!target_text.empty()) result.syntax |= RUNIX_SYNTAX_CONVERSION;
+    if (unit_conversion) inspect_syntax(target, result.syntax, false);
     for (auto *message = calculator.message(); message; message = calculator.nextMessage()) {
         if (result.diagnostic_count >= 32) { result.outcome = RUNIX_OUTPUT_LIMIT; return; }
         diagnostic(result, message->c_message(), message->category(),
@@ -136,7 +138,7 @@ void evaluate_expression(const std::string &input, runix_calculator_result &resu
 
     auto answer = calculator.calculate(parsed, evaluation);
     if (stopped()) return;
-    if (!target_text.empty()) {
+    if (unit_conversion) {
         // This native conversion helper preserves target prefixes/composite units.
         // Its repeated parse sees the same immutable, already validated target.
         answer = calculator.convert(answer, target_text, evaluation);
@@ -148,13 +150,26 @@ void evaluate_expression(const std::string &input, runix_calculator_result &resu
     count = 0;
     if (!printable(answer, count)) { result.outcome = RUNIX_OUTPUT_LIMIT; return; }
     if ((result.syntax & RUNIX_SYNTAX_CURRENCY) &&
-        ((!target_text.empty() && target.isUnit() && target.unit()->isCurrency() &&
+        ((unit_conversion && target.isUnit() && target.unit()->isCurrency() &&
           contains_currency(answer, target.unit())) || answer.containsType(STRUCT_UNDEFINED)))
         result.syntax |= RUNIX_SYNTAX_MISSING_RATES;
+    if (base && (!answer.isNumber() || !answer.number().isReal() ||
+                 answer.number().includesInfinity())) {
+        result.outcome = RUNIX_INVALID;
+        return;
+    }
+    if (base && !base_output_bounded(answer.number(), base)) {
+        result.outcome = RUNIX_OUTPUT_LIMIT;
+        return;
+    }
 
     bool approximate = answer.isApproximate();
     PrintOptions print;
-    print.base = 10;
+    print.base = base ? base : 10;
+    print.base_display = BASE_DISPLAY_NONE;
+    print.twos_complement = false;
+    print.hexadecimal_twos_complement = false;
+    if (base) print.min_exp = EXP_NONE;
     print.decimalpoint_sign = ".";
     print.comma_sign = ",";
     print.digit_grouping = DIGIT_GROUPING_NONE;
@@ -164,18 +179,22 @@ void evaluate_expression(const std::string &input, runix_calculator_result &resu
     print.is_approximate = &approximate;
     // Formatting is synchronous inside the original control scope; Calculator::print
     // would restart control and erase cancellation/the remaining deadline.
-    answer.format(print);
+    if (!base) answer.format(print);
     if (stopped()) return;
     count = 0;
     if (!printable(answer, count)) { result.outcome = RUNIX_OUTPUT_LIMIT; return; }
-    const auto text = answer.print(print);
+    auto text = base ? answer.number().print(print) : answer.print(print);
+    if (base) text += " (base " + std::to_string(base) + ")";
     if (stopped()) return;
     if (text.size() > payload_limit) { result.outcome = RUNIX_OUTPUT_LIMIT; return; }
     print.is_approximate = nullptr;
+    print.base = 10;
+    print.min_exp = EXP_PRECISION;
     print.preserve_format = true;
     const auto display = parsed.print(print);
     std::string target_display;
-    if (!target_text.empty()) target_display = " to " + target.print(print);
+    if (base) target_display = " to base " + std::to_string(base);
+    else if (unit_conversion) target_display = " to " + target.print(print);
     if (text.size() + display.size() + target_display.size() > payload_limit) {
         result.outcome = RUNIX_OUTPUT_LIMIT;
         return;

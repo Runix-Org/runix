@@ -75,12 +75,60 @@ const searchSessionDriver = `
         property int ticks: 0
         property var saved: null
         function fail(message) {
+            running = false
             console.error("Search session regression at stage " + stage + ": " + message)
             Qt.exit(80 + stage)
         }
         function retained(list) {
             return window.searchInfo.selected_id === saved.id
                 && Math.abs(list.view.contentY - saved.y) < 1
+        }
+        function contextVisible(rows, index, margin) {
+            const first = rows.view.itemAtIndex(Math.max(0, index - margin))
+            const last = rows.view.itemAtIndex(Math.min(rows.view.count - 1, index + margin))
+            return first && last && first.y >= rows.view.contentY - 0.5
+                && last.y + last.height <= rows.view.contentY + rows.view.height + 0.5
+        }
+        function checkNavigation(rows, margin) {
+            const ids = window.searchInfo.row_ids
+            for (const index of [0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1, 0]) {
+                rows.view.forceLayout()
+                const before = rows.view.contentY
+                let alreadyVisible = false
+                for (let context = 2; context >= 0; --context) {
+                    const first = rows.view.itemAtIndex(Math.max(0, index - context))
+                    const last = rows.view.itemAtIndex(Math.min(rows.view.count - 1, index + context))
+                    if (first && last && last.y + last.height - first.y <= rows.view.height) {
+                        alreadyVisible = contextVisible(rows, index, context)
+                        break
+                    }
+                }
+                rows.select(index)
+                if (window.searchInfo.selected_id !== ids[index] || !contextVisible(rows, index, margin)) {
+                    fail("header context: " + JSON.stringify({index: index, margin: margin,
+                        target: window.searchInfo.selected_index, y: rows.view.contentY,
+                        origin: rows.view.originY, height: rows.view.height,
+                        visible: rows.inspect().visible_rows}))
+                    return false
+                }
+                if (alreadyVisible && Math.abs(rows.view.contentY - before) > 0.5) {
+                    fail("preferred region moved: " + JSON.stringify({index: index, margin: margin,
+                        before: before, after: rows.view.contentY, origin: rows.view.originY})); return false
+                }
+            }
+            rows.select(rows.view.count - 1)
+            rows.move(1)
+            if (window.searchInfo.selected_id !== ids[ids.length - 1]
+                    || !contextVisible(rows, ids.length - 1, margin)) {
+                fail("end navigation lost target/context"); return false
+            }
+            rows.select(0)
+            rows.move(-1)
+            if (window.searchInfo.selected_id !== ids[0] || !contextVisible(rows, 0, margin)
+                    || rows.view.contentY < rows.view.originY - 0.5) {
+                fail("start navigation lost target/context or added whitespace"); return false
+            }
+            return true
         }
         onTriggered: {
             if (++ticks > 300) { fail("timed out"); return }
@@ -97,6 +145,22 @@ const searchSessionDriver = `
                 if (!initial || !initial.pinned || initial.title !== "Session 239") return
                 if (initial.homeSection !== "Favorites") { fail("missing favorite header"); return }
                 if (rows.delegateCount >= 40) { fail("home instantiated the full catalog"); return }
+                // Five rows plus both compact headers fit, including the first
+                // delegate's section-attached extent. Both boundaries must work both ways.
+                rows.view.anchors.fill = undefined
+                rows.view.anchors.left = rows.left
+                rows.view.anchors.right = rows.right
+                rows.view.anchors.top = rows.top
+                rows.view.height = 5 * rows.rowHeight + 60
+                if (!checkNavigation(rows, 2)) return
+                rows.view.height = 3 * rows.rowHeight + 30
+                if (!checkNavigation(rows, 1)) return
+                rows.view.height = rows.rowHeight - 4
+                rows.select(4)
+                if (window.searchInfo.selected_id !== window.searchInfo.row_ids[4]) {
+                    fail("short viewport changed the logical target"); return
+                }
+                rows.view.anchors.fill = rows
                 window.searchContext.submitQuery("Session")
                 stage++
                 break
@@ -133,6 +197,11 @@ const searchSessionDriver = `
                 break
             case 4:
                 if (!retained(rows)) { fail("nested return lost browsing"); return }
+                const adjacent = window.searchInfo.row_ids[13]
+                rows.move(1)
+                if (window.searchInfo.selected_id !== adjacent || !contextVisible(rows, 13, 2)) {
+                    fail("arrow after offscreen browsing did not reveal the adjacent target"); return
+                }
                 window.searchContext.submitQuery("session ")
                 if (Math.abs(rows.view.contentY - rows.view.originY) > 1) {
                     fail("committed query did not reset viewport synchronously"); return
@@ -178,6 +247,19 @@ const searchSessionDriver = `
                 if (window.searchInfo.selected_id || window.contextActions.some(
                         action => action.id === "primary") || rows.view.contentY !== rows.view.originY) {
                     fail("empty completion retained entity or scroll target"); return
+                }
+                window.searchContext.submitQuery("Session 239")
+                stage++
+                break
+            case 9:
+                if (window.searchInfo.loading) return
+                if (window.searchInfo.count !== 1) { fail("missing single-result fixture"); return }
+                const onlyID = window.searchInfo.row_ids[0]
+                rows.move(1)
+                rows.move(-1)
+                if (window.searchInfo.selected_id !== onlyID || !contextVisible(rows, 0, 0)
+                        || Math.abs(rows.view.contentY - rows.view.originY) > 0.5) {
+                    fail("all-fit single result scrolled or lost selection"); return
                 }
                 Qt.quit()
             }

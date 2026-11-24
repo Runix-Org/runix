@@ -2,6 +2,9 @@ package calculator
 
 import (
 	"context"
+	"fmt"
+	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,7 +80,7 @@ func (s *runtimeSuite) TestQueryHidesSearchRepairsAndFailures() {
 		{IntentReason(Invalid), []string{"sqrt()", "sqrt(", "1?2", "https://example.com/a?x=1"}},
 		{IntentReason(Unsafe), []string{
 			"save(42,query_written)", "sqrt(save(42,query_written))", "query_written:=42",
-			"sum(save(42,query_written),1,2,x)", "255 to hex", "rand(10)",
+			"sum(save(42,query_written),1,2,x)", "rand(10)",
 		}},
 		{IntentReason(InputLimit), []string{strings.Repeat("x", MaxInputCodePoints+1), "1e1000000"}},
 		{IntentReason(OutputLimit), []string{"10^9000"}},
@@ -99,6 +102,101 @@ func (s *runtimeSuite) TestQueryHidesSearchRepairsAndFailures() {
 	s.Equal("7", Shared().EvaluateQuery(context.Background(), "3+4").CopyAnswer)
 	s.Empty(Shared().EvaluateQuery(context.Background(), "100 +").CopyAnswer)
 	s.Equal("5", Shared().EvaluateQuery(context.Background(), "2+3").Answer)
+}
+
+func (s *runtimeSuite) TestNumberBaseOutputPreservesValue() {
+	for base := 2; base <= 36; base++ {
+		input := fmt.Sprintf("255 to base %d", base)
+		result := Shared().EvaluateQuery(context.Background(), input)
+		s.Require().Equal(IntentEligible, result.Reason, "%+v", result)
+		suffix := fmt.Sprintf(" (base %d)", base)
+		s.Require().True(strings.HasSuffix(result.Answer, suffix), result.Answer)
+		value, ok := new(big.Int).SetString(strings.TrimSuffix(result.Answer, suffix), base)
+		s.Require().True(ok, result.Answer)
+		s.Equal(int64(255), value.Int64())
+		s.Equal(result.Answer, result.CopyAnswer)
+		s.False(result.Approximate)
+		s.True(result.Syntax.Conversion)
+		s.Contains(result.Expression, fmt.Sprintf("to base %d", base))
+	}
+	for _, item := range []struct{ input, answer string }{
+		{"255 to hex", "FF (base 16)"},
+		{"255 to bin", "11111111 (base 2)"},
+		{"255 to oct", "377 (base 8)"},
+		{"0xff to dec", "255 (base 10)"},
+		{"255 to base 3", "100110 (base 3)"},
+		{"-255 to bin", "-11111111 (base 2)"},
+		{"-255 to hex", "-FF (base 16)"},
+		{"+255 to oct", "377 (base 8)"},
+		{"0 to bin", "0 (base 2)"},
+		{"0.5 to hex", "1 / 2 (base 16)"},
+		{"2.5 to bin", "101 / 10 (base 2)"},
+		{"-0.5 to base 3", "-1 / 2 (base 3)"},
+		{"sqrt(625) to hex", "19 (base 16)"},
+		{" 255 to base 16 \t", "FF (base 16)"},
+	} {
+		s.Run(item.input, func() {
+			result := Shared().EvaluateQuery(context.Background(), item.input)
+			s.Require().Equal(IntentEligible, result.Reason, "%+v", result)
+			s.Equal(item.answer, result.Answer)
+			s.Equal(result.Answer, result.CopyAnswer)
+			s.False(result.Approximate)
+		})
+	}
+	for _, base := range []int{2, 3, 10, 16, 36} {
+		result := Shared().EvaluateQuery(context.Background(), fmt.Sprintf("sqrt(2) to base %d", base))
+		s.Require().Equal(IntentEligible, result.Reason, "%+v", result)
+		s.True(result.Approximate)
+		s.Equal(result.Answer, result.CopyAnswer)
+		digits := strings.TrimSuffix(result.Answer, fmt.Sprintf(" (base %d)", base))
+		point := strings.IndexByte(digits, '.')
+		places := 0
+		if point >= 0 {
+			places = len(digits) - point - 1
+			digits = digits[:point] + digits[point+1:]
+		}
+		value, ok := new(big.Int).SetString(digits, base)
+		s.Require().True(ok, result.Answer)
+		numeric, _ := new(big.Float).SetInt(value).Float64()
+		numeric /= math.Pow(float64(base), float64(places))
+		s.InDelta(math.Sqrt2, numeric, 1e-14)
+	}
+}
+
+func (s *runtimeSuite) TestNumberBaseOutputRejectsInvalidOrUnsafeTargets() {
+	for _, input := range []string{
+		"255 to base", "255 to base 1", "255 to base 37", "255 to base -2", "255 to base 2.5",
+		"255 to base (2+1)", "255 to base 1000000000", "255 to base 16 trailing",
+		"255 to hex trailing", "255 to hex to dec", "255 to hex()", "255 to bin(2)",
+		"255 to oct + 1", "255 to dec garbage", "255 to base save(7,query_written)",
+		"255 to hex save(7,query_written)", "sqrt(-1) to hex", "x+1 to bin", "[1,2] to oct",
+		"10 m to hex", "infinity to bin", "1/0 to dec", "(255 to hex", "100 + to bin",
+	} {
+		s.Run(input, func() {
+			result := Shared().EvaluateQuery(context.Background(), input)
+			s.NotEqual(IntentEligible, result.Reason, "%+v", result)
+			s.Empty(result.Answer)
+			s.Empty(result.CopyAnswer)
+		})
+	}
+	for _, input := range []string{
+		"sqrt(save(42,query_written)) to hex", "query_written:=42 to bin",
+		"hex(\"save(42,query_written)\") to dec", "bin(\"255\")", "oct(\"255\")",
+		"dec(\"255\")", "base(\"255\",3)",
+	} {
+		result := Shared().EvaluateQuery(context.Background(), input)
+		s.Equal(IntentReason(Unsafe), result.Reason, "%q: %+v", input, result)
+		s.Empty(result.CopyAnswer)
+	}
+	for _, input := range []string{
+		"2^9000 to bin", "1/2^9000 to bin", "sqrt(2)*10^3000 to bin",
+	} {
+		result := Shared().EvaluateQuery(context.Background(), input)
+		s.Equal(OutputLimit, result.Outcome, "%q: %+v", input, result)
+		s.Empty(result.Answer)
+		s.Empty(result.CopyAnswer)
+	}
+	s.Equal("5", s.eval("2+3").Answer)
 }
 
 func (s *runtimeSuite) TestQueryPreparationAndClassificationAreReadOnly() {
