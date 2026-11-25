@@ -18,6 +18,7 @@ import (
 	"runix/internal/calculator"
 	"runix/internal/commands"
 	"runix/internal/confirmation"
+	"runix/internal/contentlanguage"
 	"runix/internal/desktop"
 	"runix/internal/desktopintegration"
 	"runix/internal/launchable"
@@ -27,6 +28,7 @@ import (
 	"runix/internal/preferences"
 	"runix/internal/runixcommands"
 	"runix/internal/search"
+	"runix/internal/settingsnavigation"
 	"runix/internal/shortcuts"
 	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/historyview"
@@ -61,11 +63,12 @@ var shortcutFormDocument []byte
 // Options contains the product's explicit window and activation integrations.
 type Options struct {
 	DebugOptions
-	ActivationSocket string
-	StartHidden      bool
-	WindowControl    bool
-	InitialOperation string
-	Scale            ScaleOptions
+	ActivationSocket       string
+	StartHidden            bool
+	WindowControl          bool
+	InitialOperation       string
+	Scale                  ScaleOptions
+	RestartContentLanguage func() error
 }
 
 // Run owns the GUI thread and startup scan until explicit Quit or native close.
@@ -96,6 +99,7 @@ func Run(args []string, options Options) error {
 	if configErr != nil {
 		return fmt.Errorf("find network settings: %w", configErr)
 	}
+	contentPolicy := contentlanguage.New(configRoot)
 	networkManager, networkErr := networksettings.New(preferences.New(configRoot))
 	if networkErr != nil {
 		notificationService.Create(notifications.Message{
@@ -150,8 +154,10 @@ func Run(args []string, options Options) error {
 	engine := qml.NewQQmlApplicationEngine()
 	stopScale := func() {}
 	stopAppearance := func() {}
+	stopContentLanguage := func() {}
 	deleteEngine := func() {
 		stopScale()
+		stopContentLanguage()
 		stopAppearance()
 		desktopNotifications.Stop()
 		engine.Delete()
@@ -159,6 +165,9 @@ func Run(args []string, options Options) error {
 	geometry.install(engine)
 	settingsGeometry.install(engine)
 	stopScale = installScale(engine, options.Scale, notificationService)
+	stopContentLanguage = installContentLanguage(
+		engine, contentPolicy, options.RestartContentLanguage, notificationService,
+	)
 	appearance, appearanceErr := appearanceview.Install(engine)
 	if appearanceErr != nil {
 		deleteEngine()
@@ -250,7 +259,9 @@ func Run(args []string, options Options) error {
 	pendingCatalog := false
 	pendingIcons := false
 	var browserPreferences *browserSettings
-	desktopProvider := desktop.NewProvider(desktop.ReadCatalogConfig(os.Getenv), os.Environ())
+	desktopConfig := desktop.ReadCatalogConfig(os.Getenv)
+	desktopConfig.Environment.ContentLanguage = contentPolicy.Snapshot().Effective
+	desktopProvider := desktop.NewProvider(desktopConfig, os.Environ())
 	defaultBrowserID := func() string {
 		if browserPreferences == nil || browserPreferences.preference == nil {
 			return ""
@@ -401,6 +412,7 @@ func Run(args []string, options Options) error {
 		stopped = true
 		stopAppearance()
 		stopScale()
+		stopContentLanguage()
 		if networkUI != nil {
 			networkUI.stop()
 		}
@@ -581,9 +593,7 @@ func Run(args []string, options Options) error {
 		if stopped {
 			return false
 		}
-		switch section {
-		case "settings", "appearance", "shortcut":
-		default:
+		if _, routeErr := settingsnavigation.ParseDestination(section); routeErr != nil {
 			return false
 		}
 		expression := qml.NewQQmlExpression2(engine.RootContext(), root,

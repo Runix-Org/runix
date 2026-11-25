@@ -93,6 +93,60 @@ func (s *ProviderSuite) TestProjectionAndTypedSearchMetadata() {
 	s.Equal("Rédacteur", index.Search(context.Background(), "hiddencomment")[0].Subtitle)
 }
 
+func (s *ProviderSuite) TestContentLanguageProjectsSelectedAndBaseSearchFields() {
+	root := s.T().TempDir()
+	path := filepath.Join(root, "browser.desktop")
+	data := "[Desktop Entry]\nType=Application\nName=Base Browser\n" +
+		"Name[ru]=Русский браузер\nName[en]=English Browser\n" +
+		"GenericName=Base generic\nGenericName[en]=Web Browser\n" +
+		"Comment=Base comment\nComment[ru]=Русский комментарий\n" +
+		"Keywords=base-key;\nKeywords[en]=selected-key;\n" +
+		"MimeType=x-scheme-handler/http;\nExec=/bin/true %u\n"
+	s.Require().NoError(os.WriteFile(path, []byte(data), 0o600))
+	config := CatalogConfig{
+		Roots:       []string{root},
+		Environment: Environment{Lang: "ru_RU.UTF-8", ContentLanguage: "en"},
+	}
+	snapshot, err := Discover(context.Background(), config, 1)
+	s.Require().NoError(err)
+	record, exists := snapshot.Lookup("browser.desktop")
+	s.Require().True(exists)
+	s.Equal("English Browser", record.Entry.Name.Selected)
+	browsers := NewBrowsers(nil)
+	defer browsers.Close()
+	browsers.Update(snapshot)
+	s.Require().Len(browsers.Snapshot().Choices, 1)
+	s.Equal("English Browser", browsers.Snapshot().Choices[0].Name)
+
+	provider := NewProvider(config, nil)
+	defer provider.Close()
+	updates := make(chan launchable.ProviderUpdate, 1)
+	s.Require().NoError(provider.Start(context.Background(), func(value launchable.ProviderUpdate) {
+		updates <- value
+	}))
+	var update launchable.ProviderUpdate
+	s.Require().Eventually(func() bool {
+		select {
+		case update = <-updates:
+			return true
+		default:
+			return false
+		}
+	}, time.Second*5, time.Millisecond*10)
+	items := update.Snapshot.Items()
+	s.Require().Len(items, 1)
+	s.Equal("English Browser", items[0].Title)
+	index := search.NewIndex([]search.Record{{
+		ID: items[0].ID, Title: items[0].Title, Subtitle: items[0].Subtitle, Fields: items[0].Fields,
+	}}, search.DefaultPolicy())
+	for _, query := range []string{"English Browser", "Base Browser", "selected-key", "base-key"} {
+		s.Len(index.Search(context.Background(), query), 1, query)
+	}
+	for _, query := range []string{"Русский браузер", "Русский комментарий"} {
+		s.Empty(index.Search(context.Background(), query), query)
+	}
+}
+
 func (s *ProviderSuite) TestRegistryLaunchAndRejectsRemovedTarget() {
 	root := s.T().TempDir()
 	path := filepath.Join(root, "app.desktop")

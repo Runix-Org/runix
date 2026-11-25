@@ -16,6 +16,7 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
+	"runix/internal/settingsnavigation"
 )
 
 //go:embed Lifecycle.qml
@@ -351,7 +352,7 @@ func (a *Adapter) handle(parent context.Context, command string) error {
 		return nil
 	}
 	if isSettingsCommand(command) {
-		if command != "settings" && command != "settings:appearance" && command != "settings:shortcut" {
+		if _, routeErr := settingsnavigation.ParseDestination(navigationDestination(command)); routeErr != nil {
 			return fmt.Errorf("settings destination %q is unavailable", command)
 		}
 		if err := a.navigate(ctx, navigationDestination(command)); err != nil {

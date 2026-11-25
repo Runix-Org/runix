@@ -7,6 +7,7 @@ ComboBox {
     implicitWidth: Math.max(120, contentItem.implicitWidth + 52)
     implicitHeight: Math.max(runixControlStyle.fieldHeight, contentItem.implicitHeight + 12)
     property bool searchable: false
+    property string searchRole: ""
     property Item invokingFocusItem: null
     property string filterText: ""
     property int searchHighlight: -1
@@ -26,7 +27,8 @@ ComboBox {
         const next = []
         const needle = filterText.trim().toLocaleLowerCase()
         for (let i = 0; i < count; ++i) {
-            if (modelText(i).toLocaleLowerCase().includes(needle)) next.push(i)
+            const text = searchRole ? model[i][searchRole] : modelText(i)
+            if (String(text).toLocaleLowerCase().includes(needle)) next.push(i)
         }
         visibleModelIndices = next
         let keep = -1

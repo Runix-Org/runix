@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/commands"
+	"runix/internal/contentlanguage"
 	"runix/internal/uiscale"
 )
 
@@ -56,4 +58,24 @@ func (s *restartSuite) TestSavingDifferentIntentDoesNotRestartAndLoadsNextStart(
 	fresh := &restartPlan{root: root}
 	next := fresh.scaleOptions()
 	s.NoError(next.LoadError)
+}
+
+func (s *restartSuite) TestContentLanguageRestartPreservesScaleAndReturnsToSetting() {
+	root := s.T().TempDir()
+	s.Require().NoError(uiscale.Save(root, 150))
+	s.Require().NoError(contentlanguage.Save(root, "de"))
+	plan := &restartPlan{root: root, endpoint: "/tmp/private-activation.sock", command: &Command{}}
+	s.Require().NoError(plan.prepare("general", "content-language"))
+	s.True(plan.requested)
+	s.Equal([]string{"cmd", "full", "--page", "settings", "--anchor", "content-language"}, plan.args[3:])
+	operation, err := commands.Resolve(commands.Request{Kind: "cmd", Name: "full", Args: plan.args[5:]})
+	s.Require().NoError(err)
+	s.Equal("settings:general#content-language", operation)
+	code, err := contentlanguage.Load(root)
+	s.Require().NoError(err)
+	s.Equal("de", code)
+	percent, saved, err := uiscale.Load(root)
+	s.Require().NoError(err)
+	s.True(saved)
+	s.Equal(150, percent)
 }

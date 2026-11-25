@@ -21,6 +21,16 @@ func (s *commandSuite) TestFullRoutes() {
 		{"settings", FullCommand{Page: "settings"}, "settings"},
 		{"appearance", FullCommand{Page: "settings", Section: "appearance"}, "settings:appearance"},
 		{"shortcut", FullCommand{Page: "settings", Section: "shortcut"}, "settings:shortcut"},
+		{
+			"content-language",
+			FullCommand{Page: "settings", Anchor: "content-language"},
+			"settings:general#content-language",
+		},
+		{
+			"scale-anchor",
+			FullCommand{Page: "settings", Section: "appearance", Anchor: "interface-scale"},
+			"settings:appearance#interface-scale",
+		},
 	} {
 		s.Run(test.name, func() {
 			operation, err := Resolve(test.full.Request())
@@ -40,6 +50,9 @@ func (s *commandSuite) TestInvalidFullOptions() {
 		{"--section"},
 		{"--section", "appearance"},
 		{"--page", "settings", "--section", "unknown"},
+		{"--anchor", "content-language"},
+		{"--page", "settings", "--anchor", "unknown"},
+		{"--page", "settings", "--section", "appearance", "--anchor", "content-language"},
 	} {
 		s.Run(strings.Join(args, "_"), func() {
 			_, err := Resolve(Request{Kind: "cmd", Name: "full", Args: args})

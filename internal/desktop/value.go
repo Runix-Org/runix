@@ -128,7 +128,12 @@ func stripEncoding(locale string) string {
 	return prefix
 }
 
+// locales returns translation keys for the explicit content language, or the
+// existing session-locale priority when no content-language choice is set.
 func (environment Environment) locales() []string {
+	if language := environment.ContentLanguage; language != "" && language != "system" {
+		return []string{language}
+	}
 	locale := environment.LCAll
 	if locale == "" {
 		locale = environment.LCMessages

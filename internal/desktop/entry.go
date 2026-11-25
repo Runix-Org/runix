@@ -18,12 +18,13 @@ type Source struct {
 	Path string
 }
 
-// Environment is an explicit snapshot of the relevant session variables.
+// Environment is an explicit snapshot of relevant session and content-language inputs.
 type Environment struct {
-	LCAll          string
-	LCMessages     string
-	Lang           string
-	CurrentDesktop string
+	LCAll           string
+	LCMessages      string
+	Lang            string
+	CurrentDesktop  string
+	ContentLanguage string
 }
 
 // Text retains both base and selected values for multilingual search.

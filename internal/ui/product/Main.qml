@@ -488,8 +488,9 @@ ApplicationWindow {
         const section = pendingSettingsRoute
         pendingSettingsRoute = ""
         if (section === "notifications-history") return requestNotificationsHistory()
+        const destination = section.split("#")
         const route = section === "settings" && settingsWindow.navigation.current
-            ? settingsWindow.navigation.current.route : {page: section}
+            ? settingsWindow.navigation.current.route : {page: destination[0], anchor: destination[1] || ""}
         const accepted = settingsWindow.openRoute(route)
         if (accepted) {
             shortcutRequest("refresh")

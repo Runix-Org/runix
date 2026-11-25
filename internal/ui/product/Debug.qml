@@ -313,6 +313,21 @@ Item {
                         page: settingsWindow.page, navigation: settingsWindow.navigation,
                         highlighted_anchor: settingsWindow.highlightedAnchor,
                         search: settingsWindow.inspectSearch(),
+                        content_language: {
+                            info: {committed: settingsWindow.contentLanguageInfo.committed,
+                                effective: settingsWindow.contentLanguageInfo.effective,
+                                pending: settingsWindow.contentLanguageInfo.pending,
+                                restart_required: settingsWindow.contentLanguageInfo.restart_required,
+                                invalid: settingsWindow.contentLanguageInfo.invalid,
+                                error: settingsWindow.contentLanguageInfo.error,
+                                operation_error: settingsWindow.contentLanguageInfo.operation_error},
+                            value: control("settings-content-language").displayText,
+                            popup: control("settings-content-language").popup.visible,
+                            filter: control("settings-content-language").filterText,
+                            matches: control("settings-content-language").visibleModelIndices.slice(0, 8).map(index => ({
+                                index: index, code: control("settings-content-language").model[index].code,
+                                label: control("settings-content-language").model[index].label})),
+                            current_index: control("settings-content-language").currentIndex},
                         geometry: {width: settingsWindow.width, height: settingsWindow.height},
                         rendering: {frames: settingsFrames, frame_swapped: settingsFrames > 0,
                                     requests: settingsFrameRequests},
@@ -351,6 +366,8 @@ Item {
         }
         registerShortcutControls()
         register("shortcut-autostart", "checkbox", "Start at login", ["focus"])
+        const contentLanguage = register("settings-content-language", "combobox", "Content language", ["focus"])
+        contentLanguage.readValue = function() { return control("settings-content-language").displayText }
         register("settings-search", "textbox", "Search settings", ["focus", "replace", "select"])
         const settingsResults = register("settings-search-results", "list", "Settings search results", ["focus", "select"])
         settingsResults.inspect = function() { return settingsWindow.inspectSearch() }

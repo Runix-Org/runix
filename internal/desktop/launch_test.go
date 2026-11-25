@@ -20,6 +20,7 @@ type launchReport struct {
 	Token        string
 	StartupID    string
 	Session      string
+	Locale       string
 	PID          int
 	ProcessGroup int
 }
@@ -61,7 +62,7 @@ func init() {
 	report := launchReport{
 		Args: os.Args[1:], Directory: directory, PID: os.Getpid(), ProcessGroup: group,
 		Token: os.Getenv("XDG_ACTIVATION_TOKEN"), StartupID: os.Getenv("DESKTOP_STARTUP_ID"),
-		Session: os.Getenv("RUNIX_SESSION_VALUE"),
+		Session: os.Getenv("RUNIX_SESSION_VALUE"), Locale: os.Getenv("LANG"),
 	}
 	data, err := json.Marshal(report)
 	// The parent supplies an owner-private fixture path, not external input.
@@ -122,6 +123,33 @@ func (s *launchFixtures) finish(report launchReport, release string) {
 		_, err := os.Stat("/proc/" + strconv.Itoa(report.PID))
 		return os.IsNotExist(err)
 	}, 10*time.Second, 10*time.Millisecond, "child must exit and be reaped")
+}
+
+func (s *LaunchSuite) TestContentLanguageExecSubstitutionsPreserveChildLocale() {
+	directory := s.T().TempDir()
+	binary, err := os.Executable()
+	s.Require().NoError(err)
+	s.Require().NoError(os.Symlink(binary, filepath.Join(directory, "app")))
+	reportPath := filepath.Join(directory, "report")
+	releasePath := filepath.Join(directory, "release")
+	s.T().Cleanup(func() { _ = os.WriteFile(releasePath, nil, 0o600) })
+	data := "[Desktop Entry]\nType=Application\nName=Base\nName[ru]=Русское\n" +
+		"Name[en]=English\nIcon=base-icon\nIcon[en]=selected-icon\n" +
+		"Exec=app\\s-test.run=TestDesktopLaunchHelper\\s--\\s%c\\s%i\n"
+	entry, parseErr := Parse([]byte(data), Source{
+		ID: "test.desktop", Path: filepath.Join(directory, "test.desktop"),
+	}, Environment{Lang: "ru_RU.UTF-8", ContentLanguage: "en"})
+	s.Require().NoError(parseErr)
+	environment := []string{
+		"PATH=" + directory, "RUNIX_LAUNCH_HELPER=1", "RUNIX_REPORT=" + reportPath,
+		"RUNIX_RELEASE=" + releasePath, "LANG=ru_RU.UTF-8",
+	}
+	s.Require().NoError(launchExec(context.Background(), entry, environment))
+	report := s.capture(reportPath)
+	s.Equal([]string{"-test.run=TestDesktopLaunchHelper", "--", "English", "--icon", "selected-icon"},
+		report.Args)
+	s.Equal("ru_RU.UTF-8", report.Locale)
+	s.finish(report, releasePath)
 }
 
 func (s *LaunchSuite) TestDirectHandoffSurvivesCancellationAndReaps() {

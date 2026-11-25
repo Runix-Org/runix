@@ -35,6 +35,7 @@ func (c *CLI) Request() Request {
 type FullCommand struct {
 	Page    string `help:"Show Settings with --page settings."`
 	Section string `help:"Select appearance or shortcut; requires --page settings."`
+	Anchor  string `help:"Reveal a setting by its stable ID; requires --page settings."`
 }
 
 // Validate is shared by Kong's CLI and wire-option parsing.
@@ -48,6 +49,13 @@ func (command FullCommand) Validate() error {
 	if command.Section != "" && command.Page != "settings" {
 		return errors.New("--section requires --page settings")
 	}
+	if command.Anchor != "" {
+		if command.Page != "settings" {
+			return errors.New("--anchor requires --page settings")
+		}
+		_, err := settingsnavigation.Resolve(command.settingsRoute())
+		return err
+	}
 	return nil
 }
 
@@ -60,7 +68,18 @@ func (command FullCommand) Request() Request {
 	if command.Section != "" {
 		request.Args = append(request.Args, "--section", command.Section)
 	}
+	if command.Anchor != "" {
+		request.Args = append(request.Args, "--anchor", command.Anchor)
+	}
 	return request
+}
+
+func (command FullCommand) settingsRoute() settingsnavigation.Route {
+	page := settingsnavigation.General
+	if command.Section != "" {
+		page = settingsnavigation.Page(command.Section)
+	}
+	return settingsnavigation.Route{Page: page, Anchor: command.Anchor}
 }
 
 func parseFullArgs(args []string) (FullCommand, error) {
@@ -94,16 +113,12 @@ func Resolve(request Request) (string, error) {
 		if command.Page != "settings" {
 			return "toggle", nil
 		}
-		route := settingsnavigation.Route{Page: settingsnavigation.General}
-		switch command.Section {
-		case "appearance":
-			route.Page = settingsnavigation.Appearance
-		case "shortcut":
-			route.Page = settingsnavigation.Shortcut
-		}
-		resolved, err := settingsnavigation.Resolve(route)
+		resolved, err := settingsnavigation.Resolve(command.settingsRoute())
 		if err != nil {
 			return "", err
+		}
+		if resolved.Anchor != "" {
+			return "settings:" + string(resolved.Page) + "#" + resolved.Anchor, nil
 		}
 		if resolved.Page == settingsnavigation.General {
 			return "settings", nil

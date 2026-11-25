@@ -29,7 +29,10 @@ func newRestartPlan(command *Command, endpoint string) *restartPlan {
 }
 
 func (p *restartPlan) scaleOptions() product.ScaleOptions {
-	options := product.ScaleOptions{Percent: 100, EffectivePercent: 100, Save: p.save, Restart: p.prepare}
+	options := product.ScaleOptions{
+		Percent: 100, EffectivePercent: 100, Save: p.save,
+		Restart: func() error { return p.prepare("appearance", "interface-scale") },
+	}
 	options.LoadError = p.rootError
 	saved := false
 	if options.LoadError == nil {
@@ -62,7 +65,7 @@ func (p *restartPlan) save(percent int) error {
 	return nil
 }
 
-func (p *restartPlan) prepare() error {
+func (p *restartPlan) prepare(section, anchor string) error {
 	if p.rootError != nil {
 		return p.rootError
 	}
@@ -82,7 +85,11 @@ func (p *restartPlan) prepare() error {
 		args = append(args, "--disable-desktop-integration")
 	}
 	args = p.command.appendDebugRestartArgs(args)
-	args = append(args, "cmd", "full", "--page", "settings", "--section", "appearance")
+	args = append(args, "cmd", "full", "--page", "settings")
+	if section != "general" {
+		args = append(args, "--section", section)
+	}
+	args = append(args, "--anchor", anchor)
 	p.path, p.args, p.requested = path, args, true
 	return nil
 }
@@ -90,7 +97,7 @@ func (p *restartPlan) prepare() error {
 func (p *restartPlan) execute() error {
 	// #nosec G204 -- Restart the current executable with explicit, parser-validated product options.
 	if err := syscall.Exec(p.path, p.args, os.Environ()); err != nil {
-		return fmt.Errorf("restart runix: %w; start runix again to use the saved scale", err)
+		return fmt.Errorf("restart runix: %w; start runix again to use the saved settings", err)
 	}
 	return nil
 }

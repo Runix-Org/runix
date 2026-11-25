@@ -26,6 +26,59 @@ func (s *EntrySuite) parse(data string, environment Environment) Entry {
 	return entry
 }
 
+func (s *EntrySuite) TestExplicitContentLanguageOverridesSessionForEveryLocalizedField() {
+	data := application +
+		"Name[ru]=Русское имя\nName[en]=English name\nName[de]=Deutscher Name\n" +
+		"Name[de_DE]=Country name\nGenericName=Base editor\nGenericName[ru]=Редактор\n" +
+		"GenericName[en]=Editor\nComment=Base comment\nComment[ru]=Комментарий\n" +
+		"Comment[de]=Deutsche Beschreibung\nKeywords=base-keyword;\n" +
+		"Keywords[ru]=русский;\nKeywords[en]=english;\n" +
+		"Icon=base-icon\nIcon[ru]=значок\nIcon[de]=de-icon\n" +
+		"Actions=new-private-window;\n" +
+		"[Desktop Action new-private-window]\nName=Private\nName[ru]=Приватное\n" +
+		"Name[de]=Privat\nIcon=base-private\nIcon[ru]=private-ru\n" +
+		"Icon[de]=private-de\nExec=browser\\s--private\\s%u\n"
+	system := Environment{Lang: "ru_RU.UTF-8"}
+	entry := s.parse(data, system)
+	s.Equal("Русское имя", entry.Name.Selected)
+	s.Equal("Редактор", entry.GenericName.Selected)
+	s.Equal("Комментарий", entry.Comment.Selected)
+	s.Equal([]string{"русский"}, entry.Keywords.Selected)
+	s.Equal("значок", entry.Icon.Selected)
+	s.Equal("Приватное", entry.Actions[0].Name.Selected)
+	s.Equal("private-ru", entry.Actions[0].Icon.Selected)
+
+	explicit := Environment{Lang: "ru_RU.UTF-8", ContentLanguage: "de"}
+	entry = s.parse(data, explicit)
+	s.Equal("Deutscher Name", entry.Name.Selected)
+	s.Equal("Base editor", entry.GenericName.Selected)
+	s.Equal("Deutsche Beschreibung", entry.Comment.Selected)
+	s.Equal([]string{"base-keyword"}, entry.Keywords.Selected)
+	s.Equal("de-icon", entry.Icon.Selected)
+	s.Equal("Privat", entry.Actions[0].Name.Selected)
+	s.Equal("private-de", entry.Actions[0].Icon.Selected)
+
+	explicit.ContentLanguage = "en"
+	entry = s.parse(data, explicit)
+	s.Equal("English name", entry.Name.Selected)
+	s.Equal("Editor", entry.GenericName.Selected)
+	s.Equal("Base comment", entry.Comment.Selected)
+	s.Equal([]string{"english"}, entry.Keywords.Selected)
+	s.Equal("base-icon", entry.Icon.Selected)
+	s.Equal("Private", entry.Actions[0].Name.Selected)
+	s.Equal("base-private", entry.Actions[0].Icon.Selected)
+
+	explicit.ContentLanguage = "system"
+	entry = s.parse(data, explicit)
+	s.Equal("Русское имя", entry.Name.Selected)
+}
+
+func (s *EntrySuite) TestExplicitLanguageDoesNotSelectUnrequestedCountryTranslation() {
+	entry := s.parse(application+"Name[de_DE]=Country name\nName[fr]=French name\n",
+		Environment{Lang: "ru_RU.UTF-8", ContentLanguage: "de"})
+	s.Equal(Text{Base: "Base", Selected: "Base"}, entry.Name)
+}
+
 func (s *EntrySuite) TestLocalizationFallbackAndEnvironmentPriority() {
 	translations := "Name[sr_RS@latin]=Full\nName[sr_RS]=Country\n" +
 		"Name[sr@latin]=Modifier\nName[sr]=Language\nName[de]=Deutsch\nName[C]=Not base\n"

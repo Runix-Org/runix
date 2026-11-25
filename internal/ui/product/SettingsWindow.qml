@@ -17,6 +17,7 @@ ApplicationWindow {
     readonly property string page: navigation.current ? navigation.current.route.page : "general"
     readonly property var pages: navigation.pages || []
     readonly property var searchResults: navigation.searchResults || []
+    readonly property var contentLanguageInfo: generalPage.languageInfo
     readonly property bool searching: searchQuery.trim().length > 0
     property string searchQuery: ""
     property string selectedSearchID: ""
@@ -296,6 +297,7 @@ ApplicationWindow {
             else if (anchor === "import-file") currentPanel.importSource = "path"
         }
         const names = {login: "shortcut-autostart", "launcher-layout": "settings-window-reset",
+            "content-language": "settings-content-language",
             "interface-scale": "settings-interface-scale", "toggle-shortcut": "shortcut-record",
             "default-browser": "settings-default-browser", "proxy-mode": "network-proxy-mode",
             "proxy-configure": "network-proxy-configure", "proxy-status": "network-proxy-status",
@@ -593,14 +595,34 @@ ApplicationWindow {
                 currentIndex: ["general", "appearance", "shortcut", "browser", "network", "calculator"].indexOf(settings.page)
                 ScrollView {
                     id: generalPage
+                    property var languageInfo: ({choices: [], committed: "en", effective: "en"})
+                    property var languageBox: null
+                    Repeater {
+                        id: languageCommands
+                        model: contentLanguageState
+                        delegate: Item {
+                            readonly property var info: JSON.parse(model.snapshot)
+                            onInfoChanged: {
+                                generalPage.languageInfo = info
+                                if (generalPage.languageBox) generalPage.languageBox.refresh()
+                            }
+                            function send(value) { model.command = JSON.stringify(value) }
+                        }
+                    }
                     readonly property Item actionFocusControl: settings.find("shortcut-autostart", generalPage)
                     readonly property string actionRevision: JSON.stringify([owner.shortcutInfo.busy,
-                        owner.shortcutInfo.recording])
-                    readonly property var contextActions: [{id: "reset-launcher-layout", label: "Reset launcher layout",
-                        enabled: true, busy: false}]
+                        owner.shortcutInfo.recording, languageInfo.committed, languageInfo.effective,
+                        languageInfo.pending, languageInfo.restart_required, languageInfo.operation_error])
+                    readonly property var contextActions: (languageInfo.restart_required ? [
+                        {id: "settings-content-language-restart", label: "Restart",
+                            enabled: !languageInfo.pending, busy: !!languageInfo.pending}] : []).concat([
+                        {id: "reset-launcher-layout", label: "Reset launcher layout", enabled: true, busy: false}])
                     function dispatchAction(id) {
-                        if (id !== "reset-launcher-layout") return false
-                        owner.resetLauncherLayout()
+                        if (id === "settings-content-language-restart") {
+                            if (!languageInfo.restart_required || languageInfo.pending) return false
+                            languageCommands.itemAt(0).send({action: "restart"})
+                        } else if (id === "reset-launcher-layout") owner.resetLauncherLayout()
+                        else return false
                         return true
                     }
                     function reveal(control) {
@@ -629,6 +651,18 @@ ApplicationWindow {
                             Layout.minimumWidth: 0
                             sourceComponent: runixSettingsSectionComponent
                             onLoaded: {
+                                item.title = "Content"
+                                item.description = "Choose the language for application names and descriptions. "
+                                    + "Date and number formats stay unchanged. Missing translations use original text."
+                                item.contentComponent = languageRow
+                            }
+                        }
+                        Loader {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
+                            Layout.minimumWidth: 0
+                            sourceComponent: runixSettingsSectionComponent
+                            onLoaded: {
                                 item.title = "Startup"
                                 item.contentComponent = loginRow
                             }
@@ -641,6 +675,67 @@ ApplicationWindow {
                             onLoaded: {
                                 item.title = "Launcher"
                                 item.contentComponent = layoutRow
+                            }
+                        }
+                    }
+                    Component {
+                        id: languageRow
+                        Loader {
+                            sourceComponent: runixSettingsRowComponent
+                            onLoaded: {
+                                item.label = "Content language"
+                                item.anchorId = "content-language"
+                                item.description = "Restart runix to apply a saved change."
+                                item.pending = Qt.binding(function() { return !!generalPage.languageInfo.pending })
+                                item.status = Qt.binding(function() {
+                                    return generalPage.languageInfo.restart_required
+                                        ? "Restart required. Running language: " + generalPage.languageLabel(
+                                            generalPage.languageInfo.effective) : "Changes apply after an explicit restart."
+                                })
+                                item.errorText = Qt.binding(function() {
+                                    return generalPage.languageInfo.operation_error || generalPage.languageInfo.error || ""
+                                })
+                                item.editorComponent = languageEditor
+                                item.revealRequested.connect(generalPage.reveal)
+                            }
+                        }
+                    }
+                    function languageLabel(code) {
+                        const choice = (languageInfo.choices || []).find(value => value.code === code)
+                        return choice ? choice.label : code
+                    }
+                    Component {
+                        id: languageEditor
+                        Loader {
+                            id: languagePicker
+                            objectName: "settings-content-language"
+                            sourceComponent: runixComboBoxComponent
+                            onLoaded: {
+                                generalPage.languageBox = languagePicker
+                                item.Accessible.name = "Content language"
+                                item.Accessible.description = Qt.binding(function() {
+                                    return generalPage.languageInfo.error || "Choose a language. Restart to apply."
+                                })
+                                item.searchable = true
+                                item.textRole = "label"
+                                item.searchRole = "search"
+                                item.enabled = Qt.binding(function() { return !generalPage.languageInfo.pending })
+                                item.activated.connect(function(index) {
+                                    const choice = generalPage.languageInfo.choices[index]
+                                    if (choice && !generalPage.languageInfo.pending)
+                                        languageCommands.itemAt(0).send({action: "save", code: choice.code})
+                                    refresh()
+                                })
+                                refresh()
+                            }
+                            function refresh() {
+                                if (!item) return
+                                const info = generalPage.languageInfo
+                                if (JSON.stringify(item.model) !== JSON.stringify(info.choices)) item.model = info.choices
+                                item.currentIndex = info.invalid ? -1 : info.choices.findIndex(
+                                    value => value.code === info.committed)
+                                item.displayText = info.invalid ? "Invalid saved value; using English"
+                                    : generalPage.languageLabel(info.committed)
                             }
                         }
                     }

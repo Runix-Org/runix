@@ -74,6 +74,12 @@ func Settings() []Setting {
 
 var settings = []Setting{
 	{
+		ID: "content-language", Label: "Content language", Category: "General",
+		Description: "Choose the language for application names and descriptions; restart separately to apply",
+		Keywords:    []string{"language", "content", "application names", "desktop", "язык", "названия", "перевод"},
+		Route:       Route{Page: General, Anchor: "content-language"},
+	},
+	{
 		ID: "login", Label: "Start at login", Description: "Open runix when you sign in", Category: "General",
 		Keywords: []string{"startup", "autostart", "запуск", "автозапуск"},
 		Route:    Route{Page: General, Anchor: "login"},
@@ -307,6 +313,12 @@ func Resolve(route Route) (Route, error) {
 		return Route{}, fmt.Errorf("%w: anchor %q", ErrUnknownTarget, route.Anchor)
 	}
 	return route, nil
+}
+
+// ParseDestination resolves the page and optional anchor used by product navigation.
+func ParseDestination(destination string) (Route, error) {
+	page, anchor, _ := strings.Cut(destination, "#")
+	return Resolve(Route{Page: Page(page), Anchor: anchor})
 }
 
 type View struct {
