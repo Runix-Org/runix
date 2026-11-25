@@ -97,6 +97,10 @@ func (s *ProviderSuite) TestDescriptionSearchExcludesURLAndMutationPreservesIden
 	}}, search.DefaultPolicy())
 	s.Len(index.Search(context.Background(), "reference"), 1)
 	s.Empty(index.Search(context.Background(), "secret"))
+	s.Len(index.Search(context.Background(), "notes ref"), 1)
+	for _, query := range []string{"rfrnc", "referneec", "ference", "no"} {
+		s.Empty(index.Search(context.Background(), query), query)
+	}
 	updated, err := p.Update(context.Background(), Shortcut{
 		ID: created.ID, Revision: created.Revision, Name: "Updated",
 		URL: "https://other.invalid/", Description: "new notes",

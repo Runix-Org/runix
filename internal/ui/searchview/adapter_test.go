@@ -73,6 +73,16 @@ func (s *ActivationSuite) TestCaptureTargetRequiresCurrentSelectedDisplayedRecor
 	}
 }
 
+func (s *ActivationSuite) TestExactAliasIDComesOnlyFromAcceptedExactMatches() {
+	records := []search.Record{
+		{ID: "prefix", AliasMatch: search.PrefixAliasMatch},
+		{ID: "ordinary"},
+		{ID: "exact", AliasMatch: search.ExactAliasMatch},
+	}
+	s.Equal("exact", exactAliasID(records))
+	s.Empty(exactAliasID([]search.Record{{ID: "prefix", AliasMatch: search.PrefixAliasMatch}}))
+}
+
 func (s *ActivationSuite) TestRefreshFallsBackToNearestPreviousPosition() {
 	records := []search.Record{{ID: "first"}, {ID: "next"}, {ID: "last"}}
 	s.Equal(1, refreshIndex(records, "removed", 1))
@@ -111,7 +121,9 @@ func (s *ActivationSuite) TestStalePressNeverActivatesReplacement() {
 
 func (s *ActivationSuite) TestCommittedTextStartsFreshSelectionButSameTextDoesNot() {
 	records := []search.Record{{ID: "first"}, {ID: "last"}}
-	a := &Adapter{records: records, value: snapshot{Query: "item", SelectedIndex: 1, SelectedID: "last"}}
+	a := &Adapter{records: records, value: snapshot{
+		Query: "item", SelectedIndex: 1, SelectedID: "last", ExactAliasID: "old-owner",
+	}}
 	s.False(a.changeQuery("item"))
 	s.Equal("last", a.value.SelectedID)
 	s.False(a.value.Loading)
@@ -119,6 +131,7 @@ func (s *ActivationSuite) TestCommittedTextStartsFreshSelectionButSameTextDoesNo
 		a.selectRow(1)
 		revision := a.value.QueryRevision
 		s.True(a.changeQuery(text))
+		s.Empty(a.value.ExactAliasID)
 		s.Equal(revision+1, a.value.QueryRevision)
 		s.Empty(a.value.SelectedID)
 		s.Equal(-1, a.value.SelectedIndex)

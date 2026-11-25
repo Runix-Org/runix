@@ -183,6 +183,23 @@ func (s *LaunchableSuite) TestCatalogDiagnosticsAndSearchIndexReuse() {
 	s.Equal(uint64(2), b.Records()[0].CatalogGeneration)
 }
 
+func (s *LaunchableSuite) TestCatalogAliasSearchPreservesMatchAndFreshPresentation() {
+	first, err := NewSnapshot(1, []Item{{ID: "app", Title: "Old name"}}, nil)
+	s.Require().NoError(err)
+	a := buildCatalog(map[string]*Snapshot{"provider": first}, nil)
+	second, err := NewSnapshot(2, []Item{{ID: "app", Title: "New name"}}, nil)
+	s.Require().NoError(err)
+	b := buildCatalog(map[string]*Snapshot{"provider": second}, a)
+	lookup := func(r search.Record) (search.Alias, bool) {
+		return search.Alias{Key: "network", Length: 7}, r.ID == (Identity{"provider", "app"}).String()
+	}
+	got := b.SearchWithAliases(context.Background(), "net", "net", nil, lookup)
+	s.Require().Len(got, 1)
+	s.Equal("New name", got[0].Title)
+	s.Equal(search.PrefixAliasMatch, got[0].AliasMatch)
+	s.Equal(uint64(2), got[0].CatalogGeneration)
+}
+
 func (s *LaunchableSuite) TestUnchangedSnapshotAndIconOnlyUpdates() {
 	p := &testProvider{id: "icons"}
 	r, err := NewRegistry(p)

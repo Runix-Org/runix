@@ -30,7 +30,7 @@ func (s *ProviderSuite) TestProjectionAndTypedSearchMetadata() {
 	path := filepath.Join(root, "app.desktop")
 	data := "[Desktop Entry]\nType=Application\nName=Base Name\nName[fr]=Nom\n" +
 		"GenericName=Editor\nGenericName[fr]=Rédacteur\nComment=HiddenComment\nComment[fr]=Commentaire\n" +
-		"Keywords=HiddenWord;Other;hiddenword;\\s;\nKeywords[fr]=MotSecret;OTHER;\n" +
+		"Keywords=HiddenWord;Other;hiddenword;\\s;semi\\;colon;\nKeywords[fr]=MotSecret;OTHER;\n" +
 		"Categories=Utility;Text\\;Editor;utility;\nIcon=bad/name\nExec=/bin/true secret-exec\n"
 	s.Require().NoError(os.WriteFile(path, []byte(data), 0o600))
 	provider := NewProvider(CatalogConfig{Roots: []string{root}, Environment: Environment{Lang: "fr"}}, nil)
@@ -68,29 +68,28 @@ func (s *ProviderSuite) TestProjectionAndTypedSearchMetadata() {
 	s.True(contains(search.FieldName, "Nom"))
 	s.True(contains(search.FieldGenericName, "Editor"))
 	s.True(contains(search.FieldKeyword, "HiddenWord"))
-	s.True(contains(search.FieldID, "app.desktop"))
 	s.True(contains(search.FieldKeyword, "MotSecret"))
 	s.True(contains(search.FieldGenericName, "Rédacteur"))
 	s.True(contains(search.FieldComment, "HiddenComment"))
 	s.True(contains(search.FieldComment, "Commentaire"))
-	s.True(contains(search.FieldCategory, "Text;Editor"))
 	s.False(contains(search.FieldKeyword, "hiddenword"))
 	s.False(contains(search.FieldKeyword, "OTHER"))
 	s.False(contains(search.FieldKeyword, " "))
-	s.False(contains(search.FieldCategory, "utility"))
 	index := search.NewIndex([]search.Record{{
 		ID: item.ID, Title: item.Title, Subtitle: item.Subtitle, Fields: item.Fields,
 	}}, search.DefaultPolicy())
 	s.Len(index.Search(context.Background(), "base name hiddenword"), 1)
 	for _, query := range []string{
-		"nom editor", "rédacteur", "motsecret", "hiddencomment", "commentaire", "utility", "text;editor", "app.desktop",
+		"nom editor", "rédacteur", "motsecret", "hidden comment", "commentaire", "semi;colon",
 	} {
 		s.Len(index.Search(context.Background(), query), 1, query)
 	}
-	for _, query := range []string{"wordother", "utilitytext", "secret-exec", root} {
+	for _, query := range []string{
+		"wordother", "utilitytext", "secret-exec", root, "utility", "text;editor", "app.desktop",
+	} {
 		s.Empty(index.Search(context.Background(), query), query)
 	}
-	s.Equal("Rédacteur", index.Search(context.Background(), "hiddencomment")[0].Subtitle)
+	s.Equal("Rédacteur", index.Search(context.Background(), "hidden comment")[0].Subtitle)
 }
 
 func (s *ProviderSuite) TestContentLanguageProjectsSelectedAndBaseSearchFields() {

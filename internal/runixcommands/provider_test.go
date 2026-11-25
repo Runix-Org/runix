@@ -30,7 +30,7 @@ func (s *ProviderSuite) TestAliasesRankingAndValidatedNavigation() {
 	}
 	id := launchable.Identity{ProviderID: "runix", ItemID: "settings"}
 	counts := map[string]int64{id.String(): 100}
-	for _, query := range []string{"Settings", "Preferences", "Настройки", "stngs", "settnigs"} {
+	for _, query := range []string{"Settings", "Preferences", "Настройки", "stngs", "settnigs", "pref", "нас"} {
 		results := catalog.Search(context.Background(), query, counts)
 		s.Require().Len(results, 1, query)
 		s.Equal(id.String(), results[0].ID)
@@ -60,6 +60,9 @@ func (s *ProviderSuite) TestAliasesRankingAndValidatedNavigation() {
 	entries := catalog.Search(context.Background(), "notifications history", counts)
 	s.Require().NotEmpty(entries)
 	s.Equal(historyID.String(), entries[0].ID)
+	abbreviated := catalog.Search(context.Background(), "nh", counts)
+	s.Require().NotEmpty(abbreviated)
+	s.Equal(historyID.String(), abbreviated[0].ID)
 	_, historyTarget, found := catalog.Lookup(historyID.String())
 	s.Require().True(found)
 	openedHistory, historyErr := registry.Execute(context.Background(), historyTarget)

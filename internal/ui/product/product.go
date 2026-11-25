@@ -344,6 +344,10 @@ func Run(args []string, options Options) error {
 	var history *usage.Session
 	var favorites *favoriteAdapter
 	var previousUsage *usage.Snapshot
+	var searchInput atomic.Pointer[catalogSearch]
+	captureSearch := func() {
+		searchInput.Store(newCatalogSearch(catalog.Load(), history.Snapshot(), history.Favorites(), searchInput.Load()))
+	}
 	history = usage.NewSession(usage.Environment{
 		StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME"),
 	}, func() {
@@ -376,13 +380,17 @@ func Run(args []string, options Options) error {
 			usageChanged := previousUsage == nil || !maps.Equal(previousUsage.Counts, currentUsage.Counts) ||
 				!maps.Equal(previousUsage.LastSuccess, currentUsage.LastSuccess)
 			previousUsage = currentUsage
+			previousInput := searchInput.Load()
+			captureSearch()
+			aliasesChanged := previousInput == nil || previousInput.aliasSource != searchInput.Load().aliasSource
 			preferencesChanged := favorites != nil && favorites.refresh()
-			if results != nil && usageChanged && !preferencesChanged {
+			if results != nil && (usageChanged || aliasesChanged) && !preferencesChanged {
 				results.RefreshCatalog(false)
 			}
 		})
 	})
 	defer history.Close()
+	captureSearch()
 	engine.RootContext().SetContextProperty("catalogState", state.QObject)
 	find := func(queryContext context.Context, query string) []search.Record {
 		select {
@@ -390,11 +398,7 @@ func Run(args []string, options Options) error {
 			return nil
 		default:
 		}
-		current := catalog.Load()
-		if current == nil {
-			return nil
-		}
-		return catalogResults(queryContext, current, query, history.Snapshot(), history.Favorites())
+		return searchInput.Load().find(queryContext, query)
 	}
 	var launches *launchAdapter
 	var shortcutSetup *shortcutAdapter
@@ -704,6 +708,7 @@ func Run(args []string, options Options) error {
 			loading = current.Loading()
 			launches.controller.SetCatalog(current)
 			browserPreferences.refresh()
+			captureSearch()
 			if catalogChanged {
 				results.RefreshCatalog(iconsChanged)
 			} else if iconsChanged {

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	edlib "github.com/hbollon/go-edlib"
@@ -46,32 +45,35 @@ func compareQuality(a, b quality) int {
 	return cmp.Compare(b.subsequence, a.subsequence)
 }
 
-func splitWords(value string) []indexedWord {
-	parts := strings.FieldsFunc(value, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
-	})
-	words := make([]indexedWord, len(parts))
-	for n, part := range parts {
-		words[n] = indexedWord{text: part, runes: utf8.RuneCountInString(part)}
+func (i *Index) lexicalKind(field *indexedField, token *queryToken) (MatchKind, bool) {
+	allowed := field.policy.Operations
+	if token.runes < field.policy.MinRunes {
+		return 0, false
 	}
-	return words
-}
-
-func lexicalKind(field *indexedField, token string) (MatchKind, bool) {
-	if field.normalized == token {
+	if allowed.allows(MatchExact) && field.normalized == token.text {
 		return MatchExact, true
 	}
-	prefix := strings.HasPrefix(field.normalized, token)
-	for _, word := range field.words {
-		if word.text == token {
-			return MatchExact, true
+	wordPrefix := false
+	if token.runes >= field.policy.WordMinRunes {
+		for _, word := range field.words {
+			if token.runes > 1 && allowed.allows(MatchWord) && word.text == token.text {
+				return MatchWord, true
+			}
+			wordPrefix = wordPrefix || strings.HasPrefix(word.text, token.text)
 		}
-		prefix = prefix || strings.HasPrefix(word.text, token)
 	}
-	if prefix {
+	if allowed.allows(MatchPrefix) && strings.HasPrefix(field.normalized, token.text) {
 		return MatchPrefix, true
 	}
-	if strings.Contains(field.normalized, token) {
+	if allowed.allows(MatchWordPrefix) && wordPrefix {
+		return MatchWordPrefix, true
+	}
+	if allowed.allows(MatchAcronym) && token.runes >= i.policy.AcronymMinRunes &&
+		strings.HasPrefix(field.acronym, token.text) {
+		return MatchAcronym, true
+	}
+	if allowed.allows(MatchSubstring) && token.runes >= i.policy.SubstringMinRunes &&
+		strings.Contains(field.normalized, token.text) {
 		return MatchSubstring, true
 	}
 	return 0, false
@@ -99,11 +101,12 @@ func betterToken(a, b tokenQuality) bool {
 }
 
 func (i *Index) scoreRecord(
-	ctx context.Context, record *indexedRecord, query string, tokens []queryToken,
+	ctx context.Context, record *indexedRecord, query, distinctQuery string, tokens []queryToken,
 ) (quality, bool) {
 	if i.policy.ExactNameFirst {
 		for _, field := range record.fields {
-			if field.kind == FieldName && field.normalized == query {
+			if field.kind == FieldName && field.policy.Operations.allows(MatchExact) &&
+				(field.normalized == query || field.normalized == distinctQuery) {
 				return quality{exactName: true}, true
 			}
 		}
@@ -117,7 +120,7 @@ func (i *Index) scoreRecord(
 			if ctx.Err() != nil {
 				return quality{}, false
 			}
-			if kind, matched := lexicalKind(field, token.text); matched {
+			if kind, matched := i.lexicalKind(field, token); matched {
 				value := tokenQuality{kind: i.policy.matchRank(kind), field: field.priority, matched: true}
 				if betterToken(value, best) {
 					best = value
@@ -125,20 +128,25 @@ func (i *Index) scoreRecord(
 			}
 		}
 		fuzzyRank := i.policy.matchRank(MatchSubsequence)
-		if !best.matched || fuzzyRank < best.kind {
-			// The library reuses scratch storage between independent values.
-			// The iterator checks cancellation between fields, without joining or
-			// truncating metadata; Match.Index still identifies the original field.
+		if len(record.names) != 0 && token.runes >= i.policy.FuzzyMinRunes && (!best.matched || fuzzyRank < best.kind) {
+			// Match.Index addresses only eligible name values, prepared with the index.
 			matches := fuzzy.FindFromIterNoSort(token.text, func(yield func(string) bool) {
-				for _, field := range record.fields {
-					if ctx.Err() != nil || !yield(field.original) {
+				for _, fieldIndex := range record.names {
+					if ctx.Err() != nil || !yield(record.fields[fieldIndex].original) {
 						return
 					}
 				}
 			})
 			for _, match := range matches {
+				field := &record.fields[record.names[match.Index]]
+				// sahilm/fuzzy v0.1.3 stores UTF-8 byte offsets, not rune indexes.
+				first, last := match.MatchedIndexes[0], match.MatchedIndexes[len(match.MatchedIndexes)-1]
+				span := utf8.RuneCountInString(field.original[first:last]) + 1
+				if float64(token.runes)/float64(span) < i.policy.FuzzyMinDensity {
+					continue
+				}
 				value := tokenQuality{
-					kind: fuzzyRank, field: record.fields[match.Index].priority,
+					kind: fuzzyRank, field: field.priority,
 					subsequence: match.Score, matched: true,
 				}
 				if betterToken(value, best) {
@@ -166,6 +174,9 @@ func (i *Index) scoreRecord(
 func (i *Index) typoMatch(ctx context.Context, record *indexedRecord, token *queryToken) tokenQuality {
 	var best tokenQuality
 	for _, field := range record.fields {
+		if !field.policy.Operations.allows(MatchTypo) {
+			continue
+		}
 		for _, word := range field.words {
 			if ctx.Err() != nil {
 				return tokenQuality{}

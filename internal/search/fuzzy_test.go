@@ -22,7 +22,7 @@ func (s *FuzzyPolicySuite) ids(index *Index, query string) []string {
 func (s *FuzzyPolicySuite) TestExactNamePrefixAndSubsequenceRanking() {
 	records := []Record{
 		{ID: "meta-popular", Title: "Popular", Fields: []Field{{Kind: FieldKeyword, Value: "firefox"}}},
-		{ID: "fuzzy-popular", Fields: []Field{{Kind: FieldName, Value: "FiRareFuelOtherX"}}},
+		{ID: "fuzzy-popular", Fields: []Field{{Kind: FieldName, Value: "fiXrefox"}}},
 		{ID: "exact", Title: "Firefox"},
 	}
 	index := NewIndex(records, DefaultPolicy())
@@ -45,7 +45,7 @@ func (s *FuzzyPolicySuite) TestSubsequenceAndBoundaryQuality() {
 		{ID: "firefox", Title: "Firefox"},
 		{ID: "unrelated", Title: "Calculator"},
 	}, DefaultPolicy())
-	s.ElementsMatch([]string{"fuzzy", "firefox"}, s.ids(index, "ffx"))
+	s.Equal([]string{"firefox"}, s.ids(index, "ffx"))
 
 	boundaryIndex := NewIndex([]Record{
 		{ID: "dense", Title: "fastfirefox"},
@@ -53,9 +53,7 @@ func (s *FuzzyPolicySuite) TestSubsequenceAndBoundaryQuality() {
 		{ID: "camel", Title: "FastFirefox"},
 	}, DefaultPolicy())
 	got := s.ids(boundaryIndex, "ff")
-	s.Require().Len(got, 3)
-	s.ElementsMatch([]string{"boundary", "camel"}, got[:2])
-	s.Equal("dense", got[2])
+	s.ElementsMatch([]string{"boundary", "camel"}, got)
 }
 
 func (s *FuzzyPolicySuite) TestTokensRequireSeparateFieldValuesAndAllMustMatch() {
@@ -111,9 +109,9 @@ func (s *FuzzyPolicySuite) TestPolicyFieldPriorityAndValueCopy() {
 	}
 	policy := DefaultPolicy()
 	policy.ExactNameFirst = false
-	policy.FieldOrder = [6]FieldKind{FieldKeyword, FieldName, FieldGenericName, FieldCategory, FieldComment, FieldID}
+	policy.Fields[0], policy.Fields[2] = policy.Fields[2], policy.Fields[0]
 	index := NewIndex(records, policy)
-	policy.FieldOrder = [6]FieldKind{FieldName, FieldGenericName, FieldKeyword, FieldCategory, FieldComment, FieldID}
+	policy.Fields[0], policy.Fields[2] = policy.Fields[2], policy.Fields[0]
 	policy.ExactNameFirst = true
 	s.Equal("keyword", s.ids(index, "orchid")[0])
 }
@@ -125,7 +123,7 @@ func (s *FuzzyPolicySuite) TestPolicyMatchOrderIsTunable() {
 	}
 	policy := DefaultPolicy()
 	policy.ExactNameFirst = false
-	policy.MatchOrder = [5]MatchKind{MatchPrefix, MatchExact, MatchSubstring, MatchSubsequence, MatchTypo}
+	policy.MatchRanks[MatchPrefix], policy.MatchRanks[MatchExact] = 0, 1
 	index := NewIndex(records, policy)
 	s.Equal("prefix", s.ids(index, "fox")[0])
 }

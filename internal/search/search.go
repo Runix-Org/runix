@@ -19,8 +19,6 @@ const (
 	FieldName        FieldKind = "name"
 	FieldGenericName FieldKind = "generic-name"
 	FieldKeyword     FieldKind = "keyword"
-	FieldID          FieldKind = "id"
-	FieldCategory    FieldKind = "category"
 	FieldComment     FieldKind = "comment"
 )
 
@@ -29,6 +27,24 @@ type Field struct {
 	Kind  FieldKind
 	Value string
 }
+
+// AliasMatch identifies a strict match against a saved canonical alias.
+type AliasMatch uint8
+
+const (
+	NoAliasMatch AliasMatch = iota
+	PrefixAliasMatch
+	ExactAliasMatch
+)
+
+// Alias stores the canonical key and its precomputed Unicode rune length.
+type Alias struct {
+	Key    string
+	Length int
+}
+
+// AliasLookup finds an alias for an available record.
+type AliasLookup func(Record) (Alias, bool)
 
 // Record is a searchable item. ID is the stable identity supplied by callers.
 type Record struct {
@@ -40,14 +56,15 @@ type Record struct {
 	ProviderID string
 	// CatalogGeneration identifies the immutable source snapshot, independently of query generations.
 	CatalogGeneration uint64
-	// Fields contains typed non-display metadata. Nil uses the presentation fields and ID.
+	// Fields contains typed metadata. Nil derives only title and meaningful subtitle.
 	Fields []Field
 	// IconName and IconPath are mutually exclusive trusted presentation data.
 	IconName, IconPath string
 	// Section labels a presentation group and is empty for ordinary search results.
 	Section string
 	// Pinned marks a saved favorite without affecting search ranking.
-	Pinned bool
+	Pinned     bool
+	AliasMatch AliasMatch
 }
 
 // Find performs a query and returns matching records. Implementations may ignore
@@ -58,12 +75,14 @@ type indexedField struct {
 	kind                 FieldKind
 	original, normalized string
 	words                []indexedWord
+	acronym              string
 	priority             int
+	policy               FieldPolicy
 }
 
 type indexedWord struct {
-	text  string
-	runes int
+	text         string
+	runes, start int
 }
 
 type queryToken struct {
@@ -75,6 +94,7 @@ type queryToken struct {
 type indexedRecord struct {
 	record     Record
 	fields     []indexedField
+	names      []int
 	titleLower string
 	ordinal    int
 }
@@ -98,8 +118,6 @@ func NewIndex(records []Record, policy Policy) *Index {
 			fields = []Field{
 				{Kind: FieldName, Value: r.Title},
 				{Kind: FieldGenericName, Value: r.Subtitle},
-				{Kind: FieldCategory, Value: r.Category},
-				{Kind: FieldID, Value: r.ID},
 			}
 		}
 		item := indexedRecord{record: r, titleLower: policy.Normalize(r.Title), ordinal: n}
@@ -111,9 +129,18 @@ func NewIndex(records []Record, policy Policy) *Index {
 				continue
 			}
 			seen[key] = struct{}{}
+			priority, fieldPolicy := policy.fieldPolicy(field.Kind)
+			if fieldPolicy.Operations == 0 {
+				continue
+			}
+			original := originalValue(field.Value)
+			words, acronym := prepareWords(original, policy.Normalize, fieldPolicy.Operations.allows(MatchAcronym))
+			if fieldPolicy.Operations.allows(MatchSubsequence) {
+				item.names = append(item.names, len(item.fields))
+			}
 			item.fields = append(item.fields, indexedField{
-				kind: field.Kind, original: originalValue(field.Value), normalized: value,
-				words: splitWords(value), priority: policy.fieldRank(field.Kind),
+				kind: field.Kind, original: original, normalized: value,
+				words: words, acronym: acronym, priority: priority, policy: fieldPolicy,
 			})
 		}
 		item.record.Fields = slices.Clone(r.Fields)
@@ -144,10 +171,13 @@ func DeduplicateFields(fields []Field) []Field {
 }
 
 type candidate struct {
-	item    *indexedRecord
-	quality quality
-	count   int64
-	usage   bool
+	item        *indexedRecord
+	quality     quality
+	count       int64
+	usage       bool
+	alias       AliasMatch
+	aliasLength int
+	textMatch   bool
 }
 
 type worstHeap []candidate
@@ -174,6 +204,15 @@ func (h *worstHeap) Pop() any {
 }
 
 func better(a, b candidate) bool {
+	if a.alias != b.alias {
+		return a.alias > b.alias
+	}
+	if a.alias == PrefixAliasMatch && a.aliasLength != b.aliasLength {
+		return a.aliasLength < b.aliasLength
+	}
+	if a.textMatch != b.textMatch {
+		return a.textMatch
+	}
 	if order := compareQuality(a.quality, b.quality); order != 0 {
 		return order < 0
 	}
@@ -201,29 +240,46 @@ func better(a, b candidate) bool {
 // Search matches every normalized query token against independent typed values.
 // Policy owns textual quality and top-K; equal quality retains original order.
 func (i *Index) Search(ctx context.Context, query string) []Record {
-	return i.search(ctx, query, nil, false)
+	return i.search(ctx, query, nil, false, "", nil)
 }
 
 // SearchWithUsage ranks textual matches before usage and stable identity.
 func (i *Index) SearchWithUsage(ctx context.Context, query string, counts map[string]int64) []Record {
-	return i.search(ctx, query, counts, true)
+	return i.search(ctx, query, counts, true, "", nil)
 }
 
-func (i *Index) search(ctx context.Context, query string, counts map[string]int64, useUsage bool) []Record {
+// SearchWithAliases ranks strict saved-alias matches before textual matches.
+func (i *Index) SearchWithAliases(
+	ctx context.Context, query, aliasKey string, counts map[string]int64, aliases AliasLookup,
+) []Record {
+	return i.search(ctx, query, counts, true, aliasKey, aliases)
+}
+
+func (i *Index) search(
+	ctx context.Context, query string, counts map[string]int64, useUsage bool, aliasKey string, aliases AliasLookup,
+) []Record {
 	if i == nil {
 		return nil
 	}
 	query = i.policy.Normalize(query)
+	fullQuery := query
 	parts := strings.Fields(query)
-	tokens := make([]queryToken, len(parts))
-	for n, part := range parts {
+	tokens := make([]queryToken, 0, len(parts))
+	for _, part := range parts {
+		if slices.ContainsFunc(tokens, func(token queryToken) bool { return token.text == part }) {
+			continue
+		}
+		parts[len(tokens)] = part
 		length := utf8.RuneCountInString(part)
-		tokens[n] = queryToken{text: part, runes: length, edits: i.policy.Typo.budget(length)}
+		tokens = append(tokens, queryToken{text: part, runes: length, edits: i.policy.Typo.budget(length)})
+	}
+	if len(tokens) != len(parts) {
+		query = strings.Join(parts[:len(tokens)], " ")
 	}
 	if ctx.Err() != nil {
 		return nil
 	}
-	if len(tokens) == 0 && !useUsage {
+	if len(tokens) == 0 && !useUsage && aliasKey == "" {
 		n := min(len(i.records), i.policy.ResultLimit)
 		out := make([]Record, n)
 		for j := range n {
@@ -240,12 +296,25 @@ func (i *Index) search(ctx context.Context, query string, counts map[string]int6
 		item := &i.records[n]
 		textQuality, ok := quality{}, len(tokens) == 0
 		if len(tokens) != 0 {
-			textQuality, ok = i.scoreRecord(ctx, item, query, tokens)
+			textQuality, ok = i.scoreRecord(ctx, item, fullQuery, query, tokens)
 		}
-		if !ok {
+		aliasMatch, aliasLength := NoAliasMatch, 0
+		if aliasKey != "" && aliases != nil {
+			if alias, found := aliases(item.record); found && alias.Key != "" {
+				if alias.Key == aliasKey {
+					aliasMatch, aliasLength = ExactAliasMatch, alias.Length
+				} else if strings.HasPrefix(alias.Key, aliasKey) {
+					aliasMatch, aliasLength = PrefixAliasMatch, alias.Length
+				}
+			}
+		}
+		if !ok && aliasMatch == NoAliasMatch {
 			continue
 		}
-		match := candidate{item: item, quality: textQuality, count: counts[item.record.ID], usage: useUsage}
+		match := candidate{
+			item: item, quality: textQuality, count: counts[item.record.ID], usage: useUsage,
+			alias: aliasMatch, aliasLength: aliasLength, textMatch: ok,
+		}
 		if len(matches) < i.policy.ResultLimit {
 			matches = append(matches, match)
 			heap.Fix(&matches, len(matches)-1)
@@ -270,6 +339,7 @@ func (i *Index) search(ctx context.Context, query string, counts map[string]int6
 	for n, match := range matches {
 		out[n] = match.item.record
 		out[n].Fields = slices.Clone(out[n].Fields)
+		out[n].AliasMatch = match.alias
 	}
 	return out
 }

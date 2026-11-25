@@ -178,6 +178,23 @@ func (c *Catalog) Search(ctx context.Context, q string, counts map[string]int64)
 	return r
 }
 
+// SearchWithAliases ranks strict saved-alias matches and restores current catalog presentation.
+func (c *Catalog) SearchWithAliases(
+	ctx context.Context, q, aliasKey string, counts map[string]int64, aliases search.AliasLookup,
+) []search.Record {
+	if c == nil || c.index == nil {
+		return nil
+	}
+	r := c.index.SearchWithAliases(ctx, q, aliasKey, counts, aliases)
+	for i := range r {
+		fields, aliasMatch := r[i].Fields, r[i].AliasMatch
+		r[i] = c.byID[r[i].ID]
+		r[i].Fields = fields
+		r[i].AliasMatch = aliasMatch
+	}
+	return r
+}
+
 // Loading reports providers that have not published an initial snapshot yet.
 func (c *Catalog) Loading() bool { return c == nil || c.loading }
 

@@ -49,6 +49,7 @@ type snapshot struct {
 	SelectedPinned    bool         `json:"selected_pinned"`
 	SelectedLabel     string       `json:"selected_label"`
 	PrimaryAction     string       `json:"primary_action"`
+	ExactAliasID      string       `json:"exact_alias_id"`
 	ActivatedID       string       `json:"activated_id"`
 	ReceivedMS        int64        `json:"received_ms"`
 	AppliedMS         int64        `json:"applied_ms"`
@@ -238,6 +239,15 @@ func (a *Adapter) selectRow(index int) {
 	}
 }
 
+func exactAliasID(records []search.Record) string {
+	for _, record := range records {
+		if record.AliasMatch == search.ExactAliasMatch {
+			return record.ID
+		}
+	}
+	return ""
+}
+
 func refreshIndex(records []search.Record, selected string, previous int) int {
 	for row, record := range records {
 		if record.ID == selected {
@@ -258,6 +268,7 @@ func (a *Adapter) changeQuery(text string) bool {
 	if text == a.value.Query {
 		return false
 	}
+	a.value.ExactAliasID = ""
 	a.value.Query = text
 	a.value.QueryRevision++
 	a.value.Loading = true
@@ -288,8 +299,10 @@ func (a *Adapter) apply(update search.Update) {
 	}
 	selected := a.value.SelectedID
 	previous := a.value.SelectedIndex
+	a.value.ExactAliasID = ""
 	a.beginRowsReset()
 	a.records = update.Records
+	a.value.ExactAliasID = exactAliasID(update.Records)
 	if cap(a.value.RowIDs) < len(a.records) {
 		a.value.RowIDs = make([]string, len(a.records))
 	} else {

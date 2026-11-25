@@ -297,7 +297,8 @@ ApplicationWindow {
         ? JSON.stringify([notifications.item.expanded.id, notifications.item.expanded.action_revision])
         : actionSurface === "search"
         ? JSON.stringify(selectedTarget.kind === "calculator"
-            ? ["calculator", calculatorInfo.input_revision, calculatorInfo.result_revision]
+            ? ["calculator", calculatorInfo.input_revision, calculatorInfo.result_revision,
+                searchInfo.generation, searchInfo.loading]
             : ["launchable", searchInfo.selected_id, searchInfo.generation,
                 searchInfo.applied_generation, searchInfo.loading, searchInfo.selected_pinned,
                 favoriteInfo.known, favoriteInfo.pending, favoriteInfo.operation])
@@ -351,10 +352,11 @@ ApplicationWindow {
                 shortcutFormInfo.busy, false, "Shift+Enter")]
         if (actionSurface === "search") {
             if (selectedTarget.kind === "calculator" && calculatorInfo.visible) {
-                const eligible = calculatorInfo.copyable && calculatorContext
-                const values = eligible ? [action("copy", "Copy answer", true, false, false, "↵"),
-                    action("copy-expression", "Copy expression and answer", true),
-                    action("put-answer", "Put answer in search", true)] : []
+                const eligible = calculatorInfo.copyable && calculatorContext && !searchInfo.loading
+                    && calculatorInfo.input_revision === searchContext.calculatorInputRevision
+                const values = calculatorInfo.copyable ? [action("copy", "Copy answer", eligible, false, false, "↵"),
+                    action("copy-expression", "Copy expression and answer", eligible),
+                    action("put-answer", "Put answer in search", eligible)] : []
                 if (calculatorInfo.currency) values.push(action("refresh-rates", "Update exchange rates",
                     !calculatorInfo.refresh_busy, !!calculatorInfo.refresh_busy))
                 values.push(action("configure-calculator", "Configure", true))
@@ -409,6 +411,7 @@ ApplicationWindow {
         } else if (actionSurface === "search" && selectedTarget.kind === "calculator") {
             if (onboarding || !searchContext || !calculatorContext || !calculatorInfo.visible) return false
             if (current.id === "configure-calculator") return requestSettingsRoute("calculator")
+            if (searchInfo.loading || calculatorInfo.input_revision !== searchContext.calculatorInputRevision) return false
             const operation = ({copy: "copy", "copy-expression": "copy-expression",
                 "put-answer": "put-answer", "refresh-rates": "refresh-rates"})[current.id]
             if (!operation) return false
@@ -763,6 +766,18 @@ ApplicationWindow {
                         property int consumedReplacementRevision: 0
                         property int consumedInitialResultRevision: -1
                         property int deliberateMoveRevision: -1
+                        property int consumedAliasQueryRevision: -1
+                        function observeSearch() {
+                            if (info.loading || consumedAliasQueryRevision === info.query_revision) return
+                            consumedAliasQueryRevision = info.query_revision
+                            if (!info.exact_alias_id || deliberateMoveRevision === calculatorInputRevision) return
+                            window.selectedTarget = {kind: "launchable"}
+                            if (results.item) {
+                                const index = info.row_ids.indexOf(info.exact_alias_id)
+                                if (index >= 0) results.item.select(index)
+                            }
+                        }
+                        onInfoChanged: { observeSearch(); observeCalculator() }
                         function observeCalculator() {
                             const info = window.calculatorInfo
                             if (info.replacement_revision > consumedReplacementRevision) {
@@ -772,10 +787,11 @@ ApplicationWindow {
                                 if (query.item) query.item.cursorPosition = replacement.length
                                 return
                             }
-                            if (info.visible && info.initial_selection
+                            if (info.visible && info.initial_selection && !search.info.loading
+                                    && info.input_revision === calculatorInputRevision
                                     && consumedInitialResultRevision !== info.result_revision) {
                                 consumedInitialResultRevision = info.result_revision
-                                if (deliberateMoveRevision !== calculatorInputRevision)
+                                if (deliberateMoveRevision !== calculatorInputRevision && !search.info.exact_alias_id)
                                     window.selectedTarget = {kind: "calculator"}
                             } else if (!info.visible && info.status !== "loading"
                                     && window.selectedTarget.kind === "calculator") {
@@ -827,6 +843,7 @@ ApplicationWindow {
                             function onOnboardingChanged() { search.updateCalculatorActive() }
                         }
                         function activatePrimary(target) {
+                            if (selectedTarget.kind === "calculator" && searchInfo.loading) return
                             if (selectedTarget.kind === "calculator") {
                                 if (actionInputAllowed && calculatorContext && calculatorInfo.copyable
                                         && calculatorInfo.input_revision === calculatorInputRevision)
@@ -840,7 +857,7 @@ ApplicationWindow {
                         }
                         function activateCalculator(captured) {
                             if (!captured || !actionInputAllowed || selectedTarget.kind !== "calculator" || !calculatorContext
-                                    || !calculatorInfo.visible || !calculatorInfo.copyable
+                                    || searchInfo.loading || !calculatorInfo.visible || !calculatorInfo.copyable
                                     || captured.input_revision !== calculatorInfo.input_revision
                                     || captured.input_revision !== calculatorInputRevision
                                     || captured.result_revision !== calculatorInfo.result_revision) return
