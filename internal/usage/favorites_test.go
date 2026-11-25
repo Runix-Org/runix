@@ -146,8 +146,8 @@ func (s *StoreSuite) TestPopulatedV6UpgradePreservesAllState() {
 		INSERT INTO notification_tombstones VALUES(7,'owner');`)
 	s.exec(db, "INSERT INTO notification_history VALUES(9,'owner',1,?,?)",
 		entry.CompletedAt.UnixNano(), string(encoded))
-	// Drop and restore v6 so Open exercises only the favorite-preference migration.
-	s.exec(db, "DROP TABLE favorite_preferences; PRAGMA user_version=6")
+	// Restore v6 so Open exercises both preference migrations.
+	s.exec(db, "DROP TABLE alias_preferences; DROP TABLE favorite_preferences; PRAGMA user_version=6")
 	s.Require().NoError(db.Close())
 
 	store = s.open(env)
@@ -180,7 +180,7 @@ func (s *StoreSuite) TestPopulatedV6UpgradePreservesAllState() {
 	s.Equal(string(encoded), saved)
 	var version int
 	s.Require().NoError(store.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-	s.Equal(7, version)
+	s.Equal(8, version)
 	var usageCount int
 	s.Require().NoError(store.db.QueryRowContext(ctx,
 		"SELECT count(*) FROM launch_usage WHERE launch_count=1").Scan(&usageCount))
@@ -200,7 +200,7 @@ func (s *StoreSuite) TestInvalidFavoriteMigrationPreservesDatabaseBytes() {
 			case "data":
 				s.exec(db, "PRAGMA ignore_check_constraints=ON; INSERT INTO favorite_preferences VALUES('','bad',0)")
 			case "version":
-				s.exec(db, "PRAGMA user_version=8")
+				s.exec(db, "PRAGMA user_version=9")
 			}
 			s.Require().NoError(db.Close())
 			path, err := env.Path()

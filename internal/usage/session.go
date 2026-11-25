@@ -153,6 +153,12 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 			} else {
 				s.preferenceWarning = ""
 			}
+			if aliasWarning := aliasPreferenceWarning(snapshot.Aliases()); aliasWarning != "" {
+				if s.preferenceWarning != "" {
+					s.preferenceWarning += " "
+				}
+				s.preferenceWarning += aliasWarning
+			}
 			s.publishLocked()
 			cb := s.changed
 			s.mu.Unlock()

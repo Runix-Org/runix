@@ -11,7 +11,7 @@ import (
 
 var (
 	ErrPreferencesUnknown = errors.New("favorites are not loaded; check storage and restart runix")
-	ErrPreferencesBusy    = errors.New("a favorite change is still pending")
+	ErrPreferencesBusy    = errors.New("a preference change is still pending")
 )
 
 // FavoriteOperation identifies one accepted request even after failure or shutdown.
@@ -24,13 +24,14 @@ type FavoriteOperation struct {
 	Err      error
 }
 
-// PreferenceSnapshot exposes only committed order. Its sequence cannot be modified by consumers.
+// PreferenceSnapshot exposes committed favorites and aliases without mutable collection access.
 type PreferenceSnapshot struct {
 	order     []launchable.Identity
 	pinned    map[launchable.Identity]struct{}
 	known     bool
 	err       error
 	operation FavoriteOperation
+	aliases   *AliasSnapshot
 }
 
 func (s *PreferenceSnapshot) Known() bool                  { return s.known }
@@ -57,16 +58,23 @@ type preferenceStore interface {
 	SetFavorite(context.Context, launchable.Identity, bool) ([]launchable.Identity, error)
 }
 
+type preferenceRequest struct {
+	favorite FavoriteOperation
+	alias    AliasOperation
+	isAlias  bool
+}
+
 // Preferences borrows the existing state store; it never opens or closes a database.
 // Stop and join this worker before closing the shared Store. Callbacks run outside locks
 // on the publishing goroutine and must not block or call Close.
 type Preferences struct {
 	mu      sync.Mutex
 	view    atomic.Pointer[PreferenceSnapshot]
-	queue   chan FavoriteOperation
+	queue   chan preferenceRequest
 	done    chan struct{}
 	cancel  context.CancelFunc
 	closed  bool
+	nextID  uint64
 	changed func()
 }
 
@@ -79,7 +87,7 @@ func NewPreferences(store *Store, changed func()) *Preferences {
 func newPreferences(store preferenceStore, changed func()) *Preferences {
 	root, cancel := context.WithCancel(context.Background())
 	p := &Preferences{
-		queue: make(chan FavoriteOperation, 1), done: make(chan struct{}), cancel: cancel, changed: changed,
+		queue: make(chan preferenceRequest, 1), done: make(chan struct{}), cancel: cancel, changed: changed,
 	}
 	p.view.Store(&PreferenceSnapshot{})
 	go p.run(root, store)
@@ -99,7 +107,7 @@ func (p *Preferences) Set(id launchable.Identity, pinned bool) (uint64, error) {
 		err = ErrClosed
 	case !current.known:
 		err = ErrPreferencesUnknown
-	case current.operation.Pending:
+	case current.operation.Pending || current.Aliases().Operation().Pending:
 		err = ErrPreferencesBusy
 	case !validIdentity(id):
 		err = errors.New("favorites need a provider and a nonempty item ID")
@@ -108,11 +116,12 @@ func (p *Preferences) Set(id launchable.Identity, pinned bool) (uint64, error) {
 		p.mu.Unlock()
 		return 0, err
 	}
-	op := FavoriteOperation{ID: current.operation.ID + 1, Identity: id, Pinned: pinned, Pending: true}
+	p.nextID++
+	op := FavoriteOperation{ID: p.nextID, Identity: id, Pinned: pinned, Pending: true}
 	next := *current
 	next.operation = op
 	p.view.Store(&next)
-	p.queue <- op
+	p.queue <- preferenceRequest{favorite: op}
 	p.mu.Unlock()
 	p.notify()
 	return op.ID, nil
@@ -138,18 +147,16 @@ func (p *Preferences) run(root context.Context, store preferenceStore) {
 	p.view.Store(initial)
 	p.mu.Unlock()
 	p.notify()
+	p.loadAliases(root, store)
 	for {
 		select {
-		case op := <-p.queue:
-			ctx, cancel = context.WithTimeout(root, operationTimeout)
-			order, err = store.SetFavorite(ctx, op.Identity, op.Pinned)
-			cancel()
-			p.finish(op, order, err)
+		case request := <-p.queue:
+			p.apply(root, store, request)
 		case <-root.Done():
-			// An accepted queued request still receives a terminal result with its original ID.
+			// Accepted queued requests retain their operation identity through shutdown.
 			select {
-			case op := <-p.queue:
-				p.finish(op, nil, root.Err())
+			case request := <-p.queue:
+				p.failRequest(request, root.Err())
 			default:
 			}
 			return
