@@ -283,7 +283,7 @@ func (s *QueryPreferenceSuite) TestVersionNineMigrationPreservesOtherState() {
 	s.Equal([]launchable.Identity{id}, favorites)
 	var version int
 	s.Require().NoError(migrated.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-	s.Equal(10, version)
+	s.Equal(11, version)
 	var tables int
 	s.Require().NoError(migrated.db.QueryRowContext(ctx,
 		"SELECT count(*) FROM sqlite_schema WHERE name='query_preferences' AND type='table'",

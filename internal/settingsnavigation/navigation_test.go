@@ -40,6 +40,18 @@ func (s *HistorySuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonyms()
 	s.Empty(Search("secret-endpoint-value"))
 }
 
+func (s *HistorySuite) TestSearchFindsResetRankingOperationInEnglishAndRussian() {
+	for _, query := range []string{
+		"reset ranking", "search personalization", "сбросить ранжирование", "настройки поиска",
+	} {
+		results := Search(query)
+		s.Require().NotEmpty(results, query)
+		s.Equal("reset-search-ranking", results[0].ID, query)
+		s.Equal("Reset Search Ranking", results[0].Label)
+		s.Equal(Route{Page: General, Anchor: "reset-search-ranking"}, results[0].Route)
+	}
+}
+
 func (s *HistorySuite) TestSearchRanksExactLabelBeforePrefixAndMetadata() {
 	results := Search("custom proxy")
 	s.Require().NotEmpty(results)

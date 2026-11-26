@@ -71,7 +71,8 @@ Item {
     }
     function registerFooterControls() {
 		for (const id of ["search-primary-action", "settings-scale-restart", "appearance-import-cancel",
-		                  "network-proxy-cancel", "shortcut-submit", "settings-formatting-locale"])
+                          "network-proxy-cancel", "shortcut-submit", "settings-formatting-locale",
+                          "settings-ranking-reset"])
 			delete semanticDebug.controls[id]
         const footer = control("context-footer")
         if (!footer) return
@@ -85,6 +86,9 @@ Item {
             if (settingsWindow.page === "general" && control("settings-formatting-locale"))
                 semanticDebug.registerControl("settings-formatting-locale", control("settings-formatting-locale"),
                     "combobox", "Formatting locale", ["focus"], null, false, settingsWindow)
+            if (settingsWindow.page === "general" && control("settings-ranking-reset"))
+                semanticDebug.registerControl("settings-ranking-reset", control("settings-ranking-reset"),
+                    "button", "Reset Search Ranking", ["focus"], null, false, settingsWindow)
             if (footer.secondaryActionID === "appearance-import-cancel")
                 semanticDebug.registerControl("appearance-import-cancel", footer.secondaryControl,
                     "button", "Cancel import", ["focus"], null, false, settingsWindow)
@@ -106,7 +110,10 @@ Item {
     }
     Connections {
         target: debug.settingsWindow
-        function onPageChanged() { Qt.callLater(debug.registerShortcutControls) }
+        function onPageChanged() {
+            Qt.callLater(debug.registerShortcutControls)
+            Qt.callLater(debug.registerFooterControls)
+        }
         function onActionContextKeyChanged() { Qt.callLater(debug.registerFooterControls) }
     }
 
@@ -278,6 +285,7 @@ Item {
                         : window.historyOpen ? "notifications-history" : "search",
                     ready: window.shortcutStartupResolved,
                     search: results ? results.inspect() : null,
+                    ranking_reset: window.rankingResetInfo,
                     calculator: window.calculatorInfo,
                     notification_history: window.historyInfo,
                     selected_target: window.selectedTarget,

@@ -437,3 +437,41 @@ func (s *LaunchControllerSuite) TestObsoleteNavigationDoesNotOpenOrCount() {
 		})
 	}
 }
+
+func (s *LaunchControllerSuite) TestAcceptanceRevisionSurvivesDelayedExternalAndInternalSuccess() {
+	for _, navigation := range []string{"", "settings"} {
+		s.Run(map[bool]string{true: "internal", false: "external"}[navigation != ""], func() {
+			h := s.newHarness()
+			started, release := make(chan struct{}), make(chan struct{})
+			c := NewLaunchController(func(ctx context.Context, _ Target) (ExecutionResult, error) {
+				close(started)
+				select {
+				case <-release:
+					return ExecutionResult{Navigation: navigation}, nil
+				case <-ctx.Done():
+					return ExecutionResult{}, ctx.Err()
+				}
+			}, h.post, h.changed)
+			defer c.Stop()
+			c.SetCatalog(controllerCatalog(2, "app.desktop"))
+			c.VisibilityChanged(true)
+			var revision uint64 = 10
+			c.SetAcceptanceRevision(func() uint64 { revision++; return revision })
+			c.SetNavigationHandler(func(value string) bool { return value == "settings" })
+			accepted := make(chan Activation, 1)
+			c.SetSuccessHandler(func(value Activation) { accepted <- value })
+			s.Require().True(c.Submit(controllerID("app.desktop"), 2, QueryContext{}))
+			s.waitStarted(started)
+			revision++ // A reset may advance the same clock while handoff is pending.
+			close(release)
+			h.deliver(s)
+			select {
+			case activation := <-accepted:
+				s.Equal(uint64(11), activation.Query.EventRevision)
+				s.False(activation.Query.Key.Valid(), "home/direct success still carries its acceptance barrier")
+			case <-time.After(time.Second):
+				s.FailNow("successful activation was not counted")
+			}
+		})
+	}
+}

@@ -57,6 +57,8 @@ type learningStore interface {
 type learningRequest struct {
 	operation QueryOperation
 	kind      learningRequestKind
+	work      func(context.Context, learningStore) (*QueryPreferences, error)
+	done      func(error)
 }
 
 type learningRequestKind uint8
@@ -65,6 +67,7 @@ const (
 	learningSelect learningRequestKind = iota
 	learningDelete
 	learningClear
+	learningReset
 )
 
 // Learning borrows the state Store. Close and join it before closing that Store.
@@ -111,6 +114,12 @@ func (l *Learning) deleteWithID(operationID uint64, id launchable.Identity) (uin
 func (l *Learning) Clear() (uint64, error) { return l.admit(learningClear, QueryOperation{}) }
 
 func (l *Learning) admit(kind learningRequestKind, op QueryOperation) (uint64, error) {
+	return l.admitWork(kind, op, nil, nil)
+}
+
+func (l *Learning) admitWork(kind learningRequestKind, op QueryOperation,
+	work func(context.Context, learningStore) (*QueryPreferences, error), done func(error),
+) (uint64, error) {
 	l.mu.Lock()
 	current := l.view.Load()
 	var err error
@@ -121,7 +130,7 @@ func (l *Learning) admit(kind learningRequestKind, op QueryOperation) (uint64, e
 		err = ErrLearningUnknown
 	case len(l.queue) == cap(l.queue):
 		err = ErrLearningBusy
-	case kind != learningClear && !validIdentity(op.Identity):
+	case kind != learningClear && kind != learningReset && !validIdentity(op.Identity):
 		err = errors.New("query preferences need a provider and a nonempty item ID")
 	case kind == learningSelect && !op.Selection.Key.Valid():
 		err = errors.New("query preference selection is invalid")
@@ -149,7 +158,7 @@ func (l *Learning) admit(kind learningRequestKind, op QueryOperation) (uint64, e
 	next := *current
 	next.operation = op
 	l.view.Store(&next)
-	l.queue <- learningRequest{operation: op, kind: kind}
+	l.queue <- learningRequest{operation: op, kind: kind, work: work, done: done}
 	l.mu.Unlock()
 	l.notify()
 	return op.ID, nil
@@ -187,7 +196,10 @@ func (l *Learning) run(root context.Context, store learningStore) {
 			for {
 				select {
 				case request := <-l.queue:
-					l.finish(request.operation, nil, root.Err())
+					l.finish(request.operation, nil, root.Err(), request.kind == learningReset)
+					if request.done != nil {
+						request.done(root.Err())
+					}
 				default:
 					return
 				}
@@ -200,19 +212,26 @@ func (l *Learning) apply(root context.Context, store learningStore, request lear
 	ctx, cancel := context.WithTimeout(root, operationTimeout)
 	var preferences *QueryPreferences
 	var err error
-	switch request.kind {
-	case learningSelect:
-		preferences, err = store.SelectQueryPreference(ctx, request.operation.Selection)
-	case learningDelete:
-		preferences, err = store.DeleteQueryPreferences(ctx, request.operation.Identity)
-	case learningClear:
-		preferences, err = store.ClearQueryPreferences(ctx)
+	if request.work != nil {
+		preferences, err = request.work(ctx, store)
+	} else {
+		switch request.kind {
+		case learningSelect:
+			preferences, err = store.SelectQueryPreference(ctx, request.operation.Selection)
+		case learningDelete:
+			preferences, err = store.DeleteQueryPreferences(ctx, request.operation.Identity)
+		case learningClear:
+			preferences, err = store.ClearQueryPreferences(ctx)
+		}
 	}
 	cancel()
-	l.finish(request.operation, preferences, err)
+	l.finish(request.operation, preferences, err, request.kind == learningReset)
+	if request.done != nil {
+		request.done(err)
+	}
 }
 
-func (l *Learning) finish(op QueryOperation, preferences *QueryPreferences, err error) {
+func (l *Learning) finish(op QueryOperation, preferences *QueryPreferences, err error, rankingReset bool) {
 	l.mu.Lock()
 	next := *l.view.Load()
 	if err == nil && preferences != nil {
@@ -220,8 +239,10 @@ func (l *Learning) finish(op QueryOperation, preferences *QueryPreferences, err 
 		next.known = true
 		next.revision++
 	}
-	next.err = err
-	next.writeErr = err
+	// Reset failures have their own operation feedback; do not misreport a failed selection.
+	if !rankingReset || err == nil {
+		next.err, next.writeErr = err, err
+	}
 	if err == nil && preferences != nil {
 		next.loadErr = nil
 	}

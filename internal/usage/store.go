@@ -125,6 +125,16 @@ const createUsageV9 = `CREATE TABLE launch_usage (
 	PRIMARY KEY(provider_id, item_id)
 ) STRICT`
 
+const createUsageV11 = `CREATE TABLE launch_usage (
+	provider_id TEXT NOT NULL CHECK(length(provider_id) > 0),
+	item_id TEXT NOT NULL CHECK(length(item_id) > 0),
+	launch_count INTEGER NOT NULL CHECK(launch_count >= 0),
+	last_success_ms INTEGER,
+	frecency_score REAL NOT NULL CHECK(frecency_score >= 0 AND frecency_score <= 1.7976931348623157e308),
+	frecency_reference_ms INTEGER NOT NULL,
+	PRIMARY KEY(provider_id, item_id)
+) STRICT`
+
 const createWindowGeometry = `CREATE TABLE window_geometry (
  	id INTEGER PRIMARY KEY CHECK(id = 1),
  	x INTEGER NOT NULL,
@@ -165,8 +175,8 @@ func initializeAt(ctx context.Context, db *sql.DB, nowMS int64) (err error) {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version < 0 || version > 10 {
-		return fmt.Errorf("unsupported history schema version %d; this build supports version 10", version)
+	if version < 0 || version > 11 {
+		return fmt.Errorf("unsupported history schema version %d; this build supports version 11", version)
 	}
 	var unexpected, tables int
 	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema
@@ -199,6 +209,20 @@ func initializeAt(ctx context.Context, db *sql.DB, nowMS int64) (err error) {
 		}
 		if _, err = load(ctx, tx); err != nil {
 			return err
+		}
+	}
+	if version >= 9 && version < 11 {
+		if err = validateSchema(ctx, tx, true); err != nil {
+			return err
+		}
+		prior, loadErr := loadV9(ctx, tx)
+		if loadErr != nil {
+			return loadErr
+		}
+		for _, statistics := range prior {
+			if statistics.Count == 0 {
+				return errors.New("history contains an invalid launch count")
+			}
 		}
 	}
 	if version == 0 {
@@ -333,6 +357,21 @@ func initializeAt(ctx context.Context, db *sql.DB, nowMS int64) (err error) {
 			return err
 		}
 	}
+	if version < 11 {
+		if _, err = tx.ExecContext(ctx, "ALTER TABLE launch_usage RENAME TO launch_usage_old"); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, createUsageV11); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO launch_usage
+			(provider_id,item_id,launch_count,last_success_ms,frecency_score,frecency_reference_ms)
+			SELECT provider_id,item_id,launch_count,last_success_ms,frecency_score,frecency_reference_ms
+			FROM launch_usage_old; DROP TABLE launch_usage_old; PRAGMA user_version=11`); err != nil {
+			return err
+		}
+	}
+
 	if err = validateFavoriteSchema(ctx, tx); err != nil {
 		return err
 	}
@@ -538,7 +577,8 @@ func loadUsage(ctx context.Context, q queryer, dated bool) (statistics map[launc
 			return nil, err
 		}
 		if providerType != "text" || itemType != "text" || countType != "integer" ||
-			value.Count <= 0 || !validIdentity(id) || (stampType != "integer" && stampType != "null") {
+			value.Count <= 0 || !validIdentity(id) ||
+			(stampType != "integer" && stampType != "null") {
 			return nil, errors.New("history contains an invalid identity, launch count, or last-success timestamp")
 		}
 		if _, exists := statistics[id]; exists {
@@ -568,9 +608,11 @@ func loadV9(ctx context.Context, q queryer) (statistics map[launchable.Identity]
 			return nil, err
 		}
 		if providerType != "text" || itemType != "text" || countType != "integer" ||
-			!validIdentity(id) || value.Count <= 0 || (stampType != "integer" && stampType != "null") ||
+			!validIdentity(id) || value.Count < 0 || (stampType != "integer" && stampType != "null") ||
 			scoreType != "real" || referenceType != "integer" || value.Frecency.Score < 0 ||
-			math.IsNaN(value.Frecency.Score) || math.IsInf(value.Frecency.Score, 0) {
+			math.IsNaN(value.Frecency.Score) || math.IsInf(value.Frecency.Score, 0) ||
+			(value.Count == 0 && (value.LastSuccess.Valid || value.Frecency.Score != 0 ||
+				value.Frecency.ReferenceMS != 0)) {
 			return nil, errors.New("history contains an invalid usage or frecency value")
 		}
 		if _, exists := statistics[id]; exists {
@@ -652,11 +694,13 @@ func (s *Store) Increment(ctx context.Context, event SuccessEvent) (err error) {
 	if count == math.MaxInt64 {
 		return ErrOverflow
 	}
-	var next frecency.Value
-	if count == 0 {
-		next = frecency.Value{Score: 1, ReferenceMS: event.UnixMS}
-	} else {
-		next = frecency.Add(current, event.UnixMS)
+	next := current
+	if !event.SkipRanking {
+		if count == 0 {
+			next = frecency.Value{Score: 1, ReferenceMS: event.UnixMS}
+		} else {
+			next = frecency.Add(current, event.UnixMS)
+		}
 	}
 	if math.IsInf(next.Score, 0) || math.IsNaN(next.Score) {
 		return errors.New("history frecency is not finite")

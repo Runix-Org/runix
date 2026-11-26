@@ -21,6 +21,10 @@ func (s *settingsWindowSuite) TestGlobalSearchPreservesDraftsAndNavigatesWithout
 	s.runSettingsWindow(settingsSearchDriver)
 }
 
+func (s *settingsWindowSuite) TestConstrainedRankingResetRouteRevealsItsDescription() {
+	s.runSettingsWindow(rankingResetRevealDriver)
+}
+
 func (s *settingsWindowSuite) runSettingsWindow(driver string) {
 	if runQtTestSubprocess(s.T()) {
 		return
@@ -361,6 +365,42 @@ const settingsWindowDriver = `
                 }
                 Qt.quit()
             }
+        }
+    }
+}
+`
+
+const rankingResetRevealDriver = `
+    Timer {
+        interval: 20
+        running: true
+        repeat: true
+        property int stage: 0
+        property int ticks: 0
+        onTriggered: {
+            if (++ticks > 200) { console.error("Ranking reset route timed out"); Qt.exit(81); return }
+            if (!window.shortcutStartupResolved || !window.rankingResetInfo.known) return
+            const settings = window.settingsWindow
+            if (stage === 0) {
+                settings.width = 720
+                settings.height = 480
+                if (!window.requestSettingsRoute("general#reset-search-ranking")) return
+                stage = 1
+                return
+            }
+            if (settings.page !== "general" || settings.highlightedAnchor !== "reset-search-ranking") return
+            if (stage++ === 1) return
+            let row = settings.find("settings-ranking-reset", settings.contentItem)
+            while (row && row.anchorId !== "reset-search-ranking") row = row.parent
+            if (!row || row.height <= 0) return
+            const view = settings.currentPanel.contentItem
+            const top = row.mapToItem(view, 0, 0).y
+            if (top < 0 || top + row.height > view.height + 0.5) {
+                console.error("Ranking reset route clipped its label or description")
+                Qt.exit(82)
+                return
+            }
+            Qt.quit()
         }
     }
 }

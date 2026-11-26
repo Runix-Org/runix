@@ -153,6 +153,7 @@ ApplicationWindow {
     readonly property var searchInfo: searchContext ? searchContext.info : ({})
     property var favoriteInfo: ({known: false, pending: false, operation: 0})
     property var aliasInfo: ({known: false, pending: false, operation: 0})
+    property var rankingResetInfo: ({known: false, pending: false, operation: 0, revision: 0, error: ""})
     Repeater {
         id: aliasBridge
         model: aliasState
@@ -172,6 +173,22 @@ ApplicationWindow {
             Component.onCompleted: window.favoriteInfo = info
             function send(value) { model.command = JSON.stringify(value) }
         }
+    }
+    Repeater {
+        id: rankingResetBridge
+        model: rankingResetState
+        delegate: Item {
+            readonly property var info: JSON.parse(model.snapshot)
+            onInfoChanged: window.rankingResetInfo = info
+            Component.onCompleted: window.rankingResetInfo = info
+            function send(value) { model.command = JSON.stringify(value) }
+        }
+    }
+    function requestGlobalRankingReset(operation) {
+        const bridge = rankingResetBridge.itemAt(0)
+        if (!bridge) return false
+        bridge.send({action: "reset-all", operation: operation, id: searchInfo.selected_id || ""})
+        return true
     }
     readonly property var calculatorInfo: calculatorContext && calculatorContext.state
         ? JSON.parse(calculatorContext.state.snapshot) : ({visible: false})
@@ -322,6 +339,7 @@ ApplicationWindow {
             : ["launchable", searchInfo.selected_id, searchInfo.generation,
                 searchInfo.applied_generation, searchInfo.loading, searchInfo.selected_pinned,
                 favoriteInfo.known, favoriteInfo.pending, favoriteInfo.operation,
+                rankingResetInfo.known, rankingResetInfo.pending, rankingResetInfo.operation,
                 aliasInfo.known, aliasInfo.pending, aliasInfo.operation,
                 (aliasInfo.aliases || {})[searchInfo.selected_id]])
         : actionSurface === "alias-editor" ? JSON.stringify([aliasFormInfo.instance,
@@ -406,6 +424,11 @@ ApplicationWindow {
                         hasAlias ? "Edit Alias" : "Assign Alias", ready, false))
                     if (hasAlias) values.push(action("remove-alias", "Remove Alias", ready, false, true))
                 }
+                const reset = action("reset-ranking", "Reset Ranking",
+                    ready && rankingResetInfo.known && !rankingResetInfo.pending,
+                    rankingResetInfo.pending, true)
+                reset.busyLabel = "Resetting…"
+                values.push(reset)
             }
             if (isSettingsCommand(searchInfo))
                 values.push(action("configure-settings", "Configure", ready, launchInfo.busy))
@@ -458,8 +481,12 @@ ApplicationWindow {
                 favoriteBridge.itemAt(0).send({id: searchInfo.selected_id,
                     generation: searchInfo.applied_generation, operation: favoriteInfo.operation,
                     pinned: current.id === "pin"})
-            }
-            else if (current.id === "edit-alias" || current.id === "assign-alias" || current.id === "remove-alias") {
+            } else if (current.id === "reset-ranking") {
+                const bridge = rankingResetBridge.itemAt(0)
+                if (!bridge) return false
+                bridge.send({id: searchInfo.selected_id, generation: searchInfo.applied_generation,
+                    operation: rankingResetInfo.operation})
+            } else if (current.id === "edit-alias" || current.id === "assign-alias" || current.id === "remove-alias") {
                 if (!aliasForm.item || !aliasBridge.itemAt(0)) return false
                 actionPanel.item.close(true)
                 const operation = aliasInfo.operation

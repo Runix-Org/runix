@@ -17,6 +17,8 @@ type Statistics struct {
 
 // SuccessEvent captures the identity and UTC Unix milliseconds at the accounting boundary.
 type SuccessEvent struct {
-	Identity launchable.Identity
-	UnixMS   int64
+	Identity    launchable.Identity
+	UnixMS      int64
+	SkipRanking bool
+	revision    uint64
 }

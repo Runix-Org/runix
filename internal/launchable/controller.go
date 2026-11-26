@@ -38,20 +38,21 @@ type (
 		cancel   context.CancelFunc
 	}
 	LaunchController struct {
-		handoff      func(context.Context, Target) (ExecutionResult, error)
-		post         func(func())
-		success      func(Activation)
-		navigate     func(string) bool
-		changed      func(LaunchOutcome)
-		catalog      *Catalog
-		state        LaunchState
-		selected     string
-		visible      bool
-		revision     uint64
-		resetPending bool
-		attempt      *launchAttempt
-		stopped      bool
-		workers      sync.WaitGroup
+		handoff            func(context.Context, Target) (ExecutionResult, error)
+		post               func(func())
+		success            func(Activation)
+		acceptanceRevision func() uint64
+		navigate           func(string) bool
+		changed            func(LaunchOutcome)
+		catalog            *Catalog
+		state              LaunchState
+		selected           string
+		visible            bool
+		revision           uint64
+		resetPending       bool
+		attempt            *launchAttempt
+		stopped            bool
+		workers            sync.WaitGroup
 	}
 )
 
@@ -65,6 +66,11 @@ func NewLaunchController(
 // External handoffs count on the worker; internal navigation counts after GUI acknowledgement.
 func (c *LaunchController) SetSuccessHandler(success func(Activation)) {
 	c.success = success
+}
+
+// SetAcceptanceRevision captures ordering before external handoff or internal acknowledgement.
+func (c *LaunchController) SetAcceptanceRevision(next func() uint64) {
+	c.acceptanceRevision = next
 }
 
 // SetNavigationHandler installs synchronous GUI-thread navigation before submitting work.
@@ -113,6 +119,9 @@ func (c *LaunchController) Submit(id string, generation uint64, query QueryConte
 	name := c.catalog.byID[id].Title
 	if name == "" {
 		name = id
+	}
+	if c.acceptanceRevision != nil && query.EventRevision == 0 {
+		query.EventRevision = c.acceptanceRevision()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	a := &launchAttempt{

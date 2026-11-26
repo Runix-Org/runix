@@ -50,6 +50,13 @@ type Session struct {
 	learningNextID           uint64
 	learningRevision         atomic.Uint64
 	learningAdmission        sync.Mutex
+	rankingWrites            sync.Mutex
+	rankingKnown             bool
+	rankingSupported         bool
+	rankingView              atomic.Pointer[RankingResetSnapshot]
+	rankingBarrier           uint64
+	rankingItemBarriers      map[launchable.Identity]uint64
+	rankingPending           *pendingRankingReset
 	queue                    chan SuccessEvent
 	stop                     chan struct{}
 	done                     chan struct{}
@@ -84,6 +91,7 @@ func newSessionAt(changed func(), open func(context.Context) (sessionStore, erro
 	s.publishLocked()
 	s.preferencesView.Store(&PreferenceSnapshot{})
 	s.learningView.Store(&LearningSnapshot{preferences: &QueryPreferences{}})
+	s.rankingView.Store(&RankingResetSnapshot{})
 	go s.run(root, open)
 	return s
 }
@@ -93,7 +101,11 @@ func (s *Session) NextLearningRevision() uint64 { return s.learningRevision.Add(
 
 func (s *Session) Success(activation launchable.Activation) {
 	id := activation.Target.Identity
-	event := SuccessEvent{Identity: id, UnixMS: s.now().UnixMilli()}
+	revision := activation.Query.EventRevision
+	if revision == 0 {
+		revision = s.NextLearningRevision()
+	}
+	event := SuccessEvent{Identity: id, UnixMS: s.now().UnixMilli(), revision: revision}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -107,10 +119,19 @@ func (s *Session) Success(activation launchable.Activation) {
 		if previous, known := s.lastSuccess[key]; !known || event.UnixMS > previous {
 			s.lastSuccess[key] = event.UnixMS
 		}
-		if value, known := s.frecencyValues[key]; known {
-			s.frecencyValues[key] = frecency.Add(value, event.UnixMS)
-		} else {
-			s.frecencyValues[key] = frecency.Value{Score: 1, ReferenceMS: event.UnixMS}
+		if !s.rankingBlockedLocked(id, revision) {
+			if value, known := s.frecencyValues[key]; known {
+				s.frecencyValues[key] = frecency.Add(value, event.UnixMS)
+			} else {
+				s.frecencyValues[key] = frecency.Value{Score: 1, ReferenceMS: event.UnixMS}
+			}
+			if pending := s.rankingPending; pending != nil && pending.affects(id) && revision > pending.barrier {
+				if contribution, known := pending.contributions[id]; known {
+					pending.contributions[id] = frecency.Add(contribution, event.UnixMS)
+				} else {
+					pending.contributions[id] = frecency.Value{Score: 1, ReferenceMS: event.UnixMS}
+				}
+			}
 		}
 	}
 	select {
@@ -126,7 +147,7 @@ func (s *Session) Success(activation launchable.Activation) {
 	if query.Key.Valid() && query.QueryRevision != 0 && query.ProjectionRevision != 0 &&
 		query.EventRevision != 0 && query.RelevanceClass >= 3 && query.RelevanceClass <= 7 && !query.Repair {
 		// Usage and learning are independent commits; neither failure undoes the other.
-		_, _ = s.LearnQuery(QuerySelection{Key: query.Key, Identity: id, TimeMS: event.UnixMS})
+		_, _ = s.learnQuery(QuerySelection{Key: query.Key, Identity: id, TimeMS: event.UnixMS}, revision)
 	}
 	if cb != nil {
 		cb()
@@ -261,6 +282,9 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 		s.setWarning("Launch statistics could not be loaded. Session statistics remain unsaved.", err)
 	} else {
 		s.mu.Lock()
+		s.rankingKnown = true
+		_, s.rankingSupported = store.(rankingResetStore)
+		s.publishRankingKnownLocked()
 		for id, statistics := range loaded {
 			key := id.String()
 			if math.MaxInt64-s.counts[key] < statistics.Count {
@@ -297,7 +321,7 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 		select {
 		case event := <-s.queue:
 			ctx, cancel = context.WithTimeout(root, operationTimeout)
-			err = store.Increment(ctx, event)
+			err = s.incrementRanked(ctx, store, event)
 			cancel()
 			if err != nil {
 				s.setWarning("Launch statistics could not be saved. Some statistics remain unsaved.", err)
@@ -321,7 +345,7 @@ func (s *Session) drain(root context.Context, store sessionStore) {
 				return
 			}
 			ctx, cancel := context.WithTimeout(root, remaining)
-			err := store.Increment(ctx, event)
+			err := s.incrementRanked(ctx, store, event)
 			cancel()
 			if err != nil {
 				s.setWarning("Launch statistics could not be fully saved during shutdown. "+

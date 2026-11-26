@@ -15,6 +15,10 @@ func (s *Session) QueryPreferences() *LearningSnapshot {
 }
 
 func (s *Session) LearnQuery(selection QuerySelection) (uint64, error) {
+	return s.learnQuery(selection, 0)
+}
+
+func (s *Session) learnQuery(selection QuerySelection, revision uint64) (uint64, error) {
 	s.learningAdmission.Lock()
 	defer s.learningAdmission.Unlock()
 	s.mu.Lock()
@@ -30,7 +34,23 @@ func (s *Session) LearnQuery(selection QuerySelection) (uint64, error) {
 	}
 	learning := s.learning
 	s.mu.Unlock()
-	id, err := learning.Select(selection)
+	var id uint64
+	var err error
+	if revision == 0 {
+		id, err = learning.Select(selection)
+	} else {
+		id, err = learning.admitWork(learningSelect,
+			QueryOperation{Selection: selection, Identity: selection.Identity},
+			func(ctx context.Context, store learningStore) (*QueryPreferences, error) {
+				s.mu.Lock()
+				blocked := s.rankingBlockedLocked(selection.Identity, revision)
+				s.mu.Unlock()
+				if blocked {
+					return nil, nil
+				}
+				return store.SelectQueryPreference(ctx, selection)
+			}, nil)
+	}
 	if err != nil {
 		s.setLearningAdmissionWarning(
 			"Query preferences could not be saved. Check the state database and restart runix.", err)
@@ -139,6 +159,7 @@ func (s *Session) attachLearning(store learningStore) {
 		s.mu.Lock()
 		s.learningView.Store(snapshot)
 		var warning string
+		s.publishRankingKnownLocked()
 		if snapshot.loadErr != nil {
 			warning = "Query preferences could not be loaded. Check the state database and restart runix. " +
 				snapshot.loadErr.Error()

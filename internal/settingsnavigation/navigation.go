@@ -202,6 +202,17 @@ var settings = []Setting{
 		Keywords: []string{"currency", "exchange", "обновить курс", "валюта"},
 		Route:    Route{Page: Calculator, Anchor: "refresh-rates"},
 	},
+	{
+		ID: "reset-search-ranking", Label: "Reset Search Ranking",
+		Description: "Clear search ranking preferences while keeping Favorites, aliases and launch history",
+		Category:    "General",
+		Keywords: []string{
+			"reset ranking", "clear search ranking", "search personalization", "search preferences",
+			"clear personalization", "сбросить ранжирование", "очистить ранжирование",
+			"персонализация поиска", "настройки поиска",
+		},
+		Route: Route{Page: General, Anchor: "reset-search-ranking"},
+	},
 }
 
 // Search matches every query word across safe metadata, prioritizing visible labels.

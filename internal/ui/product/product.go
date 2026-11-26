@@ -365,6 +365,7 @@ func Run(args []string, options Options) error {
 	historyDeliveryScheduled := false
 	var favorites *favoriteAdapter
 	var aliases *aliasAdapter
+	var rankingReset *rankingResetAdapter
 	var previousUsage *usage.Snapshot
 	var searchInput atomic.Pointer[catalogSearch]
 	captureSearch := func() {
@@ -412,9 +413,10 @@ func Run(args []string, options Options) error {
 				learningCommittedChange(previousInput.learning, searchInput.Load().learning)
 			preferencesChanged := favorites != nil && favorites.refresh()
 			aliasChanged := aliases != nil && aliases.refresh()
+			rankingResetChanged := rankingReset != nil && rankingReset.refresh()
 			launchBusy := launches != nil && launches.value.Busy
 			if results != nil && (usageChanged || aliasesChanged || learningChanged) &&
-				!preferencesChanged && !aliasChanged && !launchBusy {
+				!preferencesChanged && !aliasChanged && !rankingResetChanged && !launchBusy {
 				results.RefreshCatalog(false)
 			}
 		})
@@ -553,6 +555,9 @@ func Run(args []string, options Options) error {
 	launches = installLaunch(engine, results, lifecycle, registry, notificationService)
 	favorites = installFavorites(engine, history, results, registry.Catalog)
 	aliases = installAliases(engine, history, results, registry.Catalog, iconSource)
+	rankingReset = installRankingReset(
+		engine, history, results, registry.Catalog, notificationService, confirmationService,
+	)
 	hiddenShortcutStartup := options.StartHidden && options.InitialOperation == ""
 	shortcutSetup = installShortcuts(ctx, app, engine, hiddenShortcutStartup, func(serial uint32) {
 		if stopped {
@@ -601,6 +606,7 @@ func Run(args []string, options Options) error {
 			Title: "Could not control the window", SessionDetails: err.Error(),
 		})
 	})
+	launches.controller.SetAcceptanceRevision(history.NextLearningRevision)
 	launches.controller.SetSuccessHandler(history.Success)
 	url := qt.NewQUrl3("qrc:/runix/product/Main.qml")
 	defer url.Delete()

@@ -200,7 +200,7 @@ func (s *StoreSuite) TestPopulatedV7UpgradePreservesExistingState() {
 	s.Empty(aliases)
 	var version int
 	s.Require().NoError(store.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-	s.Equal(10, version)
+	s.Equal(11, version)
 }
 
 func (s *StoreSuite) TestAliasRemovalReleasesCanonicalKey() {
@@ -235,7 +235,7 @@ func (s *StoreSuite) TestInvalidAliasDatabasesRemainUnchanged() {
 					INSERT INTO launch_usage VALUES('desktop','item',15,0); PRAGMA user_version=8;
 					INSERT INTO alias_preferences VALUES('desktop','item','invalid','wrong')`)
 			case "version":
-				s.exec(db, "PRAGMA user_version=11")
+				s.exec(db, "PRAGMA user_version=12")
 			}
 			s.Require().NoError(db.Close())
 			path, pathErr := env.Path()

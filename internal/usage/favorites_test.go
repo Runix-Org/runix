@@ -185,7 +185,7 @@ func (s *StoreSuite) TestPopulatedV6UpgradePreservesAllState() {
 	s.Equal(string(encoded), saved)
 	var version int
 	s.Require().NoError(store.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-	s.Equal(10, version)
+	s.Equal(11, version)
 	var usageCount int
 	s.Require().NoError(store.db.QueryRowContext(ctx,
 		"SELECT count(*) FROM launch_usage WHERE launch_count=1").Scan(&usageCount))
@@ -205,7 +205,7 @@ func (s *StoreSuite) TestInvalidFavoriteMigrationPreservesDatabaseBytes() {
 			case "data":
 				s.exec(db, "PRAGMA ignore_check_constraints=ON; INSERT INTO favorite_preferences VALUES('','bad',0)")
 			case "version":
-				s.exec(db, "PRAGMA user_version=11")
+				s.exec(db, "PRAGMA user_version=12")
 			}
 			s.Require().NoError(db.Close())
 			path, err := env.Path()

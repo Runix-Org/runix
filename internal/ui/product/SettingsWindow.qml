@@ -300,6 +300,7 @@ ApplicationWindow {
         const names = {login: "shortcut-autostart", "launcher-layout": "settings-window-reset",
             "content-language": "settings-content-language",
             "formatting-locale": "settings-formatting-locale",
+            "reset-search-ranking": "settings-ranking-reset",
             "interface-scale": "settings-interface-scale", "toggle-shortcut": "shortcut-record",
             "default-browser": "settings-default-browser", "proxy-mode": "network-proxy-mode",
             "proxy-configure": "network-proxy-configure", "proxy-status": "network-proxy-status",
@@ -650,8 +651,14 @@ ApplicationWindow {
                     }
                     function reveal(control) {
                         const view = contentItem
-                        const y = control.mapToItem(generalContent, 0, 0).y + generalContent.y
                         const inset = runixControlStyle.spacing
+                        for (let item = control; item && item !== generalContent; item = item.parent) {
+                            if (item.anchorId !== undefined && item.height <= availableHeight - inset * 2) {
+                                control = item
+                                break
+                            }
+                        }
+                        const y = control.mapToItem(generalContent, 0, 0).y + generalContent.y
                         const height = Math.min(control.height, Math.max(0, availableHeight - inset * 2))
                         if (y - inset < view.contentY) view.contentY = Math.max(0, y - inset)
                         else if (y + height + inset > view.contentY + availableHeight)
@@ -711,6 +718,17 @@ ApplicationWindow {
                                 item.contentComponent = layoutRow
                             }
                         }
+                        Loader {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
+                            Layout.minimumWidth: 0
+                            sourceComponent: runixSettingsSectionComponent
+                            onLoaded: {
+                                item.title = "Search"
+                                item.description = "Clear search ranking preferences without changing Favorites, aliases or launch history."
+                                item.contentComponent = rankingResetRow
+                            }
+                        }
                     }
                     Component {
                         id: languageRow
@@ -737,6 +755,43 @@ ApplicationWindow {
                     function languageLabel(code) {
                         const choice = (languageInfo.choices || []).find(value => value.code === code)
                         return choice ? choice.label : code
+                    }
+                    Component {
+                        id: rankingResetRow
+                        Loader {
+                            sourceComponent: runixSettingsRowComponent
+                            onLoaded: {
+                                item.label = "Reset Search Ranking"
+                                item.anchorId = "reset-search-ranking"
+                                item.description = "Remove learned search ranking for all items."
+                                item.pending = Qt.binding(function() { return !!owner.rankingResetInfo.pending })
+                                item.status = Qt.binding(function() {
+                                    return owner.rankingResetInfo.error ? "The ranking was not reset." : ""
+                                })
+                                item.errorText = Qt.binding(function() { return owner.rankingResetInfo.error || "" })
+                                item.editorComponent = resetRankingButton
+                                item.revealRequested.connect(generalPage.reveal)
+                            }
+                        }
+                    }
+                    Component {
+                        id: resetRankingButton
+                        Loader {
+                            objectName: "settings-ranking-reset"
+                            sourceComponent: runixButtonComponent
+                            onLoaded: {
+                                item.text = "Reset Search Ranking…"
+                                item.enabled = Qt.binding(function() { return owner.rankingResetInfo.known
+                                    && !owner.rankingResetInfo.pending })
+                                item.busy = Qt.binding(function() { return !!owner.rankingResetInfo.pending })
+                                item.destructive = true
+                                item.clicked.connect(function() {
+                                    owner.useFeedbackHost(settings)
+                                    owner.prepareConfirmation(settings)
+                                    owner.requestGlobalRankingReset(owner.rankingResetInfo.operation)
+                                })
+                            }
+                        }
                     }
                     Component {
                         id: formattingRow
