@@ -127,6 +127,14 @@ const aliasSelectionDriver = `
                 if (window.searchInfo.count !== 2) { fail("duplicate or missing rows", 14); return }
                 if (window.selectedTarget.kind !== "launchable") { fail("calculator stole alias", 15); return }
                 if (!window.calculatorInfo.visible) { fail("calculator card removed", 16); return }
+                const results = search.children.find(child => child.objectName === "search-results").item
+                results.view.forceLayout()
+                const owner = results.view.itemAtIndex(0)
+                if (!owner || owner.userAlias !== "1 to hex"
+                        || owner.badgeGeometry.text !== "1␣to␣hex"
+                        || owner.Accessible.description.indexOf("Alias: 1 to hex") < 0) {
+                    fail("alias badge lost saved text, visible spaces or accessible description"); return
+                }
                 search.queryControl.forceActiveFocus()
                 events.keyClick(Qt.Key_Up, Qt.NoModifier, 0)
                 if (window.selectedTarget.kind !== "calculator") { fail("Up did not select calculator"); return }

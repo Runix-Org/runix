@@ -116,6 +116,7 @@ FocusScope {
                 rows.push({index: child.rowIndex, id: child.recordKey, title: child.rowTitle,
                     icon_status: child.iconStatus, icon_width: child.iconWidth,
                     section: child.homeSection, pinned: child.pinned,
+                    alias: child.userAlias, badge: child.badgeGeometry,
                     y: child.y, height: child.height,
                     selected: child.highlighted, hovered: child.hovered, pressed: child.pressed})
         }
@@ -214,6 +215,10 @@ FocusScope {
             required property string iconSource
             required property string homeSection
             required property bool pinned
+            required property string userAlias
+            readonly property var badgeGeometry: ({x: aliasBadge.x, width: aliasBadge.width,
+                height: aliasBadge.height, text: aliasBadge.item ? aliasBadge.item.text : "",
+                title_width: titleLabel.width, region_width: textRegion.width})
             readonly property int iconStatus: rowImage.status
             readonly property int iconWidth: rowImage.implicitWidth
             readonly property string recordKey: recordID
@@ -224,7 +229,7 @@ FocusScope {
             padding: root.rowPadding
             Accessible.name: title
             Accessible.description: (subtitle ? subtitle + ", " : "") + type
-                + (pinned ? ", Pinned to Favorites" : "")
+                + (userAlias ? ", Alias: " + userAlias : "") + (pinned ? ", Pinned to Favorites" : "")
             highlighted: root.selectionVisible && index === root.info.selected_index
             enabled: !root.info.loading
             focusPolicy: Qt.NoFocus
@@ -256,12 +261,14 @@ FocusScope {
                     fillMode: Image.PreserveAspectFit
                 }
                 Item {
+                    id: textRegion
+                    readonly property real aliasGap: aliasBadge.visible ? root.textSpacing : 0
                     width: Math.max(0, parent.width - root.iconSize - typeLabel.width
                         - (row.pinned ? pinImage.width + parent.spacing : 0) - 2 * parent.spacing)
                     height: parent.height
                     Label {
                         id: titleLabel
-                        width: Math.min(implicitWidth, parent.width)
+                        width: Math.min(implicitWidth, Math.max(0, parent.width - aliasBadge.width - parent.aliasGap))
                         anchors.verticalCenter: parent.verticalCenter
                         text: row.title
                         textFormat: Text.PlainText
@@ -269,8 +276,20 @@ FocusScope {
                         elide: Text.ElideRight
                         maximumLineCount: 1
                     }
+                    Loader {
+                        id: aliasBadge
+                        active: row.userAlias.length > 0
+                        visible: active && width > 0
+                        x: titleLabel.width + (active ? root.textSpacing : 0)
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: active ? Math.min(implicitWidth,
+                            Math.max(0, (parent.width - root.textSpacing) / 3)) : 0
+                        sourceComponent: runixTextBadgeComponent
+                        onLoaded: item.text = Qt.binding(function() { return row.userAlias.replace(/ /g, "␣") })
+                    }
                     Label {
-                        x: titleLabel.width + root.textSpacing
+                        x: aliasBadge.visible ? aliasBadge.x + aliasBadge.width + root.textSpacing
+                            : titleLabel.width + root.textSpacing
                         width: Math.max(0, parent.width - x)
                         anchors.verticalCenter: parent.verticalCenter
                         visible: row.subtitle.length > 0 && width > 0

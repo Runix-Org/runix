@@ -68,6 +68,9 @@ QtObject {
     readonly property int sectionSpacing: 24
     readonly property int resultSectionSize: 12
     readonly property int resultSectionSpacing: 8
+    readonly property int textBadgeSize: 12
+    readonly property int textBadgePadding: 4
+    readonly property int textBadgeRadius: 3
     readonly property int settingsGroupMaxWidth: 800
     readonly property int settingsGroupRadius: 10
     readonly property int settingsRowInset: 16

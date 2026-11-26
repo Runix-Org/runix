@@ -54,7 +54,15 @@ func (s *catalogSearch) alias(record search.Record) (search.Alias, bool) {
 }
 
 func (s *catalogSearch) find(ctx context.Context, query string) []search.Record {
-	return catalogResults(ctx, s.catalog, query, s.history, s.preferences, s.alias)
+	rows := catalogResults(ctx, s.catalog, query, s.history, s.preferences, s.alias)
+	if s.aliasSource != nil {
+		for index := range rows {
+			record := &rows[index]
+			alias, _ := s.aliasSource.Get(launchable.Identity{ProviderID: record.ProviderID, ItemID: record.DisplayID})
+			record.Alias = alias.Text
+		}
+	}
+	return rows
 }
 
 // catalogResults forms presentation data on the search worker, never in delegates.

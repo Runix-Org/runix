@@ -62,6 +62,7 @@ FocusScope {
     Item {
         anchors.fill: parent
         anchors.topMargin: 24
+        anchors.rightMargin: help.width + runixControlStyle.spacing
         HoverHandler { id: hover }
         TapHandler {
             id: tap
@@ -215,6 +216,7 @@ FocusScope {
         id: help
         objectName: "calculator-help"
         anchors.top: parent.top
+        anchors.topMargin: 24 + runixControlStyle.spacing
         anchors.right: parent.right
         anchors.rightMargin: runixControlStyle.spacing
         width: 24

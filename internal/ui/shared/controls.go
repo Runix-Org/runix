@@ -43,6 +43,7 @@ func Install(engine *qml.QQmlApplicationEngine) error {
 		{"Popup", "runixPopupComponent"},
 		{"ToolTip", "runixToolTipComponent"},
 		{"Supporting", "runixSupportingComponent"},
+		{"TextBadge", "runixTextBadgeComponent"},
 		{"ScrollBar", "runixScrollBarComponent"},
 		{"ActionPanel", "runixActionPanelComponent"},
 		{"ActionFooter", "runixActionFooterComponent"},

@@ -114,8 +114,19 @@ func (s *manualSuite) TestPublishedExamplesAreEligibleAndMeaningful() {
 				s.Require().NoError(parseErr)
 				s.GreaterOrEqual(value, 0)
 			case attrs["date"] == "today":
+				var offsets [3]int
+				for index, key := range [...]string{"years", "months", "days"} {
+					if text := attrs[key]; text != "" {
+						offset, parseErr := strconv.Atoi(text)
+						s.Require().NoError(parseErr)
+						offsets[index] = offset
+					}
+				}
 				s.Contains(
-					[]string{before.Format("2006-01-02"), after.Format("2006-01-02")},
+					[]string{
+						before.AddDate(offsets[0], offsets[1], offsets[2]).Format("2006-01-02"),
+						after.AddDate(offsets[0], offsets[1], offsets[2]).Format("2006-01-02"),
+					},
 					strings.Trim(result.CopyAnswer, `"`),
 				)
 			case attrs["date"] == "now":
@@ -123,7 +134,13 @@ func (s *manualSuite) TestPublishedExamplesAreEligibleAndMeaningful() {
 					"2006-01-02T15:04:05", strings.Trim(result.CopyAnswer, `"`), time.Local,
 				)
 				s.Require().NoError(parseErr)
-				s.WithinDuration(before, value, after.Sub(before)+time.Second)
+				var offset time.Duration
+				if shift := attrs["shift"]; shift != "" {
+					var shiftErr error
+					offset, shiftErr = time.ParseDuration(shift)
+					s.Require().NoError(shiftErr)
+				}
+				s.WithinDuration(before.Add(offset), value, after.Sub(before)+time.Second)
 			case attrs["date"] == "timestamp":
 				value, ok := new(big.Rat).SetString(strings.Trim(result.CopyAnswer, `"`))
 				s.Require().True(ok)

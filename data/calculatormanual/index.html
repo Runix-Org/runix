@@ -77,9 +77,25 @@
         <div class="example" data-input="randpoisson(4)" data-random="nonnegative-integer"><span class="math">k ∈ {0, 1, 2, …}</span><code>randpoisson(4)</code><output>Variable nonnegative integer</output></div>
         <div class="example" data-input="montecarlo(2,0,1,16,x)" data-expect="2"><span class="math">∫₀¹ 2 dx = 2</span><code>montecarlo(2,0,1,16,x)</code><output>2</output></div>
       </section>
-      <section id="dates"><h2>Dates and time</h2><p>Quoted ISO dates are clear. Local date construction uses the process time zone. Weekdays use Monday = 1 through Sunday = 7; <code>days</code> is a nonnegative difference.</p>
+      <section id="dates"><h2>Dates and time</h2>
+        <h3>Everyday date math</h3>
+        <p>Use <code>d</code> for days, <code>h</code> for hours, and <code>min</code> for minutes. Keep <code>week</code>, <code>month</code>, and <code>year</code> singular, even after a number. Results below follow your local date and time.</p>
+        <div class="example" data-input="today + 1 d" data-date="today" data-days="1"><span class="math">Tomorrow</span><code>today + 1 d</code><output>Tomorrow's local date</output></div>
+        <div class="example" data-input="today + 3 d" data-date="today" data-days="3"><span class="math">Three days from today</span><code>today + 3 d</code><output>Local date in three days</output></div>
+        <div class="example" data-input="today - 7 d" data-date="today" data-days="-7"><span class="math">A week ago</span><code>today - 7 d</code><output>Local date seven days ago</output></div>
+        <div class="example" data-input="today + 1 week" data-date="today" data-days="7"><span class="math">Next week</span><code>today + 1 week</code><output>Local date in seven days</output></div>
+        <div class="example" data-input="today + 2 week" data-date="today" data-days="14"><span class="math">Two weeks from today</span><code>today + 2 week</code><output>Local date in fourteen days</output></div>
+        <div class="example" data-input="today + 1 month" data-date="today" data-months="1"><span class="math">One calendar month later</span><code>today + 1 month</code><output>Variable local date; see month-end rule below</output></div>
+        <div class="example" data-input="today + 1 year" data-date="today" data-years="1"><span class="math">One calendar year later</span><code>today + 1 year</code><output>Variable local date; leap days can carry into March</output></div>
+        <div class="example" data-input="now + 2 h" data-date="now" data-shift="2h"><span class="math">Two hours from now</span><code>now + 2 h</code><output>Variable local date and time</output></div>
+        <div class="example" data-input="now - 30 min" data-date="now" data-shift="-30m"><span class="math">Thirty minutes ago</span><code>now - 30 min</code><output>Variable local date and time</output></div>
+        <div class="example" data-input="tomorrow - today" data-expect="1 d"><span class="math">Time between two dates</span><code>tomorrow - today</code><output>1 d</output></div>
+        <p><strong>Known syntax trap:</strong> <code>day</code> is also the day-of-month function. In the current runtime, <code>today + 1 day</code> and <code>date(2024,2,29) + 1 day</code> can leave a date plus a number, not the next date. Use <code>d</code> or <code>addDays</code> instead. <code>days</code> names a date-difference function, not a duration; other plural unit names may not be recognized.</p>
+        <h3>Fixed dates and calendar functions</h3>
+        <p>Quoted ISO dates are clear. Local date construction uses the process time zone. Weekdays use Monday = 1 through Sunday = 7; <code>days</code> is a nonnegative difference.</p>
         <div class="example" data-input="date(2024,2,29)"><span class="math">29 Feb 2024</span><code>date(2024,2,29)</code><output>"2024-02-29"</output></div>
         <div class="example" data-input="datetime(2024,2,29,12,30,15)"><span class="math">29 Feb at 12:30:15</span><code>datetime(2024,2,29,12,30,15)</code><output>"2024-02-29T12:30:15"</output></div>
+        <div class="example" data-input="date(2024,2,29) + 1 d"><span class="math">29 Feb + 1 day = 1 Mar</span><code>date(2024,2,29) + 1 d</code><output>"2024-03-01"</output></div>
         <div class="example" data-input="addDays(&quot;2024-02-28&quot;,1)"><span class="math">28 Feb + 1 day = 29 Feb</span><code>addDays("2024-02-28",1)</code><output>"2024-02-29"</output></div>
         <div class="example" data-input="addMonths(&quot;2024-01-31&quot;,1)"><span class="math">31 Jan + 1 month = 2 Mar</span><code>addMonths("2024-01-31",1)</code><output>"2024-03-02"</output></div>
         <div class="example" data-input="addYears(&quot;2024-02-29&quot;,1)"><span class="math">29 Feb 2024 + 1 year = 1 Mar 2025</span><code>addYears("2024-02-29",1)</code><output>"2025-03-01"</output></div>

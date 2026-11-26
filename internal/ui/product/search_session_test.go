@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -55,6 +56,12 @@ func (s *searchSessionSuite) TestQueryResetAndRetainedBrowsing() {
 			Identity: launchable.Identity{ProviderID: "desktop", ItemID: fmt.Sprintf("session-%02d.desktop", index)},
 			UnixMS:   100,
 		}))
+	}
+	for index, text := range map[int]string{239: strings.Repeat("界", 64), 238: "two words", 235: "x"} {
+		_, err = store.SetAlias(context.Background(), launchable.Identity{
+			ProviderID: "desktop", ItemID: fmt.Sprintf("session-%02d.desktop", index),
+		}, text)
+		s.Require().NoError(err)
 	}
 	s.Require().NoError(store.Close(context.Background()))
 	original := document
@@ -145,6 +152,12 @@ const searchSessionDriver = `
                 if (!initial || !initial.pinned || initial.title !== "Session 239") return
                 if (initial.homeSection !== "Favorites") { fail("missing favorite header"); return }
                 if (rows.delegateCount >= 40) { fail("home instantiated the full catalog"); return }
+                if (initial.userAlias !== "界".repeat(64)) return
+                if (initial.badgeGeometry.width <= 0
+                        || initial.badgeGeometry.width > (initial.badgeGeometry.region_width - 8) / 3 + 0.5
+                        || initial.height !== rows.rowHeight) {
+                    fail("long alias lost its text/width cap or changed row height"); return
+                }
                 // Five rows plus both compact headers fit, including the first
                 // delegate's section-attached extent. Both boundaries must work both ways.
                 rows.view.anchors.fill = undefined

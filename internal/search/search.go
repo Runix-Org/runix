@@ -62,6 +62,8 @@ type Record struct {
 	IconName, IconPath string
 	// Section labels a presentation group and is empty for ordinary search results.
 	Section string
+	// Alias is the full committed display text, separate from searchable provider fields.
+	Alias string
 	// Pinned marks a saved favorite without affecting search ranking.
 	Pinned     bool
 	AliasMatch AliasMatch
