@@ -1,0 +1,67 @@
+package product
+
+import (
+	"database/sql"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/suite"
+	"runix/internal/launchable"
+	"runix/internal/usage"
+)
+
+type aliasAdapterSuite struct{ suite.Suite }
+
+func TestAliasAdapterSuite(t *testing.T) { suite.Run(t, new(aliasAdapterSuite)) }
+
+func (s *aliasAdapterSuite) TestTerminalWriteFailureKeepsDraftAndCommittedAlias() {
+	root := s.T().TempDir()
+	history := usage.NewSession(usage.Environment{StateHome: root}, nil)
+	s.T().Cleanup(history.Close)
+	s.Require().Eventually(func() bool { return history.Aliases().Known() }, 2*time.Second, time.Millisecond)
+	owner := launchable.Identity{ProviderID: "desktop", ItemID: "fixture.desktop"}
+	firstID, err := history.SetAlias(owner, "old alias")
+	s.Require().NoError(err)
+	s.Require().Eventually(func() bool {
+		op := history.Aliases().Operation()
+		return op.ID == firstID && !op.Pending
+	}, 2*time.Second, time.Millisecond)
+	s.Require().NoError(history.Aliases().Operation().Err)
+
+	db, err := sql.Open("sqlite", filepath.Join(root, "runix", "db.sqlite"))
+	s.Require().NoError(err)
+	defer db.Close()
+	_, err = db.ExecContext(s.T().Context(), `CREATE TRIGGER alias_write_failure BEFORE UPDATE ON alias_preferences
+BEGIN SELECT RAISE(FAIL, 'Private alias save failure'); END;`)
+	s.Require().NoError(err)
+
+	previous := history.Aliases()
+	operation, err := history.SetAlias(owner, "new alias")
+	s.Require().NoError(err)
+	adapter := &aliasAdapter{
+		history: history, previous: previous,
+		editor: aliasEditor{
+			active: true, editing: true, instance: 9, identity: owner,
+			text: "new alias", operation: operation,
+		},
+	}
+	s.Require().Eventually(func() bool {
+		op := history.Aliases().Operation()
+		return op.ID == operation && !op.Pending
+	}, 2*time.Second, time.Millisecond)
+
+	s.False(adapter.refresh())
+	s.True(adapter.editor.active, "terminal write failure must keep the editor open")
+	s.Equal("new alias", adapter.editor.text, "terminal write failure must retain the draft")
+	s.Contains(adapter.editor.errText, "Could not save this alias")
+	s.Zero(adapter.editor.operation, "terminal failure must be handled once")
+	revision := adapter.editor.revision
+	errorText := adapter.editor.errText
+	s.False(adapter.refresh(), "an unrelated refresh must not process the same failure again")
+	s.Equal(revision, adapter.editor.revision)
+	s.Equal(errorText, adapter.editor.errText)
+	committed, ok := history.Aliases().Get(owner)
+	s.True(ok)
+	s.Equal("old alias", committed.Text, "failed update must preserve the committed alias")
+}

@@ -125,7 +125,9 @@ const calculatorSelectionDriver = `
                         || !window.searchInfo.selected_id) {
                     fail("late answer stole deliberate ordinary selection"); return
                 }
+                running = false // QtTest input pumps events; do not reenter this stage.
                 if (!checkHelpInput()) return
+                running = true
                 window.searchContext.moveSelection(-1)
                 if (window.selectedTarget.kind !== "calculator") { fail("Up did not enter card"); return }
                 captured = window.contextActions[0]

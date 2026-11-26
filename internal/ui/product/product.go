@@ -62,6 +62,9 @@ var networkSettingsDocument []byte
 //go:embed ShortcutForm.qml
 var shortcutFormDocument []byte
 
+//go:embed AliasForm.qml
+var aliasFormDocument []byte
+
 // Options contains the product's explicit window and activation integrations.
 type Options struct {
 	DebugOptions
@@ -272,6 +275,19 @@ func Run(args []string, options Options) error {
 		return componentErr
 	}
 	engine.RootContext().SetContextProperty("runixShortcutFormComponent", formComponent.QObject)
+	aliasComponent := qml.NewQQmlComponent2(engine.QQmlEngine)
+	aliasComponent.SetParent(engine.QObject)
+	aliasURL := qt.NewQUrl3("qrc:/runix/product/AliasForm.qml")
+	aliasComponent.SetData(aliasFormDocument, aliasURL)
+	aliasURL.Delete()
+	if !aliasComponent.IsReady() {
+		stopNotificationUI()
+		componentErr := fmt.Errorf("load alias form: %s", aliasComponent.ErrorString())
+		deleteEngine()
+		return componentErr
+	}
+	engine.RootContext().SetContextProperty("runixAliasFormComponent", aliasComponent.QObject)
+
 	var catalog atomic.Pointer[launchable.Catalog]
 	var deliveryMu sync.Mutex
 	deliveryScheduled := false
@@ -343,6 +359,7 @@ func Run(args []string, options Options) error {
 	historyDeliveryScheduled := false
 	var history *usage.Session
 	var favorites *favoriteAdapter
+	var aliases *aliasAdapter
 	var previousUsage *usage.Snapshot
 	var searchInput atomic.Pointer[catalogSearch]
 	captureSearch := func() {
@@ -384,7 +401,8 @@ func Run(args []string, options Options) error {
 			captureSearch()
 			aliasesChanged := previousInput == nil || previousInput.aliasSource != searchInput.Load().aliasSource
 			preferencesChanged := favorites != nil && favorites.refresh()
-			if results != nil && (usageChanged || aliasesChanged) && !preferencesChanged {
+			aliasChanged := aliases != nil && aliases.refresh()
+			if results != nil && (usageChanged || aliasesChanged) && !preferencesChanged && !aliasChanged {
 				results.RefreshCatalog(false)
 			}
 		})
@@ -522,6 +540,7 @@ func Run(args []string, options Options) error {
 	networkUI = installNetworkSettings(engine, networkManager, notificationService)
 	launches = installLaunch(engine, results, lifecycle, registry, notificationService)
 	favorites = installFavorites(engine, history, results, registry.Catalog)
+	aliases = installAliases(engine, history, results, registry.Catalog, iconSource)
 	hiddenShortcutStartup := options.StartHidden && options.InitialOperation == ""
 	shortcutSetup = installShortcuts(ctx, app, engine, hiddenShortcutStartup, func(serial uint32) {
 		if stopped {
@@ -709,6 +728,9 @@ func Run(args []string, options Options) error {
 			launches.controller.SetCatalog(current)
 			browserPreferences.refresh()
 			captureSearch()
+			if aliases != nil {
+				aliases.catalogChanged()
+			}
 			if catalogChanged {
 				results.RefreshCatalog(iconsChanged)
 			} else if iconsChanged {

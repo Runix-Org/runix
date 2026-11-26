@@ -187,6 +187,9 @@ Item {
         register("shortcut-browser-guidance", "text", "Browser guidance", [])
         register("shortcut-form-private", "checkbox", "Private", ["focus"])
     }
+    function registerAliasFormControls() {
+        register("alias-form-input", "textbox", "Alias", ["focus", "replace", "select"])
+    }
     Connections {
         id: browserChanges
         target: debug.find("settings-browser-panel", settingsWindow.contentItem)
@@ -269,7 +272,8 @@ Item {
 					activate: network.inspection.activate}
 			}
             const browser = control("settings-browser-panel")
-            return {screen: window.shortcutFormOpen ? (window.shortcutFormInfo.editing ? "edit-shortcut" : "create-shortcut")
+            return {screen: window.aliasFormOpen ? (window.aliasFormInfo.editing ? "edit-alias" : "assign-alias")
+                        : window.shortcutFormOpen ? (window.shortcutFormInfo.editing ? "edit-shortcut" : "create-shortcut")
                         : window.onboarding ? "onboarding"
                         : window.historyOpen ? "notifications-history" : "search",
                     ready: window.shortcutStartupResolved,
@@ -290,8 +294,8 @@ Item {
                         allowed: control("notifications").toastAllowed,
                         footer_height: control("context-footer").height
                     } : null,
+                    alias_form: window.aliasFormInfo,
                     shortcut_form: window.shortcutFormInfo,
-                    shortcut_deletion: window.shortcutDeletion,
                     shortcut_settings: window.shortcutInfo,
                     hotkey_recorder: {recording: !!window.shortcutInfo.recording,
                         label: window.shortcutInfo.recorder_label || "",
@@ -370,8 +374,7 @@ Item {
             return control("search-results").select(Number(text))
         }
         registerFooterControls()
-        registerShortcutFormControls()
-        registerHistoryControls()
+        registerAliasFormControls()
         const confirmation = control("confirmation-dialog")
         semanticDebug.registerControl("confirmation-cancel", confirmation.cancelControl,
                                       "button", "Cancel confirmation", ["focus"], null, false)

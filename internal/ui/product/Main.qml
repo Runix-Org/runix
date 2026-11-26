@@ -93,7 +93,7 @@ ApplicationWindow {
     property int historyRequestEpoch: -1
     property var pendingDesktopNotification: null
     function canRequestDesktopNotification() {
-        return !onboarding && !shortcutInfo.recording && !confirmationActive && !nativePopupActive
+        return !onboarding && !aliasFormOpen && !shortcutInfo.recording && !confirmationActive && !nativePopupActive
             && !shortcutFormOpen && !launchInfo.busy && !notificationFocused
             && !(actionPanel.item && actionPanel.item.opened)
             && !(settingsWindow && settingsWindow.nativePopupActive)
@@ -119,7 +119,7 @@ ApplicationWindow {
 
     readonly property var historyInfo: historyPanel.item ? historyPanel.item.info : ({})
     function canOpenHistory() {
-        return window.visible && !historyOpen && !onboarding && !shortcutInfo.recording
+        return window.visible && !historyOpen && !aliasFormOpen && !onboarding && !shortcutInfo.recording
             && !confirmationActive && !nativePopupActive && !shortcutFormOpen && !notificationFocused
     }
     function openNotificationsHistoryFromCommand() {
@@ -130,7 +130,7 @@ ApplicationWindow {
         return true
     }
     function requestNotificationsHistory() {
-        if (!window.visible || historyOpen || onboarding || shortcutInfo.recording
+        if (!window.visible || historyOpen || aliasFormOpen || onboarding || shortcutInfo.recording
                 || confirmationActive || nativePopupActive || launchInfo.busy) return false
         if (notifications.item && notifications.item.expanded) notifications.item.closeDetails()
         if (shortcutFormOpen) return leaveShortcutForm("notifications-history")
@@ -152,6 +152,17 @@ ApplicationWindow {
     property var selectedTarget: ({kind: "launchable"})
     readonly property var searchInfo: searchContext ? searchContext.info : ({})
     property var favoriteInfo: ({known: false, pending: false, operation: 0})
+    property var aliasInfo: ({known: false, pending: false, operation: 0})
+    Repeater {
+        id: aliasBridge
+        model: aliasState
+        delegate: Item {
+            readonly property var info: JSON.parse(model.snapshot)
+            onInfoChanged: window.aliasInfo = info
+            Component.onCompleted: window.aliasInfo = info
+            function send(value) { model.command = JSON.stringify(value) }
+        }
+    }
     Repeater {
         id: favoriteBridge
         model: favoriteState
@@ -166,9 +177,12 @@ ApplicationWindow {
         ? JSON.parse(calculatorContext.state.snapshot) : ({visible: false})
     readonly property var shortcutContext: shortcutPanel.count ? shortcutPanel.itemAt(0) : null
     readonly property var shortcutFormInfo: shortcutForm.item ? shortcutForm.item.info : ({active: false})
+    readonly property var aliasFormInfo: aliasForm.item ? aliasForm.item.info : ({active: false})
+    readonly property bool aliasFormOpen: !!aliasFormInfo.active
     readonly property bool shortcutFormOpen: !!shortcutFormInfo.active
     readonly property var shortcutDeletion: shortcutFormInfo.deletion || ({active: false, busy: false})
     readonly property string shortcutFormLabel: shortcutFormInfo.editing ? "Edit shortcut" : "Create shortcut"
+    readonly property string aliasFormLabel: aliasFormInfo.editing ? "Edit Alias" : "Assign Alias"
     property var confirmationInfo: ({active: false})
     readonly property bool confirmationActive: !!confirmationInfo.active
         || !!confirmationDialog.item && confirmationDialog.item.active
@@ -240,7 +254,7 @@ ApplicationWindow {
         if (decisionHost === window) launcher.query = confirmationDialog.item.cancelControl
     }
     function openShortcutFormFromCommand() {
-        if (!window.visible || historyOpen || onboarding || shortcutFormOpen || confirmationActive
+        if (!window.visible || historyOpen || onboarding || shortcutFormOpen || aliasFormOpen || confirmationActive
                 || nativePopupActive || !shortcutForm.item || shortcutInfo.recording) return false
         shortcutForm.item.request("open")
         return shortcutFormOpen
@@ -255,12 +269,18 @@ ApplicationWindow {
     }
     function restoreFormOrSearchFocus() {
         launcher.query = confirmationActive && confirmationDialog.item ? confirmationDialog.item.cancelControl
+            : aliasFormOpen && aliasForm.item ? aliasForm.item.focusControl
             : shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
             : historyOpen && historyPanel.item ? historyPanel.item.focusControl
             : onboarding && onboardingShortcut.item ? onboardingShortcut.item.actionFocusControl
             : searchContext ? searchContext.queryControl : null
-        if (window.visible && !confirmationActive && !nativePopupActive && usableFocus(launcher.query))
-            launcher.query.forceActiveFocus()
+        if (window.visible && !confirmationActive && !nativePopupActive && !notificationFocused
+                && !shortcutInfo.recording && !(settingsWindow && settingsWindow.nativePopupActive)
+                && usableFocus(launcher.query)) launcher.query.forceActiveFocus()
+    }
+    onAliasFormOpenChanged: {
+        actionEpoch++
+        Qt.callLater(window.restoreFormOrSearchFocus)
     }
     onShortcutFormOpenChanged: {
         actionEpoch++
@@ -268,7 +288,7 @@ ApplicationWindow {
     }
     property int actionEpoch: 0
     readonly property string actionSurface: notificationFocused ? "notification-details"
-        : shortcutFormOpen ? "create-shortcut" : historyOpen ? "notifications-history"
+        : aliasFormOpen ? "alias-editor" : shortcutFormOpen ? "create-shortcut" : historyOpen ? "notifications-history"
         : onboarding ? "shortcut" : "search"
     // Modal scrims opt into the guard; they remain above this nonmodal overlay.
     Overlay.modal: Rectangle {
@@ -301,7 +321,11 @@ ApplicationWindow {
                 searchInfo.generation, searchInfo.loading]
             : ["launchable", searchInfo.selected_id, searchInfo.generation,
                 searchInfo.applied_generation, searchInfo.loading, searchInfo.selected_pinned,
-                favoriteInfo.known, favoriteInfo.pending, favoriteInfo.operation])
+                favoriteInfo.known, favoriteInfo.pending, favoriteInfo.operation,
+                aliasInfo.known, aliasInfo.pending, aliasInfo.operation,
+                (aliasInfo.aliases || {})[searchInfo.selected_id]])
+        : actionSurface === "alias-editor" ? JSON.stringify([aliasFormInfo.instance,
+            aliasFormInfo.revision, aliasFormInfo.busy, aliasFormInfo.submit_sequence])
         : actionSurface === "create-shortcut" ? JSON.stringify([shortcutFormInfo.instance,
             shortcutFormInfo.revision, shortcutFormInfo.busy, shortcutFormInfo.private_supported])
         : actionSurface === "notifications-history" ? (historyPanel.item ? historyPanel.item.actionRevision : "")
@@ -332,12 +356,12 @@ ApplicationWindow {
         const values = baseContextActions
         if (historyOpen && historyPanel.item)
             return values.concat(notificationActions(historyPanel.item.selectedEntry, false, true))
-        if (!onboarding && notifications.item)
+        if (!onboarding && !aliasFormOpen && notifications.item)
             return values.concat(notificationActions(notifications.item.currentEntry, false, false))
         return values
     }
     readonly property var footerNotificationAction: {
-        if (!notifications.item || notificationFocused || historyOpen) return null
+        if (!notifications.item || aliasFormOpen || notificationFocused || historyOpen) return null
         const values = notificationActions(notifications.item.currentEntry, false, true)
         return values.find(value => value.enabled && !value.busy) || null
     }
@@ -346,6 +370,9 @@ ApplicationWindow {
             return historyPanel.item.contextActions.map(function(value) {
                 return Object.assign({}, value, {context: actionContextKey, historyAction: value})
             })
+        if (actionSurface === "alias-editor")
+            return [action("submit-alias", "Save", !aliasFormInfo.busy, aliasFormInfo.busy, false, "↵"),
+                action("cancel-alias", "Cancel", !aliasFormInfo.busy, aliasFormInfo.busy)]
         if (actionSurface === "create-shortcut")
             return [action("submit", "Submit", !shortcutFormInfo.busy
                 && (!shortcutFormInfo.private || shortcutFormInfo.private_supported),
@@ -369,18 +396,24 @@ ApplicationWindow {
             if (["desktop", "shortcut", "runix"].indexOf(searchInfo.selected_provider) >= 0) {
                 const pin = action(searchInfo.selected_pinned ? "unpin" : "pin",
                     searchInfo.selected_pinned ? "Unpin from Favorites" : "Pin to Favorites",
-                    ready && favoriteInfo.known && !shortcutDeletion.busy,
-                    favoriteInfo.pending || launchInfo.busy)
+                    ready && favoriteInfo.known && !shortcutDeletion.busy && !aliasInfo.pending,
+                    favoriteInfo.pending || aliasInfo.pending || launchInfo.busy)
                 pin.busyLabel = "Saving…"
                 values.push(pin)
+                if (aliasInfo.known && !aliasInfo.pending) {
+                    const hasAlias = !!((aliasInfo.aliases || {})[searchInfo.selected_id])
+                    values.push(action(hasAlias ? "edit-alias" : "assign-alias",
+                        hasAlias ? "Edit Alias" : "Assign Alias", ready, false))
+                    if (hasAlias) values.push(action("remove-alias", "Remove Alias", ready, false, true))
+                }
             }
             if (isSettingsCommand(searchInfo))
                 values.push(action("configure-settings", "Configure", ready, launchInfo.busy))
             if (searchInfo.selected_provider === "shortcut") {
-                values.push(action("edit-shortcut", "Edit shortcut", ready,
-                    launchInfo.busy || shortcutDeletion.busy))
-                values.push(action("delete-shortcut", "Delete shortcut…", ready,
-                    launchInfo.busy || shortcutDeletion.busy, true))
+                values.push(action("edit-shortcut", "Edit shortcut", ready && !aliasInfo.pending,
+                    launchInfo.busy || shortcutDeletion.busy || aliasInfo.pending))
+                values.push(action("delete-shortcut", "Delete shortcut…", ready && !aliasInfo.pending,
+                    launchInfo.busy || shortcutDeletion.busy || aliasInfo.pending, true))
             }
             return values
         }
@@ -426,11 +459,24 @@ ApplicationWindow {
                     generation: searchInfo.applied_generation, operation: favoriteInfo.operation,
                     pinned: current.id === "pin"})
             }
-            else if (shortcutForm.item && (current.id === "edit-shortcut" || current.id === "delete-shortcut")) {
+            else if (current.id === "edit-alias" || current.id === "assign-alias" || current.id === "remove-alias") {
+                if (!aliasForm.item || !aliasBridge.itemAt(0)) return false
+                actionPanel.item.close(true)
+                const operation = aliasInfo.operation
+                if (current.id === "remove-alias")
+                    aliasBridge.itemAt(0).send({action: "remove", id: searchInfo.selected_id,
+                        generation: searchInfo.applied_generation, operation: operation})
+                else aliasForm.item.request("open", {id: searchInfo.selected_id,
+                    generation: searchInfo.applied_generation, operation: operation})
+            } else if (shortcutForm.item && (current.id === "edit-shortcut" || current.id === "delete-shortcut")) {
                 prepareConfirmation(window)
                 shortcutForm.item.request(current.id === "edit-shortcut" ? "open-edit" : "open-delete",
                     {target_id: searchInfo.selected_id, generation: searchInfo.applied_generation})
             } else return false
+        } else if (actionSurface === "alias-editor" && aliasForm.item) {
+            if (current.id === "submit-alias") aliasForm.item.submit()
+            else if (current.id === "cancel-alias") aliasForm.item.cancel()
+            else return false
         } else if (actionSurface === "create-shortcut" && shortcutForm.item) {
             shortcutForm.item.submit()
         } else if (actionSurface === "notifications-history" && historyPanel.item) {
@@ -479,7 +525,7 @@ ApplicationWindow {
     }
     property string pendingSettingsRoute: ""
     function requestSettingsRoute(section) {
-        if (!section || shortcutInfo.recording || confirmationActive || nativePopupActive
+        if (!section || aliasFormOpen || shortcutInfo.recording || confirmationActive || nativePopupActive
                 || settingsWindow && settingsWindow.nativePopupActive) return false
         if (shortcutStartupResolved && onboarding) return false
         if (shortcutFormOpen) return leaveShortcutForm(section)
@@ -509,6 +555,7 @@ ApplicationWindow {
         Qt.callLater(window.restoreConfirmationFocus)
     }
     onVisibleChanged: {
+        if (visible && aliasFormOpen && aliasForm.item) Qt.callLater(aliasForm.item.ensureFocus)
         if (visible) Qt.callLater(window.completeDesktopNotification)
         if (!visible && (!settingsWindow || !settingsWindow.active)) shortcutRequest("cancel")
         if (!visible && pendingSettingsRoute === "notifications-history") pendingSettingsRoute = ""
@@ -577,6 +624,7 @@ ApplicationWindow {
             if (window.shortcutInfo.recording) return
             if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return }
             if (notifications.item && notifications.item.closeFocusedDetails()) return
+            if (window.aliasFormOpen) { aliasForm.item.cancel(); return }
             if (window.historyOpen) { window.backFromHistory(); return }
             if (window.shortcutFormOpen) { window.leaveShortcutForm(null); return }
             if (window.onboarding) return
@@ -645,10 +693,11 @@ ApplicationWindow {
         anchors.margins: 16
         spacing: 8
         RowLayout {
-            visible: window.historyOpen || window.shortcutFormOpen || window.onboarding
+            visible: window.historyOpen || window.shortcutFormOpen || window.aliasFormOpen || window.onboarding
             // These surfaces preserve the invoking launcher search.
             Label {
                 text: window.historyOpen ? "Notifications History"
+                    : window.aliasFormOpen ? window.aliasFormLabel
                     : window.shortcutFormOpen ? window.shortcutFormLabel
                     : window.onboarding ? "Shortcut setup" : "Settings"
                 font.pixelSize: 20
@@ -659,9 +708,11 @@ ApplicationWindow {
                 text: "Back"
                 id: backButton
                 objectName: "settings-back"
-                visible: window.historyOpen || window.shortcutFormOpen
-                enabled: !window.shortcutFormOpen || !window.shortcutFormInfo.busy
+                visible: window.historyOpen || window.shortcutFormOpen || window.aliasFormOpen
+                enabled: (!window.shortcutFormOpen || !window.shortcutFormInfo.busy)
+                    && (!window.aliasFormOpen || !window.aliasFormInfo.busy)
                 onClicked: window.historyOpen ? window.backFromHistory()
+                    : window.aliasFormOpen ? aliasForm.item.cancel()
                     : window.leaveShortcutForm(null)
             }
         }
@@ -679,6 +730,27 @@ ApplicationWindow {
                     if (window.actionInputAllowed && notifications.item)
                         notifications.item.openDetails(entry, control)
                 })
+            }
+        }
+        Loader {
+            id: aliasForm
+            objectName: "alias-form-panel"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: window.aliasFormOpen
+            sourceComponent: runixAliasFormComponent
+            onLoaded: {
+                item.footerControl = Qt.binding(function() {
+                    return contextFooter.item ? contextFooter.item.primaryControl : null
+                })
+                item.interactionActive = Qt.binding(function() {
+                    return window.visible && aliasForm.visible && !window.confirmationActive && !window.nativePopupActive
+                        && !window.notificationFocused && !window.shortcutInfo.recording
+                        && !(settingsWindow && settingsWindow.nativePopupActive)
+                })
+            }
+            onVisibleChanged: {
+                if (visible && item) Qt.callLater(item.ensureFocus)
             }
         }
         Loader {
@@ -1008,12 +1080,17 @@ ApplicationWindow {
             onLoaded: {
                 window.bindNotificationFooter(item, window)
                 item.contextLabel = Qt.binding(function() {
-                    return window.shortcutFormOpen ? window.shortcutFormLabel : ""
+                    return window.aliasFormOpen ? window.aliasFormLabel
+                        : window.shortcutFormOpen ? window.shortcutFormLabel : ""
                 })
                 item.contextIcon = Qt.binding(function() {
-                    return window.shortcutFormOpen ? shortcutFormIcon : ""
+                    return window.aliasFormOpen ? window.aliasFormInfo.icon
+                        : window.shortcutFormOpen ? shortcutFormIcon : ""
                 })
                 item.actions = Qt.binding(function() { return window.notificationFocused ? [] : window.baseContextActions })
+                item.secondaryActionID = Qt.binding(function() {
+                    return window.aliasFormOpen ? "cancel-alias" : ""
+                })
                 item.actionsAvailable = Qt.binding(function() { return window.contextActions.length > 0 })
                 item.notificationAction = Qt.binding(function() { return window.footerNotificationAction })
                 item.notificationTriggered.connect(function(action) {
@@ -1099,14 +1176,14 @@ ApplicationWindow {
             })
             item.footerControl = Qt.binding(function() { return window.feedbackFooter })
             item.guarded = Qt.binding(function() {
-                return window.onboarding || window.confirmationActive || window.nativePopupActive
+                return window.onboarding || window.aliasFormOpen || window.confirmationActive || window.nativePopupActive
                     || !!settingsWindow && settingsWindow.nativePopupActive
                     || !!actionPanel.item && actionPanel.item.opened
                     || !!settingsWindow && !!settingsWindow.actionsPanel && settingsWindow.actionsPanel.opened
             })
             item.recording = Qt.binding(function() { return !!window.shortcutInfo.recording })
             item.historyAvailable = Qt.binding(function() {
-                return !window.historyOpen && !window.onboarding && !window.launchInfo.busy
+                return !window.historyOpen && !window.aliasFormOpen && !window.onboarding && !window.launchInfo.busy
             })
             item.historyRequested.connect(window.requestNotificationsHistory)
             item.settingsRequested.connect(function(section) {
