@@ -49,16 +49,23 @@ type TypoPolicy struct {
 	Thresholds [2]TypoThreshold
 }
 
+// TextScores keeps every bounded relevance scale in the immutable policy.
+type TextScores struct {
+	ExactName, LeadingWord, Word, Prefix, WordPrefix, Acronym                   float64
+	SemanticExact, SemanticWord, SemanticPrefix, SubtitlePenalty                float64
+	Substring, SubsequenceBase, DensityWeight, ContinuityWeight, BoundaryWeight float64
+	CommentWord, CommentPrefix, RepairBase, OrderBonus                          float64
+}
+
 // Policy is copied into an immutable index. Normalize must be a pure function,
 // applying the same case/Unicode rules to both indexed values and queries.
-// Fields lists semantic priorities; MatchRanks assigns lower values to stronger kinds.
+// Fields lists semantic priorities; Scores owns within-class text quality.
 // Replace the index to change policy; never mutate a search in progress.
 type Policy struct {
 	ResultLimit                                       int
 	Normalize                                         func(string) string
-	Fields                                            [4]FieldPolicy
-	MatchRanks                                        [8]int
-	ExactNameFirst                                    bool
+	Fields                                            [5]FieldPolicy
+	Scores                                            TextScores
 	AcronymMinRunes, SubstringMinRunes, FuzzyMinRunes int
 	FuzzyMinDensity                                   float64
 	Typo                                              TypoPolicy
@@ -69,16 +76,21 @@ func DefaultPolicy() Policy {
 	semantic := operations(MatchExact, MatchWord, MatchWordPrefix)
 	return Policy{
 		ResultLimit: 200, Normalize: normalize,
-		Fields: [4]FieldPolicy{
+		Fields: [5]FieldPolicy{
 			{Kind: FieldName, Operations: operations(MatchExact, MatchPrefix, MatchWord, MatchWordPrefix,
 				MatchAcronym, MatchSubstring, MatchSubsequence, MatchTypo), MinRunes: 1, WordMinRunes: 1},
 			{Kind: FieldGenericName, Operations: semantic, MinRunes: 2, WordMinRunes: 3},
 			{Kind: FieldKeyword, Operations: semantic, MinRunes: 2, WordMinRunes: 3},
+			{Kind: FieldSubtitle, Operations: semantic, MinRunes: 2, WordMinRunes: 3},
 			{Kind: FieldComment, Operations: operations(MatchWord, MatchWordPrefix), MinRunes: 3, WordMinRunes: 3},
 		},
-		// Keep exact words tied with exact values and word prefixes with title prefixes.
-		MatchRanks:     [8]int{0, 1, 0, 1, 1, 2, 3, 4},
-		ExactNameFirst: true, AcronymMinRunes: 2, SubstringMinRunes: 2, FuzzyMinRunes: 3, FuzzyMinDensity: 0.4,
+		Scores: TextScores{
+			ExactName: 100, LeadingWord: 100, Word: 97, Prefix: 94, WordPrefix: 91, Acronym: 88,
+			SemanticExact: 100, SemanticWord: 97, SemanticPrefix: 91, SubtitlePenalty: 0.01,
+			Substring: 90, SubsequenceBase: 60, DensityWeight: 20, ContinuityWeight: 5, BoundaryWeight: 4,
+			CommentWord: 90, CommentPrefix: 84, RepairBase: 80, OrderBonus: 1,
+		},
+		AcronymMinRunes: 2, SubstringMinRunes: 2, FuzzyMinRunes: 3, FuzzyMinDensity: 0.4,
 		Typo: TypoPolicy{Enabled: true, Thresholds: [2]TypoThreshold{
 			{MinRunes: 4, MaxEdits: 1}, {MinRunes: 8, MaxEdits: 2},
 		}},
@@ -99,8 +111,6 @@ func (p Policy) fieldPolicy(kind FieldKind) (int, FieldPolicy) {
 	}
 	return len(p.Fields), FieldPolicy{}
 }
-
-func (p Policy) matchRank(kind MatchKind) int { return p.MatchRanks[kind] }
 
 func (p TypoPolicy) budget(runes int) int {
 	if !p.Enabled {

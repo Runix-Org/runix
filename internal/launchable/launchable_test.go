@@ -3,6 +3,7 @@ package launchable
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -198,6 +199,65 @@ func (s *LaunchableSuite) TestCatalogAliasSearchPreservesMatchAndFreshPresentati
 	s.Equal("New name", got[0].Title)
 	s.Equal(search.PrefixAliasMatch, got[0].AliasMatch)
 	s.Equal(uint64(2), got[0].CatalogGeneration)
+}
+
+func (s *LaunchableSuite) TestCatalogSearchUsesRelevanceBeforeCountsAndKeepsStableIdentities() {
+	items := []Item{
+		{ID: "exact", Title: "Code", Fields: []search.Field{{Kind: search.FieldName, Value: "Code"}}},
+		{ID: "whole", Title: "Visual Studio Code", Fields: []search.Field{
+			{Kind: search.FieldName, Value: "Visual Studio Code"},
+		}},
+		{ID: "codecs", Title: "Codecs Settings", Fields: []search.Field{
+			{Kind: search.FieldName, Value: "Codecs Settings"},
+		}},
+		{ID: "semantic", Title: "Settings", Fields: []search.Field{
+			{Kind: search.FieldName, Value: "Settings"}, {Kind: search.FieldGenericName, Value: "Web Browser"},
+		}},
+		{ID: "weak", Title: "Xbrowser Settings", Fields: []search.Field{
+			{Kind: search.FieldName, Value: "Xbrowser Settings"},
+		}},
+		{ID: "same", Title: "Same", Fields: []search.Field{{Kind: search.FieldName, Value: "Same"}}},
+	}
+	items = append(items, Item{ID: "calendar", Title: "Calendar", Fields: []search.Field{
+		{Kind: search.FieldName, Value: "Calendar"},
+	}})
+	for index := range 205 {
+		id := fmt.Sprintf("filler-%03d", index)
+		items = append(items, Item{
+			ID: id, Title: "Codecs " + id,
+			Fields: []search.Field{{Kind: search.FieldName, Value: "Codecs " + id}},
+		})
+	}
+	snapshot, err := NewSnapshot(1, items, nil)
+	s.Require().NoError(err)
+	catalog := buildCatalog(map[string]*Snapshot{
+		"zeta": snapshot,
+		"alpha": func() *Snapshot {
+			copy, snapshotErr := NewSnapshot(1, []Item{{
+				ID: "same", Title: "Same",
+				Fields: []search.Field{{Kind: search.FieldName, Value: "Same"}},
+			}}, nil)
+			s.Require().NoError(snapshotErr)
+			return copy
+		}(),
+	}, nil)
+	counts := map[string]int64{(Identity{"zeta", "codecs"}).String(): 1_000_000}
+	code := catalog.Search(context.Background(), "code", counts)
+	s.Require().Len(code, 200)
+	s.Equal((Identity{"zeta", "exact"}).String(), code[0].ID)
+	s.Equal((Identity{"zeta", "whole"}).String(), code[1].ID)
+	s.Equal((Identity{"zeta", "filler-000"}).String(), code[2].ID)
+	calendar := catalog.Search(context.Background(), "calendar", nil)
+	s.Require().Len(calendar, 1)
+	s.Equal((Identity{"zeta", "calendar"}).String(), calendar[0].ID)
+	browser := catalog.Search(context.Background(), "browser", nil)
+	s.Require().Len(browser, 2)
+	s.Equal((Identity{"zeta", "semantic"}).String(), browser[0].ID)
+	s.Equal((Identity{"zeta", "weak"}).String(), browser[1].ID)
+	identities := catalog.Search(context.Background(), "same", nil)
+	s.Require().Len(identities, 2)
+	s.Equal((Identity{"alpha", "same"}).String(), identities[0].ID)
+	s.Equal((Identity{"zeta", "same"}).String(), identities[1].ID)
 }
 
 func (s *LaunchableSuite) TestUnchangedSnapshotAndIconOnlyUpdates() {

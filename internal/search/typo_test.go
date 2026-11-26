@@ -94,7 +94,7 @@ func (s *TypoSuite) TestOrdinaryDominanceAndStableUsageTiesBeforeLimit() {
 	policy := DefaultPolicy()
 	index := NewIndex(records, policy)
 	for range 3 {
-		s.Equal([]string{"ordinary", "popular-typo", "a", "z"},
+		s.Equal([]string{"ordinary", "a", "popular-typo", "z"},
 			recordIDs(index.SearchWithUsage(context.Background(), "firefxo", counts)))
 	}
 	policy.ResultLimit = 1

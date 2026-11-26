@@ -11,38 +11,30 @@ import (
 )
 
 type quality struct {
-	exactName                      bool
-	typo                           bool
-	worstKind, sumKinds, sumFields int
-	distance, subsequence          int
+	class                     int
+	textScore                 float64
+	frecencyBonus, queryBonus float64
+	matcherScore              int
+	distance                  int
+	reason                    string
 }
 
+func (q quality) finalScore() float64 { return q.textScore + q.frecencyBonus + q.queryBonus }
+
 func compareQuality(a, b quality) int {
-	if a.typo != b.typo {
-		if a.typo {
-			return 1
-		}
-		return -1
-	}
-	if a.exactName != b.exactName {
-		if a.exactName {
-			return -1
-		}
-		return 1
-	}
-	if order := cmp.Compare(a.worstKind, b.worstKind); order != 0 {
+	if order := cmp.Compare(a.class, b.class); order != 0 {
 		return order
 	}
-	if order := cmp.Compare(a.sumKinds, b.sumKinds); order != 0 {
+	if order := cmp.Compare(b.finalScore(), a.finalScore()); order != 0 {
 		return order
 	}
-	if order := cmp.Compare(a.sumFields, b.sumFields); order != 0 {
+	if order := cmp.Compare(b.textScore, a.textScore); order != 0 {
 		return order
 	}
 	if order := cmp.Compare(a.distance, b.distance); order != 0 {
 		return order
 	}
-	return cmp.Compare(b.subsequence, a.subsequence)
+	return cmp.Compare(b.matcherScore, a.matcherScore)
 }
 
 func (i *Index) lexicalKind(field *indexedField, token *queryToken) (MatchKind, bool) {
@@ -80,129 +72,319 @@ func (i *Index) lexicalKind(field *indexedField, token *queryToken) (MatchKind, 
 }
 
 type tokenQuality struct {
-	kind, field, distance, subsequence int
-	matched                            bool
+	kind                          MatchKind
+	class, fieldIndex             int
+	score                         float64
+	matcher, comparable, distance int
+	matched                       bool
 }
 
-func betterToken(a, b tokenQuality) bool {
+// scoreScratch is query-local and reused for every record, including failed matches.
+// The matrix retains alternatives until the complete AND class is known.
+type scoreScratch struct {
+	matrix []tokenQuality
+	chosen []tokenQuality
+}
+
+func betterToken(a, b tokenQuality, fields []indexedField) bool {
 	if !b.matched {
-		return true
+		return a.matched
 	}
-	if a.kind != b.kind {
-		return a.kind < b.kind
-	}
-	if a.field != b.field {
-		return a.field < b.field
+	if a.score != b.score {
+		return a.score > b.score
 	}
 	if a.distance != b.distance {
 		return a.distance < b.distance
 	}
-	return a.subsequence > b.subsequence
+	if a.comparable != b.comparable {
+		return a.comparable > b.comparable
+	}
+	af, bf := &fields[a.fieldIndex], &fields[b.fieldIndex]
+	if af.priority != bf.priority {
+		return af.priority < bf.priority
+	}
+	if af.kind != bf.kind {
+		return af.kind < bf.kind
+	}
+	return af.normalized < bf.normalized
+}
+
+func (i *Index) lexicalQuality(field *indexedField, fieldIndex int, token *queryToken) tokenQuality {
+	kind, matched := i.lexicalKind(field, token)
+	if !matched {
+		return tokenQuality{}
+	}
+	value := tokenQuality{kind: kind, fieldIndex: fieldIndex, matched: true}
+	scores := i.policy.Scores
+	switch field.kind {
+	case FieldName:
+		value.class = 4
+		switch kind {
+		case MatchExact, MatchWord:
+			value.score = scores.Word
+			if kind == MatchExact ||
+				len(field.words) > 0 && field.words[0].start == 0 && field.words[0].text == token.text {
+				value.score = scores.LeadingWord
+			}
+		case MatchPrefix:
+			value.score = scores.Prefix
+		case MatchWordPrefix:
+			value.score = scores.WordPrefix
+		case MatchAcronym:
+			value.score = scores.Acronym
+		default:
+			value.class, value.score = 6, scores.Substring
+		}
+	case FieldComment:
+		value.class, value.score = 7, scores.CommentPrefix
+		if kind == MatchWord {
+			value.score = scores.CommentWord
+		}
+	default:
+		value.class, value.score = 5, scores.SemanticPrefix
+		if kind == MatchExact {
+			value.score = scores.SemanticExact
+		}
+		if kind == MatchWord {
+			value.score = scores.SemanticWord
+		}
+		if field.kind == FieldSubtitle {
+			value.score -= scores.SubtitlePenalty
+		}
+	}
+	return value
 }
 
 func (i *Index) scoreRecord(
 	ctx context.Context, record *indexedRecord, query, distinctQuery string, tokens []queryToken,
-) (quality, bool) {
-	if i.policy.ExactNameFirst {
-		for _, field := range record.fields {
-			if field.kind == FieldName && field.policy.Operations.allows(MatchExact) &&
-				(field.normalized == query || field.normalized == distinctQuery) {
-				return quality{exactName: true}, true
+	scratch *scoreScratch, trace bool,
+) (quality, []TokenEvidence, bool) {
+	for _, field := range record.fields {
+		if ctx.Err() != nil {
+			return quality{}, nil, false
+		}
+		if field.kind == FieldName && field.policy.Operations.allows(MatchExact) &&
+			(field.normalized == query || field.normalized == distinctQuery) {
+			var evidence []TokenEvidence
+			if trace {
+				evidence = []TokenEvidence{{
+					Token: query, Field: field.kind, Value: field.original, Match: "full-name-exact",
+				}}
 			}
+			return quality{class: 3, textScore: i.policy.Scores.ExactName, reason: "full-name-exact"}, evidence, true
 		}
 	}
-	var total quality
+	width := len(record.fields)
+	matrix := scratch.matrix[:len(tokens)*width]
+	clear(matrix)
+	class := 4
 	for n := range tokens {
 		token := &tokens[n]
-		var best tokenQuality
-		for n := range record.fields {
-			field := &record.fields[n]
+		row := matrix[n*width : (n+1)*width]
+		minimum := 9
+		for f := range record.fields {
 			if ctx.Err() != nil {
-				return quality{}, false
+				return quality{}, nil, false
 			}
-			if kind, matched := i.lexicalKind(field, token); matched {
-				value := tokenQuality{kind: i.policy.matchRank(kind), field: field.priority, matched: true}
-				if betterToken(value, best) {
-					best = value
-				}
+			row[f] = i.lexicalQuality(&record.fields[f], f, token)
+			if row[f].matched {
+				minimum = min(minimum, row[f].class)
 			}
 		}
-		fuzzyRank := i.policy.matchRank(MatchSubsequence)
-		if len(record.names) != 0 && token.runes >= i.policy.FuzzyMinRunes && (!best.matched || fuzzyRank < best.kind) {
-			// Match.Index addresses only eligible name values, prepared with the index.
+		// R4/R5 and literal substrings are stronger than any subsequence.
+		if minimum > 6 && len(record.names) != 0 && token.runes >= i.policy.FuzzyMinRunes {
 			matches := fuzzy.FindFromIterNoSort(token.text, func(yield func(string) bool) {
-				for _, fieldIndex := range record.names {
-					if ctx.Err() != nil || !yield(record.fields[fieldIndex].original) {
+				for _, f := range record.names {
+					if ctx.Err() != nil || !yield(record.fields[f].original) {
 						return
 					}
 				}
 			})
 			for _, match := range matches {
-				field := &record.fields[record.names[match.Index]]
-				// sahilm/fuzzy v0.1.3 stores UTF-8 byte offsets, not rune indexes.
+				f := record.names[match.Index]
+				field := &record.fields[f]
 				first, last := match.MatchedIndexes[0], match.MatchedIndexes[len(match.MatchedIndexes)-1]
 				span := utf8.RuneCountInString(field.original[first:last]) + 1
-				if float64(token.runes)/float64(span) < i.policy.FuzzyMinDensity {
+				density := float64(token.runes) / float64(span)
+				if density < i.policy.FuzzyMinDensity {
 					continue
 				}
-				value := tokenQuality{
-					kind: fuzzyRank, field: field.priority,
-					subsequence: match.Score, matched: true,
+				continuous := 0
+				for m := 1; m < len(match.MatchedIndexes); m++ {
+					_, size := utf8.DecodeRuneInString(field.original[match.MatchedIndexes[m-1]:])
+					if match.MatchedIndexes[m] == match.MatchedIndexes[m-1]+size {
+						continuous++
+					}
 				}
-				if betterToken(value, best) {
-					best = value
+				position := utf8.RuneCountInString(field.original[:first])
+				boundary := 0.0
+				for _, word := range field.words {
+					if word.start == position {
+						boundary = 1
+						break
+					}
+				}
+				continuity := float64(continuous) / float64(max(1, token.runes-1))
+				scores := i.policy.Scores
+				evidenceScore := scores.DensityWeight*density + scores.ContinuityWeight*continuity +
+					scores.BoundaryWeight*boundary
+				row[f] = tokenQuality{
+					kind: MatchSubsequence, class: 6, fieldIndex: f,
+					score:   i.policy.Scores.SubsequenceBase + evidenceScore,
+					matcher: match.Score, comparable: int(evidenceScore * 1000), matched: true,
+				}
+				minimum = min(minimum, 6)
+			}
+		}
+		// Preserve shipped typo matching, but only when this token has no literal evidence.
+		if minimum == 9 && token.edits > 0 {
+			for f := range record.fields {
+				row[f] = i.typoMatch(ctx, &record.fields[f], f, token)
+				if row[f].matched {
+					minimum = 8
 				}
 			}
 		}
-		// An ordinary match always wins for this token, even under custom kind ordering.
-		if !best.matched && token.edits > 0 {
-			best = i.typoMatch(ctx, record, token)
+		if minimum == 9 {
+			return quality{}, nil, false
 		}
-		if !best.matched {
-			return quality{}, false
-		}
-		total.worstKind = max(total.worstKind, best.kind)
-		total.sumKinds += best.kind
-		total.sumFields += best.field
-		total.subsequence += best.subsequence
-		total.distance += best.distance
-		total.typo = total.typo || best.distance > 0
+		class = max(class, minimum)
 	}
-	return total, true
-}
-
-func (i *Index) typoMatch(ctx context.Context, record *indexedRecord, token *queryToken) tokenQuality {
-	var best tokenQuality
-	for _, field := range record.fields {
-		if !field.policy.Operations.allows(MatchTypo) {
+	// Minimax class first; only then maximize complete text quality inside that class.
+	var result quality
+	result.reason = "complete-token-evidence"
+	result.class = class
+	for n := range tokens {
+		var best tokenQuality
+		for _, value := range matrix[n*width : (n+1)*width] {
+			if value.matched && value.class <= class && betterToken(value, best, record.fields) {
+				best = value
+			}
+		}
+		scratch.chosen[n] = best
+		result.textScore += best.score
+		result.matcherScore += best.comparable
+		result.distance += best.distance
+	}
+	result.textScore /= float64(len(tokens))
+	result.matcherScore /= len(tokens)
+	chosenField := -1
+	// A complete explanation in one value can earn a bounded order/phrase preference.
+	for f := range record.fields {
+		field := &record.fields[f]
+		var sum float64
+		complete, fieldClass := true, 4
+		for n := range tokens {
+			value := matrix[n*width+f]
+			if !value.matched || value.class > class {
+				complete = false
+				break
+			}
+			fieldClass = max(fieldClass, value.class)
+			sum += value.score
+		}
+		if !complete || fieldClass != class {
 			continue
 		}
-		for _, word := range field.words {
-			if ctx.Err() != nil {
-				return tokenQuality{}
+		score := sum / float64(len(tokens))
+		if class == 4 && leadingPhrase(field, tokens) {
+			score = i.policy.Scores.LeadingWord
+		} else if class == 5 && field.normalized == distinctQuery {
+			score = i.policy.Scores.SemanticExact
+			if field.kind == FieldSubtitle {
+				score -= i.policy.Scores.SubtitlePenalty
 			}
-			if word.runes-token.runes > token.edits || token.runes-word.runes > token.edits {
-				continue
+		} else if (class == 4 || class == 5) && len(tokens) > 1 && orderedWords(field, tokens) {
+			score += i.policy.Scores.OrderBonus
+		}
+		if score > result.textScore {
+			result.textScore, chosenField = score, f
+			result.reason = "complete-single-value"
+		}
+	}
+	var evidence []TokenEvidence
+	if trace {
+		evidence = make([]TokenEvidence, len(tokens))
+		for n, token := range tokens {
+			value := scratch.chosen[n]
+			if chosenField >= 0 {
+				value = matrix[n*width+chosenField]
 			}
-			distance, known := token.distances[word.text]
-			// Query-local memoization reuses distances across repeated metadata words and records.
-			if !known {
-				distance = edlib.OSADamerauLevenshteinDistance(token.text, word.text)
-				if token.distances == nil {
-					token.distances = make(map[string]int)
-				}
-				token.distances[word.text] = distance
+			field := &record.fields[value.fieldIndex]
+			evidence[n] = TokenEvidence{
+				Token: token.text, Field: field.kind, Value: field.original,
+				Match: matchName(value.kind), MatcherScore: value.matcher, TextScore: value.score,
+				EditDistance: value.distance,
 			}
-			if distance > token.edits {
-				continue
+		}
+	}
+	return result, evidence, true
+}
+
+func leadingPhrase(field *indexedField, tokens []queryToken) bool {
+	if len(field.words) < len(tokens) || field.words[0].start != 0 {
+		return false
+	}
+	for n, token := range tokens {
+		if field.words[n].text != token.text {
+			return false
+		}
+	}
+	return true
+}
+
+func orderedWords(field *indexedField, tokens []queryToken) bool {
+	next := 0
+	for _, token := range tokens {
+		found := false
+		for next < len(field.words) {
+			word := field.words[next]
+			next++
+			if strings.HasPrefix(word.text, token.text) {
+				found = true
+				break
 			}
-			value := tokenQuality{
-				kind: i.policy.matchRank(MatchTypo), field: field.priority, distance: distance, matched: true,
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func (i *Index) typoMatch(ctx context.Context, field *indexedField, fieldIndex int, token *queryToken) tokenQuality {
+	var best tokenQuality
+	if !field.policy.Operations.allows(MatchTypo) {
+		return best
+	}
+	for _, word := range field.words {
+		if ctx.Err() != nil {
+			return tokenQuality{}
+		}
+		if word.runes-token.runes > token.edits || token.runes-word.runes > token.edits {
+			continue
+		}
+		distance, known := token.distances[word.text]
+		if !known {
+			distance = edlib.OSADamerauLevenshteinDistance(token.text, word.text)
+			if token.distances == nil {
+				token.distances = make(map[string]int)
 			}
-			if betterToken(value, best) {
-				best = value
+			token.distances[word.text] = distance
+		}
+		if distance > token.edits {
+			continue
+		}
+		if !best.matched || distance < best.distance {
+			best = tokenQuality{
+				kind: MatchTypo, class: 8, fieldIndex: fieldIndex,
+				score: i.policy.Scores.RepairBase - float64(distance), distance: distance, matched: true,
 			}
 		}
 	}
 	return best
+}
+
+func matchName(kind MatchKind) string {
+	return [...]string{"exact", "prefix", "word", "word-prefix", "acronym", "substring", "subsequence", "typo"}[kind]
 }

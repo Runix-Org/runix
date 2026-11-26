@@ -1,0 +1,169 @@
+package search
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type relevanceSuite struct{ suite.Suite }
+
+func TestRelevanceSuite(t *testing.T) { suite.Run(t, new(relevanceSuite)) }
+
+func (s *relevanceSuite) TestClassesAndExplanationsShareRealOrder() {
+	records := []Record{
+		{ID: "repair", Title: "Coda"},
+		{ID: "comment", Title: "Other", Fields: []Field{{Kind: FieldComment, Value: "code"}}},
+		{ID: "weak", Title: "xcodez"},
+		{ID: "semantic", Title: "Other", Fields: []Field{{Kind: FieldKeyword, Value: "code"}}},
+		{ID: "prefix", Title: "Codecs Settings"},
+		{ID: "word", Title: "Visual Studio Code"},
+		{ID: "leading", Title: "Code Tools"},
+		{ID: "exact", Title: "Code"},
+		{ID: "alias-prefix", Title: "Other"},
+		{ID: "alias", Title: "Other"},
+	}
+	aliases := func(record Record) (Alias, bool) {
+		switch record.ID {
+		case "alias":
+			return Alias{Key: "code", Length: 4}, true
+		case "alias-prefix":
+			return Alias{Key: "codes", Length: 5}, true
+		default:
+			return Alias{}, false
+		}
+	}
+	index := NewIndex(records, DefaultPolicy())
+	counts := map[string]int64{"weak": 1000000, "semantic": 1000000, "repair": 1000000}
+	normal := index.SearchWithAliases(context.Background(), "code", "code", counts, aliases)
+	explained, evidence := index.Explain(context.Background(), "code", "code", counts, aliases)
+	s.Equal(normal, explained)
+	s.Equal([]string{
+		"alias", "alias-prefix", "exact", "leading", "word", "prefix", "semantic", "weak", "comment", "repair",
+	}, recordIDs(normal))
+	s.Require().Len(evidence, len(normal))
+	classes := []string{"R1", "R2", "R3", "R4", "R4", "R4", "R5", "R6", "R7", "repair"}
+	for n, explanation := range evidence {
+		s.Equal(normal[n].ID, explanation.ID)
+		s.Equal(classes[n], explanation.Class)
+		s.Zero(explanation.FrecencyBonus)
+		s.Zero(explanation.QueryBonus)
+		s.Equal(explanation.TextScore, explanation.FinalScore)
+		s.Equal(n == len(evidence)-1, explanation.Repair)
+	}
+	s.Equal(100.0, evidence[3].TextScore)
+	s.Equal(97.0, evidence[4].TextScore)
+	s.Equal(94.0, evidence[5].TextScore)
+	s.Equal(FieldKeyword, evidence[6].Tokens[0].Field)
+	s.Equal("code", evidence[6].Tokens[0].Value)
+}
+
+func (s *relevanceSuite) TestCompleteAndEvidenceAndMetadataCannotWeakenOrAccumulate() {
+	cases := []struct {
+		name   string
+		fields []Field
+		class  string
+	}{
+		{"all-title", []Field{{Kind: FieldName, Value: "Alpha Beta Tools"}}, "R4"},
+		{"cross-field", []Field{{Kind: FieldName, Value: "Alpha"}, {Kind: FieldKeyword, Value: "Beta"}}, "R5"},
+		{"necessary-weak", []Field{{Kind: FieldName, Value: "xalphaz"}, {Kind: FieldKeyword, Value: "Beta"}}, "R6"},
+		{"necessary-comment", []Field{{Kind: FieldName, Value: "Alpha"}, {Kind: FieldComment, Value: "Beta"}}, "R7"},
+		{"better-alternative", []Field{
+			{Kind: FieldName, Value: "xalphaz"},
+			{Kind: FieldKeyword, Value: "Alpha"},
+			{Kind: FieldKeyword, Value: "Beta"},
+		}, "R5"},
+	}
+	for _, tc := range cases {
+		s.Run(tc.name, func() {
+			record := Record{ID: "item", Title: "Shown", Fields: tc.fields}
+			_, before := NewIndex([]Record{record}, DefaultPolicy()).Explain(
+				context.Background(), "alpha beta", "", nil, nil,
+			)
+			s.Require().Len(before, 1)
+			s.Equal(tc.class, before[0].Class)
+			record.Fields = append(slices.Clone(record.Fields), Field{Kind: FieldComment, Value: "alpha beta"})
+			record.Fields = append(record.Fields, tc.fields...)
+			_, after := NewIndex([]Record{record}, DefaultPolicy()).Explain(
+				context.Background(), "alpha alpha beta", "", nil, nil,
+			)
+			s.Require().Len(after, 1)
+			s.Equal(before[0].Class, after[0].Class)
+			s.Equal(before[0].TextScore, after[0].TextScore)
+			s.Len(after[0].Tokens, 2)
+		})
+	}
+	// Once R5 is necessary, prefer the stronger complete semantic evidence rather than
+	// greedily keeping a lower-scoring title token just because its individual class is R4.
+	record := Record{ID: "item", Fields: []Field{
+		{Kind: FieldName, Value: "Visual Studio Code"},
+		{Kind: FieldKeyword, Value: "code"},
+		{Kind: FieldGenericName, Value: "browser"},
+	}}
+	_, evidence := NewIndex([]Record{record}, DefaultPolicy()).Explain(
+		context.Background(), "code browser", "", nil, nil,
+	)
+	s.Require().Len(evidence, 1)
+	s.Equal("R5", evidence[0].Class)
+	s.Equal(100.0, evidence[0].TextScore)
+	s.Equal(FieldKeyword, evidence[0].Tokens[0].Field)
+	punctuated := Record{ID: "cpp", Fields: []Field{
+		{Kind: FieldName, Value: "C++"}, {Kind: FieldKeyword, Value: "browser"},
+	}}
+	_, evidence = NewIndex([]Record{punctuated}, DefaultPolicy()).Explain(
+		context.Background(), "c++ browser", "", nil, nil,
+	)
+	s.Require().Len(evidence, 1)
+	s.Equal("R5", evidence[0].Class)
+	s.Equal(100.0, evidence[0].TextScore, "exact punctuated names retain title-leading token quality")
+}
+
+func (s *relevanceSuite) TestSemanticScalesOrderAndSelectedOriginalTitles() {
+	records := []Record{
+		{ID: "subtitle", Title: "A", Subtitle: "browser"},
+		{ID: "prefix", Fields: []Field{{Kind: FieldGenericName, Value: "browsers"}}},
+		{ID: "word", Fields: []Field{{Kind: FieldKeyword, Value: "web browser"}}},
+		{ID: "exact", Fields: []Field{{Kind: FieldKeyword, Value: "browser"}}},
+	}
+	s.Equal([]string{"exact", "subtitle", "word", "prefix"}, recordIDs(
+		NewIndex(records, DefaultPolicy()).SearchWithUsage(context.Background(), "browser", nil),
+	))
+	records = []Record{
+		{ID: "reversed", Title: "Tools Beta Alpha"},
+		{ID: "ordered", Title: "Tools Alpha Beta"},
+		{ID: "leading", Title: "Alpha Beta Tools"},
+		{ID: "translated", Title: "Калькулятор", Fields: []Field{
+			{Kind: FieldName, Value: "Calculator"}, {Kind: FieldName, Value: "Калькулятор"},
+		}},
+	}
+	index := NewIndex(records, DefaultPolicy())
+	_, evidence := index.Explain(context.Background(), "alpha beta", "", nil, nil)
+	s.Equal([]string{"leading", "ordered", "reversed"}, recordIDs(index.Search(context.Background(), "alpha beta")))
+	s.Require().Len(evidence, 3)
+	s.Equal([]float64{100, 98, 97}, []float64{evidence[0].TextScore, evidence[1].TextScore, evidence[2].TextScore})
+	for _, query := range []string{"calculator", "калькулятор"} {
+		_, evidence = index.Explain(context.Background(), query, "", nil, nil)
+		s.Require().Len(evidence, 1)
+		s.Equal("R3", evidence[0].Class)
+	}
+}
+
+func (s *relevanceSuite) TestDeterministicTypeTitleAndFullIdentityTies() {
+	records := []Record{
+		{ID: "shortcut", Title: "Code", Type: "Shortcut", ProviderID: "a", DisplayID: "a"},
+		{ID: "command", Title: "Code", Type: "Command", ProviderID: "a", DisplayID: "a"},
+		{ID: "b", Title: "Code", Type: "Application", ProviderID: "b", DisplayID: "a"},
+		{ID: "ab", Title: "CODE", Type: "Application", ProviderID: "a", DisplayID: "b"},
+		{ID: "aa", Title: "code", Type: "Application", ProviderID: "a", DisplayID: "a"},
+	}
+	expected := []string{"aa", "ab", "b", "command", "shortcut"}
+	for range 3 {
+		index := NewIndex(records, DefaultPolicy())
+		s.Equal(expected, recordIDs(index.SearchWithUsage(
+			context.Background(), "code", map[string]int64{"shortcut": 10000, "b": 10000},
+		)))
+		slices.Reverse(records)
+	}
+}

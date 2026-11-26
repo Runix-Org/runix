@@ -597,7 +597,8 @@ func Run(args []string, options Options) error {
 		return fmt.Errorf("load launcher QML: no root object; see Qt errors above")
 	}
 	root := engine.RootObjects()[0]
-	debugCleanup, err := installDebug(engine, root, options.DebugOptions, confirmationService, notificationService)
+	debugCleanup, err := installDebug(engine, root, options.DebugOptions,
+		confirmationService, notificationService, &searchInput)
 	if err != nil {
 		return err
 	}

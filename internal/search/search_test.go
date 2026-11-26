@@ -233,8 +233,13 @@ func (s *SearchSuite) TestUsageRankingBeforeLimitAndTextBeforeCount() {
 	for _, query := range []string{"", "alpha"} {
 		got := index.SearchWithUsage(context.Background(), query, map[string]int64{"499": 5, "498": 2})
 		s.Require().Len(got, DefaultPolicy().ResultLimit)
-		s.Equal([]string{"499", "498", "000"}, recordIDs(got[:3]))
-		s.Equal("197", got[199].ID)
+		if query == "" {
+			s.Equal([]string{"499", "498", "000"}, recordIDs(got[:3]))
+			s.Equal("197", got[199].ID)
+		} else {
+			s.Equal([]string{"000", "001", "002"}, recordIDs(got[:3]))
+			s.Equal("199", got[199].ID)
+		}
 	}
 	index = NewIndex([]Record{
 		{ID: "popular", Title: "Alphabet"},

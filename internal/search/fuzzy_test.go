@@ -102,28 +102,15 @@ func (s *FuzzyPolicySuite) TestUsageTieBreakAndRankingBeforeCustomLimit() {
 	s.Equal([]string{"winner"}, recordIDs(limited.SearchWithUsage(context.Background(), "firefox", nil)))
 }
 
-func (s *FuzzyPolicySuite) TestPolicyFieldPriorityAndValueCopy() {
+func (s *FuzzyPolicySuite) TestPolicyScoreSnapshot() {
 	records := []Record{
-		{ID: "name", Title: "Orchid"},
-		{ID: "keyword", Title: "Other", Fields: []Field{{Kind: FieldKeyword, Value: "orchid"}}},
+		{ID: "word", Title: "Fire Fox"},
+		{ID: "prefix", Title: "Foxbar"},
 	}
 	policy := DefaultPolicy()
-	policy.ExactNameFirst = false
-	policy.Fields[0], policy.Fields[2] = policy.Fields[2], policy.Fields[0]
+	policy.Scores.Prefix = 99
 	index := NewIndex(records, policy)
-	policy.Fields[0], policy.Fields[2] = policy.Fields[2], policy.Fields[0]
-	policy.ExactNameFirst = true
-	s.Equal("keyword", s.ids(index, "orchid")[0])
-}
-
-func (s *FuzzyPolicySuite) TestPolicyMatchOrderIsTunable() {
-	records := []Record{
-		{ID: "exact", Title: "fox"},
-		{ID: "prefix", Title: "foxhole"},
-	}
-	policy := DefaultPolicy()
-	policy.ExactNameFirst = false
-	policy.MatchRanks[MatchPrefix], policy.MatchRanks[MatchExact] = 0, 1
-	index := NewIndex(records, policy)
+	policy.Scores.Prefix = 90
 	s.Equal("prefix", s.ids(index, "fox")[0])
+	s.Equal("word", s.ids(NewIndex(records, policy), "fox")[0])
 }

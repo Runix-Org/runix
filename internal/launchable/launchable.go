@@ -195,6 +195,23 @@ func (c *Catalog) SearchWithAliases(
 	return r
 }
 
+// Explain returns opt-in ranking evidence and the same fresh presentation as SearchWithAliases.
+func (c *Catalog) Explain(
+	ctx context.Context, q, aliasKey string, counts map[string]int64, aliases search.AliasLookup,
+) ([]search.Record, []search.Explanation) {
+	if c == nil || c.index == nil {
+		return nil, nil
+	}
+	rows, explanations := c.index.Explain(ctx, q, aliasKey, counts, aliases)
+	for index := range rows {
+		fields, aliasMatch := rows[index].Fields, rows[index].AliasMatch
+		rows[index] = c.byID[rows[index].ID]
+		rows[index].Fields = fields
+		rows[index].AliasMatch = aliasMatch
+	}
+	return rows, explanations
+}
+
 // Loading reports providers that have not published an initial snapshot yet.
 func (c *Catalog) Loading() bool { return c == nil || c.loading }
 

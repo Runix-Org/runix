@@ -20,6 +20,7 @@ const (
 	FieldGenericName FieldKind = "generic-name"
 	FieldKeyword     FieldKind = "keyword"
 	FieldComment     FieldKind = "comment"
+	FieldSubtitle    FieldKind = "subtitle"
 )
 
 // Field retains one independently searchable metadata value.
@@ -103,12 +104,46 @@ type indexedRecord struct {
 
 // Index owns preprocessed values and a policy snapshot for repeated searches.
 type Index struct {
-	records []indexedRecord
-	policy  Policy
+	records   []indexedRecord
+	policy    Policy
+	maxFields int
+}
+
+// Explanation describes the evidence and ordering keys used for one result.
+type Explanation struct {
+	ID            string          `json:"id"`
+	ProviderID    string          `json:"provider_id"`
+	DisplayID     string          `json:"display_id"`
+	Title         string          `json:"title"`
+	Class         string          `json:"class"`
+	Kind          string          `json:"kind"`
+	TextScore     float64         `json:"text_score"`
+	MatcherScore  int             `json:"matcher_score"`
+	FrecencyBonus float64         `json:"frecency_bonus"`
+	QueryBonus    float64         `json:"query_bonus"`
+	FinalScore    float64         `json:"final_score"`
+	Repair        bool            `json:"repair"`
+	AliasMatch    AliasMatch      `json:"alias_match"`
+	AliasLength   int             `json:"alias_length,omitempty"`
+	LegacyCount   int64           `json:"legacy_count"`
+	TypeRank      int             `json:"type_rank"`
+	TieKeys       []string        `json:"tie_keys"`
+	Tokens        []TokenEvidence `json:"tokens"`
+}
+
+// TokenEvidence is the selected actual field match for a distinct query token.
+type TokenEvidence struct {
+	Token        string    `json:"token"`
+	Field        FieldKind `json:"field"`
+	Value        string    `json:"value"`
+	Match        string    `json:"match"`
+	MatcherScore int       `json:"matcher_score"`
+	TextScore    float64   `json:"text_score"`
+	EditDistance int       `json:"edit_distance"`
 }
 
 // NewIndex builds an immutable index. Search retains original-order ties for the laboratory;
-// SearchWithUsage applies product usage/name/identity ties.
+// SearchWithUsage applies product type/name/identity ties and legacy empty-query usage.
 func NewIndex(records []Record, policy Policy) *Index {
 	if policy.ResultLimit <= 0 || policy.Normalize == nil {
 		panic("search: policy requires a positive result limit and a normalizer")
@@ -119,7 +154,7 @@ func NewIndex(records []Record, policy Policy) *Index {
 		if fields == nil {
 			fields = []Field{
 				{Kind: FieldName, Value: r.Title},
-				{Kind: FieldGenericName, Value: r.Subtitle},
+				{Kind: FieldSubtitle, Value: r.Subtitle},
 			}
 		}
 		item := indexedRecord{record: r, titleLower: policy.Normalize(r.Title), ordinal: n}
@@ -146,6 +181,7 @@ func NewIndex(records []Record, policy Policy) *Index {
 			})
 		}
 		item.record.Fields = slices.Clone(r.Fields)
+		i.maxFields = max(i.maxFields, len(item.fields))
 		i.records[n] = item
 	}
 	return i
@@ -180,6 +216,7 @@ type candidate struct {
 	alias       AliasMatch
 	aliasLength int
 	textMatch   bool
+	evidence    []TokenEvidence
 }
 
 type worstHeap []candidate
@@ -219,8 +256,12 @@ func better(a, b candidate) bool {
 		return order < 0
 	}
 	if a.usage {
-		if a.count != b.count {
+		if (a.alias != NoAliasMatch || a.quality.class == 0) && a.count != b.count {
 			return a.count > b.count
+		}
+		if a.alias == NoAliasMatch && a.quality.class != 0 &&
+			typeRank(a.item.record.Type) != typeRank(b.item.record.Type) {
+			return typeRank(a.item.record.Type) < typeRank(b.item.record.Type)
 		}
 		if a.item.titleLower != b.item.titleLower {
 			return a.item.titleLower < b.item.titleLower
@@ -239,44 +280,56 @@ func better(a, b candidate) bool {
 	return a.item.record.ID < b.item.record.ID
 }
 
+func typeRank(kind string) int {
+	switch kind {
+	case "Application":
+		return 0
+	case "Command":
+		return 1
+	default:
+		return 2
+	}
+}
+
 // Search matches every normalized query token against independent typed values.
 // Policy owns textual quality and top-K; equal quality retains original order.
 func (i *Index) Search(ctx context.Context, query string) []Record {
-	return i.search(ctx, query, nil, false, "", nil)
+	return i.search(ctx, query, nil, false, "", nil, nil)
 }
 
-// SearchWithUsage ranks textual matches before usage and stable identity.
+// SearchWithUsage uses product ties; counts affect only aliases and legacy empty-query results.
 func (i *Index) SearchWithUsage(ctx context.Context, query string, counts map[string]int64) []Record {
-	return i.search(ctx, query, counts, true, "", nil)
+	return i.search(ctx, query, counts, true, "", nil, nil)
 }
 
 // SearchWithAliases ranks strict saved-alias matches before textual matches.
 func (i *Index) SearchWithAliases(
 	ctx context.Context, query, aliasKey string, counts map[string]int64, aliases AliasLookup,
 ) []Record {
-	return i.search(ctx, query, counts, true, aliasKey, aliases)
+	return i.search(ctx, query, counts, true, aliasKey, aliases, nil)
+}
+
+// Explain requests expensive evidence from the same matching and top-K path as product search.
+// The index never logs or retains a query or its explanations.
+func (i *Index) Explain(ctx context.Context, query, aliasKey string, counts map[string]int64,
+	aliases AliasLookup,
+) ([]Record, []Explanation) {
+	var explanations []Explanation
+	rows := i.search(ctx, query, counts, true, aliasKey, aliases, &explanations)
+	return rows, explanations
 }
 
 func (i *Index) search(
 	ctx context.Context, query string, counts map[string]int64, useUsage bool, aliasKey string, aliases AliasLookup,
+	explanations *[]Explanation,
 ) []Record {
 	if i == nil {
 		return nil
 	}
-	query = i.policy.Normalize(query)
-	fullQuery := query
-	parts := strings.Fields(query)
-	tokens := make([]queryToken, 0, len(parts))
-	for _, part := range parts {
-		if slices.ContainsFunc(tokens, func(token queryToken) bool { return token.text == part }) {
-			continue
-		}
-		parts[len(tokens)] = part
-		length := utf8.RuneCountInString(part)
-		tokens = append(tokens, queryToken{text: part, runes: length, edits: i.policy.Typo.budget(length)})
-	}
-	if len(tokens) != len(parts) {
-		query = strings.Join(parts[:len(tokens)], " ")
+	fullQuery, query, tokens := i.prepareQuery(query)
+	scratch := scoreScratch{
+		matrix: make([]tokenQuality, len(tokens)*i.maxFields),
+		chosen: make([]tokenQuality, len(tokens)),
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -297,8 +350,11 @@ func (i *Index) search(
 		}
 		item := &i.records[n]
 		textQuality, ok := quality{}, len(tokens) == 0
+		var evidence []TokenEvidence
 		if len(tokens) != 0 {
-			textQuality, ok = i.scoreRecord(ctx, item, fullQuery, query, tokens)
+			textQuality, evidence, ok = i.scoreRecord(
+				ctx, item, fullQuery, query, tokens, &scratch, explanations != nil,
+			)
 		}
 		aliasMatch, aliasLength := NoAliasMatch, 0
 		if aliasKey != "" && aliases != nil {
@@ -308,6 +364,12 @@ func (i *Index) search(
 				} else if strings.HasPrefix(alias.Key, aliasKey) {
 					aliasMatch, aliasLength = PrefixAliasMatch, alias.Length
 				}
+				if explanations != nil && aliasMatch != NoAliasMatch {
+					evidence = append(evidence, TokenEvidence{
+						Token: aliasKey, Field: "user-alias",
+						Value: alias.Key, Match: "strict-alias",
+					})
+				}
 			}
 		}
 		if !ok && aliasMatch == NoAliasMatch {
@@ -316,18 +378,40 @@ func (i *Index) search(
 		match := candidate{
 			item: item, quality: textQuality, count: counts[item.record.ID], usage: useUsage,
 			alias: aliasMatch, aliasLength: aliasLength, textMatch: ok,
+			evidence: evidence,
 		}
-		if len(matches) < i.policy.ResultLimit {
-			matches = append(matches, match)
-			heap.Fix(&matches, len(matches)-1)
-		} else if better(match, matches[0]) {
-			matches[0] = match
-			heap.Fix(&matches, 0)
-		}
+		matches.offer(match, i.policy.ResultLimit)
 	}
 	if ctx.Err() != nil {
 		return nil
 	}
+	sortCandidates(matches)
+	out := make([]Record, len(matches))
+	if explanations != nil {
+		*explanations = make([]Explanation, len(matches))
+	}
+	for n, match := range matches {
+		out[n] = match.item.record
+		out[n].Fields = slices.Clone(out[n].Fields)
+		out[n].AliasMatch = match.alias
+		if explanations != nil {
+			(*explanations)[n] = explainCandidate(match)
+		}
+	}
+	return out
+}
+
+func (h *worstHeap) offer(match candidate, limit int) {
+	if len(*h) < limit {
+		*h = append(*h, match)
+		heap.Fix(h, len(*h)-1)
+	} else if better(match, (*h)[0]) {
+		(*h)[0] = match
+		heap.Fix(h, 0)
+	}
+}
+
+func sortCandidates(matches []candidate) {
 	slices.SortFunc(matches, func(a, b candidate) int {
 		if better(a, b) {
 			return -1
@@ -337,13 +421,54 @@ func (i *Index) search(
 		}
 		return 0
 	})
-	out := make([]Record, len(matches))
-	for n, match := range matches {
-		out[n] = match.item.record
-		out[n].Fields = slices.Clone(out[n].Fields)
-		out[n].AliasMatch = match.alias
+}
+
+func (i *Index) prepareQuery(query string) (string, string, []queryToken) {
+	query = i.policy.Normalize(query)
+	fullQuery := query
+	parts := strings.Fields(query)
+	tokens := make([]queryToken, 0, len(parts))
+	for _, part := range parts {
+		if slices.ContainsFunc(tokens, func(token queryToken) bool { return token.text == part }) {
+			continue
+		}
+		parts[len(tokens)] = part
+		length := utf8.RuneCountInString(part)
+		tokens = append(tokens, queryToken{text: part, runes: length, edits: i.policy.Typo.budget(length)})
 	}
-	return out
+	if len(tokens) != len(parts) {
+		query = strings.Join(parts[:len(tokens)], " ")
+	}
+	return fullQuery, query, tokens
+}
+
+func explainCandidate(match candidate) Explanation {
+	class := match.quality.class
+	kind := match.quality.reason
+	switch match.alias {
+	case ExactAliasMatch:
+		class, kind = 1, "exact-alias"
+	case PrefixAliasMatch:
+		class, kind = 2, "alias-prefix"
+	}
+	label := "home"
+	if class > 0 {
+		label = [...]string{"", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "repair"}[class]
+	}
+	r := &match.item.record
+	count := int64(0)
+	if match.alias != NoAliasMatch || class == 0 {
+		count = match.count
+	}
+	return Explanation{
+		ID: r.ID, ProviderID: r.ProviderID, DisplayID: r.DisplayID, Title: r.Title,
+		Class: label, Kind: kind, TextScore: match.quality.textScore, MatcherScore: match.quality.matcherScore,
+		FrecencyBonus: match.quality.frecencyBonus, QueryBonus: match.quality.queryBonus,
+		FinalScore: match.quality.finalScore(), Repair: class == 8,
+		AliasMatch: match.alias, AliasLength: match.aliasLength,
+		LegacyCount: count, TypeRank: typeRank(r.Type),
+		TieKeys: []string{r.Type, match.item.titleLower, r.ProviderID, r.DisplayID, r.ID}, Tokens: match.evidence,
+	}
 }
 
 // Update is the result delivered to the GUI owner thread.

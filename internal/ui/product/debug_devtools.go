@@ -5,6 +5,7 @@ package product
 import (
 	_ "embed"
 	"fmt"
+	"sync/atomic"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
@@ -23,7 +24,7 @@ type DebugOptions struct {
 }
 
 func installDebug(engine *qml.QQmlApplicationEngine, root *qt.QObject, options DebugOptions,
-	confirmations *confirmation.Service, publisher *notifications.Service,
+	confirmations *confirmation.Service, publisher *notifications.Service, source *atomic.Pointer[catalogSearch],
 ) (func(), error) {
 	if options.DebugSocket == "" {
 		return func() {}, nil
@@ -51,7 +52,7 @@ func installDebug(engine *qml.QQmlApplicationEngine, root *qt.QObject, options D
 		return nil, fmt.Errorf("create product debug controls: see Qt errors above")
 	}
 	object.SetParent(engine.QObject)
-	stopSocket, err := uidebug.Listen(options.DebugSocket, adapter.Handle)
+	stopSocket, err := uidebug.Listen(options.DebugSocket, searchDiagnosticHandler(source, adapter.Handle))
 	if err != nil {
 		stopFixtures()
 		adapter.Stop()
