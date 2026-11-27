@@ -240,7 +240,7 @@ func (s *StoreSuite) TestLegacyMigrationPreservesCounts() {
 	s.Equal(int64(7), counts[launchable.Identity{ProviderID: "links", ItemID: "missing.desktop"}].Count)
 	var version int
 	s.Require().NoError(store.db.QueryRowContext(context.Background(), "PRAGMA user_version").Scan(&version))
-	s.Equal(9, version)
+	s.Equal(10, version)
 	s.Require().NoError(store.Increment(context.Background(), SuccessEvent{
 		Identity: launchable.Identity{ProviderID: "desktop", ItemID: "missing.desktop"},
 		UnixMS:   1,
@@ -255,7 +255,7 @@ func (s *StoreSuite) TestRejectedDatabasesRemainUnchanged() {
 			switch kind {
 			case "newer":
 				s.exec(db, createUsage+`; INSERT INTO launch_usage VALUES ('desktop', 'app', 9);
-					PRAGMA user_version = 10`)
+					PRAGMA user_version = 11`)
 			case "negative version":
 				s.exec(db, "PRAGMA user_version = -1")
 			case "foreign":
@@ -438,7 +438,7 @@ func (s *StoreSuite) TestPopulatedV4AndV5UpgradePreservesAllState() {
 				"SELECT entry FROM notification_history WHERE id=9").Scan(&saved))
 			s.Equal(string(encoded), saved)
 			s.Require().NoError(store.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-			s.Equal(9, version)
+			s.Equal(10, version)
 			s.Require().NoError(store.Increment(ctx, SuccessEvent{Identity: id, UnixMS: 123}))
 			stats, err = store.Load(ctx)
 			s.Require().NoError(err)
@@ -489,7 +489,7 @@ func (s *StoreSuite) TestV8FrecencySeedUsesCapturedMigrationTime() {
 		INSERT INTO notification_owners VALUES('owner',1);
 		INSERT INTO notification_tombstones VALUES(7,'owner');
 		INSERT INTO notification_meta VALUES('next_id',4294967296);
-		PRAGMA user_version=8`)
+		DROP TABLE query_preferences; PRAGMA user_version=8`)
 	entry := notificationEntry(9, notifications.Info, time.Unix(1000, 0).UTC())
 	encoded, err := json.Marshal(entry)
 	s.Require().NoError(err)
@@ -546,7 +546,7 @@ func (s *StoreSuite) TestV8FrecencySeedUsesCapturedMigrationTime() {
 	s.Equal(int64(4294967296), nextID)
 	var version int
 	s.Require().NoError(store.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-	s.Equal(9, version)
+	s.Equal(10, version)
 }
 
 func (s *StoreSuite) TestInitializedZeroFrecencyDoesNotReseedAfterRestart() {

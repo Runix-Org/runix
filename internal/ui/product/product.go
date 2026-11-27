@@ -294,6 +294,7 @@ func Run(args []string, options Options) error {
 	pendingCatalog := false
 	pendingIcons := false
 	var browserPreferences *browserSettings
+	var history *usage.Session
 	desktopConfig := desktop.ReadCatalogConfig(os.Getenv)
 	desktopConfig.Environment.ContentLanguage = contentPolicy.Snapshot().Effective
 	desktopProvider := desktop.NewProvider(desktopConfig, os.Environ())
@@ -305,7 +306,11 @@ func Run(args []string, options Options) error {
 	}
 	shortcutProvider := shortcuts.NewProvider(shortcuts.Environment{
 		DataHome: os.Getenv("XDG_DATA_HOME"), Home: os.Getenv("HOME"),
-	}, desktopProvider.Browsers(), defaultBrowserID)
+	}, desktopProvider.Browsers(), defaultBrowserID, func(id launchable.Identity) {
+		if _, forgetErr := history.ForgetQueryPreferences(id); forgetErr != nil {
+			fmt.Fprintf(os.Stderr, "Could not forget shortcut query preferences: %s\n", forgetErr)
+		}
+	})
 	registry, registryErr := launchable.NewRegistry(
 		desktopProvider,
 		runixcommands.NewProvider(),
@@ -357,7 +362,6 @@ func Run(args []string, options Options) error {
 	var results *searchview.Adapter
 	var historyDeliveryMu sync.Mutex
 	historyDeliveryScheduled := false
-	var history *usage.Session
 	var favorites *favoriteAdapter
 	var aliases *aliasAdapter
 	var previousUsage *usage.Snapshot

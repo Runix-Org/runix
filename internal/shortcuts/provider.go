@@ -21,6 +21,7 @@ type Provider struct {
 	env             Environment
 	browsers        *desktop.Browsers
 	defaultBrowser  func() string
+	deleted         func(launchable.Identity)
 	store           *Store
 	publish         func(launchable.ProviderUpdate)
 	current         map[string]Shortcut
@@ -32,8 +33,12 @@ type Provider struct {
 	closeOnce       sync.Once
 }
 
-func NewProvider(env Environment, browsers *desktop.Browsers, defaultBrowser func() string) *Provider {
-	return &Provider{env: env, browsers: browsers, defaultBrowser: defaultBrowser}
+// NewProvider captures a committed-deletion callback. It must not block or call back into the provider.
+// The callback runs only after a successful content delete; cleanup failures cannot undo that commit.
+func NewProvider(
+	env Environment, browsers *desktop.Browsers, defaultBrowser func() string, deleted func(launchable.Identity),
+) *Provider {
+	return &Provider{env: env, browsers: browsers, defaultBrowser: defaultBrowser, deleted: deleted}
 }
 
 func (p *Provider) ID() string { return "shortcut" }
@@ -183,6 +188,9 @@ func (p *Provider) mutate(ctx context.Context, operation string, item Shortcut) 
 	}
 	if operation == "delete" {
 		delete(p.current, item.ID)
+		if p.deleted != nil {
+			p.deleted(launchable.Identity{ProviderID: p.ID(), ItemID: item.ID})
+		}
 	} else {
 		p.current[result.ID] = result
 	}

@@ -165,15 +165,15 @@ func initializeAt(ctx context.Context, db *sql.DB, nowMS int64) (err error) {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version < 0 || version > 9 {
-		return fmt.Errorf("unsupported history schema version %d; this build supports version 9", version)
+	if version < 0 || version > 10 {
+		return fmt.Errorf("unsupported history schema version %d; this build supports version 10", version)
 	}
 	var unexpected, tables int
 	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema
 		WHERE name NOT LIKE 'sqlite_%'
 		AND (name NOT IN ('launch_usage', 'window_geometry', 'settings_window_geometry', 'browser_preference',
 		'notification_meta', 'notification_history', 'notification_owners', 'notification_tombstones',
-		'favorite_preferences', 'alias_preferences')
+		'favorite_preferences', 'alias_preferences', 'query_preferences')
 		OR type != 'table')`).Scan(&unexpected)
 	if err != nil {
 		return err
@@ -325,10 +325,21 @@ func initializeAt(ctx context.Context, db *sql.DB, nowMS int64) (err error) {
 			return err
 		}
 	}
+	if version < 10 {
+		if _, err = tx.ExecContext(ctx, createQueryPreferences); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 10"); err != nil {
+			return err
+		}
+	}
 	if err = validateFavoriteSchema(ctx, tx); err != nil {
 		return err
 	}
 	if err = validateAliasSchema(ctx, tx); err != nil {
+		return err
+	}
+	if err = validateQuerySchema(ctx, tx); err != nil {
 		return err
 	}
 	if err = validateSchema(ctx, tx, true); err != nil {

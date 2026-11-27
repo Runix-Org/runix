@@ -164,7 +164,7 @@ func (s *StoreSuite) TestPopulatedV7UpgradePreservesExistingState() {
 		entry.CompletedAt.UnixNano(), string(encoded))
 	s.exec(db, `ALTER TABLE launch_usage RENAME TO usage_v9; `+createUsageCurrent+`;
 		INSERT INTO launch_usage SELECT provider_id,item_id,launch_count,last_success_ms FROM usage_v9;
-		DROP TABLE usage_v9; DROP TABLE alias_preferences; PRAGMA user_version=7`)
+		DROP TABLE usage_v9; DROP TABLE alias_preferences; DROP TABLE query_preferences; PRAGMA user_version=7`)
 	s.Require().NoError(db.Close())
 	store = s.open(env)
 	stats, err := store.Load(ctx)
@@ -200,7 +200,7 @@ func (s *StoreSuite) TestPopulatedV7UpgradePreservesExistingState() {
 	s.Empty(aliases)
 	var version int
 	s.Require().NoError(store.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-	s.Equal(9, version)
+	s.Equal(10, version)
 }
 
 func (s *StoreSuite) TestAliasRemovalReleasesCanonicalKey() {
@@ -235,7 +235,7 @@ func (s *StoreSuite) TestInvalidAliasDatabasesRemainUnchanged() {
 					INSERT INTO launch_usage VALUES('desktop','item',15,0); PRAGMA user_version=8;
 					INSERT INTO alias_preferences VALUES('desktop','item','invalid','wrong')`)
 			case "version":
-				s.exec(db, "PRAGMA user_version=10")
+				s.exec(db, "PRAGMA user_version=11")
 			}
 			s.Require().NoError(db.Close())
 			path, pathErr := env.Path()

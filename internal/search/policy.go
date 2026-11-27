@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"golang.org/x/text/unicode/norm"
+
+	"runix/internal/querykey"
 )
 
 // MatchKind identifies textual quality independently of provider metadata.
@@ -97,7 +99,7 @@ func DefaultPolicy() Policy {
 	}
 }
 
-func normalize(value string) string { return norm.NFC.String(strings.ToLower(originalValue(value))) }
+func normalize(value string) string { return querykey.Normalize(value) }
 
 func originalValue(value string) string {
 	return norm.NFC.String(strings.Join(strings.Fields(value), " "))

@@ -32,22 +32,35 @@ type sessionStore interface {
 }
 
 type Session struct {
-	mu                sync.Mutex
-	counts            map[string]int64
-	lastSuccess       map[string]int64
-	frecencyValues    map[string]frecency.Value
-	warning           string
-	preferenceWarning string
-	view              atomic.Pointer[Snapshot]
-	preferencesView   atomic.Pointer[PreferenceSnapshot]
-	preferences       *Preferences
-	queue             chan SuccessEvent
-	stop              chan struct{}
-	done              chan struct{}
-	closed            bool
-	changed           func()
-	cancel            context.CancelFunc
-	now               func() time.Time
+	mu                       sync.Mutex
+	counts                   map[string]int64
+	lastSuccess              map[string]int64
+	frecencyValues           map[string]frecency.Value
+	warning                  string
+	preferenceWarning        string
+	learningWarning          string
+	learningAdmissionWarning string
+	view                     atomic.Pointer[Snapshot]
+	preferencesView          atomic.Pointer[PreferenceSnapshot]
+	preferences              *Preferences
+	learning                 *Learning
+	learningView             atomic.Pointer[LearningSnapshot]
+	learningUnavailable      bool
+	learningDeletes          []pendingLearningDelete
+	learningNextID           uint64
+	learningAdmission        sync.Mutex
+	queue                    chan SuccessEvent
+	stop                     chan struct{}
+	done                     chan struct{}
+	closed                   bool
+	changed                  func()
+	cancel                   context.CancelFunc
+	now                      func() time.Time
+}
+
+type pendingLearningDelete struct {
+	id       uint64
+	identity launchable.Identity
 }
 
 // NewSession starts one background owner for loading and serialized writes.
@@ -69,6 +82,7 @@ func newSessionAt(changed func(), open func(context.Context) (sessionStore, erro
 	}
 	s.publishLocked()
 	s.preferencesView.Store(&PreferenceSnapshot{})
+	s.learningView.Store(&LearningSnapshot{preferences: &QueryPreferences{}})
 	go s.run(root, open)
 	return s
 }
@@ -127,11 +141,13 @@ func (s *Session) SetFavorite(id launchable.Identity, pinned bool) (uint64, erro
 
 func (s *Session) publishLocked() {
 	warning := s.warning
-	if s.preferenceWarning != "" {
-		if warning != "" {
-			warning += " "
+	for _, detail := range []string{s.preferenceWarning, s.learningWarning, s.learningAdmissionWarning} {
+		if detail != "" {
+			if warning != "" {
+				warning += " "
+			}
+			warning += detail
 		}
-		warning += s.preferenceWarning
 	}
 	s.view.Store(&Snapshot{
 		Counts: maps.Clone(s.counts), LastSuccess: maps.Clone(s.lastSuccess),
@@ -148,8 +164,33 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 	store, err := open(ctx)
 	cancel()
 	if err != nil {
+		s.mu.Lock()
+		pendingDeletes := len(s.learningDeletes)
+		s.learningDeletes = nil
+		s.learningUnavailable = true
+		s.mu.Unlock()
 		s.setWarning("Launch statistics could not be opened. Session statistics remain unsaved.", err)
+		if pendingDeletes > 0 {
+			s.setLearningWarning("Query preferences could not be cleared because the state database did not open.", err)
+		}
 		return
+	}
+	var learning *Learning
+	if storeWithLearning, ok := store.(learningStore); ok {
+		s.attachLearning(storeWithLearning)
+		s.mu.Lock()
+		learning = s.learning
+		s.mu.Unlock()
+	} else {
+		s.mu.Lock()
+		pendingDeletes := len(s.learningDeletes)
+		s.learningDeletes = nil
+		s.learningUnavailable = true
+		s.mu.Unlock()
+		if pendingDeletes > 0 {
+			s.setLearningWarning(
+				"Query preferences could not be cleared because storage does not support learning.", nil)
+		}
 	}
 	var preferences *Preferences
 	if storeWithPreferences, ok := store.(preferenceStore); ok {
@@ -189,6 +230,9 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 		close(preferencesReady)
 	}
 	defer func() {
+		if learning != nil {
+			closeLearning(learning)
+		}
 		if preferences != nil {
 			if closeErr := preferences.Close(context.Background()); closeErr != nil {
 				<-preferences.done
@@ -198,6 +242,7 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 			s.setWarning("Launch statistics could not be closed. Some statistics may remain unsaved.", closeErr)
 		}
 	}()
+
 	ctx, cancel = context.WithTimeout(root, operationTimeout)
 	loaded, err := store.Load(ctx)
 	cancel()
