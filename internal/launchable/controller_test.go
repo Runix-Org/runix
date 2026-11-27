@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/querykey"
 )
 
 type (
@@ -72,9 +73,9 @@ func (s *LaunchControllerSuite) TestDuplicateSubmissionAndSuccessReset() {
 	defer once.Do(func() { close(release) })
 	c.SetCatalog(controllerCatalog(2, "app.desktop"))
 	c.VisibilityChanged(true)
-	s.True(c.Submit(controllerID("app.desktop"), 2))
+	s.True(c.Submit(controllerID("app.desktop"), 2, QueryContext{}))
 	s.waitStarted(started)
-	s.False(c.Submit(controllerID("app.desktop"), 2), "busy submissions must be rejected")
+	s.False(c.Submit(controllerID("app.desktop"), 2, QueryContext{}), "busy submissions must be rejected")
 	once.Do(func() { close(release) })
 	h.deliver(s)
 	s.True(h.outcomes[len(h.outcomes)-1].Hide)
@@ -105,13 +106,13 @@ func (s *LaunchControllerSuite) TestFailureRetryAndSuccessReset() {
 	defer once.Do(func() { close(release) })
 	c.SetCatalog(controllerCatalog(2, "app.desktop"))
 	c.VisibilityChanged(true)
-	s.True(c.Submit(controllerID("app.desktop"), 2))
+	s.True(c.Submit(controllerID("app.desktop"), 2, QueryContext{}))
 	s.waitStarted(started)
 	h.deliver(s)
 	s.Equal("failed", c.state.Phase)
 	s.Equal("first failure", c.state.Error)
 	s.False(c.BeforeShow())
-	s.True(c.Submit(controllerID("app.desktop"), 2))
+	s.True(c.Submit(controllerID("app.desktop"), 2, QueryContext{}))
 	s.waitStarted(started)
 	once.Do(func() { close(release) })
 	h.deliver(s)
@@ -129,10 +130,22 @@ func (s *LaunchControllerSuite) TestStaleMissingRemovedAndNilCatalogsDoNotHandof
 	}, h.post, h.changed)
 	defer c.Stop()
 	id := controllerID("app.desktop")
-	s.Run("stale generation", func() { c.SetCatalog(controllerCatalog(3, "app.desktop")); s.False(c.Submit(id, 2)) })
-	s.Run("missing item", func() { c.SetCatalog(controllerCatalog(3, "other.desktop")); s.False(c.Submit(id, 3)) })
-	s.Run("removed catalog", func() { c.SetCatalog(controllerCatalog(4)); s.False(c.Submit(id, 4)) })
-	s.Run("nil catalog", func() { c.SetCatalog(nil); s.False(c.Submit(id, 4)) })
+	s.Run("stale generation", func() {
+		c.SetCatalog(controllerCatalog(3, "app.desktop"))
+		s.False(c.Submit(id, 2, QueryContext{}))
+	})
+	s.Run("missing item", func() {
+		c.SetCatalog(controllerCatalog(3, "other.desktop"))
+		s.False(c.Submit(id, 3, QueryContext{}))
+	})
+	s.Run("removed catalog", func() {
+		c.SetCatalog(controllerCatalog(4))
+		s.False(c.Submit(id, 4, QueryContext{}))
+	})
+	s.Run("nil catalog", func() {
+		c.SetCatalog(nil)
+		s.False(c.Submit(id, 4, QueryContext{}))
+	})
 	s.Zero(calls)
 }
 
@@ -144,7 +157,7 @@ func (s *LaunchControllerSuite) TestSelectionClearsOnlyWhenSelectionChanges() {
 	defer c.Stop()
 	c.SetCatalog(controllerCatalog(2, "app.desktop"))
 	id := controllerID("app.desktop")
-	s.False(c.Submit(id, 1))
+	s.False(c.Submit(id, 1, QueryContext{}))
 	s.NotEmpty(c.state.Error)
 	c.Select(id)
 	s.NotEmpty(c.state.Error, "reselecting the same ID must not clear the error")
@@ -169,7 +182,7 @@ func (s *LaunchControllerSuite) TestHiddenFailureDoesNotRequestHideOrReset() {
 	defer once.Do(func() { close(release) })
 	c.SetCatalog(controllerCatalog(1, "app.desktop"))
 	c.VisibilityChanged(true)
-	s.True(c.Submit(controllerID("app.desktop"), 1))
+	s.True(c.Submit(controllerID("app.desktop"), 1, QueryContext{}))
 	s.waitStarted(started)
 	c.VisibilityChanged(false)
 	once.Do(func() { close(release) })
@@ -196,7 +209,7 @@ func (s *LaunchControllerSuite) TestVisibilityRevisionSuppressesHideButKeepsRese
 	defer once.Do(func() { close(release) })
 	c.SetCatalog(controllerCatalog(1, "app.desktop"))
 	c.VisibilityChanged(true)
-	s.True(c.Submit(controllerID("app.desktop"), 1))
+	s.True(c.Submit(controllerID("app.desktop"), 1, QueryContext{}))
 	s.waitStarted(started)
 	c.SetCatalog(controllerCatalog(2, "app.desktop"))
 	c.VisibilityChanged(false)
@@ -217,7 +230,7 @@ func (s *LaunchControllerSuite) TestStopCancelsWorkerAndInvalidatesQueuedCallbac
 	}, h.post, h.changed)
 	defer c.Stop()
 	c.SetCatalog(controllerCatalog(1, "app.desktop"))
-	s.True(c.Submit(controllerID("app.desktop"), 1))
+	s.True(c.Submit(controllerID("app.desktop"), 1, QueryContext{}))
 	s.waitStarted(started)
 	select {
 	case <-h.callbacks:
@@ -256,7 +269,7 @@ func (s *LaunchControllerSuite) TestHandoffReceivesFiveSecondDeadline() {
 	defer c.Stop()
 	defer once.Do(func() { close(release) })
 	c.SetCatalog(controllerCatalog(4, "app.desktop"))
-	s.True(c.Submit(controllerID("app.desktop"), 4))
+	s.True(c.Submit(controllerID("app.desktop"), 4, QueryContext{}))
 	select {
 	case deadline := <-deadlines:
 		delta := time.Until(deadline)
@@ -271,25 +284,32 @@ func (s *LaunchControllerSuite) TestHandoffReceivesFiveSecondDeadline() {
 func (s *LaunchControllerSuite) TestAccountingSurvivesCatalogVisibilityAndQueuedDelivery() {
 	h := s.newHarness()
 	release := make(chan struct{})
-	counted := make(chan Identity, 2)
+	counted := make(chan Activation, 2)
+	key, eligible := querykey.Prepare("c")
+	s.Require().True(eligible)
+	query := QueryContext{Key: key, QueryRevision: 7, ProjectionRevision: 9, EventRevision: 1, RelevanceClass: 4}
+	captured := query
 	c := NewLaunchController(func(context.Context, Target) (ExecutionResult, error) {
 		<-release
 		return ExecutionResult{}, nil
 	}, h.post, h.changed)
 	defer c.Stop()
-	c.SetSuccessHandler(func(id Identity) { counted <- id })
+	c.SetSuccessHandler(func(event Activation) { counted <- event })
 	c.SetCatalog(controllerCatalog(1, "app.desktop"))
 	c.VisibilityChanged(true)
-	s.True(c.Submit(controllerID("app.desktop"), 1))
-	s.False(c.Submit(controllerID("app.desktop"), 1))
+	s.True(c.Submit(controllerID("app.desktop"), 1, query))
+	s.False(c.Submit(controllerID("app.desktop"), 1, query))
+	query.Key, _ = querykey.Prepare("ca")
+	query.QueryRevision++
 	c.SetCatalog(controllerCatalog(2, "other.desktop"))
 	c.Select(controllerID("other.desktop"))
 	c.VisibilityChanged(false)
 	c.VisibilityChanged(true)
 	close(release)
 	select {
-	case id := <-counted:
-		s.Equal(Identity{"desktop", "app.desktop"}, id)
+	case event := <-counted:
+		s.Equal(Target{Identity: Identity{"desktop", "app.desktop"}, Generation: 1}, event.Target)
+		s.Equal(captured, event.Query, "late success retains the accepted query and projection")
 	case <-time.After(time.Second):
 		s.FailNow("successful handoff was not accounted before GUI delivery")
 	}
@@ -308,10 +328,10 @@ func (s *LaunchControllerSuite) TestRejectedAndFailedAttemptsDoNotCount() {
 				return ExecutionResult{}, failure
 			}, h.post, h.changed)
 			defer c.Stop()
-			c.SetSuccessHandler(func(id Identity) { counted <- id })
+			c.SetSuccessHandler(func(event Activation) { counted <- event.Target.Identity })
 			c.SetCatalog(controllerCatalog(2, "app.desktop"))
-			s.False(c.Submit(controllerID("app.desktop"), 1))
-			s.True(c.Submit(controllerID("app.desktop"), 2))
+			s.False(c.Submit(controllerID("app.desktop"), 1, QueryContext{}))
+			s.True(c.Submit(controllerID("app.desktop"), 2, QueryContext{}))
 			h.deliver(s)
 			s.Empty(counted)
 		})
@@ -329,6 +349,9 @@ func (s *LaunchControllerSuite) TestNavigationCountsOnlyAfterOpeningAndNeverHide
 	c.SetCatalog(buildCatalog(map[string]*Snapshot{"runix": snapshot}, nil))
 	c.VisibilityChanged(true)
 	id := Identity{"runix", "settings"}
+	key, eligible := querykey.Prepare("settings")
+	s.Require().True(eligible)
+	query := QueryContext{Key: key, QueryRevision: 1, ProjectionRevision: 2, EventRevision: 3, RelevanceClass: 3}
 	opened, counted := 0, 0
 	c.SetNavigationHandler(func(destination string) bool {
 		s.Equal("settings", destination)
@@ -336,13 +359,14 @@ func (s *LaunchControllerSuite) TestNavigationCountsOnlyAfterOpeningAndNeverHide
 		opened++
 		return true
 	})
-	c.SetSuccessHandler(func(actual Identity) {
-		s.Equal(id, actual)
+	c.SetSuccessHandler(func(actual Activation) {
+		s.Equal(id, actual.Target.Identity)
+		s.Equal(query, actual.Query)
 		s.Equal(1, opened)
 		counted++
 	})
-	s.True(c.Submit(id.String(), 1))
-	s.False(c.Submit(id.String(), 1))
+	s.True(c.Submit(id.String(), 1, query))
+	s.False(c.Submit(id.String(), 1, query))
 	var callback func()
 	select {
 	case callback = <-h.callbacks:
@@ -358,7 +382,7 @@ func (s *LaunchControllerSuite) TestNavigationCountsOnlyAfterOpeningAndNeverHide
 	s.False(h.outcomes[len(h.outcomes)-1].Hide)
 	s.False(c.BeforeShow())
 	c.SetNavigationHandler(func(string) bool { return false })
-	s.True(c.Submit(id.String(), 1))
+	s.True(c.Submit(id.String(), 1, QueryContext{}))
 	h.deliver(s)
 	s.Equal(1, counted, "revisiting an open form must not count")
 	s.Equal("failed", c.state.Phase)
@@ -378,8 +402,8 @@ func (s *LaunchControllerSuite) TestObsoleteNavigationDoesNotOpenOrCount() {
 			c.VisibilityChanged(true)
 			opened, counted := 0, 0
 			c.SetNavigationHandler(func(string) bool { opened++; return true })
-			c.SetSuccessHandler(func(Identity) { counted++ })
-			s.True(c.Submit(controllerID("settings"), 1))
+			c.SetSuccessHandler(func(Activation) { counted++ })
+			s.True(c.Submit(controllerID("settings"), 1, QueryContext{}))
 			var callback func()
 			select {
 			case callback = <-h.callbacks:

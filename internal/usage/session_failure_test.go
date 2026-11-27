@@ -46,10 +46,10 @@ func (s *SessionSuite) TestQueueSaturationRetainsSessionCountsWithoutReplay() {
 	session := newSessionAt(nil, func(context.Context) (sessionStore, error) { return store, nil },
 		func() time.Time { return time.UnixMilli(1000) })
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
-	session.Success(id)
+	session.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	<-store.started
 	for range sessionQueueSize + 1 {
-		session.Success(id)
+		session.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	}
 	s.Contains(session.Snapshot().Warning, "unsaved")
 	snapshot := session.Snapshot()
@@ -69,7 +69,7 @@ func (s *SessionSuite) TestWriteFailureIsNotReplayed() {
 	close(store.release)
 	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
-	session.Success(id)
+	session.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	session.Close()
 	snapshot := session.Snapshot()
 	s.Equal(int32(1), store.writes.Load())
@@ -83,7 +83,7 @@ func (s *SessionSuite) TestOpenFailureKeepsSessionLaunches() {
 		return nil, errors.New("cannot open history")
 	})
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
-	session.Success(id)
+	session.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	session.Close()
 	s.Equal(int64(1), session.Snapshot().Counts[id.String()])
 	s.Contains(session.Snapshot().Warning, "unsaved")
@@ -92,9 +92,13 @@ func (s *SessionSuite) TestOpenFailureKeepsSessionLaunches() {
 func (s *SessionSuite) TestShutdownCancelsActiveWriteAndClosesAfterJoin() {
 	store := &stalledSessionStore{started: make(chan struct{}), release: make(chan struct{})}
 	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
-	session.Success(launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"})
+	session.Success(launchable.Activation{Target: launchable.Target{
+		Identity: launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"},
+	}})
 	<-store.started
-	session.Success(launchable.Identity{ProviderID: "desktop", ItemID: "other.desktop"})
+	session.Success(launchable.Activation{Target: launchable.Target{
+		Identity: launchable.Identity{ProviderID: "desktop", ItemID: "other.desktop"},
+	}})
 	start := time.Now()
 	session.Close()
 	s.Less(time.Since(start), 2500*time.Millisecond)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"runix/internal/querykey"
 )
 
 type (
@@ -15,9 +17,22 @@ type (
 		State LaunchState
 		Hide  bool
 	}
+	QueryContext struct {
+		Key                querykey.Key
+		QueryRevision      uint64
+		ProjectionRevision uint64
+		EventRevision      uint64
+		RelevanceClass     uint8
+		Repair             bool
+	}
+	Activation struct {
+		Target Target
+		Query  QueryContext
+	}
 	launchAttempt struct {
 		id, name string
 		target   Target
+		query    QueryContext
 		revision uint64
 		ctx      context.Context
 		cancel   context.CancelFunc
@@ -25,7 +40,7 @@ type (
 	LaunchController struct {
 		handoff      func(context.Context, Target) (ExecutionResult, error)
 		post         func(func())
-		success      func(Identity)
+		success      func(Activation)
 		navigate     func(string) bool
 		changed      func(LaunchOutcome)
 		catalog      *Catalog
@@ -48,7 +63,7 @@ func NewLaunchController(
 
 // SetSuccessHandler installs the thread-safe accounting callback before submitting work.
 // External handoffs count on the worker; internal navigation counts after GUI acknowledgement.
-func (c *LaunchController) SetSuccessHandler(success func(Identity)) {
+func (c *LaunchController) SetSuccessHandler(success func(Activation)) {
 	c.success = success
 }
 
@@ -81,7 +96,7 @@ func (c *LaunchController) Select(id string) {
 	}
 }
 
-func (c *LaunchController) Submit(id string, generation uint64) bool {
+func (c *LaunchController) Submit(id string, generation uint64, query QueryContext) bool {
 	if c.stopped || c.attempt != nil {
 		return false
 	}
@@ -100,7 +115,9 @@ func (c *LaunchController) Submit(id string, generation uint64) bool {
 		name = id
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	a := &launchAttempt{id: id, name: name, target: target, revision: c.revision, ctx: ctx, cancel: cancel}
+	a := &launchAttempt{
+		id: id, name: name, target: target, query: query, revision: c.revision, ctx: ctx, cancel: cancel,
+	}
 	c.attempt = a
 	c.state = LaunchState{Phase: "submitting", ID: id, Name: name, Busy: true}
 	c.emit(false)
@@ -112,7 +129,7 @@ func (c *LaunchController) Submit(id string, generation uint64) bool {
 			cancel()
 		}
 		if err == nil && result.Navigation == "" && c.success != nil {
-			c.success(a.target.Identity)
+			c.success(Activation{Target: a.target, Query: a.query})
 		}
 		if c.post != nil {
 			c.post(func() { c.complete(a, result, err) })
@@ -161,7 +178,7 @@ func (c *LaunchController) complete(a *launchAttempt, result ExecutionResult, er
 			return
 		}
 		if c.success != nil {
-			c.success(a.target.Identity)
+			c.success(Activation{Target: a.target, Query: a.query})
 		}
 		c.state = LaunchState{Phase: "succeeded", ID: a.id, Name: a.name}
 		c.emit(false)

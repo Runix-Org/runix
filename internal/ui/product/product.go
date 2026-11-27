@@ -360,6 +360,7 @@ func Run(args []string, options Options) error {
 	lastHistoryWarning := ""
 	activeDiagnostics := make(map[string]string)
 	var results *searchview.Adapter
+	var launches *launchAdapter
 	var historyDeliveryMu sync.Mutex
 	historyDeliveryScheduled := false
 	var favorites *favoriteAdapter
@@ -367,7 +368,9 @@ func Run(args []string, options Options) error {
 	var previousUsage *usage.Snapshot
 	var searchInput atomic.Pointer[catalogSearch]
 	captureSearch := func() {
-		searchInput.Store(newCatalogSearch(catalog.Load(), history.Snapshot(), history.Favorites(), searchInput.Load()))
+		input := newCatalogSearch(catalog.Load(), history.Snapshot(), history.Favorites(), searchInput.Load())
+		input.learning = history.QueryPreferences()
+		searchInput.Store(input)
 	}
 	history = usage.NewSession(usage.Environment{
 		StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME"),
@@ -405,9 +408,13 @@ func Run(args []string, options Options) error {
 			previousInput := searchInput.Load()
 			captureSearch()
 			aliasesChanged := previousInput == nil || previousInput.aliasSource != searchInput.Load().aliasSource
+			learningChanged := previousInput == nil ||
+				learningCommittedChange(previousInput.learning, searchInput.Load().learning)
 			preferencesChanged := favorites != nil && favorites.refresh()
 			aliasChanged := aliases != nil && aliases.refresh()
-			if results != nil && (usageChanged || aliasesChanged) && !preferencesChanged && !aliasChanged {
+			launchBusy := launches != nil && launches.value.Busy
+			if results != nil && (usageChanged || aliasesChanged || learningChanged) &&
+				!preferencesChanged && !aliasChanged && !launchBusy {
 				results.RefreshCatalog(false)
 			}
 		})
@@ -423,7 +430,6 @@ func Run(args []string, options Options) error {
 		}
 		return searchInput.Load().find(queryContext, query)
 	}
-	var launches *launchAdapter
 	var shortcutSetup *shortcutAdapter
 	var shortcutForm *shortcutFormAdapter
 	var networkUI *networkSettings
@@ -433,11 +439,12 @@ func Run(args []string, options Options) error {
 	formIcon := qt.NewQVariant14(iconSource.URL("runix-shortcut", ""))
 	engine.RootContext().SetContextProperty2("shortcutFormIcon", formIcon)
 	formIcon.Delete()
-	results, err := searchview.Install(engine, find, func(id string, generation uint64) {
+	results, err := searchview.Install(engine, find, func(captured searchview.Activation) {
 		deliveryMu.Lock()
 		defer deliveryMu.Unlock()
 		launches.controller.SetCatalog(catalog.Load())
-		launches.controller.Submit(id, generation)
+		launches.controller.Submit(captured.Record.ID, captured.Record.CatalogGeneration,
+			rootSearchQuery(captured, history))
 	}, iconSource)
 	if err != nil {
 		cancel()

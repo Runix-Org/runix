@@ -71,6 +71,9 @@ type Record struct {
 	// Pinned marks a saved favorite without affecting search ranking.
 	Pinned     bool
 	AliasMatch AliasMatch
+	// RelevanceClass and Repair capture the chosen match provenance for this result.
+	RelevanceClass uint8
+	Repair         bool
 }
 
 // Find performs a query and returns matching records. Implementations may ignore
@@ -114,9 +117,10 @@ type Index struct {
 
 // Personalization is an immutable usage snapshot and the request's captured clock.
 type Personalization struct {
-	Counts   map[string]int64
-	Frecency map[string]frecency.Value
-	NowMS    int64
+	Counts        map[string]int64
+	Frecency      map[string]frecency.Value
+	NowMS         int64
+	QueryStrength func(Record) float64
 }
 
 // Explanation describes the evidence and ordering keys used for one result.
@@ -131,6 +135,7 @@ type Explanation struct {
 	MatcherScore  int             `json:"matcher_score"`
 	EffectiveD    float64         `json:"effective_d"`
 	FrecencyBonus float64         `json:"frecency_bonus"`
+	EffectiveQ    float64         `json:"effective_q"`
 	QueryBonus    float64         `json:"query_bonus"`
 	FinalScore    float64         `json:"final_score"`
 	Repair        bool            `json:"repair"`
@@ -223,6 +228,7 @@ type candidate struct {
 	item        *indexedRecord
 	quality     quality
 	effectiveD  float64
+	effectiveQ  float64
 	count       int64
 	usage       bool
 	alias       AliasMatch
@@ -386,7 +392,12 @@ func (i *Index) search(
 			continue
 		}
 		d := 0.0
+		q := 0.0
 		if useUsage && aliasMatch == NoAliasMatch && ok && textQuality.class >= 3 && textQuality.class <= 7 {
+			if personalization.QueryStrength != nil {
+				q = personalization.QueryStrength(item.record)
+				textQuality.queryBonus = min(3*q, 12)
+			}
 			d = frecency.Effective(personalization.Frecency[item.record.ID], personalization.NowMS)
 			bonus := 2 * d / (d + 3)
 			if bonus >= 2 {
@@ -399,7 +410,7 @@ func (i *Index) search(
 			count = personalization.Counts[item.record.ID]
 		}
 		match := candidate{
-			item: item, quality: textQuality, effectiveD: d, count: count, usage: useUsage,
+			item: item, quality: textQuality, effectiveD: d, effectiveQ: q, count: count, usage: useUsage,
 			alias: aliasMatch, aliasLength: aliasLength, textMatch: ok, evidence: evidence,
 		}
 		matches.offer(match, i.policy.ResultLimit)
@@ -416,6 +427,14 @@ func (i *Index) search(
 		out[n] = match.item.record
 		out[n].Fields = slices.Clone(out[n].Fields)
 		out[n].AliasMatch = match.alias
+		out[n].RelevanceClass = match.quality.class
+		out[n].Repair = match.alias == NoAliasMatch && match.quality.class == 8
+		switch match.alias {
+		case ExactAliasMatch:
+			out[n].RelevanceClass = 1
+		case PrefixAliasMatch:
+			out[n].RelevanceClass = 2
+		}
 		if explanations != nil {
 			(*explanations)[n] = explainCandidate(match)
 		}
@@ -485,8 +504,9 @@ func explainCandidate(match candidate) Explanation {
 	return Explanation{
 		ID: r.ID, ProviderID: r.ProviderID, DisplayID: r.DisplayID, Title: r.Title,
 		Class: label, Kind: kind, TextScore: match.quality.textScore, MatcherScore: match.quality.matcherScore,
-		EffectiveD: match.effectiveD, FrecencyBonus: match.quality.frecencyBonus, QueryBonus: match.quality.queryBonus,
-		FinalScore: match.quality.finalScore(), Repair: class == 8,
+		EffectiveD: match.effectiveD, FrecencyBonus: match.quality.frecencyBonus,
+		EffectiveQ: match.effectiveQ, QueryBonus: match.quality.queryBonus,
+		FinalScore: match.quality.finalScore(), Repair: match.alias == NoAliasMatch && class == 8,
 		AliasMatch: match.alias, AliasLength: match.aliasLength,
 		LegacyCount: count, TypeRank: typeRank(r.Type),
 		TieKeys: []string{r.Type, match.item.titleLower, r.ProviderID, r.DisplayID, r.ID}, Tokens: match.evidence,

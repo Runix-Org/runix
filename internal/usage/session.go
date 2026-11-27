@@ -48,6 +48,7 @@ type Session struct {
 	learningUnavailable      bool
 	learningDeletes          []pendingLearningDelete
 	learningNextID           uint64
+	learningRevision         atomic.Uint64
 	learningAdmission        sync.Mutex
 	queue                    chan SuccessEvent
 	stop                     chan struct{}
@@ -87,7 +88,11 @@ func newSessionAt(changed func(), open func(context.Context) (sessionStore, erro
 	return s
 }
 
-func (s *Session) Success(id launchable.Identity) {
+// NextLearningRevision orders captured choices and future ranking reset barriers.
+func (s *Session) NextLearningRevision() uint64 { return s.learningRevision.Add(1) }
+
+func (s *Session) Success(activation launchable.Activation) {
+	id := activation.Target.Identity
 	event := SuccessEvent{Identity: id, UnixMS: s.now().UnixMilli()}
 	s.mu.Lock()
 	if s.closed {
@@ -117,6 +122,12 @@ func (s *Session) Success(id launchable.Identity) {
 	s.publishLocked()
 	cb := s.changed
 	s.mu.Unlock()
+	query := activation.Query
+	if query.Key.Valid() && query.QueryRevision != 0 && query.ProjectionRevision != 0 &&
+		query.EventRevision != 0 && query.RelevanceClass >= 3 && query.RelevanceClass <= 7 && !query.Repair {
+		// Usage and learning are independent commits; neither failure undoes the other.
+		_, _ = s.LearnQuery(QuerySelection{Key: query.Key, Identity: id, TimeMS: event.UnixMS})
+	}
 	if cb != nil {
 		cb()
 	}

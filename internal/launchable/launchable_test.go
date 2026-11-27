@@ -199,7 +199,7 @@ func (s *LaunchableSuite) TestCatalogAliasSearchPreservesMatchAndFreshPresentati
 	s.Require().Len(got, 1)
 	s.Equal("New name", got[0].Title)
 	s.Equal(search.PrefixAliasMatch, got[0].AliasMatch)
-	s.Equal(uint64(2), got[0].CatalogGeneration)
+	s.Equal(uint8(2), got[0].RelevanceClass)
 }
 
 func (s *LaunchableSuite) TestCatalogSearchUsesRelevanceBeforeCountsAndKeepsStableIdentities() {

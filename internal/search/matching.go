@@ -11,7 +11,7 @@ import (
 )
 
 type quality struct {
-	class                     int
+	class                     uint8
 	textScore                 float64
 	frecencyBonus, queryBonus float64
 	matcherScore              int
@@ -73,7 +73,8 @@ func (i *Index) lexicalKind(field *indexedField, token *queryToken) (MatchKind, 
 
 type tokenQuality struct {
 	kind                          MatchKind
-	class, fieldIndex             int
+	class                         uint8
+	fieldIndex                    int
 	score                         float64
 	matcher, comparable, distance int
 	matched                       bool
@@ -177,11 +178,11 @@ func (i *Index) scoreRecord(
 	width := len(record.fields)
 	matrix := scratch.matrix[:len(tokens)*width]
 	clear(matrix)
-	class := 4
+	class := uint8(4)
 	for n := range tokens {
 		token := &tokens[n]
 		row := matrix[n*width : (n+1)*width]
-		minimum := 9
+		minimum := uint8(9)
 		for f := range record.fields {
 			if ctx.Err() != nil {
 				return quality{}, nil, false
@@ -273,7 +274,7 @@ func (i *Index) scoreRecord(
 	for f := range record.fields {
 		field := &record.fields[f]
 		var sum float64
-		complete, fieldClass := true, 4
+		complete, fieldClass := true, uint8(4)
 		for n := range tokens {
 			value := matrix[n*width+f]
 			if !value.matched || value.class > class {

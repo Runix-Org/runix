@@ -60,6 +60,13 @@ type snapshot struct {
 	ActivationEnabled bool         `json:"activation_enabled"`
 }
 
+// Activation captures the accepted Root Search projection before invoking a consumer.
+type Activation struct {
+	Record                            search.Record
+	Query                             string
+	QueryRevision, ProjectionRevision uint64
+}
+
 // Adapter owns models and the search controller. All methods run on the GUI thread.
 type Adapter struct {
 	state      *qt.QAbstractListModel
@@ -68,7 +75,7 @@ type Adapter struct {
 	controller *search.Controller
 	records    []search.Record
 	value      snapshot
-	activate   func(string, uint64)
+	activate   func(Activation)
 	selected   func(string)
 	stopped    bool
 	revealID   string
@@ -77,7 +84,7 @@ type Adapter struct {
 
 // Install exposes searchState, searchRows and the embedded resultListComponent.
 func Install(
-	engine *qml.QQmlApplicationEngine, find search.Find, activate func(string, uint64), source *icons.Source,
+	engine *qml.QQmlApplicationEngine, find search.Find, activate func(Activation), source *icons.Source,
 ) (*Adapter, error) {
 	pinIcon := qt.NewQVariant14(source.URL("runix-pin", ""))
 	engine.RootContext().SetContextProperty2("favoritePinIcon", pinIcon)
@@ -362,9 +369,13 @@ func (a *Adapter) activateTarget(id string, generation uint64) bool {
 	}
 	for index, record := range a.records {
 		if record.ID == id {
+			captured := Activation{
+				Record: record, Query: a.value.Query,
+				QueryRevision: a.value.QueryRevision, ProjectionRevision: a.value.AppliedGeneration,
+			}
 			a.selectRow(index)
 			a.value.ActivatedID = id
-			a.activate(id, record.CatalogGeneration)
+			a.activate(captured)
 			return true
 		}
 	}

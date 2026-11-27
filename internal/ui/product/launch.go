@@ -75,7 +75,7 @@ func installLaunch(
 				return false
 			}
 			a.controller.SetCatalog(catalog)
-			return a.controller.Submit(id, target.Generation)
+			return a.controller.Submit(id, target.Generation, launchable.QueryContext{})
 		default:
 			return false
 		}
@@ -110,6 +110,8 @@ func installLaunch(
 	lifecycle.SetBeforeShow(func() {
 		if a.controller.BeforeShow() {
 			results.Reset()
+		} else {
+			results.RefreshCatalog(false)
 		}
 	})
 	engine.RootContext().SetContextProperty("launchState", a.model.QObject)

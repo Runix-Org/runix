@@ -24,7 +24,7 @@ func (s *SessionSuite) TestCountsAndLastSuccessPersistAcrossRestart() {
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
 	first := NewSession(env, nil)
 	s.False(first.Favorites().Known())
-	first.Success(id)
+	first.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	first.Close()
 	firstSnapshot := first.Snapshot()
 
@@ -39,10 +39,10 @@ func (s *SessionSuite) TestSnapshotOwnsAllMaps() {
 	session := NewSession(Environment{StateHome: filepath.Join(s.T().TempDir(), "state")}, nil)
 	defer session.Close()
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
-	session.Success(id)
+	session.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	snapshot := session.Snapshot()
 	firstTime := snapshot.LastSuccess[id.String()]
-	session.Success(id)
+	session.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	s.Equal(int64(1), snapshot.Counts[id.String()])
 	s.Equal(firstTime, snapshot.LastSuccess[id.String()])
 	s.Equal(1.0, snapshot.Frecency[id.String()].Score)
@@ -96,7 +96,7 @@ func (s *SessionSuite) TestStartupLoadMergesSuccessOnceAndNotifies() {
 		func(context.Context) (sessionStore, error) { return store, nil },
 		func() time.Time { return time.UnixMilli(eventMS) })
 	<-store.loadStarted
-	session.Success(id)
+	session.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	beforeLoad := session.Snapshot()
 	<-changed
 	close(store.loadRelease)
@@ -211,7 +211,7 @@ func (s *SessionSuite) TestStartupKeepsLatestLoadedTimeAndOmitsUnknown() {
 	}
 	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
 	<-store.loadStarted
-	session.Success(later)
+	session.Success(launchable.Activation{Target: launchable.Target{Identity: later}})
 	beforeLoad := session.Snapshot()
 	captured := beforeLoad.LastSuccess[later.String()]
 	close(store.loadRelease)
@@ -234,7 +234,7 @@ func (s *SessionSuite) TestSuccessEventTimeIsCapturedBeforeDelayedWrite() {
 	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
 	<-store.loadStarted
 	before := time.Now().UnixMilli()
-	session.Success(id)
+	session.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	captured := session.Snapshot().LastSuccess[id.String()]
 	after := time.Now().UnixMilli()
 	close(store.loadRelease)
@@ -267,9 +267,9 @@ func (s *SessionSuite) TestSuccessClockRollbackKeepsFrecencyReferenceMonotonic()
 	<-store.loadStarted
 	close(store.loadRelease)
 	s.Eventually(func() bool { return session.Snapshot().Counts[id.String()] == 1 }, time.Second, time.Millisecond)
-	session.Success(id)
+	session.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	afterFirst := session.Snapshot()
-	session.Success(id)
+	session.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	afterRollback := session.Snapshot()
 	s.Equal(int64(100), afterRollback.LastSuccess[id.String()])
 	s.Equal(int64(100), afterRollback.Frecency[id.String()].ReferenceMS)
@@ -292,7 +292,7 @@ func (s *SessionSuite) TestSuccessFrecencyUsesCapturedClockAndSnapshot() {
 		func() time.Time { return time.UnixMilli(eventMS) })
 	<-store.loadStarted
 	before := session.Snapshot()
-	session.Success(id)
+	session.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	after := session.Snapshot()
 	s.Equal(frecency.Value{Score: 1, ReferenceMS: eventMS}, after.Frecency[id.String()])
 	s.NotContains(before.Frecency, id.String())
@@ -306,7 +306,7 @@ func (s *SessionSuite) TestLoadFailureRetainsAndWritesSuccess() {
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
 	store := &failingLoadStore{loadStarted: make(chan struct{})}
 	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
-	session.Success(id)
+	session.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	session.Close()
 	s.Equal(int64(1), session.Snapshot().Counts[id.String()])
 	s.Contains(session.Snapshot().Warning, "unsaved")
@@ -344,7 +344,9 @@ func (f *failingPreferenceSessionStore) SetFavorite(
 func (s *SessionSuite) TestPreferenceLoadFailureKeepsUsageWarning() {
 	store := &failingPreferenceSessionStore{failingLoadStore: &failingLoadStore{loadStarted: make(chan struct{})}}
 	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
-	session.Success(launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"})
+	session.Success(launchable.Activation{Target: launchable.Target{
+		Identity: launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"},
+	}})
 	s.Eventually(func() bool { return session.Favorites().Err() != nil }, time.Second, time.Millisecond)
 	session.Close()
 	s.Contains(session.Snapshot().Warning, "Launch statistics could not be loaded")

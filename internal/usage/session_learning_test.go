@@ -162,7 +162,9 @@ func (s *SessionLearningSuite) TestDeleteAdmissionFailureKeepsActionableWarning(
 	s.ErrorIs(err, ErrLearningBusy)
 	s.Contains(session.Snapshot().Warning, "Launch statistics remain unsaved.")
 	s.Contains(session.Snapshot().Warning, "Query preferences could not be cleared")
-	session.Success(launchable.Identity{ProviderID: "desktop", ItemID: "local"})
+	session.Success(launchable.Activation{Target: launchable.Target{
+		Identity: launchable.Identity{ProviderID: "desktop", ItemID: "local"},
+	}})
 	s.Contains(session.Snapshot().Warning, "Query preferences could not be cleared")
 	close(openRelease)
 	session.Close()
@@ -183,7 +185,9 @@ func (s *SessionLearningSuite) TestLearningLoadFailureKeepsHistoryAvailable() {
 		closed: make(chan struct{}),
 	}
 	session := newSessionAt(nil, func(context.Context) (sessionStore, error) { return store, nil }, time.Now)
-	session.Success(launchable.Identity{ProviderID: "desktop", ItemID: "local"})
+	session.Success(launchable.Activation{Target: launchable.Target{
+		Identity: launchable.Identity{ProviderID: "desktop", ItemID: "local"},
+	}})
 	s.Eventually(func() bool {
 		return session.Snapshot().Counts[identity.String()] == 9
 	}, time.Second, time.Millisecond)

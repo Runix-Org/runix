@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"runix/internal/launchable"
+	"runix/internal/querykey"
 	"runix/internal/search"
 	"runix/internal/usage"
 )
@@ -18,6 +19,7 @@ type catalogSearch struct {
 	preferences *usage.PreferenceSnapshot
 	aliases     map[launchable.Identity]search.Alias
 	aliasSource *usage.AliasSnapshot
+	learning    *usage.LearningSnapshot
 }
 
 func newCatalogSearch(catalog *launchable.Catalog, history *usage.Snapshot,
@@ -54,10 +56,25 @@ func (s *catalogSearch) alias(record search.Record) (search.Alias, bool) {
 	return alias, ok
 }
 
-func (s *catalogSearch) find(ctx context.Context, query string) []search.Record {
-	personalization := search.Personalization{
-		Counts: s.history.Counts, Frecency: s.history.Frecency, NowMS: time.Now().UnixMilli(),
+// personalization captures one exact-query key and one time for all matching records.
+func (s *catalogSearch) personalization(query string, nowMS int64) search.Personalization {
+	input := search.Personalization{
+		Counts: s.history.Counts, Frecency: s.history.Frecency, NowMS: nowMS,
 	}
+	key, eligible := querykey.Prepare(query)
+	if eligible && s.learning != nil && s.learning.Known() {
+		input.QueryStrength = func(record search.Record) float64 {
+			value, _ := s.learning.Lookup(key, launchable.Identity{
+				ProviderID: record.ProviderID, ItemID: record.DisplayID,
+			})
+			return value.Effective(nowMS)
+		}
+	}
+	return input
+}
+
+func (s *catalogSearch) find(ctx context.Context, query string) []search.Record {
+	personalization := s.personalization(query, time.Now().UnixMilli())
 	rows := catalogResults(ctx, s.catalog, query, s.history, s.preferences, s.alias, personalization)
 	if s.aliasSource != nil {
 		for index := range rows {

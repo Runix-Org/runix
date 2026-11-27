@@ -33,6 +33,7 @@ type LearningSnapshot struct {
 	loadErr     error
 	writeErr    error
 	operation   QueryOperation
+	revision    uint64
 }
 
 func (s *LearningSnapshot) Known() bool { return s.known }
@@ -42,6 +43,9 @@ func (s *LearningSnapshot) Lookup(key querykey.Key, id launchable.Identity) (Que
 	return s.preferences.Lookup(key, id)
 }
 func (s *LearningSnapshot) Operation() QueryOperation { return s.operation }
+
+// Revision advances only when a new committed preference collection is published.
+func (s *LearningSnapshot) Revision() uint64 { return s.revision }
 
 type learningStore interface {
 	LoadQueryPreferences(context.Context, int64) (*QueryPreferences, error)
@@ -169,6 +173,9 @@ func (l *Learning) run(root context.Context, store learningStore) {
 	l.mu.Lock()
 	initial := *l.view.Load()
 	initial.preferences, initial.known, initial.err, initial.loadErr = preferences, err == nil, err, err
+	if err == nil {
+		initial.revision++
+	}
 	l.view.Store(&initial)
 	l.mu.Unlock()
 	l.notify()
@@ -211,6 +218,7 @@ func (l *Learning) finish(op QueryOperation, preferences *QueryPreferences, err 
 	if err == nil && preferences != nil {
 		next.preferences = preferences
 		next.known = true
+		next.revision++
 	}
 	next.err = err
 	next.writeErr = err

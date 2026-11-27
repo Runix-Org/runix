@@ -40,6 +40,10 @@ func BenchmarkRanking(b *testing.B) {
 			for _, record := range records {
 				personalization.Frecency[record.ID] = frecency.Value{Score: 5}
 			}
+			queryValues := make(map[string]float64, len(records))
+			for _, record := range records {
+				queryValues[record.ID] = 2
+			}
 			b.Run("query-preparation", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
@@ -100,6 +104,10 @@ func BenchmarkRanking(b *testing.B) {
 				}{
 					{name: "no-personalization"},
 					{name: "frecency", personalization: personalization},
+					{name: "query-snapshot", personalization: Personalization{
+						Frecency:      personalization.Frecency,
+						QueryStrength: func(record Record) float64 { return queryValues[record.ID] },
+					}},
 				} {
 					b.Run("search/"+query+"/"+mode.name, func(b *testing.B) {
 						samples := make([]time.Duration, b.N)

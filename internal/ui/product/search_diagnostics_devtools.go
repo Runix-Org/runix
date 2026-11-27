@@ -36,9 +36,7 @@ func searchDiagnosticHandler(source *atomic.Pointer[catalogSearch], next uidebug
 		aliasQuery, _ := usage.NormalizeAliasQuery(request.Text)
 		rows, explanations := input.catalog.Explain(
 			ctx, request.Text, aliasQuery.Key,
-			search.Personalization{
-				Counts: input.history.Counts, Frecency: input.history.Frecency, NowMS: nowMS,
-			}, input.alias,
+			input.personalization(request.Text, nowMS), input.alias,
 		)
 		if ctx.Err() != nil {
 			return nil, &uidebug.Error{Code: "canceled", Message: "The ranking request was canceled"}

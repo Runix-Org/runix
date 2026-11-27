@@ -12,24 +12,32 @@ type ActivationSuite struct{ suite.Suite }
 func TestActivationSuite(t *testing.T) { suite.Run(t, new(ActivationSuite)) }
 
 func (s *ActivationSuite) TestExactClickedIdentityAndBusyRejection() {
-	var calls []search.Record
+	var calls []Activation
 	a := &Adapter{
 		value: snapshot{
-			Generation: 4, AppliedGeneration: 4, SelectedIndex: 0,
+			Generation: 4, AppliedGeneration: 4, SelectedIndex: 0, Query: "c", QueryRevision: 7,
 			SelectedID: "first", ActivationEnabled: true,
 		},
-		records: []search.Record{{ID: "first", CatalogGeneration: 10}, {ID: "clicked", CatalogGeneration: 20}},
+		records: []search.Record{
+			{ID: "first", CatalogGeneration: 10},
+			{ID: "clicked", CatalogGeneration: 20, RelevanceClass: 4},
+		},
 	}
 	selected := ""
 	a.selected = func(id string) { selected = id }
-	a.activate = func(id string, generation uint64) {
-		s.Equal(id, selected, "activation must notify selection before submitting the exact clicked item")
-		calls = append(calls, search.Record{ID: id, CatalogGeneration: generation})
+	a.activate = func(captured Activation) {
+		s.Equal(captured.Record.ID, selected, "activation must first select the exact clicked item")
+		calls = append(calls, captured)
+		a.value.Query = "ca"
+		a.value.QueryRevision++
 		a.value.ActivationEnabled = false
 	}
 	s.True(a.activateTarget("clicked", 4))
 	s.False(a.activateTarget("clicked", 4))
-	s.Equal([]search.Record{{ID: "clicked", CatalogGeneration: 20}}, calls)
+	s.Equal([]Activation{{
+		Record: search.Record{ID: "clicked", CatalogGeneration: 20, RelevanceClass: 4},
+		Query:  "c", QueryRevision: 7, ProjectionRevision: 4,
+	}}, calls)
 }
 
 func (s *ActivationSuite) TestCaptureTargetRequiresCurrentSelectedDisplayedRecord() {
@@ -101,7 +109,7 @@ func (s *ActivationSuite) TestStalePressNeverActivatesReplacement() {
 				records: []search.Record{{ID: "replacement", CatalogGeneration: 30}},
 			}
 			calls := 0
-			a.activate = func(string, uint64) { calls++ }
+			a.activate = func(Activation) { calls++ }
 			id, generation := "replacement", uint64(5)
 			switch scenario {
 			case "replaced query":

@@ -74,9 +74,9 @@ func Run(
 		return controlsErr
 	}
 	source := icons.New(options.IconThemePaths, options.IconThemes)
-	var activate func(string, uint64)
+	var activate func(searchview.Activation)
 	if options.Activate != nil {
-		activate = func(id string, _ uint64) { options.Activate(id) }
+		activate = func(captured searchview.Activation) { options.Activate(captured.Record.ID) }
 	}
 	results, err := searchview.Install(engine, find, activate, source)
 	if err != nil {

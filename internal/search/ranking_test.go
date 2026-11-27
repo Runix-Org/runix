@@ -86,6 +86,55 @@ func (s *relevanceSuite) TestClassesAndExplanationsShareRealOrder() {
 	s.Equal("code", evidence[6].Tokens[0].Value)
 }
 
+func (s *relevanceSuite) TestQueryStrengthIsBoundedAndDoesNotPromoteClasses() {
+	records := []Record{
+		{ID: "exact", Title: "Code"},
+		{ID: "keyword", Title: "Tools", Fields: []Field{{Kind: FieldKeyword, Value: "code"}}},
+		{ID: "repair", Title: "Coda"},
+		{ID: "unmatched", Title: "Other"},
+	}
+	strength := func(record Record) float64 {
+		if record.ID == "exact" || record.ID == "keyword" || record.ID == "repair" {
+			return 100
+		}
+		return 0
+	}
+	index := NewIndex(records, DefaultPolicy())
+	rows, explanations := index.Explain(context.Background(), "code", "code", Personalization{
+		QueryStrength: strength,
+	}, func(record Record) (Alias, bool) {
+		if record.ID == "keyword" {
+			return Alias{Key: "code", Length: 4}, true
+		}
+		return Alias{}, false
+	})
+	s.Require().Len(rows, 3)
+	byID := make(map[string]Explanation, len(explanations))
+	for _, explanation := range explanations {
+		byID[explanation.ID] = explanation
+	}
+	s.Equal("R3", byID["exact"].Class)
+	s.Equal(uint8(3), rows[indexOf(rows, "exact")].RelevanceClass)
+	s.Equal(uint8(1), rows[indexOf(rows, "keyword")].RelevanceClass)
+	s.Equal(uint8(8), rows[indexOf(rows, "repair")].RelevanceClass)
+	s.True(rows[indexOf(rows, "repair")].Repair)
+	s.Equal(100.0, byID["exact"].EffectiveQ)
+	s.Equal(12.0, byID["exact"].QueryBonus)
+	s.Zero(byID["keyword"].EffectiveQ)
+	s.Zero(byID["keyword"].QueryBonus)
+	s.Zero(byID["repair"].EffectiveQ)
+	s.Zero(byID["repair"].QueryBonus)
+}
+
+func indexOf(records []Record, id string) int {
+	for n := range records {
+		if records[n].ID == id {
+			return n
+		}
+	}
+	return -1
+}
+
 func (s *relevanceSuite) TestCompleteAndEvidenceAndMetadataCannotWeakenOrAccumulate() {
 	cases := []struct {
 		name   string
