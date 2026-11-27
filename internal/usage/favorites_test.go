@@ -47,7 +47,8 @@ func (s *StoreSuite) TestOrderedMutationsPersistAndDoNotChangeUsage() {
 	stats, err := store.Load(ctx)
 	s.Require().NoError(err)
 	for _, id := range want {
-		s.Equal(Statistics{Count: 1, LastSuccess: sql.NullInt64{Int64: 77, Valid: true}}, stats[id])
+		s.Equal(int64(1), stats[id].Count)
+		s.Equal(sql.NullInt64{Int64: 77, Valid: true}, stats[id].LastSuccess)
 	}
 }
 
@@ -147,14 +148,17 @@ func (s *StoreSuite) TestPopulatedV6UpgradePreservesAllState() {
 	s.exec(db, "INSERT INTO notification_history VALUES(9,'owner',1,?,?)",
 		entry.CompletedAt.UnixNano(), string(encoded))
 	// Restore v6 so Open exercises both preference migrations.
-	s.exec(db, "DROP TABLE alias_preferences; DROP TABLE favorite_preferences; PRAGMA user_version=6")
+	s.exec(db, `ALTER TABLE launch_usage RENAME TO usage_v9; `+createUsageCurrent+`;
+		INSERT INTO launch_usage SELECT provider_id,item_id,launch_count,last_success_ms FROM usage_v9;
+		DROP TABLE usage_v9; DROP TABLE alias_preferences; DROP TABLE favorite_preferences; PRAGMA user_version=6`)
 	s.Require().NoError(db.Close())
 
 	store = s.open(env)
 	stats, err := store.Load(ctx)
 	s.Require().NoError(err)
-	s.Equal(Statistics{Count: 1, LastSuccess: sql.NullInt64{Int64: 51, Valid: true}}, stats[known])
-	s.Equal(Statistics{Count: 1}, stats[unknown])
+	s.Equal(int64(1), stats[known].Count)
+	s.Equal(sql.NullInt64{Int64: 51, Valid: true}, stats[known].LastSuccess)
+	s.Equal(int64(1), stats[unknown].Count)
 	g, err := store.LoadWindowGeometry(ctx)
 	s.Require().NoError(err)
 	s.Equal(&WindowGeometry{X: -10, Y: 20, Width: 800, Height: 600, Positioned: true}, g)
@@ -180,7 +184,7 @@ func (s *StoreSuite) TestPopulatedV6UpgradePreservesAllState() {
 	s.Equal(string(encoded), saved)
 	var version int
 	s.Require().NoError(store.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-	s.Equal(8, version)
+	s.Equal(9, version)
 	var usageCount int
 	s.Require().NoError(store.db.QueryRowContext(ctx,
 		"SELECT count(*) FROM launch_usage WHERE launch_count=1").Scan(&usageCount))
@@ -200,7 +204,7 @@ func (s *StoreSuite) TestInvalidFavoriteMigrationPreservesDatabaseBytes() {
 			case "data":
 				s.exec(db, "PRAGMA ignore_check_constraints=ON; INSERT INTO favorite_preferences VALUES('','bad',0)")
 			case "version":
-				s.exec(db, "PRAGMA user_version=9")
+				s.exec(db, "PRAGMA user_version=10")
 			}
 			s.Require().NoError(db.Close())
 			path, err := env.Path()

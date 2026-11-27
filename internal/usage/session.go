@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"runix/internal/frecency"
 	"runix/internal/launchable"
 )
 
@@ -20,6 +21,7 @@ const sessionQueueSize = 32
 type Snapshot struct {
 	Counts      map[string]int64
 	LastSuccess map[string]int64
+	Frecency    map[string]frecency.Value
 	Warning     string
 }
 
@@ -33,6 +35,7 @@ type Session struct {
 	mu                sync.Mutex
 	counts            map[string]int64
 	lastSuccess       map[string]int64
+	frecencyValues    map[string]frecency.Value
 	warning           string
 	preferenceWarning string
 	view              atomic.Pointer[Snapshot]
@@ -44,6 +47,7 @@ type Session struct {
 	closed            bool
 	changed           func()
 	cancel            context.CancelFunc
+	now               func() time.Time
 }
 
 // NewSession starts one background owner for loading and serialized writes.
@@ -52,11 +56,16 @@ func NewSession(env Environment, changed func()) *Session {
 }
 
 func newSession(changed func(), open func(context.Context) (sessionStore, error)) *Session {
+	return newSessionAt(changed, open, time.Now)
+}
+
+func newSessionAt(changed func(), open func(context.Context) (sessionStore, error), now func() time.Time) *Session {
 	root, cancel := context.WithCancel(context.Background())
 	s := &Session{
 		counts: make(map[string]int64), lastSuccess: make(map[string]int64),
-		queue: make(chan SuccessEvent, sessionQueueSize),
-		stop:  make(chan struct{}), done: make(chan struct{}), changed: changed, cancel: cancel,
+		frecencyValues: make(map[string]frecency.Value),
+		queue:          make(chan SuccessEvent, sessionQueueSize),
+		stop:           make(chan struct{}), done: make(chan struct{}), changed: changed, cancel: cancel, now: now,
 	}
 	s.publishLocked()
 	s.preferencesView.Store(&PreferenceSnapshot{})
@@ -65,7 +74,7 @@ func newSession(changed func(), open func(context.Context) (sessionStore, error)
 }
 
 func (s *Session) Success(id launchable.Identity) {
-	event := SuccessEvent{Identity: id, UnixMS: time.Now().UnixMilli()}
+	event := SuccessEvent{Identity: id, UnixMS: s.now().UnixMilli()}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -78,6 +87,11 @@ func (s *Session) Success(id launchable.Identity) {
 		s.counts[key]++
 		if previous, known := s.lastSuccess[key]; !known || event.UnixMS > previous {
 			s.lastSuccess[key] = event.UnixMS
+		}
+		if value, known := s.frecencyValues[key]; known {
+			s.frecencyValues[key] = frecency.Add(value, event.UnixMS)
+		} else {
+			s.frecencyValues[key] = frecency.Value{Score: 1, ReferenceMS: event.UnixMS}
 		}
 	}
 	select {
@@ -120,7 +134,8 @@ func (s *Session) publishLocked() {
 		warning += s.preferenceWarning
 	}
 	s.view.Store(&Snapshot{
-		Counts: maps.Clone(s.counts), LastSuccess: maps.Clone(s.lastSuccess), Warning: warning,
+		Counts: maps.Clone(s.counts), LastSuccess: maps.Clone(s.lastSuccess),
+		Frecency: maps.Clone(s.frecencyValues), Warning: warning,
 	})
 }
 
@@ -202,6 +217,11 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 				if !known || statistics.LastSuccess.Int64 > previous {
 					s.lastSuccess[key] = statistics.LastSuccess.Int64
 				}
+			}
+			if local, known := s.frecencyValues[key]; known {
+				s.frecencyValues[key] = frecency.Merge(statistics.Frecency, local)
+			} else {
+				s.frecencyValues[key] = statistics.Frecency
 			}
 		}
 		s.publishLocked()

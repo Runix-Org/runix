@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"runix/internal/frecency"
 	"runix/internal/launchable"
 
 	_ "modernc.org/sqlite" // Register the pure-Go database/sql driver.
@@ -114,6 +115,16 @@ const createUsageCurrent = `CREATE TABLE launch_usage (
 	PRIMARY KEY(provider_id, item_id)
 ) STRICT`
 
+const createUsageV9 = `CREATE TABLE launch_usage (
+	provider_id TEXT NOT NULL CHECK(length(provider_id) > 0),
+	item_id TEXT NOT NULL CHECK(length(item_id) > 0),
+	launch_count INTEGER NOT NULL CHECK(launch_count > 0),
+	last_success_ms INTEGER,
+	frecency_score REAL NOT NULL CHECK(frecency_score >= 0 AND frecency_score <= 1.7976931348623157e308),
+	frecency_reference_ms INTEGER NOT NULL,
+	PRIMARY KEY(provider_id, item_id)
+) STRICT`
+
 const createWindowGeometry = `CREATE TABLE window_geometry (
  	id INTEGER PRIMARY KEY CHECK(id = 1),
  	x INTEGER NOT NULL,
@@ -133,7 +144,11 @@ const createSettingsWindowGeometry = `CREATE TABLE settings_window_geometry (
  ) STRICT`
 
 // Version 0 may contain an unversioned counter table; later upgrades are transactional.
-func initialize(ctx context.Context, db *sql.DB) (err error) {
+func initialize(ctx context.Context, db *sql.DB) error {
+	return initializeAt(ctx, db, time.Now().UnixMilli())
+}
+
+func initializeAt(ctx context.Context, db *sql.DB, nowMS int64) (err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -150,8 +165,8 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version < 0 || version > 8 {
-		return fmt.Errorf("unsupported history schema version %d; this build supports version 8", version)
+	if version < 0 || version > 9 {
+		return fmt.Errorf("unsupported history schema version %d; this build supports version 9", version)
 	}
 	var unexpected, tables int
 	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema
@@ -175,6 +190,14 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 			return err
 		}
 		if _, err = loadLegacy(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if version >= 6 && version <= 8 {
+		if err = validateUsageColumns(ctx, tx, 4, true); err != nil {
+			return err
+		}
+		if _, err = load(ctx, tx); err != nil {
 			return err
 		}
 	}
@@ -278,6 +301,30 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 			return err
 		}
 	}
+	if version < 9 {
+		loaded, loadErr := load(ctx, tx)
+		if loadErr != nil {
+			return loadErr
+		}
+		if _, err = tx.ExecContext(ctx, "ALTER TABLE launch_usage RENAME TO launch_usage_old"); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, createUsageV9); err != nil {
+			return err
+		}
+		for id, statistics := range loaded {
+			value := frecency.Seed(statistics.Count, statistics.LastSuccess, nowMS)
+			if _, err = tx.ExecContext(ctx, `INSERT INTO launch_usage
+				(provider_id,item_id,launch_count,last_success_ms,frecency_score,frecency_reference_ms)
+				VALUES(?,?,?,?,?,?)`, id.ProviderID, id.ItemID, statistics.Count, statistics.LastSuccess,
+				value.Score, value.ReferenceMS); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, "DROP TABLE launch_usage_old; PRAGMA user_version = 9"); err != nil {
+			return err
+		}
+	}
 	if err = validateFavoriteSchema(ctx, tx); err != nil {
 		return err
 	}
@@ -287,7 +334,7 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 	if err = validateSchema(ctx, tx, true); err != nil {
 		return err
 	}
-	if _, err = load(ctx, tx); err != nil {
+	if _, err = loadV9(ctx, tx); err != nil {
 		return err
 	}
 	if err = validateGeometrySchema(ctx, tx); err != nil {
@@ -378,7 +425,7 @@ func validateLegacySchema(ctx context.Context, tx *sql.Tx) error {
 }
 
 func validateSchema(ctx context.Context, tx *sql.Tx, requireStrict bool) error {
-	return validateUsageColumns(ctx, tx, 4, requireStrict)
+	return validateUsageColumns(ctx, tx, 6, requireStrict)
 }
 
 func validateUsageColumns(ctx context.Context, tx *sql.Tx, expected int, requireStrict bool) error {
@@ -387,8 +434,10 @@ func validateUsageColumns(ctx context.Context, tx *sql.Tx, expected int, require
 		(name = 'provider_id' AND type = 'TEXT' AND "notnull" = 1 AND pk = 1) OR
 		(name = 'item_id' AND type = 'TEXT' AND "notnull" = 1 AND pk = 2) OR
 		(name = 'launch_count' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0) OR
-		(name = 'last_success_ms' AND type = 'INTEGER' AND "notnull" = 0 AND pk = 0 AND ? = 4)), 0)
-		FROM pragma_table_info('launch_usage')`, expected).Scan(&columns, &matching)
+		(name = 'last_success_ms' AND type = 'INTEGER' AND "notnull" = 0 AND pk = 0 AND ? >= 4) OR
+		(name = 'frecency_score' AND type = 'REAL' AND "notnull" = 1 AND pk = 0 AND ? = 6) OR
+		(name = 'frecency_reference_ms' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0 AND ? = 6)), 0)
+		FROM pragma_table_info('launch_usage')`, expected, expected, expected).Scan(&columns, &matching)
 	if err != nil {
 		return err
 	}
@@ -449,7 +498,7 @@ type queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func load(ctx context.Context, q queryer) (statistics map[launchable.Identity]Statistics, err error) {
+func load(ctx context.Context, q queryer) (map[launchable.Identity]Statistics, error) {
 	return loadUsage(ctx, q, true)
 }
 
@@ -489,6 +538,38 @@ func loadUsage(ctx context.Context, q queryer, dated bool) (statistics map[launc
 	return statistics, rows.Err()
 }
 
+func loadV9(ctx context.Context, q queryer) (statistics map[launchable.Identity]Statistics, err error) {
+	rows, err := q.QueryContext(ctx, `SELECT provider_id,item_id,launch_count,last_success_ms,
+		frecency_score,frecency_reference_ms,typeof(provider_id),typeof(item_id),typeof(launch_count),
+		typeof(last_success_ms),typeof(frecency_score),typeof(frecency_reference_ms) FROM launch_usage`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	statistics = make(map[launchable.Identity]Statistics)
+	for rows.Next() {
+		var id launchable.Identity
+		var value Statistics
+		var providerType, itemType, countType, stampType, scoreType, referenceType string
+		if err = rows.Scan(&id.ProviderID, &id.ItemID, &value.Count, &value.LastSuccess,
+			&value.Frecency.Score, &value.Frecency.ReferenceMS, &providerType, &itemType, &countType,
+			&stampType, &scoreType, &referenceType); err != nil {
+			return nil, err
+		}
+		if providerType != "text" || itemType != "text" || countType != "integer" ||
+			!validIdentity(id) || value.Count <= 0 || (stampType != "integer" && stampType != "null") ||
+			scoreType != "real" || referenceType != "integer" || value.Frecency.Score < 0 ||
+			math.IsNaN(value.Frecency.Score) || math.IsInf(value.Frecency.Score, 0) {
+			return nil, errors.New("history contains an invalid usage or frecency value")
+		}
+		if _, exists := statistics[id]; exists {
+			return nil, errors.New("history contains duplicate identities")
+		}
+		statistics[id] = value
+	}
+	return statistics, rows.Err()
+}
+
 func (s *Store) acquire(ctx context.Context) error {
 	select {
 	case s.gate <- struct{}{}:
@@ -512,45 +593,83 @@ func (s *Store) Load(ctx context.Context) (map[launchable.Identity]Statistics, e
 	if s.closed {
 		return nil, ErrClosed
 	}
-	values, err := load(ctx, s.db)
+	values, err := loadV9(ctx, s.db)
 	if err != nil {
 		return nil, fmt.Errorf("load history: %w", err)
 	}
 	return values, nil
 }
 
-func (s *Store) Increment(ctx context.Context, event SuccessEvent) error {
+func (s *Store) Increment(ctx context.Context, event SuccessEvent) (err error) {
 	id := event.Identity
 	if !validIdentity(id) {
 		return errors.New("history needs a valid provider and a nonempty item ID")
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	if err := s.acquire(ctx); err != nil {
-		return err
+	if acquireErr := s.acquire(ctx); acquireErr != nil {
+		return acquireErr
 	}
 	defer func() { <-s.gate }()
 	if s.closed {
 		return ErrClosed
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT INTO launch_usage(provider_id,item_id,launch_count,last_success_ms)
-		VALUES (?, ?, 1, ?) ON CONFLICT(provider_id,item_id) DO UPDATE SET
-		launch_count = launch_count + 1,
-		last_success_ms = CASE WHEN last_success_ms IS NULL OR last_success_ms < excluded.last_success_ms
-			THEN excluded.last_success_ms ELSE last_success_ms END
-		WHERE typeof(launch_count) = 'integer' AND launch_count > 0 AND launch_count < ?`,
-		id.ProviderID, id.ItemID, event.UnixMS, int64(math.MaxInt64))
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin history increment: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			rollbackErr := tx.Rollback()
+			if !errors.Is(rollbackErr, sql.ErrTxDone) {
+				err = errors.Join(err, rollbackErr)
+			}
+		}
+	}()
+	var count int64
+	var stamp sql.NullInt64
+	var current frecency.Value
+	err = tx.QueryRowContext(ctx, `SELECT launch_count,last_success_ms,frecency_score,frecency_reference_ms
+		FROM launch_usage WHERE provider_id=? AND item_id=?`, id.ProviderID, id.ItemID).
+		Scan(&count, &stamp, &current.Score, &current.ReferenceMS)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	if err != nil {
+		return fmt.Errorf("read history increment state: %w", err)
+	}
+	if count == math.MaxInt64 {
+		return ErrOverflow
+	}
+	var next frecency.Value
+	if count == 0 {
+		next = frecency.Value{Score: 1, ReferenceMS: event.UnixMS}
+	} else {
+		next = frecency.Add(current, event.UnixMS)
+	}
+	if math.IsInf(next.Score, 0) || math.IsNaN(next.Score) {
+		return errors.New("history frecency is not finite")
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO launch_usage
+		(provider_id,item_id,launch_count,last_success_ms,frecency_score,frecency_reference_ms)
+		VALUES(?,?,?,?,?,?) ON CONFLICT(provider_id,item_id) DO UPDATE SET
+		launch_count=excluded.launch_count,last_success_ms=excluded.last_success_ms,
+		frecency_score=excluded.frecency_score,frecency_reference_ms=excluded.frecency_reference_ms`,
+		id.ProviderID, id.ItemID, count+1, maxStamp(stamp, event.UnixMS), next.Score, next.ReferenceMS)
 	if err != nil {
 		return fmt.Errorf("increment history: %w", err)
 	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("read history increment result: %w", err)
-	}
-	if n != 1 {
-		return ErrOverflow
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("commit history increment: %w", err)
 	}
 	return nil
+}
+
+func maxStamp(previous sql.NullInt64, eventMS int64) sql.NullInt64 {
+	if previous.Valid && previous.Int64 > eventMS {
+		return previous
+	}
+	return sql.NullInt64{Int64: eventMS, Valid: true}
 }
 
 // Close waits for the current operation, then closes the database. A canceled

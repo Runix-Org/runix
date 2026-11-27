@@ -165,11 +165,11 @@ func (c *Catalog) Records() []search.Record {
 	return cloneRecords(c.records)
 }
 
-func (c *Catalog) Search(ctx context.Context, q string, counts map[string]int64) []search.Record {
+func (c *Catalog) Search(ctx context.Context, q string, personalization search.Personalization) []search.Record {
 	if c == nil || c.index == nil {
 		return nil
 	}
-	r := c.index.SearchWithUsage(ctx, q, counts)
+	r := c.index.SearchWithUsage(ctx, q, personalization)
 	for i := range r {
 		fields := r[i].Fields
 		r[i] = c.byID[r[i].ID]
@@ -180,12 +180,12 @@ func (c *Catalog) Search(ctx context.Context, q string, counts map[string]int64)
 
 // SearchWithAliases ranks strict saved-alias matches and restores current catalog presentation.
 func (c *Catalog) SearchWithAliases(
-	ctx context.Context, q, aliasKey string, counts map[string]int64, aliases search.AliasLookup,
+	ctx context.Context, q, aliasKey string, personalization search.Personalization, aliases search.AliasLookup,
 ) []search.Record {
 	if c == nil || c.index == nil {
 		return nil
 	}
-	r := c.index.SearchWithAliases(ctx, q, aliasKey, counts, aliases)
+	r := c.index.SearchWithAliases(ctx, q, aliasKey, personalization, aliases)
 	for i := range r {
 		fields, aliasMatch := r[i].Fields, r[i].AliasMatch
 		r[i] = c.byID[r[i].ID]
@@ -197,12 +197,12 @@ func (c *Catalog) SearchWithAliases(
 
 // Explain returns opt-in ranking evidence and the same fresh presentation as SearchWithAliases.
 func (c *Catalog) Explain(
-	ctx context.Context, q, aliasKey string, counts map[string]int64, aliases search.AliasLookup,
+	ctx context.Context, q, aliasKey string, personalization search.Personalization, aliases search.AliasLookup,
 ) ([]search.Record, []search.Explanation) {
 	if c == nil || c.index == nil {
 		return nil, nil
 	}
-	rows, explanations := c.index.Explain(ctx, q, aliasKey, counts, aliases)
+	rows, explanations := c.index.Explain(ctx, q, aliasKey, personalization, aliases)
 	for index := range rows {
 		fields, aliasMatch := rows[index].Fields, rows[index].AliasMatch
 		rows[index] = c.byID[rows[index].ID]

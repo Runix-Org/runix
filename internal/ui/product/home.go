@@ -2,6 +2,7 @@ package product
 
 import (
 	"context"
+	"time"
 	"unicode/utf8"
 
 	"runix/internal/launchable"
@@ -54,7 +55,10 @@ func (s *catalogSearch) alias(record search.Record) (search.Alias, bool) {
 }
 
 func (s *catalogSearch) find(ctx context.Context, query string) []search.Record {
-	rows := catalogResults(ctx, s.catalog, query, s.history, s.preferences, s.alias)
+	personalization := search.Personalization{
+		Counts: s.history.Counts, Frecency: s.history.Frecency, NowMS: time.Now().UnixMilli(),
+	}
+	rows := catalogResults(ctx, s.catalog, query, s.history, s.preferences, s.alias, personalization)
 	if s.aliasSource != nil {
 		for index := range rows {
 			record := &rows[index]
@@ -68,6 +72,7 @@ func (s *catalogSearch) find(ctx context.Context, query string) []search.Record 
 // catalogResults forms presentation data on the search worker, never in delegates.
 func catalogResults(ctx context.Context, catalog *launchable.Catalog, query string,
 	history *usage.Snapshot, preferences *usage.PreferenceSnapshot, aliases search.AliasLookup,
+	personalization search.Personalization,
 ) []search.Record {
 	if search.DefaultPolicy().Normalize(query) == "" {
 		favorites := make([]launchable.Identity, preferences.Len())
@@ -77,7 +82,7 @@ func catalogResults(ctx context.Context, catalog *launchable.Catalog, query stri
 		return catalog.Home(ctx, favorites, history.Counts, history.LastSuccess)
 	}
 	aliasQuery, _ := usage.NormalizeAliasQuery(query)
-	rows := catalog.SearchWithAliases(ctx, query, aliasQuery.Key, history.Counts, aliases)
+	rows := catalog.SearchWithAliases(ctx, query, aliasQuery.Key, personalization, aliases)
 	for index := range rows {
 		record := &rows[index]
 		record.Pinned = preferences.Contains(launchable.Identity{

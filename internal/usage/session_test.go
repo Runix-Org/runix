@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"runix/internal/frecency"
 	"runix/internal/launchable"
 
 	"github.com/stretchr/testify/suite"
@@ -34,7 +35,7 @@ func (s *SessionSuite) TestCountsAndLastSuccessPersistAcrossRestart() {
 	s.Equal(firstSnapshot.LastSuccess[id.String()], second.Snapshot().LastSuccess[id.String()])
 }
 
-func (s *SessionSuite) TestSnapshotOwnsBothMaps() {
+func (s *SessionSuite) TestSnapshotOwnsAllMaps() {
 	session := NewSession(Environment{StateHome: filepath.Join(s.T().TempDir(), "state")}, nil)
 	defer session.Close()
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
@@ -44,8 +45,10 @@ func (s *SessionSuite) TestSnapshotOwnsBothMaps() {
 	session.Success(id)
 	s.Equal(int64(1), snapshot.Counts[id.String()])
 	s.Equal(firstTime, snapshot.LastSuccess[id.String()])
+	s.Equal(1.0, snapshot.Frecency[id.String()].Score)
 	s.Equal(int64(2), session.Snapshot().Counts[id.String()])
 	s.GreaterOrEqual(session.Snapshot().LastSuccess[id.String()], firstTime)
+	s.Greater(session.Snapshot().Frecency[id.String()].Score, 1.0)
 }
 
 type blockingStore struct {
@@ -80,15 +83,21 @@ type preferenceSessionStore struct {
 
 func (s *SessionSuite) TestStartupLoadMergesSuccessOnceAndNotifies() {
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
+	const eventMS int64 = 14 * 24 * 60 * 60 * 1000
 	store := &blockingStore{
 		loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
-		loads: map[launchable.Identity]Statistics{id: {Count: 7, LastSuccess: sql.NullInt64{Int64: 500, Valid: true}}},
+		loads: map[launchable.Identity]Statistics{id: {
+			Count: 7, LastSuccess: sql.NullInt64{Int64: 500, Valid: true},
+			Frecency: frecency.Value{Score: 2, ReferenceMS: 0},
+		}},
 	}
 	changed := make(chan struct{}, 8)
-	session := newSession(func() { changed <- struct{}{} },
-		func(context.Context) (sessionStore, error) { return store, nil })
+	session := newSessionAt(func() { changed <- struct{}{} },
+		func(context.Context) (sessionStore, error) { return store, nil },
+		func() time.Time { return time.UnixMilli(eventMS) })
 	<-store.loadStarted
 	session.Success(id)
+	beforeLoad := session.Snapshot()
 	<-changed
 	close(store.loadRelease)
 	s.Eventually(func() bool { return session.Snapshot().Counts[id.String()] == 8 }, time.Second, time.Millisecond)
@@ -97,9 +106,14 @@ func (s *SessionSuite) TestStartupLoadMergesSuccessOnceAndNotifies() {
 	case <-time.After(time.Second):
 		s.Fail("load did not notify changed callback")
 	}
-	s.Greater(session.Snapshot().LastSuccess[id.String()], int64(500))
+	afterLoad := session.Snapshot()
+	s.Equal(eventMS, afterLoad.LastSuccess[id.String()])
+	s.Equal(frecency.Value{Score: 2, ReferenceMS: eventMS}, afterLoad.Frecency[id.String()])
+	s.Equal(int64(1), beforeLoad.Counts[id.String()])
+	s.Equal(frecency.Value{Score: 1, ReferenceMS: eventMS}, beforeLoad.Frecency[id.String()])
 	session.Close()
 	s.Len(store.writes, 1)
+	s.Equal(eventMS, store.writes[0].UnixMS)
 }
 
 func (s *SessionSuite) TestFavoritesPublishCommittedOrderAndNotify() {
@@ -230,6 +244,62 @@ func (s *SessionSuite) TestSuccessEventTimeIsCapturedBeforeDelayedWrite() {
 	s.GreaterOrEqual(store.writes[0].UnixMS, before)
 	s.LessOrEqual(store.writes[0].UnixMS, after)
 	s.Equal(id, store.writes[0].Identity)
+}
+
+func (s *SessionSuite) TestSuccessClockRollbackKeepsFrecencyReferenceMonotonic() {
+	id := launchable.Identity{ProviderID: "desktop", ItemID: "rollback.desktop"}
+	store := &blockingStore{
+		loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
+		loads: map[launchable.Identity]Statistics{
+			id: {
+				Count: 1, LastSuccess: sql.NullInt64{Int64: 100, Valid: true},
+				Frecency: frecency.Value{Score: 2, ReferenceMS: 100},
+			},
+		},
+	}
+	times := []int64{100, 50}
+	index := 0
+	session := newSessionAt(nil, func(context.Context) (sessionStore, error) { return store, nil }, func() time.Time {
+		stamp := times[index]
+		index++
+		return time.UnixMilli(stamp)
+	})
+	<-store.loadStarted
+	close(store.loadRelease)
+	s.Eventually(func() bool { return session.Snapshot().Counts[id.String()] == 1 }, time.Second, time.Millisecond)
+	session.Success(id)
+	afterFirst := session.Snapshot()
+	session.Success(id)
+	afterRollback := session.Snapshot()
+	s.Equal(int64(100), afterRollback.LastSuccess[id.String()])
+	s.Equal(int64(100), afterRollback.Frecency[id.String()].ReferenceMS)
+	s.InDelta(3+math.Exp2(-50/float64(frecency.HalfLife.Milliseconds())),
+		afterRollback.Frecency[id.String()].Score, 1e-12)
+	s.Equal(int64(3), afterRollback.Counts[id.String()])
+	s.Equal(int64(2), afterFirst.Counts[id.String()])
+	s.Equal(frecency.Value{Score: 3, ReferenceMS: 100}, afterFirst.Frecency[id.String()])
+	session.Close()
+}
+
+func (s *SessionSuite) TestSuccessFrecencyUsesCapturedClockAndSnapshot() {
+	id := launchable.Identity{ProviderID: "desktop", ItemID: "fixed.desktop"}
+	store := &blockingStore{
+		loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
+		loads: make(map[launchable.Identity]Statistics),
+	}
+	const eventMS int64 = -12
+	session := newSessionAt(nil, func(context.Context) (sessionStore, error) { return store, nil },
+		func() time.Time { return time.UnixMilli(eventMS) })
+	<-store.loadStarted
+	before := session.Snapshot()
+	session.Success(id)
+	after := session.Snapshot()
+	s.Equal(frecency.Value{Score: 1, ReferenceMS: eventMS}, after.Frecency[id.String()])
+	s.NotContains(before.Frecency, id.String())
+	close(store.loadRelease)
+	session.Close()
+	s.Require().Len(store.writes, 1)
+	s.Equal(eventMS, store.writes[0].UnixMS)
 }
 
 func (s *SessionSuite) TestLoadFailureRetainsAndWritesSuccess() {

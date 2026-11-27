@@ -395,7 +395,8 @@ func Run(args []string, options Options) error {
 			notifyState()
 			currentUsage := history.Snapshot()
 			usageChanged := previousUsage == nil || !maps.Equal(previousUsage.Counts, currentUsage.Counts) ||
-				!maps.Equal(previousUsage.LastSuccess, currentUsage.LastSuccess)
+				!maps.Equal(previousUsage.LastSuccess, currentUsage.LastSuccess) ||
+				!maps.Equal(previousUsage.Frecency, currentUsage.Frecency)
 			previousUsage = currentUsage
 			previousInput := searchInput.Load()
 			captureSearch()

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"runix/internal/launchable"
+	"runix/internal/search"
 
 	"github.com/stretchr/testify/suite"
 )
@@ -29,13 +30,13 @@ func (s *ProviderSuite) TestAliasesRankingAndValidatedNavigation() {
 		s.FailNow("internal commands did not become available")
 	}
 	id := launchable.Identity{ProviderID: "runix", ItemID: "settings"}
-	counts := map[string]int64{id.String(): 100}
+	personalization := search.Personalization{}
 	for _, query := range []string{"Settings", "Preferences", "Настройки", "stngs", "settnigs", "pref", "нас"} {
-		results := catalog.Search(context.Background(), query, counts)
+		results := catalog.Search(context.Background(), query, personalization)
 		s.Require().Len(results, 1, query)
 		s.Equal(id.String(), results[0].ID)
 	}
-	s.Empty(catalog.Search(context.Background(), "zzzxqwv", counts))
+	s.Empty(catalog.Search(context.Background(), "zzzxqwv", personalization))
 	_, target, ok := catalog.Lookup(id.String())
 	s.Require().True(ok)
 	result, err := registry.Execute(context.Background(), target)
@@ -45,7 +46,7 @@ func (s *ProviderSuite) TestAliasesRankingAndValidatedNavigation() {
 	_, err = registry.Execute(context.Background(), target)
 	s.Error(err)
 	createID := launchable.Identity{ProviderID: "runix", ItemID: "create-shortcut"}
-	created := catalog.Search(context.Background(), "Create shortcut", counts)
+	created := catalog.Search(context.Background(), "Create shortcut", personalization)
 	s.Require().NotEmpty(created)
 	s.Equal(createID.String(), created[0].ID)
 	_, createTarget, found := catalog.Lookup(createID.String())
@@ -57,10 +58,10 @@ func (s *ProviderSuite) TestAliasesRankingAndValidatedNavigation() {
 	_, createErr = registry.Execute(context.Background(), createTarget)
 	s.Error(createErr)
 	historyID := launchable.Identity{ProviderID: "runix", ItemID: "notifications-history"}
-	entries := catalog.Search(context.Background(), "notifications history", counts)
+	entries := catalog.Search(context.Background(), "notifications history", personalization)
 	s.Require().NotEmpty(entries)
 	s.Equal(historyID.String(), entries[0].ID)
-	abbreviated := catalog.Search(context.Background(), "nh", counts)
+	abbreviated := catalog.Search(context.Background(), "nh", personalization)
 	s.Require().NotEmpty(abbreviated)
 	s.Equal(historyID.String(), abbreviated[0].ID)
 	_, historyTarget, found := catalog.Lookup(historyID.String())

@@ -54,7 +54,9 @@ func (s *rankingDiagnosticSuite) TestEvidenceRequiresExplicitRequestAndKeepsComm
 		Explanations []search.Explanation `json:"explanations"`
 	}
 	s.Require().NoError(json.Unmarshal(data, &result))
-	rows, expected := input.catalog.Explain(ctx, request.Text, "settings", nil, input.alias)
+	rows, expected := input.catalog.Explain(
+		ctx, request.Text, "settings", search.Personalization{NowMS: 0}, input.alias,
+	)
 	s.Require().NotEmpty(rows)
 	s.Equal(owner.String(), rows[0].ID, "the committed exact alias wins over an exact title")
 	s.Equal(len(rows), result.Count)

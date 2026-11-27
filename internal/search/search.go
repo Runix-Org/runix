@@ -5,11 +5,14 @@ package search
 import (
 	"container/heap"
 	"context"
+	"math"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"runix/internal/frecency"
 )
 
 // FieldKind identifies searchable metadata without coupling it to presentation.
@@ -109,6 +112,13 @@ type Index struct {
 	maxFields int
 }
 
+// Personalization is an immutable usage snapshot and the request's captured clock.
+type Personalization struct {
+	Counts   map[string]int64
+	Frecency map[string]frecency.Value
+	NowMS    int64
+}
+
 // Explanation describes the evidence and ordering keys used for one result.
 type Explanation struct {
 	ID            string          `json:"id"`
@@ -119,6 +129,7 @@ type Explanation struct {
 	Kind          string          `json:"kind"`
 	TextScore     float64         `json:"text_score"`
 	MatcherScore  int             `json:"matcher_score"`
+	EffectiveD    float64         `json:"effective_d"`
 	FrecencyBonus float64         `json:"frecency_bonus"`
 	QueryBonus    float64         `json:"query_bonus"`
 	FinalScore    float64         `json:"final_score"`
@@ -211,6 +222,7 @@ func DeduplicateFields(fields []Field) []Field {
 type candidate struct {
 	item        *indexedRecord
 	quality     quality
+	effectiveD  float64
 	count       int64
 	usage       bool
 	alias       AliasMatch
@@ -292,36 +304,34 @@ func typeRank(kind string) int {
 }
 
 // Search matches every normalized query token against independent typed values.
-// Policy owns textual quality and top-K; equal quality retains original order.
 func (i *Index) Search(ctx context.Context, query string) []Record {
-	return i.search(ctx, query, nil, false, "", nil, nil)
+	return i.search(ctx, query, Personalization{}, false, "", nil, nil)
 }
 
-// SearchWithUsage uses product ties; counts affect only aliases and legacy empty-query results.
-func (i *Index) SearchWithUsage(ctx context.Context, query string, counts map[string]int64) []Record {
-	return i.search(ctx, query, counts, true, "", nil, nil)
+// SearchWithUsage applies product ties and time-decayed usage within ordinary classes.
+func (i *Index) SearchWithUsage(ctx context.Context, query string, personalization Personalization) []Record {
+	return i.search(ctx, query, personalization, true, "", nil, nil)
 }
 
 // SearchWithAliases ranks strict saved-alias matches before textual matches.
 func (i *Index) SearchWithAliases(
-	ctx context.Context, query, aliasKey string, counts map[string]int64, aliases AliasLookup,
+	ctx context.Context, query, aliasKey string, personalization Personalization, aliases AliasLookup,
 ) []Record {
-	return i.search(ctx, query, counts, true, aliasKey, aliases, nil)
+	return i.search(ctx, query, personalization, true, aliasKey, aliases, nil)
 }
 
 // Explain requests expensive evidence from the same matching and top-K path as product search.
-// The index never logs or retains a query or its explanations.
-func (i *Index) Explain(ctx context.Context, query, aliasKey string, counts map[string]int64,
+func (i *Index) Explain(ctx context.Context, query, aliasKey string, personalization Personalization,
 	aliases AliasLookup,
 ) ([]Record, []Explanation) {
 	var explanations []Explanation
-	rows := i.search(ctx, query, counts, true, aliasKey, aliases, &explanations)
+	rows := i.search(ctx, query, personalization, true, aliasKey, aliases, &explanations)
 	return rows, explanations
 }
 
 func (i *Index) search(
-	ctx context.Context, query string, counts map[string]int64, useUsage bool, aliasKey string, aliases AliasLookup,
-	explanations *[]Explanation,
+	ctx context.Context, query string, personalization Personalization, useUsage bool, aliasKey string,
+	aliases AliasLookup, explanations *[]Explanation,
 ) []Record {
 	if i == nil {
 		return nil
@@ -375,10 +385,22 @@ func (i *Index) search(
 		if !ok && aliasMatch == NoAliasMatch {
 			continue
 		}
+		d := 0.0
+		if useUsage && aliasMatch == NoAliasMatch && ok && textQuality.class >= 3 && textQuality.class <= 7 {
+			d = frecency.Effective(personalization.Frecency[item.record.ID], personalization.NowMS)
+			bonus := 2 * d / (d + 3)
+			if bonus >= 2 {
+				bonus = math.Nextafter(2, 0)
+			}
+			textQuality.frecencyBonus = bonus
+		}
+		count := int64(0)
+		if aliasMatch != NoAliasMatch || textQuality.class == 0 {
+			count = personalization.Counts[item.record.ID]
+		}
 		match := candidate{
-			item: item, quality: textQuality, count: counts[item.record.ID], usage: useUsage,
-			alias: aliasMatch, aliasLength: aliasLength, textMatch: ok,
-			evidence: evidence,
+			item: item, quality: textQuality, effectiveD: d, count: count, usage: useUsage,
+			alias: aliasMatch, aliasLength: aliasLength, textMatch: ok, evidence: evidence,
 		}
 		matches.offer(match, i.policy.ResultLimit)
 	}
@@ -463,7 +485,7 @@ func explainCandidate(match candidate) Explanation {
 	return Explanation{
 		ID: r.ID, ProviderID: r.ProviderID, DisplayID: r.DisplayID, Title: r.Title,
 		Class: label, Kind: kind, TextScore: match.quality.textScore, MatcherScore: match.quality.matcherScore,
-		FrecencyBonus: match.quality.frecencyBonus, QueryBonus: match.quality.queryBonus,
+		EffectiveD: match.effectiveD, FrecencyBonus: match.quality.frecencyBonus, QueryBonus: match.quality.queryBonus,
 		FinalScore: match.quality.finalScore(), Repair: class == 8,
 		AliasMatch: match.alias, AliasLength: match.aliasLength,
 		LegacyCount: count, TypeRank: typeRank(r.Type),

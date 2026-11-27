@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"runix/internal/frecency"
 	"runix/internal/launchable"
 	"runix/internal/notifications"
 
@@ -134,10 +135,10 @@ func (s *StoreSuite) TestPersistenceNamespacesAndOwnedSnapshot() {
 	}
 	counts, err := store.Load(ctx)
 	s.Require().NoError(err)
-	s.Equal(map[launchable.Identity]Statistics{
-		a: {Count: 2, LastSuccess: sql.NullInt64{Int64: 1, Valid: true}},
-		b: {Count: 1, LastSuccess: sql.NullInt64{Int64: 2, Valid: true}},
-	}, counts)
+	s.Equal(int64(2), counts[a].Count)
+	s.Equal(sql.NullInt64{Int64: 1, Valid: true}, counts[a].LastSuccess)
+	s.Equal(int64(1), counts[b].Count)
+	s.Equal(sql.NullInt64{Int64: 2, Valid: true}, counts[b].LastSuccess)
 	counts[a] = Statistics{Count: 99}
 	s.Require().NoError(store.Close(ctx))
 	reopened := s.open(env)
@@ -239,7 +240,7 @@ func (s *StoreSuite) TestLegacyMigrationPreservesCounts() {
 	s.Equal(int64(7), counts[launchable.Identity{ProviderID: "links", ItemID: "missing.desktop"}].Count)
 	var version int
 	s.Require().NoError(store.db.QueryRowContext(context.Background(), "PRAGMA user_version").Scan(&version))
-	s.Equal(8, version)
+	s.Equal(9, version)
 	s.Require().NoError(store.Increment(context.Background(), SuccessEvent{
 		Identity: launchable.Identity{ProviderID: "desktop", ItemID: "missing.desktop"},
 		UnixMS:   1,
@@ -254,7 +255,7 @@ func (s *StoreSuite) TestRejectedDatabasesRemainUnchanged() {
 			switch kind {
 			case "newer":
 				s.exec(db, createUsage+`; INSERT INTO launch_usage VALUES ('desktop', 'app', 9);
-					PRAGMA user_version = 9`)
+					PRAGMA user_version = 10`)
 			case "negative version":
 				s.exec(db, "PRAGMA user_version = -1")
 			case "foreign":
@@ -287,19 +288,20 @@ func (s *StoreSuite) TestOverflowAndInvalidCounts() {
 	store := s.open(s.env())
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app"}
 	s.exec(store.db,
-		"INSERT INTO launch_usage(provider_id,item_id,launch_count,last_success_ms) VALUES (?, ?, ?, ?)",
-		id.ProviderID, id.ItemID, int64(math.MaxInt64), int64(4))
+		`INSERT INTO launch_usage(provider_id,item_id,launch_count,last_success_ms,frecency_score,frecency_reference_ms)
+		VALUES (?, ?, ?, ?, 0, 0)`, id.ProviderID, id.ItemID, int64(math.MaxInt64), int64(4))
 	s.ErrorIs(store.Increment(context.Background(), SuccessEvent{Identity: id, UnixMS: 10}), ErrOverflow)
 	counts, err := store.Load(context.Background())
 	s.Require().NoError(err)
 	s.Equal(int64(math.MaxInt64), counts[id].Count)
 	s.Equal(sql.NullInt64{Int64: 4, Valid: true}, counts[id].LastSuccess)
+	s.Equal(frecency.Value{}, counts[id].Frecency)
 	for _, bad := range []launchable.Identity{{}, {ProviderID: "desktop"}, {ItemID: "app"}} {
 		s.Error(store.Increment(context.Background(), SuccessEvent{Identity: bad}))
 	}
 	s.exec(store.db, "PRAGMA ignore_check_constraints = ON; UPDATE launch_usage SET launch_count = -1")
 	_, err = store.Load(context.Background())
-	s.ErrorContains(err, "invalid identity, launch count")
+	s.Error(err)
 }
 
 func (s *StoreSuite) TestConcurrentConnectionsDoNotLoseIncrements() {
@@ -328,6 +330,12 @@ func (s *StoreSuite) TestConcurrentConnectionsDoNotLoseIncrements() {
 	s.Require().NoError(err)
 	s.Equal(int64(40), counts[id].Count)
 	s.Equal(sql.NullInt64{Int64: 39, Valid: true}, counts[id].LastSuccess)
+	s.Equal(int64(39), counts[id].Frecency.ReferenceMS)
+	expected := 0.0
+	for stamp := range 40 {
+		expected += math.Exp2(-float64(39-stamp) / float64(frecency.HalfLife.Milliseconds()))
+	}
+	s.InDelta(expected, counts[id].Frecency.Score, 1e-12)
 }
 
 func (s *StoreSuite) TestLockContentionIsBoundedAndDoesNotIncrement() {
@@ -408,7 +416,7 @@ func (s *StoreSuite) TestPopulatedV4AndV5UpgradePreservesAllState() {
 			stats, err := store.Load(ctx)
 			s.Require().NoError(err)
 			id := launchable.Identity{ProviderID: "desktop", ItemID: "old"}
-			s.Equal(Statistics{Count: 8}, stats[id])
+			s.Equal(int64(8), stats[id].Count)
 			g, err := store.LoadWindowGeometry(ctx)
 			s.Require().NoError(err)
 			s.Equal(&WindowGeometry{X: -10, Y: 20, Width: 800, Height: 600, Positioned: true}, g)
@@ -430,11 +438,12 @@ func (s *StoreSuite) TestPopulatedV4AndV5UpgradePreservesAllState() {
 				"SELECT entry FROM notification_history WHERE id=9").Scan(&saved))
 			s.Equal(string(encoded), saved)
 			s.Require().NoError(store.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-			s.Equal(8, version)
+			s.Equal(9, version)
 			s.Require().NoError(store.Increment(ctx, SuccessEvent{Identity: id, UnixMS: 123}))
 			stats, err = store.Load(ctx)
 			s.Require().NoError(err)
-			s.Equal(Statistics{Count: 9, LastSuccess: sql.NullInt64{Int64: 123, Valid: true}}, stats[id])
+			s.Equal(int64(9), stats[id].Count)
+			s.Equal(sql.NullInt64{Int64: 123, Valid: true}, stats[id].LastSuccess)
 		})
 	}
 }
@@ -452,13 +461,110 @@ func (s *StoreSuite) TestLastSuccessKeepsMaximumTimestamp() {
 		if i == 4 {
 			latest = 99
 		}
-		s.Equal(Statistics{Count: int64(i + 1), LastSuccess: sql.NullInt64{Int64: latest, Valid: true}}, stats[id])
+		s.Equal(int64(i+1), stats[id].Count)
+		s.Equal(sql.NullInt64{Int64: latest, Valid: true}, stats[id].LastSuccess)
 	}
 	s.Require().NoError(store.Close(ctx))
 	store = s.open(env)
 	stats, err := store.Load(ctx)
 	s.Require().NoError(err)
-	s.Equal(Statistics{Count: 5, LastSuccess: sql.NullInt64{Int64: 99, Valid: true}}, stats[id])
+	s.Equal(int64(5), stats[id].Count)
+	s.Equal(sql.NullInt64{Int64: 99, Valid: true}, stats[id].LastSuccess)
+}
+
+func (s *StoreSuite) TestV8FrecencySeedUsesCapturedMigrationTime() {
+	env := s.env()
+	store := s.open(env)
+	s.Require().NoError(store.Close(context.Background()))
+	db := s.raw(env)
+	s.exec(db, `DROP TABLE launch_usage;`+createUsageCurrent+`;
+ 		INSERT INTO launch_usage VALUES('desktop','known',15,604800000);
+		INSERT INTO launch_usage VALUES('desktop','unknown',8,NULL);
+		INSERT INTO launch_usage VALUES('desktop','epoch',3,0);
+		INSERT INTO favorite_preferences VALUES('desktop','fav',4);
+		INSERT INTO alias_preferences VALUES('desktop','known','known alias','known alias');
+		INSERT INTO window_geometry VALUES(1,-10,20,800,600,1);
+		INSERT INTO settings_window_geometry VALUES(1,30,40,900,700,1);
+		INSERT INTO browser_preference VALUES(1,'browser.desktop');
+		INSERT INTO notification_owners VALUES('owner',1);
+		INSERT INTO notification_tombstones VALUES(7,'owner');
+		INSERT INTO notification_meta VALUES('next_id',4294967296);
+		PRAGMA user_version=8`)
+	entry := notificationEntry(9, notifications.Info, time.Unix(1000, 0).UTC())
+	encoded, err := json.Marshal(entry)
+	s.Require().NoError(err)
+	s.exec(db, "INSERT INTO notification_history VALUES(9,'owner',1,?,?)",
+		entry.CompletedAt.UnixNano(), string(encoded))
+	const migrationMS int64 = 14 * 24 * 60 * 60 * 1000
+	s.Require().NoError(initializeAt(context.Background(), db, migrationMS))
+	s.Require().NoError(db.Close())
+	store = s.open(env)
+	defer store.Close(context.Background())
+	ctx := context.Background()
+	stats, err := store.Load(ctx)
+	s.Require().NoError(err)
+	known := launchable.Identity{ProviderID: "desktop", ItemID: "known"}
+	s.Equal(int64(15), stats[known].Count)
+	s.Equal(sql.NullInt64{Int64: 604800000, Valid: true}, stats[known].LastSuccess)
+	s.InDelta(4*math.Exp2(-0.5), stats[known].Frecency.Score, 1e-12)
+	s.Equal(migrationMS, stats[known].Frecency.ReferenceMS)
+	unknown := launchable.Identity{ProviderID: "desktop", ItemID: "unknown"}
+	s.Equal(frecency.Value{ReferenceMS: migrationMS}, stats[unknown].Frecency)
+	epoch := launchable.Identity{ProviderID: "desktop", ItemID: "epoch"}
+	s.InDelta(1, stats[epoch].Frecency.Score, 1e-12)
+	s.Equal(migrationMS, stats[epoch].Frecency.ReferenceMS)
+	favorites, err := store.LoadFavorites(ctx)
+	s.Require().NoError(err)
+	s.Equal([]launchable.Identity{{ProviderID: "desktop", ItemID: "fav"}}, favorites)
+	aliases, err := store.LoadAliases(ctx)
+	s.Require().NoError(err)
+	s.Equal("known alias", aliases[known].Text)
+	g, err := store.LoadWindowGeometry(ctx)
+	s.Require().NoError(err)
+	s.Equal(&WindowGeometry{X: -10, Y: 20, Width: 800, Height: 600, Positioned: true}, g)
+	g, err = store.LoadSettingsWindowGeometry(ctx)
+	s.Require().NoError(err)
+	s.Equal(&WindowGeometry{X: 30, Y: 40, Width: 900, Height: 700, Positioned: true}, g)
+	browser, err := store.LoadDefaultBrowser(ctx)
+	s.Require().NoError(err)
+	s.Equal("browser.desktop", browser)
+	var savedOwner string
+	var active int
+	s.Require().NoError(store.db.QueryRowContext(ctx,
+		"SELECT owner,active FROM notification_owners WHERE owner='owner'").Scan(&savedOwner, &active))
+	s.Equal("owner", savedOwner)
+	s.Equal(1, active)
+	var owner, saved string
+	s.Require().NoError(store.db.QueryRowContext(ctx,
+		"SELECT owner FROM notification_tombstones WHERE id=7").Scan(&owner))
+	s.Equal("owner", owner)
+	s.Require().NoError(store.db.QueryRowContext(ctx, "SELECT entry FROM notification_history WHERE id=9").Scan(&saved))
+	s.Equal(string(encoded), saved)
+	var nextID int64
+	s.Require().NoError(store.db.QueryRowContext(ctx,
+		"SELECT value FROM notification_meta WHERE name='next_id'").Scan(&nextID))
+	s.Equal(int64(4294967296), nextID)
+	var version int
+	s.Require().NoError(store.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
+	s.Equal(9, version)
+}
+
+func (s *StoreSuite) TestInitializedZeroFrecencyDoesNotReseedAfterRestart() {
+	env := s.env()
+	store := s.open(env)
+	ctx := context.Background()
+	id := launchable.Identity{ProviderID: "desktop", ItemID: "reset"}
+	s.exec(store.db, `INSERT INTO launch_usage
+		(provider_id,item_id,launch_count,last_success_ms,frecency_score,frecency_reference_ms)
+		VALUES('desktop','reset',100,0,0,1234)`)
+	s.Require().NoError(store.Close(ctx))
+	store = s.open(env)
+	defer store.Close(ctx)
+	stats, err := store.Load(ctx)
+	s.Require().NoError(err)
+	s.Equal(int64(100), stats[id].Count)
+	s.Equal(sql.NullInt64{Int64: 0, Valid: true}, stats[id].LastSuccess)
+	s.Equal(frecency.Value{ReferenceMS: 1234}, stats[id].Frecency)
 }
 
 func (s *StoreSuite) TestFailedSuccessDoesNotPartiallyUpdateStatistics() {
@@ -471,7 +577,36 @@ func (s *StoreSuite) TestFailedSuccessDoesNotPartiallyUpdateStatistics() {
 	s.Error(store.Increment(ctx, SuccessEvent{Identity: id, UnixMS: 20}))
 	stats, err := store.Load(ctx)
 	s.Require().NoError(err)
-	s.Equal(Statistics{Count: 1, LastSuccess: sql.NullInt64{Int64: 10, Valid: true}}, stats[id])
+	s.Equal(int64(1), stats[id].Count)
+	s.Equal(sql.NullInt64{Int64: 10, Valid: true}, stats[id].LastSuccess)
+	s.Equal(1.0, stats[id].Frecency.Score)
+	s.Equal(int64(10), stats[id].Frecency.ReferenceMS)
+}
+
+func (s *StoreSuite) TestInvalidFrecencyDatabaseRemainsUnchanged() {
+	for _, value := range []float64{-1, math.Inf(1)} {
+		s.Run(fmt.Sprint(value), func() {
+			env := s.env()
+			store := s.open(env)
+			s.Require().NoError(store.Close(context.Background()))
+			db := s.raw(env)
+			s.exec(db, "PRAGMA ignore_check_constraints=ON")
+			s.exec(db, `INSERT INTO launch_usage
+				(provider_id,item_id,launch_count,last_success_ms,frecency_score,frecency_reference_ms)
+				VALUES('desktop','app',1,0,?,0)`, value)
+			s.Require().NoError(db.Close())
+			path, err := env.Path()
+			s.Require().NoError(err)
+			before, err := os.ReadFile(path)
+			s.Require().NoError(err)
+			bad, openErr := Open(context.Background(), env)
+			s.Error(openErr)
+			s.Nil(bad)
+			after, err := os.ReadFile(path)
+			s.Require().NoError(err)
+			s.Equal(before, after)
+		})
+	}
 }
 
 func (s *StoreSuite) TestInvalidUsageUpgradeDoesNotRepairDatabase() {

@@ -198,7 +198,7 @@ func (s *ProviderSuite) TestLoadFailureDoesNotDisableOtherProviders() {
 			if update.Catalog == nil || !update.Catalog.Unavailable() {
 				continue
 			}
-			results := update.Catalog.Search(context.Background(), "Settings", nil)
+			results := update.Catalog.Search(context.Background(), "Settings", search.Personalization{})
 			s.Require().Len(results, 1)
 			s.Equal("runix", results[0].ProviderID)
 			diagnostics := update.Catalog.Diagnostics()

@@ -82,7 +82,7 @@ func (s *TypoSuite) TestPolicyOverridesAndSnapshot() {
 	s.Empty(NewIndex(records, policy).Search(context.Background(), "abxd"))
 }
 
-func (s *TypoSuite) TestOrdinaryDominanceAndStableUsageTiesBeforeLimit() {
+func (s *TypoSuite) TestOrdinaryDominanceAndStableProductTiesBeforeLimit() {
 	records := []Record{
 		{ID: "popular-typo", Title: "Firefox"},
 		{ID: "ordinary", Title: "Other", Fields: []Field{{Kind: FieldComment, Value: "firefxo"}}},
@@ -90,16 +90,16 @@ func (s *TypoSuite) TestOrdinaryDominanceAndStableUsageTiesBeforeLimit() {
 		{ID: "a", Title: "Firefox"},
 		{ID: "z", Title: "Firefox"},
 	}
-	counts := map[string]int64{"popular-typo": 1000, "z": 1, "a": 1}
+	personalization := Personalization{}
 	policy := DefaultPolicy()
 	index := NewIndex(records, policy)
 	for range 3 {
 		s.Equal([]string{"ordinary", "a", "popular-typo", "z"},
-			recordIDs(index.SearchWithUsage(context.Background(), "firefxo", counts)))
+			recordIDs(index.SearchWithUsage(context.Background(), "firefxo", personalization)))
 	}
 	policy.ResultLimit = 1
 	s.Equal([]string{"ordinary"}, recordIDs(NewIndex(records, policy).SearchWithUsage(
-		context.Background(), "firefxo", counts)))
+		context.Background(), "firefxo", personalization)))
 }
 
 func (s *TypoSuite) TestTypoFieldThenDistanceQuality() {
@@ -109,5 +109,5 @@ func (s *TypoSuite) TestTypoFieldThenDistanceQuality() {
 		{ID: "keyword", Fields: []Field{{Kind: FieldKeyword, Value: "abxdxfzh"}}},
 	}, DefaultPolicy())
 	s.Equal([]string{"one", "two"}, recordIDs(index.SearchWithUsage(
-		context.Background(), "abxdxfgh", map[string]int64{"two": 1000, "keyword": 2000})))
+		context.Background(), "abxdxfgh", Personalization{})))
 }

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/frecency"
 )
 
 type relevanceSuite struct{ suite.Suite }
@@ -36,9 +37,16 @@ func (s *relevanceSuite) TestClassesAndExplanationsShareRealOrder() {
 		}
 	}
 	index := NewIndex(records, DefaultPolicy())
-	counts := map[string]int64{"weak": 1000000, "semantic": 1000000, "repair": 1000000}
-	normal := index.SearchWithAliases(context.Background(), "code", "code", counts, aliases)
-	explained, evidence := index.Explain(context.Background(), "code", "code", counts, aliases)
+	personalization := Personalization{
+		Counts: map[string]int64{"alias": 12, "alias-prefix": 9, "exact": 9000},
+		Frecency: map[string]frecency.Value{
+			"alias": {Score: 1_000_000}, "alias-prefix": {Score: 1_000_000},
+			"exact": {Score: 1_000_000}, "repair": {Score: 1_000_000},
+			"semantic": {Score: 1_000_000}, "weak": {Score: 1_000_000},
+		},
+	}
+	normal := index.SearchWithAliases(context.Background(), "code", "code", personalization, aliases)
+	explained, evidence := index.Explain(context.Background(), "code", "code", personalization, aliases)
 	s.Equal(normal, explained)
 	s.Equal([]string{
 		"alias", "alias-prefix", "exact", "leading", "word", "prefix", "semantic", "weak", "comment", "repair",
@@ -48,10 +56,28 @@ func (s *relevanceSuite) TestClassesAndExplanationsShareRealOrder() {
 	for n, explanation := range evidence {
 		s.Equal(normal[n].ID, explanation.ID)
 		s.Equal(classes[n], explanation.Class)
-		s.Zero(explanation.FrecencyBonus)
+		switch explanation.ID {
+		case "exact", "semantic", "weak":
+			s.Equal(1_000_000.0, explanation.EffectiveD)
+			s.GreaterOrEqual(explanation.FrecencyBonus, 0.0)
+			s.Less(explanation.FrecencyBonus, 2.0)
+		case "alias", "alias-prefix", "repair":
+			s.Zero(explanation.EffectiveD)
+			s.Zero(explanation.FrecencyBonus)
+		}
+		s.Equal(
+			explanation.TextScore+explanation.FrecencyBonus+explanation.QueryBonus,
+			explanation.FinalScore,
+		)
 		s.Zero(explanation.QueryBonus)
-		s.Equal(explanation.TextScore, explanation.FinalScore)
-		s.Equal(n == len(evidence)-1, explanation.Repair)
+		switch explanation.ID {
+		case "alias":
+			s.Equal(int64(12), explanation.LegacyCount)
+		case "alias-prefix":
+			s.Equal(int64(9), explanation.LegacyCount)
+		default:
+			s.Zero(explanation.LegacyCount)
+		}
 	}
 	s.Equal(100.0, evidence[3].TextScore)
 	s.Equal(97.0, evidence[4].TextScore)
@@ -80,14 +106,14 @@ func (s *relevanceSuite) TestCompleteAndEvidenceAndMetadataCannotWeakenOrAccumul
 		s.Run(tc.name, func() {
 			record := Record{ID: "item", Title: "Shown", Fields: tc.fields}
 			_, before := NewIndex([]Record{record}, DefaultPolicy()).Explain(
-				context.Background(), "alpha beta", "", nil, nil,
+				context.Background(), "alpha beta", "", Personalization{}, nil,
 			)
 			s.Require().Len(before, 1)
 			s.Equal(tc.class, before[0].Class)
 			record.Fields = append(slices.Clone(record.Fields), Field{Kind: FieldComment, Value: "alpha beta"})
 			record.Fields = append(record.Fields, tc.fields...)
 			_, after := NewIndex([]Record{record}, DefaultPolicy()).Explain(
-				context.Background(), "alpha alpha beta", "", nil, nil,
+				context.Background(), "alpha alpha beta", "", Personalization{}, nil,
 			)
 			s.Require().Len(after, 1)
 			s.Equal(before[0].Class, after[0].Class)
@@ -103,7 +129,7 @@ func (s *relevanceSuite) TestCompleteAndEvidenceAndMetadataCannotWeakenOrAccumul
 		{Kind: FieldGenericName, Value: "browser"},
 	}}
 	_, evidence := NewIndex([]Record{record}, DefaultPolicy()).Explain(
-		context.Background(), "code browser", "", nil, nil,
+		context.Background(), "code browser", "", Personalization{}, nil,
 	)
 	s.Require().Len(evidence, 1)
 	s.Equal("R5", evidence[0].Class)
@@ -113,7 +139,7 @@ func (s *relevanceSuite) TestCompleteAndEvidenceAndMetadataCannotWeakenOrAccumul
 		{Kind: FieldName, Value: "C++"}, {Kind: FieldKeyword, Value: "browser"},
 	}}
 	_, evidence = NewIndex([]Record{punctuated}, DefaultPolicy()).Explain(
-		context.Background(), "c++ browser", "", nil, nil,
+		context.Background(), "c++ browser", "", Personalization{}, nil,
 	)
 	s.Require().Len(evidence, 1)
 	s.Equal("R5", evidence[0].Class)
@@ -128,7 +154,7 @@ func (s *relevanceSuite) TestSemanticScalesOrderAndSelectedOriginalTitles() {
 		{ID: "exact", Fields: []Field{{Kind: FieldKeyword, Value: "browser"}}},
 	}
 	s.Equal([]string{"exact", "subtitle", "word", "prefix"}, recordIDs(
-		NewIndex(records, DefaultPolicy()).SearchWithUsage(context.Background(), "browser", nil),
+		NewIndex(records, DefaultPolicy()).SearchWithUsage(context.Background(), "browser", Personalization{}),
 	))
 	records = []Record{
 		{ID: "reversed", Title: "Tools Beta Alpha"},
@@ -139,15 +165,35 @@ func (s *relevanceSuite) TestSemanticScalesOrderAndSelectedOriginalTitles() {
 		}},
 	}
 	index := NewIndex(records, DefaultPolicy())
-	_, evidence := index.Explain(context.Background(), "alpha beta", "", nil, nil)
+	_, evidence := index.Explain(context.Background(), "alpha beta", "", Personalization{}, nil)
 	s.Equal([]string{"leading", "ordered", "reversed"}, recordIDs(index.Search(context.Background(), "alpha beta")))
 	s.Require().Len(evidence, 3)
 	s.Equal([]float64{100, 98, 97}, []float64{evidence[0].TextScore, evidence[1].TextScore, evidence[2].TextScore})
 	for _, query := range []string{"calculator", "калькулятор"} {
-		_, evidence = index.Explain(context.Background(), query, "", nil, nil)
+		_, evidence = index.Explain(context.Background(), query, "", Personalization{}, nil)
 		s.Require().Len(evidence, 1)
 		s.Equal("R3", evidence[0].Class)
 	}
+}
+
+func (s *relevanceSuite) TestRecentUsageWinsEqualTextAsOldUsageDecays() {
+	index := NewIndex([]Record{
+		{ID: "a-stale", Title: "Text Editor"},
+		{ID: "z-recent", Title: "Text Editor"},
+	}, DefaultPolicy())
+	personalization := Personalization{
+		NowMS: 0,
+		Frecency: map[string]frecency.Value{
+			"a-stale":  {Score: 1_000_000, ReferenceMS: -280 * 24 * 60 * 60 * 1000},
+			"z-recent": {Score: 1},
+		},
+	}
+	rows, explanations := index.Explain(context.Background(), "text editor", "", personalization, nil)
+	s.Equal([]string{"z-recent", "a-stale"}, recordIDs(rows))
+	s.Equal(1.0, explanations[0].EffectiveD)
+	s.Equal(0.5, explanations[0].FrecencyBonus)
+	s.Less(explanations[1].EffectiveD, explanations[0].EffectiveD)
+	s.Less(explanations[1].FrecencyBonus, explanations[0].FrecencyBonus)
 }
 
 func (s *relevanceSuite) TestDeterministicTypeTitleAndFullIdentityTies() {
@@ -162,7 +208,7 @@ func (s *relevanceSuite) TestDeterministicTypeTitleAndFullIdentityTies() {
 	for range 3 {
 		index := NewIndex(records, DefaultPolicy())
 		s.Equal(expected, recordIDs(index.SearchWithUsage(
-			context.Background(), "code", map[string]int64{"shortcut": 10000, "b": 10000},
+			context.Background(), "code", Personalization{},
 		)))
 		slices.Reverse(records)
 	}

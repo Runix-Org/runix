@@ -3,14 +3,16 @@ package usage
 import (
 	"database/sql"
 
+	"runix/internal/frecency"
 	"runix/internal/launchable"
 )
 
-// Statistics retains a positive count and an optional UTC Unix millisecond timestamp.
+// Statistics retains usage count, optional UTC timestamp and decayed frecency.
 // A null LastSuccess means that the launch date is unknown, not the Unix epoch.
 type Statistics struct {
 	Count       int64
 	LastSuccess sql.NullInt64
+	Frecency    frecency.Value
 }
 
 // SuccessEvent captures the identity and UTC Unix milliseconds at the accounting boundary.

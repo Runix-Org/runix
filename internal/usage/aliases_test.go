@@ -162,7 +162,9 @@ func (s *StoreSuite) TestPopulatedV7UpgradePreservesExistingState() {
 		INSERT INTO notification_tombstones VALUES(7,'owner');`)
 	s.exec(db, "INSERT INTO notification_history VALUES(9,'owner',1,?,?)",
 		entry.CompletedAt.UnixNano(), string(encoded))
-	s.exec(db, "DROP TABLE alias_preferences; PRAGMA user_version=7")
+	s.exec(db, `ALTER TABLE launch_usage RENAME TO usage_v9; `+createUsageCurrent+`;
+		INSERT INTO launch_usage SELECT provider_id,item_id,launch_count,last_success_ms FROM usage_v9;
+		DROP TABLE usage_v9; DROP TABLE alias_preferences; PRAGMA user_version=7`)
 	s.Require().NoError(db.Close())
 	store = s.open(env)
 	stats, err := store.Load(ctx)
@@ -198,7 +200,7 @@ func (s *StoreSuite) TestPopulatedV7UpgradePreservesExistingState() {
 	s.Empty(aliases)
 	var version int
 	s.Require().NoError(store.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-	s.Equal(8, version)
+	s.Equal(9, version)
 }
 
 func (s *StoreSuite) TestAliasRemovalReleasesCanonicalKey() {
@@ -217,7 +219,7 @@ func (s *StoreSuite) TestAliasRemovalReleasesCanonicalKey() {
 }
 
 func (s *StoreSuite) TestInvalidAliasDatabasesRemainUnchanged() {
-	for _, kind := range []string{"table", "data", "version"} {
+	for _, kind := range []string{"table", "data", "version", "migration"} {
 		s.Run(kind, func() {
 			env := s.env()
 			store := s.open(env)
@@ -228,8 +230,12 @@ func (s *StoreSuite) TestInvalidAliasDatabasesRemainUnchanged() {
 				s.exec(db, "DROP TABLE alias_preferences; CREATE TABLE alias_preferences(item TEXT) STRICT")
 			case "data":
 				s.exec(db, `INSERT INTO alias_preferences VALUES('desktop','item','invalid','wrong')`)
+			case "migration":
+				s.exec(db, `DROP TABLE launch_usage; `+createUsageCurrent+`;
+					INSERT INTO launch_usage VALUES('desktop','item',15,0); PRAGMA user_version=8;
+					INSERT INTO alias_preferences VALUES('desktop','item','invalid','wrong')`)
 			case "version":
-				s.exec(db, "PRAGMA user_version=9")
+				s.exec(db, "PRAGMA user_version=10")
 			}
 			s.Require().NoError(db.Close())
 			path, pathErr := env.Path()

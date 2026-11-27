@@ -68,7 +68,7 @@ func (s *NotificationStoreSuite) TestPopulatedVersionThreeMigrationPreservesAllS
 	store := s.open(env)
 	counts, err := store.Load(ctx)
 	s.Require().NoError(err)
-	s.Equal(Statistics{Count: 7}, counts[launchable.Identity{ProviderID: "desktop", ItemID: "kept"}])
+	s.Equal(int64(7), counts[launchable.Identity{ProviderID: "desktop", ItemID: "kept"}].Count)
 	geometry, err := store.LoadWindowGeometry(ctx)
 	s.Require().NoError(err)
 	s.Equal(&WindowGeometry{X: 10, Y: 20, Width: 640, Height: 420, Positioned: true}, geometry)

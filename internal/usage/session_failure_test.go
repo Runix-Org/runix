@@ -43,7 +43,8 @@ func (f *stalledSessionStore) Close(ctx context.Context) error {
 
 func (s *SessionSuite) TestQueueSaturationRetainsSessionCountsWithoutReplay() {
 	store := &stalledSessionStore{started: make(chan struct{}), release: make(chan struct{})}
-	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
+	session := newSessionAt(nil, func(context.Context) (sessionStore, error) { return store, nil },
+		func() time.Time { return time.UnixMilli(1000) })
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
 	session.Success(id)
 	<-store.started
@@ -51,7 +52,9 @@ func (s *SessionSuite) TestQueueSaturationRetainsSessionCountsWithoutReplay() {
 		session.Success(id)
 	}
 	s.Contains(session.Snapshot().Warning, "unsaved")
-	s.Equal(int64(sessionQueueSize+2), session.Snapshot().Counts[id.String()])
+	snapshot := session.Snapshot()
+	s.Equal(int64(sessionQueueSize+2), snapshot.Counts[id.String()])
+	s.InDelta(float64(sessionQueueSize+2), snapshot.Frecency[id.String()].Score, 1e-12)
 	close(store.release)
 	session.Close()
 	s.Equal(int32(sessionQueueSize+1), store.writes.Load())
@@ -68,9 +71,11 @@ func (s *SessionSuite) TestWriteFailureIsNotReplayed() {
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
 	session.Success(id)
 	session.Close()
+	snapshot := session.Snapshot()
 	s.Equal(int32(1), store.writes.Load())
-	s.Equal(int64(1), session.Snapshot().Counts[id.String()])
-	s.Contains(session.Snapshot().Warning, "unsaved")
+	s.Equal(int64(1), snapshot.Counts[id.String()])
+	s.Equal(1.0, snapshot.Frecency[id.String()].Score)
+	s.Contains(snapshot.Warning, "unsaved")
 }
 
 func (s *SessionSuite) TestOpenFailureKeepsSessionLaunches() {

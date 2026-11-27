@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"sync/atomic"
+	"time"
 
 	"runix/internal/search"
 	"runix/internal/uidebug"
@@ -27,13 +28,17 @@ func searchDiagnosticHandler(source *atomic.Pointer[catalogSearch], next uidebug
 		if search.DefaultPolicy().Normalize(request.Text) == "" {
 			return nil, &uidebug.Error{Code: "empty_query", Message: "Enter a search query"}
 		}
+		nowMS := time.Now().UnixMilli()
 		input := source.Load()
 		if input == nil || input.catalog == nil {
 			return nil, &uidebug.Error{Code: "not_ready", Message: "Wait for the search catalog"}
 		}
 		aliasQuery, _ := usage.NormalizeAliasQuery(request.Text)
 		rows, explanations := input.catalog.Explain(
-			ctx, request.Text, aliasQuery.Key, input.history.Counts, input.alias,
+			ctx, request.Text, aliasQuery.Key,
+			search.Personalization{
+				Counts: input.history.Counts, Frecency: input.history.Frecency, NowMS: nowMS,
+			}, input.alias,
 		)
 		if ctx.Err() != nil {
 			return nil, &uidebug.Error{Code: "canceled", Message: "The ranking request was canceled"}

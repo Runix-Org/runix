@@ -26,9 +26,7 @@ func (s *FuzzyPolicySuite) TestExactNamePrefixAndSubsequenceRanking() {
 		{ID: "exact", Title: "Firefox"},
 	}
 	index := NewIndex(records, DefaultPolicy())
-	got := index.SearchWithUsage(context.Background(), "firefox", map[string]int64{
-		"meta-popular": 99, "fuzzy-popular": 1000,
-	})
+	got := index.SearchWithUsage(context.Background(), "firefox", Personalization{})
 	s.Equal([]string{"exact", "meta-popular", "fuzzy-popular"}, recordIDs(got))
 
 	quality := NewIndex([]Record{
@@ -81,14 +79,14 @@ func (s *FuzzyPolicySuite) TestBaseAndLocalizedNamesAndUnicodeNormalization() {
 	s.Equal("composed", s.ids(index, "cafe\u0301")[0])
 }
 
-func (s *FuzzyPolicySuite) TestUsageTieBreakAndRankingBeforeCustomLimit() {
+func (s *FuzzyPolicySuite) TestProductTiesAndRankingBeforeCustomLimit() {
 	records := []Record{
 		{ID: "popular", Title: "Firefox", ProviderID: "provider"},
 		{ID: "quiet", Title: "Firefox", ProviderID: "provider"},
 		{ID: "metadata", Title: "Other", Fields: []Field{{Kind: FieldKeyword, Value: "Firefox"}}},
 	}
 	index := NewIndex(records, DefaultPolicy())
-	got := index.SearchWithUsage(context.Background(), "firefox", map[string]int64{"popular": 99})
+	got := index.SearchWithUsage(context.Background(), "firefox", Personalization{})
 	s.Equal([]string{"popular", "quiet", "metadata"}, recordIDs(got))
 
 	policy := DefaultPolicy()
@@ -99,7 +97,7 @@ func (s *FuzzyPolicySuite) TestUsageTieBreakAndRankingBeforeCustomLimit() {
 	}
 	limited := NewIndex(limitedRecords, policy)
 	policy.ResultLimit = 2
-	s.Equal([]string{"winner"}, recordIDs(limited.SearchWithUsage(context.Background(), "firefox", nil)))
+	s.Equal([]string{"winner"}, recordIDs(limited.SearchWithUsage(context.Background(), "firefox", Personalization{})))
 }
 
 func (s *FuzzyPolicySuite) TestPolicyScoreSnapshot() {

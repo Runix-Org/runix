@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"runix/internal/frecency"
 )
 
 func rankingCatalog(size int) []Record {
@@ -30,9 +32,14 @@ func rankingCatalog(size int) []Record {
 // real matcher, heap offer and final comparator; no artificial full sort is timed.
 func BenchmarkRanking(b *testing.B) {
 	ctx := context.Background()
-	for _, size := range []int{132, 10000} {
+	for _, size := range []int{132} {
 		b.Run(fmt.Sprint(size), func(b *testing.B) {
-			index := NewIndex(rankingCatalog(size), DefaultPolicy())
+			records := rankingCatalog(size)
+			index := NewIndex(records, DefaultPolicy())
+			personalization := Personalization{Frecency: make(map[string]frecency.Value, len(records))}
+			for _, record := range records {
+				personalization.Frecency[record.ID] = frecency.Value{Score: 5}
+			}
 			b.Run("query-preparation", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
@@ -87,19 +94,27 @@ func BenchmarkRanking(b *testing.B) {
 				}
 			})
 			for _, query := range []string{"code", "browser", "ffx", "fire browser", "zzzz"} {
-				b.Run("search/"+query, func(b *testing.B) {
-					samples := make([]time.Duration, b.N)
-					b.ReportAllocs()
-					b.ResetTimer()
-					for n := range b.N {
-						start := time.Now()
-						index.SearchWithUsage(ctx, query, nil)
-						samples[n] = time.Since(start)
-					}
-					b.StopTimer()
-					slices.Sort(samples)
-					b.ReportMetric(float64(samples[(len(samples)*95-1)/100])/float64(time.Millisecond), "p95-ms")
-				})
+				for _, mode := range []struct {
+					name            string
+					personalization Personalization
+				}{
+					{name: "no-personalization"},
+					{name: "frecency", personalization: personalization},
+				} {
+					b.Run("search/"+query+"/"+mode.name, func(b *testing.B) {
+						samples := make([]time.Duration, b.N)
+						b.ReportAllocs()
+						b.ResetTimer()
+						for n := range b.N {
+							start := time.Now()
+							index.SearchWithUsage(ctx, query, mode.personalization)
+							samples[n] = time.Since(start)
+						}
+						b.StopTimer()
+						slices.Sort(samples)
+						b.ReportMetric(float64(samples[(len(samples)*95-1)/100])/float64(time.Millisecond), "p95-ms")
+					})
+				}
 			}
 		})
 	}

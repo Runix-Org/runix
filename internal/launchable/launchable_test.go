@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"runix/internal/frecency"
 	"runix/internal/search"
 
 	"github.com/stretchr/testify/suite"
@@ -194,7 +195,7 @@ func (s *LaunchableSuite) TestCatalogAliasSearchPreservesMatchAndFreshPresentati
 	lookup := func(r search.Record) (search.Alias, bool) {
 		return search.Alias{Key: "network", Length: 7}, r.ID == (Identity{"provider", "app"}).String()
 	}
-	got := b.SearchWithAliases(context.Background(), "net", "net", nil, lookup)
+	got := b.SearchWithAliases(context.Background(), "net", "net", search.Personalization{}, lookup)
 	s.Require().Len(got, 1)
 	s.Equal("New name", got[0].Title)
 	s.Equal(search.PrefixAliasMatch, got[0].AliasMatch)
@@ -241,20 +242,20 @@ func (s *LaunchableSuite) TestCatalogSearchUsesRelevanceBeforeCountsAndKeepsStab
 			return copy
 		}(),
 	}, nil)
-	counts := map[string]int64{(Identity{"zeta", "codecs"}).String(): 1_000_000}
-	code := catalog.Search(context.Background(), "code", counts)
+	personalization := search.Personalization{}
+	code := catalog.Search(context.Background(), "code", personalization)
 	s.Require().Len(code, 200)
 	s.Equal((Identity{"zeta", "exact"}).String(), code[0].ID)
 	s.Equal((Identity{"zeta", "whole"}).String(), code[1].ID)
 	s.Equal((Identity{"zeta", "filler-000"}).String(), code[2].ID)
-	calendar := catalog.Search(context.Background(), "calendar", nil)
+	calendar := catalog.Search(context.Background(), "calendar", personalization)
 	s.Require().Len(calendar, 1)
 	s.Equal((Identity{"zeta", "calendar"}).String(), calendar[0].ID)
-	browser := catalog.Search(context.Background(), "browser", nil)
+	browser := catalog.Search(context.Background(), "browser", personalization)
 	s.Require().Len(browser, 2)
 	s.Equal((Identity{"zeta", "semantic"}).String(), browser[0].ID)
 	s.Equal((Identity{"zeta", "weak"}).String(), browser[1].ID)
-	identities := catalog.Search(context.Background(), "same", nil)
+	identities := catalog.Search(context.Background(), "same", personalization)
 	s.Require().Len(identities, 2)
 	s.Equal((Identity{"alpha", "same"}).String(), identities[0].ID)
 	s.Equal((Identity{"zeta", "same"}).String(), identities[1].ID)
@@ -332,12 +333,11 @@ func (s *LaunchableSuite) TestUsageRefreshPreservesSourceGenerationAndNamespaces
 	_, before, ok := catalog.Lookup(id.String())
 	s.Require().True(ok)
 	revision := catalog.Generation()
-	initial := catalog.Search(context.Background(), "", nil)
+	initial := catalog.Search(context.Background(), "same", search.Personalization{})
 	s.Require().Len(initial, 2)
 	s.Equal((Identity{"alpha", "same"}).String(), initial[0].ID)
-	ranked := catalog.Search(context.Background(), "", map[string]int64{
-		id.String():                            1,
-		(Identity{"missing", "same"}).String(): 100,
+	ranked := catalog.Search(context.Background(), "same", search.Personalization{
+		Frecency: map[string]frecency.Value{id.String(): {Score: 10}},
 	})
 	s.Require().Len(ranked, 2)
 	s.Equal(id.String(), ranked[0].ID)
@@ -366,7 +366,7 @@ func (s *LaunchableSuite) TestProviderStartFailureRetainsOtherProviderResults() 
 	}
 	s.False(catalog.Loading())
 	s.True(catalog.Unavailable())
-	results := catalog.Search(context.Background(), "settings", nil)
+	results := catalog.Search(context.Background(), "settings", search.Personalization{})
 	s.Require().Len(results, 1)
 	s.Equal((Identity{"runix", "settings"}).String(), results[0].ID)
 	s.Equal("desktop", catalog.Diagnostics()[0].ProviderID)
@@ -387,14 +387,14 @@ func (s *LaunchableSuite) TestPendingProviderDoesNotHideUsableCommands() {
 	pending := s.update(updates).Catalog
 	s.True(pending.Loading())
 	s.False(pending.Unavailable())
-	results := pending.Search(context.Background(), "settings", nil)
+	results := pending.Search(context.Background(), "settings", search.Personalization{})
 	s.Require().Len(results, 1)
 	s.Equal((Identity{"runix", "settings"}).String(), results[0].ID)
 	desktop.emit(ProviderUpdate{Snapshot: testSnapshot(1)})
 	ready := s.update(updates).Catalog
 	s.False(ready.Loading())
 	s.False(ready.Unavailable())
-	s.Equal(results, ready.Search(context.Background(), "settings", nil))
+	s.Equal(results, ready.Search(context.Background(), "settings", search.Personalization{}))
 }
 
 func (s *LaunchableSuite) TestProviderFieldsDoNotExposeOpaqueIdentity() {
@@ -407,8 +407,8 @@ func (s *LaunchableSuite) TestProviderFieldsDoNotExposeOpaqueIdentity() {
 	}}, nil)
 	s.Require().NoError(err)
 	catalog := buildCatalog(map[string]*Snapshot{"shortcut": snapshot}, nil)
-	s.Len(catalog.Search(context.Background(), "reference", nil), 1)
-	s.Empty(catalog.Search(context.Background(), "opaqueidentity", nil))
+	s.Len(catalog.Search(context.Background(), "reference", search.Personalization{}), 1)
+	s.Empty(catalog.Search(context.Background(), "opaqueidentity", search.Personalization{}))
 	_, _, exists := catalog.Lookup((Identity{"shortcut", "opaqueidentity"}).String())
 	s.True(exists, "nonsearchable identity must remain available for activation")
 }

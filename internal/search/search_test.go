@@ -221,7 +221,7 @@ func receive[T any](s *SearchSuite, values <-chan T) T {
 	}
 }
 
-func (s *SearchSuite) TestUsageRankingBeforeLimitAndTextBeforeCount() {
+func (s *SearchSuite) TestProductRankingBeforeLimitAndStableTies() {
 	records := make([]Record, 500)
 	for n := range records {
 		records[n] = Record{
@@ -231,7 +231,8 @@ func (s *SearchSuite) TestUsageRankingBeforeLimitAndTextBeforeCount() {
 	}
 	index := NewIndex(records, DefaultPolicy())
 	for _, query := range []string{"", "alpha"} {
-		got := index.SearchWithUsage(context.Background(), query, map[string]int64{"499": 5, "498": 2})
+		got := index.SearchWithUsage(context.Background(), query,
+			Personalization{Counts: map[string]int64{"499": 5, "498": 2}})
 		s.Require().Len(got, DefaultPolicy().ResultLimit)
 		if query == "" {
 			s.Equal([]string{"499", "498", "000"}, recordIDs(got[:3]))
@@ -246,11 +247,11 @@ func (s *SearchSuite) TestUsageRankingBeforeLimitAndTextBeforeCount() {
 		{ID: "exact", Title: "Alpha"},
 		{ID: "absent", Title: "Other"},
 	}, DefaultPolicy())
-	s.Equal([]string{"exact", "popular"}, recordIDs(index.SearchWithUsage(context.Background(), "alpha",
-		map[string]int64{"popular": 100, "absent": 1000})))
+	s.Equal([]string{"exact", "popular"}, recordIDs(index.SearchWithUsage(
+		context.Background(), "alpha", Personalization{})))
 }
 
-func (s *SearchSuite) TestUsageTiesUseNameAndFullIdentity() {
+func (s *SearchSuite) TestProductTiesUseNameAndFullIdentity() {
 	index := NewIndex([]Record{
 		{ID: "encoded-a", Title: "zeta", ProviderID: "a", DisplayID: "a"},
 		{ID: "encoded-b", Title: "Alpha", ProviderID: "b", DisplayID: "a"},
@@ -258,7 +259,7 @@ func (s *SearchSuite) TestUsageTiesUseNameAndFullIdentity() {
 		{ID: "encoded-z", Title: "ALPHA", ProviderID: "a", DisplayID: "a"},
 	}, DefaultPolicy())
 	s.Equal([]string{"encoded-z", "encoded-c", "encoded-b", "encoded-a"},
-		recordIDs(index.SearchWithUsage(context.Background(), "", nil)))
+		recordIDs(index.SearchWithUsage(context.Background(), "", Personalization{})))
 }
 
 func (s *SearchSuite) TestStrictAliasRankingAndTopK() {
@@ -279,7 +280,8 @@ func (s *SearchSuite) TestStrictAliasRankingAndTopK() {
 	aliases["exact"] = Alias{Key: "net", Length: 3}
 	index := NewIndex(records, DefaultPolicy())
 	lookup := func(r Record) (Alias, bool) { a, ok := aliases[r.ID]; return a, ok }
-	got := index.SearchWithAliases(context.Background(), "net", "net", map[string]int64{"item-000": 100000}, lookup)
+	got := index.SearchWithAliases(context.Background(), "net", "net",
+		Personalization{Counts: map[string]int64{"item-204": 100000}}, lookup)
 	s.Require().Len(got, DefaultPolicy().ResultLimit)
 	s.Equal("exact", got[0].ID)
 	s.Equal(ExactAliasMatch, got[0].AliasMatch)
@@ -289,7 +291,7 @@ func (s *SearchSuite) TestStrictAliasRankingAndTopK() {
 		s.False(seen[record.ID])
 		seen[record.ID] = true
 	}
-	s.Equal([]string{"item-000", "item-001", "item-002"}, recordIDs(got[2:5]))
+	s.Equal([]string{"item-204", "item-000", "item-001"}, recordIDs(got[2:5]))
 	s.Equal("ordinary", index.Search(context.Background(), "ordinary")[0].Title)
 }
 
@@ -305,16 +307,16 @@ func (s *SearchSuite) TestAliasTextTiesAndStrictUnicodeMultiword() {
 		"none":  {Key: "network", Length: 7},
 	}
 	lookup := func(r Record) (Alias, bool) { a, ok := aliases[r.ID]; return a, ok }
-	got := index.SearchWithAliases(context.Background(), "net", "net", nil, lookup)
+	got := index.SearchWithAliases(context.Background(), "net", "net", Personalization{}, lookup)
 	s.Equal([]string{"text", "none"}, recordIDs(got))
 	strict := func(r Record) (Alias, bool) { return Alias{Key: "docker compose", Length: 14}, r.ID == "owner" }
 	for _, query := range []string{"docker c", "d"} {
-		got = index.SearchWithAliases(context.Background(), query, query, nil, strict)
+		got = index.SearchWithAliases(context.Background(), query, query, Personalization{}, strict)
 		s.Require().NotEmpty(got)
 		s.Equal("owner", got[0].ID)
 	}
 	for _, query := range []string{"compose", "dc", "dockercom", "docker composex"} {
-		got = index.SearchWithAliases(context.Background(), query, query, nil, strict)
+		got = index.SearchWithAliases(context.Background(), query, query, Personalization{}, strict)
 		for _, record := range got {
 			if record.ID == "owner" {
 				s.Equal(NoAliasMatch, record.AliasMatch)
@@ -322,8 +324,8 @@ func (s *SearchSuite) TestAliasTextTiesAndStrictUnicodeMultiword() {
 		}
 	}
 	unicode := func(r Record) (Alias, bool) { return Alias{Key: "école", Length: 5}, r.ID == "owner" }
-	got = index.SearchWithAliases(context.Background(), "éco", "éco", nil, unicode)
+	got = index.SearchWithAliases(context.Background(), "éco", "éco", Personalization{}, unicode)
 	s.Require().NotEmpty(got)
 	s.Equal(PrefixAliasMatch, got[0].AliasMatch)
-	s.Empty(index.SearchWithAliases(context.Background(), "ecole", "ecole", nil, unicode))
+	s.Empty(index.SearchWithAliases(context.Background(), "ecole", "ecole", Personalization{}, unicode))
 }

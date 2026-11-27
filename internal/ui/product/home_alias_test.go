@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/frecency"
 	"runix/internal/launchable"
 	"runix/internal/runixcommands"
 	"runix/internal/search"
@@ -63,7 +64,7 @@ func (s *aliasProjectionSuite) TestCommittedChangesPreserveCapturedSearchAndHome
 		if search.DefaultPolicy().Normalize(query) == "" {
 			s.Equal(home, before.find(ctx, query))
 		} else {
-			s.Equal(withAlias(registry.Catalog().Search(ctx, query, counts.Counts), "straße"),
+			s.Equal(withAlias(registry.Catalog().Search(ctx, query, search.Personalization{}), "straße"),
 				before.find(ctx, query), query)
 		}
 	}
@@ -117,4 +118,70 @@ func (s *aliasProjectionSuite) TestCommittedChangesPreserveCapturedSearchAndHome
 	for _, record := range registry.Catalog().Home(ctx, nil, nil, nil) {
 		s.Empty(record.Alias, "presentation must not mutate provider records")
 	}
+}
+
+type projectionProvider struct {
+	snapshot *launchable.Snapshot
+}
+
+func (p *projectionProvider) ID() string { return "fixture" }
+
+func (p *projectionProvider) Start(_ context.Context, publish func(launchable.ProviderUpdate)) error {
+	publish(launchable.ProviderUpdate{Snapshot: p.snapshot})
+	return nil
+}
+
+func (p *projectionProvider) Execute(context.Context, string, uint64) (launchable.ExecutionResult, error) {
+	return launchable.ExecutionResult{}, nil
+}
+
+func (p *projectionProvider) Close() {}
+
+func (s *aliasProjectionSuite) TestFrecencyChangesSearchOrderButNotHomeSuggestions() {
+	ctx := context.Background()
+	items := []launchable.Item{
+		{
+			ID: "alpha", Title: "Alpha Code", Type: "Application", PrimaryAction: "launch",
+			Fields: []search.Field{{Kind: search.FieldName, Value: "Alpha Code"}},
+		},
+		{
+			ID: "zulu", Title: "Zulu Code", Type: "Application", PrimaryAction: "launch",
+			Fields: []search.Field{{Kind: search.FieldName, Value: "Zulu Code"}},
+		},
+	}
+	snapshot, err := launchable.NewSnapshot(1, items, nil)
+	s.Require().NoError(err)
+	registry, err := launchable.NewRegistry(&projectionProvider{snapshot: snapshot})
+	s.Require().NoError(err)
+	defer registry.Close()
+	s.Require().NoError(registry.Start(ctx, func(launchable.Update) {}))
+	s.Require().Eventually(func() bool { return registry.Catalog().Count() == 2 }, time.Second, time.Millisecond)
+	alpha := launchable.Identity{ProviderID: "fixture", ItemID: "alpha"}
+	zulu := launchable.Identity{ProviderID: "fixture", ItemID: "zulu"}
+	now := time.Now().UnixMilli()
+	history := &usage.Snapshot{
+		Counts: map[string]int64{alpha.String(): 10, zulu.String(): 1},
+		LastSuccess: map[string]int64{
+			alpha.String(): now - 2*frecency.HalfLife.Milliseconds(),
+			zulu.String():  now - 1000,
+		},
+		Frecency: map[string]frecency.Value{
+			alpha.String(): {Score: 0, ReferenceMS: now},
+			zulu.String():  {Score: 5, ReferenceMS: now - 1000},
+		},
+	}
+	preferences := &usage.PreferenceSnapshot{}
+	searchView := newCatalogSearch(registry.Catalog(), history, preferences, nil)
+	base := catalogResults(ctx, registry.Catalog(), "code", history, preferences, searchView.alias,
+		search.Personalization{})
+	s.Require().Len(base, 2)
+	s.Equal([]string{alpha.String(), zulu.String()}, []string{base[0].ID, base[1].ID})
+	personalized := catalogResults(ctx, registry.Catalog(), "code", history, preferences, searchView.alias,
+		search.Personalization{Frecency: history.Frecency, NowMS: now})
+	s.Require().Len(personalized, 2)
+	s.Equal([]string{zulu.String(), alpha.String()}, []string{personalized[0].ID, personalized[1].ID})
+	home := searchView.find(ctx, "")
+	wantHome := registry.Catalog().Home(ctx, nil, history.Counts, history.LastSuccess)
+	s.Equal(wantHome, home, "home suggestions use counts and last-success dates, not frecency")
+	s.Equal(alpha.String(), home[0].ID, "higher launch count still determines the first suggestion")
 }

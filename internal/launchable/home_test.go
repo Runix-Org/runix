@@ -94,9 +94,9 @@ func (s *HomeSuite) TestHomePresentationDoesNotChangeNonemptySearchRanking() {
 	}
 	catalog := &Catalog{records: records, index: search.NewIndex(records, search.DefaultPolicy())}
 	counts := map[string]int64{records[2].ID: 50}
-	before := catalog.Search(context.Background(), "editor", counts)
+	before := catalog.Search(context.Background(), "editor", search.Personalization{})
 	catalog.Home(context.Background(), []Identity{{"apps", "first"}}, counts, nil)
-	after := catalog.Search(context.Background(), "editor", counts)
+	after := catalog.Search(context.Background(), "editor", search.Personalization{})
 	s.Require().Len(before, len(after))
 	for i := range before {
 		s.Equal(before[i].ID, after[i].ID)
