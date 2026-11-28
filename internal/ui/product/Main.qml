@@ -736,10 +736,24 @@ ApplicationWindow {
             }
         }
     }
+    Repeater {
+        id: shortcutPanel
+        model: shortcutState
+        delegate: Item {
+            readonly property var info: JSON.parse(model.snapshot)
+            function request(action) { model.command = JSON.stringify({action: action}) }
+            onInfoChanged: {
+                window.shortcutInfo = info
+                if (window.shortcutStarted && !info.busy) window.shortcutStartupResolved = true
+                window.onboarding = !!info.onboarding
+            }
+        }
+    }
     ColumnLayout {
         enabled: !window.confirmationActive || !window.decisionHost || window.decisionHost === window
         anchors.fill: parent
         anchors.margins: 16
+        anchors.topMargin: window.actionSurface === "search" ? 0 : runixControlStyle.contentInset
         anchors.bottomMargin: 0
         spacing: 8
         RowLayout {
@@ -830,19 +844,6 @@ ApplicationWindow {
             }
             onVisibleChanged: {
                 if (visible && item) Qt.callLater(window.restoreFormOrSearchFocus)
-            }
-        }
-        Repeater {
-            id: shortcutPanel
-            model: shortcutState
-            delegate: Item {
-                readonly property var info: JSON.parse(model.snapshot)
-                function request(action) { model.command = JSON.stringify({action: action}) }
-                onInfoChanged: {
-                    window.shortcutInfo = info
-                    if (window.shortcutStarted && !info.busy) window.shortcutStartupResolved = true
-                    window.onboarding = !!info.onboarding
-                }
             }
         }
         Loader {
@@ -988,14 +989,6 @@ ApplicationWindow {
                                 input_revision: captured.input_revision, result_revision: captured.result_revision})
                         }
                         readonly property Item queryControl: query.item
-                        Item {
-                            Layout.fillWidth: true
-                            implicitHeight: runixControlStyle.spacing
-                            MouseArea {
-                                anchors.fill: parent
-                                onPressed: windowPolicy.startMove()
-                            }
-                        }
                         function resetSearch() {
                             model.command = JSON.stringify({op: "reset"})
                             calculatorInputRevision++
@@ -1008,9 +1001,70 @@ ApplicationWindow {
                             id: query
                             objectName: "search-query"
                             Layout.fillWidth: true
+                            Layout.leftMargin: -runixControlStyle.contentInset
+                            Layout.rightMargin: -runixControlStyle.contentInset
+                            Component {
+                                id: queryBackground
+                                Item {
+                                    Item {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: runixControlStyle.contentInset
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 20
+                                        height: 20
+                                        Rectangle {
+                                            width: 14
+                                            height: 14
+                                            radius: 7
+                                            color: "transparent"
+                                            border.width: 2
+                                            border.color: runixControlStyle.secondary
+                                        }
+                                        Rectangle {
+                                            x: 13
+                                            y: 13
+                                            width: 8
+                                            height: 2
+                                            radius: 1
+                                            rotation: 45
+                                            transformOrigin: Item.Left
+                                            color: runixControlStyle.secondary
+                                        }
+                                    }
+                                    Rectangle {
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.bottom: parent.bottom
+                                        height: 1
+                                        color: runixControlStyle.separator
+                                    }
+                                }
+                            }
+                            // Keep drag targets above the editor and outside its text region.
+                            MouseArea {
+                                z: 1
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                width: 44
+                                onPressed: windowPolicy.startMove()
+                            }
+                            MouseArea {
+                                z: 1
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                height: 6
+                                onPressed: windowPolicy.startMove()
+                            }
                             sourceComponent: runixTextFieldComponent
                             onLoaded: {
                                 item.search = true
+                                item.background = queryBackground.createObject(item)
+                                item.topPadding = 12
+                                item.bottomPadding = 12
+                                item.leftPadding = 44
+                                item.rightPadding = runixControlStyle.contentInset
                                 item.placeholderText = "Search applications, shortcuts and commands…"
                                 item.Accessible.name = "Search applications, shortcuts and commands"
                                 item.text = Qt.binding(function() { return search.info.query || "" })
@@ -1098,6 +1152,8 @@ ApplicationWindow {
                             objectName: "search-results"
                             Layout.fillWidth: true
                             Layout.fillHeight: true
+                            Layout.leftMargin: -runixControlStyle.contentInset
+                            Layout.rightMargin: -runixControlStyle.contentInset
                             sourceComponent: resultListComponent
                             onLoaded: {
                                 item.state = model

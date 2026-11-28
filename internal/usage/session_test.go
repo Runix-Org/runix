@@ -98,6 +98,7 @@ func (s *SessionSuite) TestStartupLoadMergesSuccessOnceAndNotifies() {
 	<-store.loadStarted
 	session.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	beforeLoad := session.Snapshot()
+	s.True(beforeLoad.Loading)
 	<-changed
 	close(store.loadRelease)
 	s.Eventually(func() bool { return session.Snapshot().Counts[id.String()] == 8 }, time.Second, time.Millisecond)
@@ -107,6 +108,7 @@ func (s *SessionSuite) TestStartupLoadMergesSuccessOnceAndNotifies() {
 		s.Fail("load did not notify changed callback")
 	}
 	afterLoad := session.Snapshot()
+	s.False(afterLoad.Loading)
 	s.Equal(eventMS, afterLoad.LastSuccess[id.String()])
 	s.Equal(frecency.Value{Score: 2, ReferenceMS: eventMS}, afterLoad.Frecency[id.String()])
 	s.Equal(int64(1), beforeLoad.Counts[id.String()])
@@ -131,6 +133,7 @@ func (s *SessionSuite) TestFavoritesPublishCommittedOrderAndNotify() {
 		func(context.Context) (sessionStore, error) { return store, nil })
 	s.NotNil(session.Favorites())
 	s.False(session.Favorites().Known())
+	s.True(session.Snapshot().Loading)
 	<-store.gatedPreferenceStore.loadStarted
 	<-store.blockingStore.loadStarted
 	close(store.loadGate)
@@ -144,10 +147,35 @@ func (s *SessionSuite) TestFavoritesPublishCommittedOrderAndNotify() {
 		s.Fail("committed favorites did not notify the session callback")
 	}
 	before := session.Favorites()
+	s.True(session.Snapshot().Loading, "favorites alone do not complete initial home data")
 	close(store.loadRelease)
 	session.Close()
+	s.False(session.Snapshot().Loading)
 	s.Equal(favorite, before.At(0))
 	s.True(before.Contains(favorite))
+}
+
+func (s *SessionSuite) TestStatisticsWaitForInitialFavorites() {
+	favorite := launchable.Identity{ProviderID: "desktop", ItemID: "saved.desktop"}
+	store := &preferenceSessionStore{
+		blockingStore: &blockingStore{
+			loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
+			loads: map[launchable.Identity]Statistics{favorite: {Count: 7}},
+		},
+		gatedPreferenceStore: newGatedPreferenceStore(),
+	}
+	store.loadResult = []launchable.Identity{favorite}
+	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
+	<-store.gatedPreferenceStore.loadStarted
+	<-store.blockingStore.loadStarted
+	close(store.loadRelease)
+	s.Eventually(func() bool { return session.Snapshot().Counts[favorite.String()] == 7 },
+		time.Second, time.Millisecond)
+	s.True(session.Snapshot().Loading, "statistics alone do not complete initial home data")
+	close(store.loadGate)
+	s.Eventually(func() bool { return !session.Snapshot().Loading }, time.Second, time.Millisecond)
+	s.True(session.Favorites().Contains(favorite))
+	session.Close()
 }
 
 func (s *SessionSuite) TestSetFavoriteRoutesAndPublishesOnlyCommittedChanges() {
@@ -310,6 +338,7 @@ func (s *SessionSuite) TestLoadFailureRetainsAndWritesSuccess() {
 	session.Close()
 	s.Equal(int64(1), session.Snapshot().Counts[id.String()])
 	s.Contains(session.Snapshot().Warning, "unsaved")
+	s.False(session.Snapshot().Loading, "load failure must not block home")
 	s.Equal(1, store.writes)
 }
 
@@ -351,6 +380,7 @@ func (s *SessionSuite) TestPreferenceLoadFailureKeepsUsageWarning() {
 	session.Close()
 	s.Contains(session.Snapshot().Warning, "Launch statistics could not be loaded")
 	s.Contains(session.Snapshot().Warning, "Favorites could not be loaded")
+	s.False(session.Snapshot().Loading, "favorite load failure must not block home")
 }
 
 func (s *SessionSuite) TestLegacySessionStoreKeepsFavoritesUnknown() {
@@ -363,5 +393,15 @@ func (s *SessionSuite) TestLegacySessionStoreKeepsFavoritesUnknown() {
 	close(store.loadRelease)
 	s.Eventually(func() bool { return session.Snapshot() != nil }, time.Second, time.Millisecond)
 	session.Close()
+	s.False(session.Favorites().Known())
+}
+
+func (s *SessionSuite) TestOpenFailureCompletesStartup() {
+	session := newSession(nil, func(context.Context) (sessionStore, error) {
+		return nil, errors.New("state unavailable")
+	})
+	defer session.Close()
+	s.Eventually(func() bool { return !session.Snapshot().Loading }, time.Second, time.Millisecond)
+	s.Contains(session.Snapshot().Warning, "could not be opened")
 	s.False(session.Favorites().Known())
 }

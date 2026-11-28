@@ -15,7 +15,7 @@ const (
 	UpstreamRevision   = "1298a944166d53d59e6211609366cbfdd08da623"
 	UpstreamRepository = "https://github.com/raycast/ray-so"
 	UpstreamCollection = "app/(navigation)/themes/themes"
-	DefaultLightID     = "ikupenov/sonoma-light.json"
+	DefaultLightID     = "runix/light.json"
 	DefaultDarkID      = "ikupenov/sonoma-dark.json"
 )
 
@@ -76,22 +76,24 @@ func (catalog *Catalog) Lookup(id string) (Entry, bool) {
 
 var loadBundled = sync.OnceValues(func() (*Catalog, error) {
 	sources := make(map[string][]byte)
-	err := fs.WalkDir(themes.Source, "bundled/themes", func(name string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
+	for _, root := range []string{"bundled/themes", "local"} {
+		err := fs.WalkDir(themes.Source, root, func(name string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.IsDir() {
+				return nil
+			}
+			data, readErr := themes.Source.ReadFile(name)
+			if readErr != nil {
+				return readErr
+			}
+			sources[strings.TrimPrefix(name, root+"/")] = data
 			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("load bundled themes: %w", err)
 		}
-		data, readErr := themes.Source.ReadFile(name)
-		if readErr != nil {
-			return readErr
-		}
-		sources[strings.TrimPrefix(name, "bundled/themes/")] = data
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("load bundled themes: %w", err)
 	}
 	return NewCatalog(sources)
 })

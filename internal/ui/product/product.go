@@ -135,6 +135,14 @@ func Run(args []string, options Options) error {
 	defer runtime.UnlockOSThread()
 	restoreLogging := installLogging()
 	defer restoreLogging()
+	// Unspecified channel sizes can select RGB565 and visibly quantize theme gradients.
+	surfaceFormat := qt.QSurfaceFormat_DefaultFormat()
+	runtime.SetFinalizer(surfaceFormat, nil)
+	surfaceFormat.SetRedBufferSize(8)
+	surfaceFormat.SetGreenBufferSize(8)
+	surfaceFormat.SetBlueBufferSize(8)
+	qt.QSurfaceFormat_SetDefaultFormat(surfaceFormat)
+	surfaceFormat.Delete()
 	app := qt.NewQApplication(args)
 	defer func() {
 		geometry.close()
@@ -368,6 +376,8 @@ func Run(args []string, options Options) error {
 	var rankingReset *rankingResetAdapter
 	var previousUsage *usage.Snapshot
 	var searchInput atomic.Pointer[catalogSearch]
+	homeReady := make(chan struct{})
+	homeStartupComplete := false
 	captureSearch := func() {
 		input := newCatalogSearch(catalog.Load(), history.Snapshot(), history.Favorites(), searchInput.Load())
 		input.learning = history.QueryPreferences()
@@ -378,6 +388,11 @@ func Run(args []string, options Options) error {
 				syntax.Incomplete || syntax.Repaired || syntax.Currency
 		}
 		searchInput.Store(input)
+		// Do not accept a partial home projection as the initial keyboard target/viewport.
+		if !homeStartupComplete && !input.catalog.Loading() && !input.history.Loading {
+			homeStartupComplete = true
+			close(homeReady)
+		}
 	}
 	history = usage.NewSession(usage.Environment{
 		StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME"),
@@ -431,6 +446,13 @@ func Run(args []string, options Options) error {
 	captureSearch()
 	engine.RootContext().SetContextProperty("catalogState", state.QObject)
 	find := func(queryContext context.Context, query string) []search.Record {
+		if search.DefaultPolicy().Normalize(query) == "" {
+			select {
+			case <-queryContext.Done():
+				return nil
+			case <-homeReady:
+			}
+		}
 		select {
 		case <-queryContext.Done():
 			return nil

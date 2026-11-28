@@ -41,8 +41,8 @@ func (s *ThemeSuite) TestActualVersionRepresentationsAndDefaults() {
 	catalog, err := Bundled()
 	s.Require().NoError(err)
 	s.Len(catalog.List(Dark), 73)
-	s.Len(catalog.List(Light), 33)
-	s.Len(catalog.List(""), 106)
+	s.Len(catalog.List(Light), 34)
+	s.Len(catalog.List(""), 107)
 	versions := map[string]int{}
 	for _, entry := range catalog.List("") {
 		parsed, parseErr := Parse([]byte(entry.Original))
@@ -50,8 +50,10 @@ func (s *ThemeSuite) TestActualVersionRepresentationsAndDefaults() {
 		s.Equal(entry.Theme, parsed)
 		versions[entry.Version]++
 	}
-	s.Equal(map[string]int{"1": 13, `"1"`: 93}, versions)
-	for id, appearance := range map[string]Appearance{DefaultDarkID: Dark, DefaultLightID: Light} {
+	s.Equal(map[string]int{"1": 13, `"1"`: 94}, versions)
+	for id, appearance := range map[string]Appearance{
+		DefaultDarkID: Dark, DefaultLightID: Light,
+	} {
 		entry, found := catalog.Lookup(id)
 		s.Require().True(found)
 		s.Equal(appearance, entry.Appearance)

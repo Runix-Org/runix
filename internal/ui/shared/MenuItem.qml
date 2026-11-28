@@ -30,14 +30,6 @@ MenuItem {
             color: control.highlighted ? runixControlStyle.selectedRow : "transparent"
         }
         Rectangle {
-            width: 2
-            anchors.left: parent.left
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            color: runixControlStyle.selectionMarker
-            visible: control.highlighted
-        }
-        Rectangle {
             anchors.fill: parent
             color: control.hovered && !control.highlighted && control.enabled ? runixControlStyle.hover : "transparent"
         }

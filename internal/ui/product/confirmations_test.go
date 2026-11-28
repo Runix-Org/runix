@@ -47,6 +47,8 @@ ApplicationWindow {
     readonly property bool cancelFocused: dialog.item && dialog.item.cancelControl.activeFocus
     readonly property bool confirmFocused: dialog.item && dialog.item.confirmControl.activeFocus
     readonly property bool dialogActive: dialog.item && dialog.item.active
+    readonly property bool decisionControlsVisible: dialog.item
+        && (dialog.item.cancelControl.visible || dialog.item.confirmControl.visible)
     readonly property bool decisionHitAreas: dialog.item && dialog.item.cancelControl
         && dialog.item.confirmControl && dialog.item.cancelControl.width > 0 && dialog.item.confirmControl.width > 0
     readonly property bool bodyFits: dialog.item && dialog.item.popup.contentItem.children[0].contentHeight
@@ -122,11 +124,14 @@ ApplicationWindow {
 		}
 		switch stage {
 		case 0:
+			s.False(root.Property("decisionControlsVisible").ToBool(),
+				"decisions must be hidden before any request")
 			submit()
 		case 1:
 			if !root.Property("cancelFocused").ToBool() {
 				return
 			}
+			s.True(root.Property("decisionControlsVisible").ToBool(), "an open dialog must show its decisions")
 			s.True(root.Property("decisionHitAreas").ToBool(), "both decisions need nonzero pointer hit areas")
 			s.True(root.Property("bodyFits").ToBool(), "short confirmation must not scroll")
 			s.True(root.Property("buttonsAtRight").ToBool(), "decision group must align right")
@@ -155,6 +160,8 @@ ApplicationWindow {
 			if root.Property("dialogActive").ToBool() {
 				return
 			}
+			s.False(root.Property("decisionControlsVisible").ToBool(),
+				"confirmed decisions must leave the host scene")
 			send(qt.QEvent__KeyPress, qt.Key_Escape, qt.NoModifier)
 			submit()
 		case 6:
@@ -185,6 +192,12 @@ ApplicationWindow {
 			}
 			key(qt.Key_Return, qt.NoModifier)
 			outcome(confirmation.Cancelled)
+		case 9:
+			if root.Property("dialogActive").ToBool() {
+				return
+			}
+			s.False(root.Property("decisionControlsVisible").ToBool(),
+				"cancelled decisions must leave the host scene")
 			timer.Stop()
 			qt.QCoreApplication_Quit()
 		}
@@ -192,5 +205,5 @@ ApplicationWindow {
 	})
 	timer.Start(30)
 	s.Equal(0, qt.QApplication_Exec())
-	s.Equal(9, stage)
+	s.Equal(10, stage)
 }

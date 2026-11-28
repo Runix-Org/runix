@@ -66,6 +66,7 @@ QtObject {
     readonly property int headingSize: 18
     readonly property int titleSize: 20
     readonly property int sectionSpacing: 24
+    readonly property int resultTitleSize: 14
     readonly property int resultSectionSize: 12
     readonly property int resultSectionSpacing: 8
     readonly property int textBadgeSize: 12

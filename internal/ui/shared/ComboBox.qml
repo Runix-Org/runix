@@ -125,14 +125,6 @@ ComboBox {
                 color: row.highlighted ? runixControlStyle.selectedRow : "transparent"
             }
             Rectangle {
-                width: 2
-                anchors.left: parent.left
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                color: runixControlStyle.selectionMarker
-                visible: row.highlighted
-            }
-            Rectangle {
                 anchors.fill: parent
                 color: row.hovered && !row.highlighted && row.enabled ? runixControlStyle.hover : "transparent"
             }
@@ -178,6 +170,7 @@ ComboBox {
                 : standardList.contentHeight
             ListView {
                 id: standardList
+                visible: !control.searchable
                 anchors.fill: parent
                 clip: true
                 model: control.searchable || !comboPopup.visible ? null : control.delegateModel
@@ -219,6 +212,7 @@ ComboBox {
             ListView {
                 id: searchList
                 objectName: "comboSearchResults"
+                visible: control.searchable
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
@@ -247,14 +241,6 @@ ComboBox {
                         Rectangle {
                             anchors.fill: parent
                             color: searchRow.highlighted ? runixControlStyle.selectedRow : "transparent"
-                        }
-                        Rectangle {
-                            width: 2
-                            anchors.left: parent.left
-                            anchors.top: parent.top
-                            anchors.bottom: parent.bottom
-                            color: runixControlStyle.selectionMarker
-                            visible: searchRow.highlighted
                         }
                         Rectangle {
                             anchors.fill: parent

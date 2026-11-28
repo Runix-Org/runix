@@ -43,12 +43,6 @@ FocusScope {
         radius: runixControlStyle.radius
         color: root.selected ? activeAppearance.surfaces.selected
             : tap.pressed ? runixControlStyle.press : hover.hovered ? runixControlStyle.hover : "transparent"
-        Rectangle {
-            width: 2
-            height: parent.height
-            color: activeAppearance.foregrounds["selection-marker"]
-            visible: root.selected
-        }
     }
     Rectangle {
         anchors.fill: parent

@@ -19,6 +19,8 @@ const sessionQueueSize = 32
 // Snapshot is immutable after publication; callers must not modify its maps.
 // LastSuccess contains only known UTC Unix millisecond timestamps.
 type Snapshot struct {
+	// Loading covers the initial statistics and favorite reads, including failure completion.
+	Loading     bool
 	Counts      map[string]int64
 	LastSuccess map[string]int64
 	Frecency    map[string]frecency.Value
@@ -33,6 +35,8 @@ type sessionStore interface {
 
 type Session struct {
 	mu                       sync.Mutex
+	loading                  bool
+	preferencesLoading       bool
 	counts                   map[string]int64
 	lastSuccess              map[string]int64
 	frecencyValues           map[string]frecency.Value
@@ -85,6 +89,7 @@ func newSessionAt(changed func(), open func(context.Context) (sessionStore, erro
 	s := &Session{
 		counts: make(map[string]int64), lastSuccess: make(map[string]int64),
 		frecencyValues: make(map[string]frecency.Value),
+		loading:        true,
 		queue:          make(chan SuccessEvent, sessionQueueSize),
 		stop:           make(chan struct{}), done: make(chan struct{}), changed: changed, cancel: cancel, now: now,
 	}
@@ -183,7 +188,8 @@ func (s *Session) publishLocked() {
 		}
 	}
 	s.view.Store(&Snapshot{
-		Counts: maps.Clone(s.counts), LastSuccess: maps.Clone(s.lastSuccess),
+		Loading: s.loading || s.preferencesLoading,
+		Counts:  maps.Clone(s.counts), LastSuccess: maps.Clone(s.lastSuccess),
 		Frecency: maps.Clone(s.frecencyValues), Warning: warning,
 	})
 }
@@ -198,6 +204,7 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 	cancel()
 	if err != nil {
 		s.mu.Lock()
+		s.loading = false
 		pendingDeletes := len(s.learningDeletes)
 		s.learningDeletes = nil
 		s.learningUnavailable = true
@@ -227,12 +234,18 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 	}
 	var preferences *Preferences
 	if storeWithPreferences, ok := store.(preferenceStore); ok {
+		s.mu.Lock()
+		s.preferencesLoading = true
+		s.mu.Unlock()
 		preferencesReady := make(chan struct{})
 		preferences = newPreferences(storeWithPreferences, func() {
 			<-preferencesReady
 			snapshot := preferences.Snapshot()
 			s.preferencesView.Store(snapshot)
 			s.mu.Lock()
+			if snapshot.Known() || snapshot.Err() != nil {
+				s.preferencesLoading = false
+			}
 			if snapshot.Operation().Err != nil {
 				s.preferenceWarning = "Favorites could not be saved. Check the state database and try again. " +
 					snapshot.Operation().Err.Error()
@@ -280,9 +293,13 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 	loaded, err := store.Load(ctx)
 	cancel()
 	if err != nil {
+		s.mu.Lock()
+		s.loading = false
+		s.mu.Unlock()
 		s.setWarning("Launch statistics could not be loaded. Session statistics remain unsaved.", err)
 	} else {
 		s.mu.Lock()
+		s.loading = false
 		s.rankingKnown = true
 		_, s.rankingSupported = store.(rankingResetStore)
 		s.publishRankingKnownLocked()

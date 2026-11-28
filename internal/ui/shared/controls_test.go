@@ -29,6 +29,32 @@ func (s *ControlsSuite) TestPopupAndActionPanelFocusAndDispatch() {
 	defer appearance.Delete()
 	defer engine.Delete()
 	s.Require().NoError(shared.Install(engine))
+	clickSerial := 0
+	clicks := qt.NewQTimer2(engine.QObject)
+	clicks.OnTimeout(func() {
+		if len(engine.RootObjects()) == 0 {
+			return
+		}
+		root := engine.RootObjects()[0]
+		serial := root.Property("clickSerial").ToInt()
+		if serial == clickSerial {
+			return
+		}
+		clickSerial = serial
+		position := qt.NewQPointF()
+		defer position.Delete()
+		position.SetX(root.Property("clickX").ToDouble())
+		position.SetY(root.Property("clickY").ToDouble())
+		press := qt.NewQMouseEvent(qt.QEvent__MouseButtonPress, position,
+			qt.LeftButton, qt.LeftButton, qt.NoModifier)
+		qt.QCoreApplication_SendEvent(root, press.QEvent)
+		press.Delete()
+		release := qt.NewQMouseEvent(qt.QEvent__MouseButtonRelease, position,
+			qt.LeftButton, qt.NoButton, qt.NoModifier)
+		qt.QCoreApplication_SendEvent(root, release.QEvent)
+		release.Delete()
+	})
+	clicks.Start(10)
 	engine.LoadData([]byte(`import QtQuick
 import QtQuick.Controls
 ApplicationWindow {
@@ -42,6 +68,16 @@ ApplicationWindow {
     property int stateActions: 0
     property int activations: 0
     property int activatedIndex: -1
+    property int clickSerial: 0
+    property real clickX: 0
+    property real clickY: 0
+    function clickChoice(index) {
+        const point = choice.item.popup.contentItem.mapToItem(window.contentItem,
+            choice.item.width / 2, index * 36 + 18)
+        clickX = point.x
+        clickY = point.y
+        clickSerial++
+    }
     Loader {
         id: emptyState
         width: 240
@@ -209,6 +245,40 @@ ApplicationWindow {
                 break
             case 10:
                 if (emptyState.item.actionControl) { window.finish("missing action retained a button"); return }
+                emptyState.visible = false
+                choice.item.searchable = false
+                choice.item.model = ["System", "Light", "Dark"]
+                choice.item.currentIndex = 2
+                choice.item.popup.open()
+                break
+            case 11:
+                window.clickChoice(1)
+                break
+            case 12:
+                if (window.activations !== 2 || window.activatedIndex !== 1 || choice.item.currentIndex !== 1
+                        || choice.item.popup.visible) {
+                    window.finish("pointer did not select Light in the ordinary popup"); return
+                }
+                choice.item.popup.open()
+                break
+            case 13:
+                window.clickChoice(2)
+                break
+            case 14:
+                if (window.activations !== 3 || window.activatedIndex !== 2 || choice.item.currentIndex !== 2
+                        || choice.item.popup.visible) {
+                    window.finish("pointer did not select Dark in the ordinary popup"); return
+                }
+                choice.item.popup.open()
+                break
+            case 15:
+                window.clickChoice(0)
+                break
+            case 16:
+                if (window.activations !== 4 || window.activatedIndex !== 0 || choice.item.currentIndex !== 0
+                        || choice.item.popup.visible) {
+                    window.finish("pointer did not select System in the ordinary popup"); return
+                }
                 window.finish("ok")
             }
         }

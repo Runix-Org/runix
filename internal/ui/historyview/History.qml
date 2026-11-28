@@ -203,12 +203,6 @@ FocusScope {
                         onDoubleClicked: root.openSelected()
                         background: Rectangle {
                             color: rowDelegate.highlighted ? activeAppearance.surfaces.selected : runixControlStyle.wash(rowDelegate)
-                            Rectangle {
-                                width: 2
-                                height: parent.height
-                                visible: rowDelegate.highlighted
-                                color: activeAppearance.foregrounds["selection-marker"]
-                            }
                         }
                         contentItem: RowLayout {
                             spacing: 8

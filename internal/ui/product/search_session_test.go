@@ -146,8 +146,11 @@ const searchSessionDriver = `
             case 0:
                 if (!window.shortcutStartupResolved || window.searchInfo.loading || !rows) return
                 if (window.searchInfo.count !== 243) return
-                // Startup publications preserve an early provider's viewport; reveal the fixture explicitly.
-                rows.select(0)
+                if (window.searchInfo.selected_index !== 0
+                        || window.searchInfo.selected_id !== window.searchInfo.row_ids[0]
+                        || Math.abs(rows.view.contentY - rows.view.originY) > 0.5) {
+                    fail("startup did not select the first row at the beginning"); return
+                }
                 const initial = rows.view.itemAtIndex(0)
                 if (!initial || !initial.pinned || initial.title !== "Session 239") return
                 if (initial.homeSection !== "Favorites") { fail("missing favorite header"); return }

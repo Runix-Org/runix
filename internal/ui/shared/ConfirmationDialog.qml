@@ -113,7 +113,8 @@ Item {
             item.width = Qt.binding(function() { return Math.min(400, 480, Math.max(0, root.hostWindow ? root.hostWindow.width - 32 : 400)) })
             item.x = Qt.binding(function() { return ((root.hostWindow ? root.hostWindow.width : 0) - item.width) / 2 })
             item.y = Qt.binding(function() { return ((root.hostWindow ? root.hostWindow.height : 0) - item.height) / 2 })
-            item.contentItem = dialogContent.createObject(item)
+            // Let Popup adopt the content instead of attaching it to the host scene.
+            item.contentItem = dialogContent.createObject(null)
             item.height = Qt.binding(function() { return item.contentItem.implicitHeight + item.topPadding + item.bottomPadding })
             item.enter = enterTransition.createObject(item)
             item.exit = exitTransition.createObject(item)

@@ -22,7 +22,6 @@ FocusScope {
             y: root.info.selected_index * 36 - table.contentY
             visible: root.info.selected_index >= 0
             color: runixControlStyle.selectedRow
-            Rectangle { width: 2; height: parent.height; color: runixControlStyle.selectionMarker }
         }
         Rectangle {
             width: parent.width

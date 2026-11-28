@@ -210,11 +210,6 @@ Item {
                         height: 36
                         color: row.modelData.id === root.selectedActionId ? runixControlStyle.selectedRow
                             : root.eligible(row.modelData) && mouse.containsMouse ? runixControlStyle.hover : "transparent"
-                        Rectangle {
-                            width: 2; anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                            color: runixControlStyle.selectionMarker
-                            visible: row.modelData.id === root.selectedActionId
-                        }
                     }
                     Row {
                         anchors.left: parent.left

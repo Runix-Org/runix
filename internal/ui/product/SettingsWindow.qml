@@ -565,11 +565,6 @@ ApplicationWindow {
                                         : categoryButton.item && categoryButton.item.down ? runixControlStyle.press
                                         : categoryButton.item && categoryButton.item.hovered ? runixControlStyle.hover : "transparent"
                                 }
-                                Rectangle {
-                                    width: 2; height: parent.height - 12; y: 6
-                                    visible: category.selected
-                                    color: runixControlStyle.selectionMarker
-                                }
                                 Loader {
                                     id: categoryButton
                                     objectName: "settings-" + category.modelData.id
@@ -1053,14 +1048,6 @@ ApplicationWindow {
                         color: searchRow.selected ? runixControlStyle.selectedRow
                             : resultMouse.pressed ? runixControlStyle.press
                             : resultMouse.containsMouse ? runixControlStyle.hover : "transparent"
-                    }
-                    Rectangle {
-                        width: 2
-                        anchors.left: parent.left
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        visible: searchRow.selected
-                        color: runixControlStyle.selectionMarker
                     }
                     Column {
                         id: resultText

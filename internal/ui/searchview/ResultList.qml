@@ -4,11 +4,13 @@ import QtQuick.Controls
 FocusScope {
     id: root
     property var state: null
-    readonly property var info: state ? JSON.parse(state.snapshot) : ({loading: true, selected_index: -1})
+    readonly property var info: state ? JSON.parse(state.snapshot)
+        : ({loading: true, selected_index: -1, query_revision: 0, rows_revision: 0, reveal_revision: 0})
     property int iconSize: 32
     readonly property int rowSpacing: 10
     readonly property int textSpacing: 8
     readonly property int rowPadding: 8
+    readonly property int rowHorizontalPadding: 12
     readonly property int rowHeight: Math.max(44, iconSize + 12)
     readonly property int keyboardContextRows: 2
     property int delegateCount: 0
@@ -248,8 +250,8 @@ FocusScope {
                 id: sectionLabel
                 anchors.left: parent.left
                 anchors.right: parent.right
-                anchors.leftMargin: root.rowPadding
-                anchors.rightMargin: root.rowPadding
+                anchors.leftMargin: root.rowHorizontalPadding
+                anchors.rightMargin: root.rowHorizontalPadding
                 anchors.verticalCenter: parent.verticalCenter
                 text: parent.section
                 textFormat: Text.PlainText
@@ -292,6 +294,8 @@ FocusScope {
             width: list.width
             height: root.rowHeight
             padding: root.rowPadding
+            leftPadding: root.rowHorizontalPadding
+            rightPadding: root.rowHorizontalPadding
             Accessible.name: title
             Accessible.description: (subtitle ? subtitle + ", " : "") + type
                 + (userAlias ? ", Alias: " + userAlias : "") + (pinned ? ", Pinned to Favorites" : "")
@@ -305,12 +309,6 @@ FocusScope {
                     anchors.fill: parent
                     color: row.highlighted ? activeAppearance.surfaces.selected
                         : runixControlStyle.wash(pointer)
-                }
-                Rectangle {
-                    width: 2
-                    height: parent.height
-                    visible: row.highlighted
-                    color: activeAppearance.foregrounds["selection-marker"]
                 }
             }
             contentItem: Row {
@@ -338,6 +336,8 @@ FocusScope {
                         anchors.verticalCenter: parent.verticalCenter
                         text: row.renderedTitle
                         textFormat: row.titleMatches.length ? Text.StyledText : Text.PlainText
+                        font.pixelSize: runixControlStyle.resultTitleSize
+                        font.weight: Font.Medium
                         color: row.enabled ? runixControlStyle.text : runixControlStyle.disabled
                         elide: Text.ElideRight
                         maximumLineCount: 1

@@ -4,7 +4,7 @@ import QtQuick.Layouts
 
 Item {
     id: root
-    implicitHeight: Math.max(36, primaryButton.implicitHeight + 1,
+    implicitHeight: Math.max(40, primaryButton.implicitHeight + 1,
         secondaryButton.implicitHeight + 1, actionsButton.implicitHeight + 1)
     property var actions: []
     property bool allowed: true
