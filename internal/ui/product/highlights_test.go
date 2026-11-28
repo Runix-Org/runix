@@ -62,6 +62,7 @@ const highlightsDriver = `
         repeat: true
         property int stage: 0
         property int ticks: 0
+        property var retainedRow: null
         function fail(message) {
             running = false
             console.error("Highlight regression: " + message)
@@ -98,6 +99,7 @@ const highlightsDriver = `
                         || row.height !== rows.rowHeight || row.title_width <= 0) {
                     fail("alias highlight or row geometry changed: " + JSON.stringify(row)); return
                 }
+                retainedRow = rows.view.itemAtIndex(row.index)
                 window.searchContext.submitQuery("Omega")
                 stage = 2
                 return
@@ -106,6 +108,9 @@ const highlightsDriver = `
                 if (window.searchInfo.loading) return
                 const row = rows.inspect().visible_rows.find(item => item.title.indexOf("Literal") >= 0)
                 if (!row) return
+                if (rows.view.itemAtIndex(row.index) !== retainedRow) {
+                    fail("surviving result was recreated while filtering"); return
+                }
                 if (row.title_ranges.length !== 1 || row.rendered_title.indexOf("<b>Omega</b>") < 0
                         || row.rendered_title.indexOf("<b>Alpha</b>") >= 0) {
                     fail("query replacement retained stale evidence"); return

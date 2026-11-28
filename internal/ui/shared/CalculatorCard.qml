@@ -4,8 +4,8 @@ import QtQuick.Layouts
 
 FocusScope {
     id: root
-    property var state: null
-    property var info: state ? JSON.parse(state.snapshot) : ({visible: false})
+    property var info: ({visible: false})
+    property bool inputAllowed: true
     property bool selected: false
     property bool helpAllowed: true
     readonly property Item helpControl: help.item
@@ -15,6 +15,7 @@ FocusScope {
     Accessible.name: info.copyable ? "Copy answer" : "Calculator result"
     Accessible.description: (info.expression || "") + ": " + (info.answer || "")
     Accessible.onPressAction: {
+        if (!inputAllowed) return
         selectionRequested()
         activated({input_revision: info.input_revision, result_revision: info.result_revision})
     }
@@ -27,11 +28,13 @@ FocusScope {
     Keys.onUpPressed: function(event) { moved(-1); event.accepted = true }
     Keys.onDownPressed: function(event) { moved(1); event.accepted = true }
     Keys.onReturnPressed: function(event) {
-        if (!event.isAutoRepeat) activated({input_revision: info.input_revision, result_revision: info.result_revision})
+        if (inputAllowed && !event.isAutoRepeat)
+            activated({input_revision: info.input_revision, result_revision: info.result_revision})
         event.accepted = true
     }
     Keys.onEnterPressed: function(event) {
-        if (!event.isAutoRepeat) activated({input_revision: info.input_revision, result_revision: info.result_revision})
+        if (inputAllowed && !event.isAutoRepeat)
+            activated({input_revision: info.input_revision, result_revision: info.result_revision})
         event.accepted = true
     }
     Rectangle {
@@ -66,6 +69,7 @@ FocusScope {
         HoverHandler { id: hover }
         TapHandler {
             id: tap
+            enabled: root.inputAllowed
             acceptedButtons: Qt.LeftButton
             onPressedChanged: if (pressed) {
                 root.pressedRevision = {input_revision: root.info.input_revision,

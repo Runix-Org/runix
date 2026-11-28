@@ -150,6 +150,9 @@ ApplicationWindow {
     property var searchContext: null
     property var calculatorContext: null
     property var selectedTarget: ({kind: "launchable"})
+    property var calculatorPresentation: ({visible: false})
+    property string presentedTargetKind: "launchable"
+    property var searchFooterActions: []
     readonly property var searchInfo: searchContext ? searchContext.info : ({})
     property var favoriteInfo: ({known: false, pending: false, operation: 0})
     property var aliasInfo: ({known: false, pending: false, operation: 0})
@@ -192,6 +195,23 @@ ApplicationWindow {
     }
     readonly property var calculatorInfo: calculatorContext && calculatorContext.state
         ? JSON.parse(calculatorContext.state.snapshot) : ({visible: false})
+    readonly property bool calculatorPending: !!searchContext
+        && (calculatorInfo.input_revision !== searchContext.calculatorInputRevision || calculatorInfo.status === "loading")
+    readonly property bool searchPresentationPending: !!searchInfo.loading
+        || (calculatorPending && presentedTargetKind === "calculator"
+            && searchContext.deliberateMoveRevision !== searchContext.calculatorInputRevision)
+    function updateResultPresentation() {
+        if (!searchContext) return
+        // Each producer commits its own complete display; actions still use the live snapshots.
+        if (!calculatorPending) calculatorPresentation = calculatorInfo
+        if (searchPresentationPending) return
+        presentedTargetKind = selectedTarget.kind
+        searchFooterActions = baseContextActions
+    }
+    onSearchPresentationPendingChanged: updateResultPresentation()
+    onCalculatorInfoChanged: updateResultPresentation()
+    onSelectedTargetChanged: updateResultPresentation()
+    onBaseContextActionsChanged: updateResultPresentation()
     readonly property var shortcutContext: shortcutPanel.count ? shortcutPanel.itemAt(0) : null
     readonly property var shortcutFormInfo: shortcutForm.item ? shortcutForm.item.info : ({active: false})
     readonly property var aliasFormInfo: aliasForm.item ? aliasForm.item.info : ({active: false})
@@ -460,6 +480,7 @@ ApplicationWindow {
                 : historyOpen && historyPanel.item ? historyPanel.item.selectedEntry : notifications.item.currentEntry
             return notifications.item.dispatchFor(captured.notificationAction, entry)
         }
+        if (actionSurface === "search" && searchPresentationPending) return false
         if (actionSurface === "search" && current.id === "configure-settings") {
             if (onboarding || !searchContext || !isSettingsCommand(searchInfo)
                     || searchInfo.loading || !searchInfo.activation_enabled) return false
@@ -519,6 +540,7 @@ ApplicationWindow {
         return true
     }
     function toggleActions() {
+        if (actionSurface === "search" && searchPresentationPending) return
         if (actionPanel.item && contextualInputAllowed && !onboarding && contextActions.length)
             actionPanel.item.toggle()
     }
@@ -718,6 +740,7 @@ ApplicationWindow {
         enabled: !window.confirmationActive || !window.decisionHost || window.decisionHost === window
         anchors.fill: parent
         anchors.margins: 16
+        anchors.bottomMargin: 0
         spacing: 8
         RowLayout {
             visible: window.historyOpen || window.shortcutFormOpen || window.aliasFormOpen || window.onboarding
@@ -897,6 +920,7 @@ ApplicationWindow {
                                 window.selectedTarget = {kind: "launchable"}
                                 if (results.item && results.item.info.selected_index < 0) results.item.select(0)
                             }
+                            window.updateResultPresentation()
                         }
                         property int calculatorInputRevision: 0
                         readonly property bool calculatorActive: window.visible && catalog.visible
@@ -942,7 +966,7 @@ ApplicationWindow {
                             function onOnboardingChanged() { search.updateCalculatorActive() }
                         }
                         function activatePrimary(target) {
-                            if (selectedTarget.kind === "calculator" && searchInfo.loading) return
+                            if (window.searchPresentationPending) return
                             if (selectedTarget.kind === "calculator") {
                                 if (actionInputAllowed && calculatorContext && calculatorInfo.copyable
                                         && calculatorInfo.input_revision === calculatorInputRevision)
@@ -1037,11 +1061,17 @@ ApplicationWindow {
                                 id: calculatorCard
                                 objectName: "calculator-card"
                                 Layout.fillWidth: true
-                                visible: !!window.calculatorInfo.visible
+                                visible: !!window.calculatorPresentation.visible
                                 sourceComponent: runixCalculatorCardComponent
                                 onLoaded: {
-                                    item.state = model
-                                    item.selected = Qt.binding(function() { return window.selectedTarget.kind === "calculator" })
+                                    item.info = Qt.binding(function() { return window.calculatorPresentation })
+                                    item.inputAllowed = Qt.binding(function() {
+                                        return window.actionInputAllowed && !window.searchInfo.loading
+                                            && !window.calculatorPending
+                                    })
+                                    item.selected = Qt.binding(function() {
+                                        return window.presentedTargetKind === "calculator"
+                                    })
                                     item.helpAllowed = Qt.binding(function() { return window.actionInputAllowed })
                                     item.helpRequested.connect(function() {
                                         if (window.actionInputAllowed && window.calculatorInfo.visible)
@@ -1071,12 +1101,19 @@ ApplicationWindow {
                             sourceComponent: resultListComponent
                             onLoaded: {
                                 item.state = model
+                                item.additionalResultsPending = Qt.binding(function() {
+                                    return window.calculatorPending
+                                })
+                                item.additionalResultsVisible = Qt.binding(function() {
+                                    return !!window.calculatorPresentation.visible
+                                })
                                 item.visible = Qt.binding(function() {
-                                    return !window.calculatorInfo.visible || results.item.info.count > 0
+                                    return !window.calculatorPresentation.visible || results.item.info.count > 0
+                                        || results.item.searchProgressVisible
                                 })
                                 item.providerLoading = Qt.binding(function() { return catalog.loading })
                                 item.selectionVisible = Qt.binding(function() {
-                                    return window.selectedTarget.kind === "launchable"
+                                    return window.presentedTargetKind === "launchable"
                                 })
                                 item.onMoveBoundary = function(delta) {
                                     if (delta < 0 && calculatorInfo.visible) {
@@ -1102,7 +1139,6 @@ ApplicationWindow {
             id: contextFooter
             objectName: "context-footer"
             Layout.fillWidth: true
-            Layout.preferredHeight: 36
             sourceComponent: runixActionFooterComponent
             onLoaded: {
                 window.bindNotificationFooter(item, window)
@@ -1114,11 +1150,20 @@ ApplicationWindow {
                     return window.aliasFormOpen ? window.aliasFormInfo.icon
                         : window.shortcutFormOpen ? shortcutFormIcon : ""
                 })
-                item.actions = Qt.binding(function() { return window.notificationFocused ? [] : window.baseContextActions })
+                item.actions = Qt.binding(function() {
+                    return window.notificationFocused ? [] : window.actionSurface === "search"
+                        ? window.searchFooterActions : window.baseContextActions
+                })
+                item.presentationPending = Qt.binding(function() {
+                    return window.actionSurface === "search" && window.searchPresentationPending
+                })
                 item.secondaryActionID = Qt.binding(function() {
                     return window.aliasFormOpen ? "cancel-alias" : ""
                 })
-                item.actionsAvailable = Qt.binding(function() { return window.contextActions.length > 0 })
+                item.actionsAvailable = Qt.binding(function() {
+                    return window.actionSurface === "search" && window.searchPresentationPending
+                        ? window.searchFooterActions.length > 0 : window.contextActions.length > 0
+                })
                 item.notificationAction = Qt.binding(function() { return window.footerNotificationAction })
                 item.notificationTriggered.connect(function(action) {
                     window.dispatchContextAction(action, action.context)

@@ -7,6 +7,7 @@ Item {
     property string text: ""
     property string accessibleText: text
     property bool compact: false
+    property bool presentationEnabled: enabled
     property real spacing: runixControlStyle.spacing / 2
     implicitHeight: content.implicitHeight
     implicitWidth: {
@@ -38,6 +39,7 @@ Item {
     }
     Flow {
         id: content
+        anchors.verticalCenter: parent.verticalCenter
         width: root.width > 0 ? root.width : implicitWidth
         spacing: root.spacing
         flow: Flow.LeftToRight
@@ -54,7 +56,7 @@ Item {
             delegate: Rectangle {
                 required property var modelData
                 implicitWidth: label.implicitWidth + (modelData.separator ? 0 : root.compact ? 10 : 14)
-                implicitHeight: label.implicitHeight + (modelData.separator ? 0 : 6)
+                implicitHeight: label.implicitHeight + 6
                 width: implicitWidth
                 height: implicitHeight
                 radius: runixControlStyle.radius
@@ -66,7 +68,7 @@ Item {
                     anchors.centerIn: parent
                     text: modelData.key
                     textFormat: Text.PlainText
-                    color: root.enabled ? runixControlStyle.text : runixControlStyle.disabled
+                    color: root.presentationEnabled ? runixControlStyle.text : runixControlStyle.disabled
                     font.bold: true
                 }
             }

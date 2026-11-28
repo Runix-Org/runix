@@ -470,6 +470,7 @@ ApplicationWindow {
         enabled: !owner.confirmationActive || !owner.decisionHost || owner.decisionHost === settings
         anchors.fill: parent
         anchors.margins: runixControlStyle.contentInset
+        anchors.bottomMargin: 0
         spacing: runixControlStyle.formRowSpacing
         RowLayout {
             Layout.fillWidth: true
@@ -1127,7 +1128,6 @@ ApplicationWindow {
             id: contextFooter
             objectName: "context-footer"
             Layout.fillWidth: true
-            Layout.preferredHeight: 36
             sourceComponent: runixActionFooterComponent
             onLoaded: {
                 item.secondaryActionID = Qt.binding(function() {

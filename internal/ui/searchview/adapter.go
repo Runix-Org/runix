@@ -74,18 +74,19 @@ type rangeJSON struct{ title, alias string }
 
 // Adapter owns models and the search controller. All methods run on the GUI thread.
 type Adapter struct {
-	state      *qt.QAbstractListModel
-	rows       *qt.QAbstractListModel
-	root       *qt.QModelIndex
-	controller *search.Controller
-	records    []search.Record
-	ranges     []rangeJSON
-	value      snapshot
-	activate   func(Activation)
-	selected   func(string)
-	stopped    bool
-	revealID   string
-	icons      *icons.Source
+	state        *qt.QAbstractListModel
+	rows         *qt.QAbstractListModel
+	root         *qt.QModelIndex
+	controller   *search.Controller
+	records      []search.Record
+	ranges       []rangeJSON
+	rowPositions map[string]int
+	value        snapshot
+	activate     func(Activation)
+	selected     func(string)
+	stopped      bool
+	revealID     string
+	icons        *icons.Source
 }
 
 // Install exposes searchState, searchRows and the embedded resultListComponent.
@@ -299,16 +300,117 @@ func (a *Adapter) changeQuery(text string) bool {
 	return true
 }
 
-func (a *Adapter) beginRowsReset() {
-	a.value.RowsRevision++
-	// Let QML capture the old identity-relative viewport before Qt drops delegates.
-	a.publish()
-	a.rows.BeginResetModel()
+func (a *Adapter) refreshRowData(first, last int, roles []int) {
+	if first > last {
+		return
+	}
+	top := a.rows.Index(first, 0, a.root)
+	bottom := a.rows.Index(last, 0, a.root)
+	runtime.SetFinalizer(top, nil)
+	runtime.SetFinalizer(bottom, nil)
+	defer top.Delete()
+	defer bottom.Delete()
+	a.rows.DataChanged2(top, bottom, roles)
 }
 
 func (a *Adapter) resetRows() {
-	a.beginRowsReset()
-	a.rows.EndResetModel()
+	a.refreshRowData(0, len(a.records)-1, []int{iconRole})
+}
+
+// updateRows retains surviving delegates and their artwork across query snapshots.
+func (a *Adapter) updateRows(records []search.Record) {
+	if a.rowPositions == nil {
+		a.rowPositions = make(map[string]int, len(records))
+	}
+	clear(a.rowPositions)
+	for index, record := range records {
+		a.rowPositions[record.ID] = index
+	}
+	for end := len(a.records); end > 0; {
+		last := end - 1
+		if _, exists := a.rowPositions[a.records[last].ID]; exists {
+			end--
+			continue
+		}
+		first := last
+		for first > 0 {
+			if _, exists := a.rowPositions[a.records[first-1].ID]; exists {
+				break
+			}
+			first--
+		}
+		a.rows.BeginRemoveRows(a.root, first, last)
+		a.records = slices.Delete(a.records, first, end)
+		a.ranges = slices.Delete(a.ranges, first, end)
+		a.rows.EndRemoveRows()
+		end = first
+	}
+	// Positions are maintained only for surviving rows; new rows arrive in final order.
+	clear(a.rowPositions)
+	for index, record := range a.records {
+		a.rowPositions[record.ID] = index
+	}
+	if additional := len(records) - len(a.records); additional > 0 {
+		a.records = slices.Grow(a.records, additional)
+		a.ranges = slices.Grow(a.ranges, additional)
+	}
+	for index, record := range records {
+		ranges := rangeJSON{title: encodeRanges(record.TitleRanges), alias: encodeRanges(record.AliasRanges)}
+		position, exists := a.rowPositions[record.ID]
+		if !exists {
+			a.rows.BeginInsertRows(a.root, index, index)
+			a.records = slices.Insert(a.records, index, record)
+			a.ranges = slices.Insert(a.ranges, index, ranges)
+			a.rows.EndInsertRows()
+		} else if position != index {
+			a.rows.BeginMoveRows(a.root, position, position, a.root, index)
+			moved, movedRanges := a.records[position], a.ranges[position]
+			copy(a.records[index+1:position+1], a.records[index:position])
+			copy(a.ranges[index+1:position+1], a.ranges[index:position])
+			a.records[index], a.ranges[index] = moved, movedRanges
+			a.rows.EndMoveRows()
+		}
+		if !exists || position != index {
+			end := position
+			if !exists {
+				end = len(a.records) - 1
+			}
+			for current := index; current <= end; current++ {
+				a.rowPositions[a.records[current].ID] = current
+			}
+		}
+		old := a.records[index]
+		oldRanges := a.ranges[index]
+		a.records[index], a.ranges[index] = record, ranges
+		oldValues := [...]string{
+			old.Title, old.Subtitle, old.Type, old.Section, old.Alias,
+			oldRanges.title, oldRanges.alias,
+		}
+		newValues := [...]string{
+			record.Title, record.Subtitle, record.Type, record.Section, record.Alias,
+			ranges.title, ranges.alias,
+		}
+		valueRoles := [...]int{
+			titleRole, subtitleRole, typeRole, sectionRole, aliasRole,
+			titleRangeRole, aliasRangeRole,
+		}
+		var changed [9]int
+		roles := changed[:0]
+		for field := range oldValues {
+			if oldValues[field] != newValues[field] {
+				roles = append(roles, valueRoles[field])
+			}
+		}
+		if old.Pinned != record.Pinned {
+			roles = append(roles, pinnedRole)
+		}
+		if old.IconName != record.IconName || old.IconPath != record.IconPath {
+			roles = append(roles, iconRole)
+		}
+		if len(roles) > 0 {
+			a.refreshRowData(index, index, roles)
+		}
+	}
 }
 
 func encodeRanges(ranges []search.TextRange) string {
@@ -330,12 +432,10 @@ func (a *Adapter) apply(update search.Update) {
 	selected := a.value.SelectedID
 	previous := a.value.SelectedIndex
 	a.value.ExactAliasID = ""
-	a.beginRowsReset()
-	a.records = update.Records
-	a.ranges = slices.Grow(a.ranges[:0], len(a.records))[:len(a.records)]
-	for index, record := range a.records {
-		a.ranges[index] = rangeJSON{title: encodeRanges(record.TitleRanges), alias: encodeRanges(record.AliasRanges)}
-	}
+	a.value.RowsRevision++
+	// Capture the identity-relative viewport before structural model notifications.
+	a.publish()
+	a.updateRows(update.Records)
 	a.value.ExactAliasID = exactAliasID(update.Records)
 	if cap(a.value.RowIDs) < len(a.records) {
 		a.value.RowIDs = make([]string, len(a.records))
@@ -346,7 +446,7 @@ func (a *Adapter) apply(update search.Update) {
 	for index, record := range a.records {
 		a.value.RowIDs[index] = record.ID
 	}
-	a.rows.EndResetModel()
+	// Publish the coherent selection and projection after all row notifications.
 	a.selectRow(refreshIndex(a.records, selected, previous))
 	a.value.Loading = false
 	a.value.Count = len(a.records)

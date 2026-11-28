@@ -215,9 +215,10 @@ const searchSessionDriver = `
                 if (window.searchInfo.selected_id !== adjacent || !contextVisible(rows, 13, 2)) {
                     fail("arrow after offscreen browsing did not reveal the adjacent target"); return
                 }
+                const pendingY = rows.view.contentY
                 window.searchContext.submitQuery("session ")
-                if (Math.abs(rows.view.contentY - rows.view.originY) > 1) {
-                    fail("committed query did not reset viewport synchronously"); return
+                if (Math.abs(rows.view.contentY - pendingY) > 1) {
+                    fail("pending query changed the previous viewport"); return
                 }
                 stage++
                 break

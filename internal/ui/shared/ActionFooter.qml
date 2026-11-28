@@ -4,10 +4,12 @@ import QtQuick.Layouts
 
 Item {
     id: root
-    implicitHeight: 36
+    implicitHeight: Math.max(36, primaryButton.implicitHeight + 1,
+        secondaryButton.implicitHeight + 1, actionsButton.implicitHeight + 1)
     property var actions: []
     property bool allowed: true
     property bool toggleAllowed: true
+    property bool presentationPending: false
     property bool actionsAvailable: actions.length > 0
     property string primaryObjectName: "context-primary-action"
     property string contextLabel: ""
@@ -34,7 +36,7 @@ Item {
     signal toggleRequested()
 
     function invoke(captured) {
-        if (!captured || !allowed) return
+        if (!captured || !allowed || presentationPending) return
         const current = actions.find(function(action) { return action.id === captured.id })
         if (current && current.enabled && !current.busy) triggered(captured)
     }
@@ -43,11 +45,17 @@ Item {
         property string shortcut: ""
         property bool busy: false
         property bool destructive: false
+        property bool available: true
+        property bool pending: false
+        enabled: available && !pending
         property var capture: null
         property var captureTarget: function() { return null }
         signal invoked(var captured)
         implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
-        implicitHeight: 28
+        implicitHeight: Math.max(28, contentItem.implicitHeight)
+        Layout.alignment: Qt.AlignVCenter
+        topPadding: 0
+        bottomPadding: 0
         leftPadding: runixControlStyle.spacing
         rightPadding: runixControlStyle.spacing
         focusPolicy: Qt.StrongFocus
@@ -57,6 +65,7 @@ Item {
         contentItem: RowLayout {
             spacing: runixControlStyle.spacing
             Label {
+                Layout.alignment: Qt.AlignVCenter
                 visible: control.busy
                 text: "◌"
                 color: runixControlStyle.loader
@@ -65,26 +74,30 @@ Item {
                 id: label
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
+                Layout.alignment: Qt.AlignVCenter
+                verticalAlignment: Text.AlignVCenter
                 text: control.text
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                color: !control.enabled ? runixControlStyle.disabled
+                color: !control.available ? runixControlStyle.disabled
                     : control.destructive ? runixControlStyle.error : runixControlStyle.text
             }
             Loader {
                 id: keycap
+                Layout.minimumWidth: implicitWidth
+                Layout.alignment: Qt.AlignVCenter
                 visible: control.shortcut.length > 0
                 sourceComponent: runixKeycapsComponent
                 onLoaded: {
-                    item.width = Qt.binding(() => keycap.width)
                     item.compact = true
+                    item.presentationEnabled = Qt.binding(() => control.available)
                     item.text = Qt.binding(() => control.shortcut)
                 }
             }
         }
         background: Rectangle {
             radius: runixControlStyle.radius
-            color: !control.enabled ? "transparent" : pointer.pressed ? runixControlStyle.press
+            color: !control.available ? "transparent" : pointer.pressed ? runixControlStyle.press
                 : pointer.containsMouse ? runixControlStyle.hover : "transparent"
             border.width: control.visualFocus ? 2 : 0
             border.color: runixControlStyle.focus
@@ -131,6 +144,7 @@ Item {
             Layout.fillWidth: true
             Layout.minimumWidth: root.shownNotification ? 16 : 0
             Layout.preferredHeight: 28
+            Layout.alignment: Qt.AlignVCenter
             clip: true
             RowLayout {
                 anchors.fill: parent
@@ -142,10 +156,13 @@ Item {
                     sourceSize: Qt.size(20, 20)
                     Layout.preferredWidth: 20
                     Layout.preferredHeight: 20
+                    Layout.alignment: Qt.AlignVCenter
                 }
                 Label {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
+                    Layout.alignment: Qt.AlignVCenter
+                    verticalAlignment: Text.AlignVCenter
                     text: root.contextLabel
                     textFormat: Text.PlainText
                     color: runixControlStyle.secondary
@@ -308,7 +325,7 @@ Item {
                 shortcut: ""
                 busy: !!root.notificationAction && !!root.notificationAction.busy
                 destructive: !!root.notificationAction && !!root.notificationAction.destructive
-                enabled: visible && root.allowed && !!root.notificationAction
+                available: visible && root.allowed && !!root.notificationAction
                     && root.notificationAction.enabled && !busy
                 captureTarget: function() { return root.notificationAction }
                 onInvoked: function(captured) { if (captured) root.notificationTriggered(captured) }
@@ -322,7 +339,8 @@ Item {
             text: root.secondaryAction ? root.secondaryAction.label : ""
             busy: !!root.secondaryAction && !!root.secondaryAction.busy
             destructive: !!root.secondaryAction && !!root.secondaryAction.destructive
-            enabled: root.allowed && !!root.secondaryAction && root.secondaryAction.enabled && !busy
+            available: root.allowed && !!root.secondaryAction && root.secondaryAction.enabled && !busy
+            pending: root.presentationPending
             captureTarget: function() { return root.secondaryAction }
             onInvoked: function(captured) { root.invoke(captured) }
         }
@@ -339,7 +357,8 @@ Item {
             shortcut: root.primaryShortcut
             busy: !!root.primaryAction && !!root.primaryAction.busy
             destructive: !!root.primaryAction && !!root.primaryAction.destructive
-            enabled: root.allowed && !!root.primaryAction && !!root.primaryAction.enabled && !busy
+            available: root.allowed && !!root.primaryAction && !!root.primaryAction.enabled && !busy
+            pending: root.presentationPending
             captureTarget: function() { return root.primaryAction }
             onInvoked: function(captured) { root.invoke(captured) }
         }
@@ -348,7 +367,8 @@ Item {
             visible: root.actionsAvailable
             text: "Actions"
             shortcut: "Alt+A"
-            enabled: root.toggleAllowed && root.actionsAvailable
+            available: root.toggleAllowed && root.actionsAvailable
+            pending: root.presentationPending
             onInvoked: root.toggleRequested()
         }
     }

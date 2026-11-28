@@ -25,6 +25,18 @@ func compareQuality(a, b quality) int {
 	if order := cmp.Compare(a.class, b.class); order != 0 {
 		return order
 	}
+	if a.class == 8 {
+		if order := cmp.Compare(a.distance, b.distance); order != 0 {
+			return order
+		}
+		if order := cmp.Compare(b.textScore, a.textScore); order != 0 {
+			return order
+		}
+		if order := cmp.Compare(b.matcherScore, a.matcherScore); order != 0 {
+			return order
+		}
+		return cmp.Compare(b.frecencyBonus, a.frecencyBonus)
+	}
 	if order := cmp.Compare(b.finalScore(), a.finalScore()); order != 0 {
 		return order
 	}
@@ -82,26 +94,29 @@ type tokenQuality struct {
 	matched                       bool
 	position                      int
 	indexes                       []int
+	matchedValue                  string
 }
 
 // scoreScratch is query-local and reused for every record, including failed matches.
 // The matrix retains alternatives until the complete AND class is known.
 type scoreScratch struct {
-	matrix     []tokenQuality
-	chosen     []tokenQuality
-	ranges     []TextRange
-	strongOnly bool
+	matrix      []tokenQuality
+	chosen      []tokenQuality
+	ranges      []TextRange
+	strongOnly  bool
+	allowTypos  bool
+	fuzzyFields []int
 }
 
 func betterToken(a, b tokenQuality, fields []indexedField) bool {
 	if !b.matched {
 		return a.matched
 	}
-	if a.score != b.score {
-		return a.score > b.score
-	}
 	if a.distance != b.distance {
 		return a.distance < b.distance
+	}
+	if a.score != b.score {
+		return a.score > b.score
 	}
 	if a.comparable != b.comparable {
 		return a.comparable > b.comparable
@@ -208,56 +223,95 @@ func (i *Index) scoreRecord(
 		}
 		// R4/R5 and literal substrings are stronger than any subsequence.
 		if !scratch.strongOnly && minimum > 6 && len(record.names) != 0 && token.runes >= i.policy.FuzzyMinRunes {
-			matches := fuzzy.FindFromIterNoSort(token.text, func(yield func(string) bool) {
-				for _, f := range record.names {
-					if ctx.Err() != nil || !yield(record.fields[f].original) {
-						return
-					}
-				}
-			})
-			for _, match := range matches {
-				f := record.names[match.Index]
+			fields := scratch.fuzzyFields[:0]
+			for _, f := range record.names {
 				field := &record.fields[f]
-				first, last := match.MatchedIndexes[0], match.MatchedIndexes[len(match.MatchedIndexes)-1]
-				span := utf8.RuneCountInString(field.original[first:last]) + 1
-				density := float64(token.runes) / float64(span)
-				if density < i.policy.FuzzyMinDensity {
-					continue
-				}
-				continuous := 0
-				for m := 1; m < len(match.MatchedIndexes); m++ {
-					_, size := utf8.DecodeRuneInString(field.original[match.MatchedIndexes[m-1]:])
-					if match.MatchedIndexes[m] == match.MatchedIndexes[m-1]+size {
-						continuous++
+				if field.sharedFuzzy {
+					if value, known := token.fuzzy[field.original]; known {
+						if value.matched {
+							value.fieldIndex = f
+							row[f] = value
+							minimum = min(minimum, value.class)
+						}
+						continue
+					}
+					if token.fuzzy == nil {
+						token.fuzzy = make(map[string]tokenQuality)
 					}
 				}
-				position := utf8.RuneCountInString(field.original[:first])
-				boundary := 0.0
-				for _, word := range field.words {
-					if word.start == position {
-						boundary = 1
-						break
+				fields = append(fields, f)
+			}
+			scratch.fuzzyFields = fields
+			if len(fields) != 0 {
+				matches := fuzzy.FindFromIterNoSort(token.text, func(yield func(string) bool) {
+					for _, f := range fields {
+						if ctx.Err() != nil || !yield(record.fields[f].original) {
+							return
+						}
+					}
+				})
+				for _, f := range fields {
+					if field := &record.fields[f]; field.sharedFuzzy {
+						// Cache negatives only after collecting every independent field in this record.
+						token.fuzzy[field.original] = tokenQuality{}
 					}
 				}
-				continuity := float64(continuous) / float64(max(1, token.runes-1))
-				scores := i.policy.Scores
-				evidenceScore := scores.DensityWeight*density + scores.ContinuityWeight*continuity +
-					scores.BoundaryWeight*boundary
-				row[f] = tokenQuality{
-					kind: MatchSubsequence, class: 6, fieldIndex: f,
-					score:   i.policy.Scores.SubsequenceBase + evidenceScore,
-					matcher: match.Score, comparable: int(evidenceScore * 1000), matched: true,
-					indexes: match.MatchedIndexes,
+				for _, match := range matches {
+					f := fields[match.Index]
+					field := &record.fields[f]
+					first, last := match.MatchedIndexes[0], match.MatchedIndexes[len(match.MatchedIndexes)-1]
+					span := utf8.RuneCountInString(field.original[first:last]) + 1
+					density := float64(token.runes) / float64(span)
+					if density < i.policy.FuzzyMinDensity {
+						continue
+					}
+					continuous := 0
+					for m := 1; m < len(match.MatchedIndexes); m++ {
+						_, size := utf8.DecodeRuneInString(field.original[match.MatchedIndexes[m-1]:])
+						if match.MatchedIndexes[m] == match.MatchedIndexes[m-1]+size {
+							continuous++
+						}
+					}
+					position := utf8.RuneCountInString(field.original[:first])
+					boundary := 0.0
+					for _, word := range field.words {
+						if word.start == position {
+							boundary = 1
+							break
+						}
+					}
+					continuity := float64(continuous) / float64(max(1, token.runes-1))
+					scores := i.policy.Scores
+					evidenceScore := scores.DensityWeight*density + scores.ContinuityWeight*continuity +
+						scores.BoundaryWeight*boundary
+					row[f] = tokenQuality{
+						kind: MatchSubsequence, class: 6, fieldIndex: f,
+						score:   i.policy.Scores.SubsequenceBase + evidenceScore,
+						matcher: match.Score, comparable: int(evidenceScore * 1000), matched: true,
+						indexes: match.MatchedIndexes,
+					}
+					if field.sharedFuzzy {
+						token.fuzzy[field.original] = row[f]
+					}
+					minimum = min(minimum, 6)
 				}
-				minimum = min(minimum, 6)
 			}
 		}
-		// Preserve shipped typo matching, but only when this token has no literal evidence.
-		if !scratch.strongOnly && minimum == 9 && token.edits > 0 {
+		// Only the globally admitted repair pass may compare title edits.
+		if scratch.allowTypos && minimum >= 7 && token.edits > 0 {
+			found := false
 			for f := range record.fields {
-				row[f] = i.typoMatch(ctx, &record.fields[f], f, token)
-				if row[f].matched {
-					minimum = 8
+				if value := i.typoMatch(ctx, &record.fields[f], f, token); value.matched {
+					row[f] = value
+					found = true
+				}
+			}
+			if found {
+				minimum = 8
+				for f := range record.fields {
+					if row[f].class == 7 {
+						row[f] = tokenQuality{}
+					}
 				}
 			}
 		}
@@ -287,6 +341,9 @@ func (i *Index) scoreRecord(
 	chosenField := -1
 	// A complete explanation in one value can earn a bounded order/phrase preference.
 	for f := range record.fields {
+		if class == 8 {
+			break
+		}
 		field := &record.fields[f]
 		var sum float64
 		complete, fieldClass := true, uint8(4)
@@ -338,7 +395,7 @@ func (i *Index) scoreRecord(
 			evidence[n] = TokenEvidence{
 				Token: token.text, Field: field.kind, Value: field.original,
 				Match: matchName(value.kind), MatcherScore: value.matcher, TextScore: value.score,
-				EditDistance: value.distance,
+				EditDistance: value.distance, MatchedValue: value.matchedValue,
 			}
 		}
 	}
@@ -378,10 +435,18 @@ func orderedWords(field *indexedField, tokens []queryToken) bool {
 
 func (i *Index) typoMatch(ctx context.Context, field *indexedField, fieldIndex int, token *queryToken) tokenQuality {
 	var best tokenQuality
-	if !field.policy.Operations.allows(MatchTypo) {
+	if field.kind != FieldName || !field.policy.Operations.allows(MatchTypo) {
 		return best
 	}
-	for _, word := range field.words {
+	// Compare the independent whole title as well as prepared words, without a temporary slice.
+	for n := -1; n < len(field.words); n++ {
+		word := indexedWord{text: field.normalized, runes: field.runes}
+		if n >= 0 {
+			word = field.words[n]
+			if word.text == field.normalized {
+				continue
+			}
+		}
 		if ctx.Err() != nil {
 			return tokenQuality{}
 		}
@@ -403,6 +468,7 @@ func (i *Index) typoMatch(ctx context.Context, field *indexedField, fieldIndex i
 			best = tokenQuality{
 				kind: MatchTypo, class: 8, fieldIndex: fieldIndex,
 				score: i.policy.Scores.RepairBase - float64(distance), distance: distance, matched: true,
+				matchedValue: word.text,
 			}
 		}
 	}

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"runix/internal/frecency"
+
 	"github.com/stretchr/testify/suite"
 )
 
@@ -22,6 +24,10 @@ func (s *TypoSuite) TestEditsUnicodeAndBoundaries() {
 		matches           bool
 	}{
 		{"transposition", "Firefox", "firefxo", true},
+		{"Firefox transposition", "Firefox", "friefox", true},
+		{"Firefox substitution", "Firefox", "firwfox", true},
+		{"Obsidian transposition", "Obsidian", "obsid" + "ain", true},
+		{"full punctuated title", "ABCD-EFGH", "abxd-efgh", true},
 		{"insertion", "Firefox", "firefoxx", true},
 		{"deletion", "Firefox", "firefx", true},
 		{"substitution", "Firefox", "firefax", true},
@@ -68,6 +74,19 @@ func (s *TypoSuite) TestMixedTokensWordBoundariesAndLongMetadata() {
 	s.Empty(index.Search(context.Background(), "private firefxo absent"))
 }
 
+func (s *TypoSuite) TestMixedLiteralAndTypoTokensRemainIndependentAndReordered() {
+	index := NewIndex([]Record{{ID: "mixed", Title: "ignored", Fields: []Field{
+		{Kind: FieldName, Value: "Firefox"}, {Kind: FieldComment, Value: "private"},
+	}}}, DefaultPolicy())
+	rows, explanations := index.Explain(context.Background(), "private firefxo", "", Personalization{}, nil)
+	s.Equal([]string{"mixed"}, recordIDs(rows))
+	s.Require().Len(explanations, 1)
+	s.True(explanations[0].Repair)
+	s.Equal(1, explanations[0].EditDistance)
+	rows = index.Search(context.Background(), "firefxo private firefxo")
+	s.Equal([]string{"mixed"}, recordIDs(rows))
+}
+
 func (s *TypoSuite) TestPolicyOverridesAndSnapshot() {
 	records := []Record{{ID: "target", Fields: []Field{{Kind: FieldName, Value: "abcd"}}}}
 	policy := DefaultPolicy()
@@ -110,4 +129,161 @@ func (s *TypoSuite) TestTypoFieldThenDistanceQuality() {
 	}, DefaultPolicy())
 	s.Equal([]string{"one", "two"}, recordIDs(index.SearchWithUsage(
 		context.Background(), "abxdxfgh", Personalization{})))
+}
+
+func (s *TypoSuite) TestTitleOnlyTypoFallbackRequiresNoStrongLiteralAnywhere() {
+	index := NewIndex([]Record{
+		{ID: "firefox", Title: "ignored", Fields: []Field{{Kind: FieldName, Value: "Firefox"}}},
+		{ID: "obsidian", Title: "ignored", Fields: []Field{
+			{Kind: FieldName, Value: "Obsidian"}, {Kind: FieldName, Value: "Markdown vault"},
+		}},
+	}, DefaultPolicy())
+	s.Equal([]string{"firefox"}, recordIDs(index.Search(context.Background(), "friefox")))
+	s.Equal([]string{"obsidian"}, recordIDs(index.Search(context.Background(), "obsid"+"ain")))
+
+	metadataOnly := NewIndex([]Record{{
+		ID: "metadata", Title: "ignored",
+		Fields: []Field{{Kind: FieldComment, Value: "Firefox"}},
+	}}, DefaultPolicy())
+	s.Empty(metadataOnly.Search(context.Background(), "friefox"))
+
+	strongLiteral := NewIndex([]Record{
+		{ID: "literal", Title: "ignored", Fields: []Field{{Kind: FieldName, Value: "friefox"}}},
+		{ID: "typo", Title: "Firefox"},
+	}, DefaultPolicy())
+	s.Equal([]string{"literal"}, recordIDs(strongLiteral.Search(context.Background(), "friefox")))
+}
+
+func (s *TypoSuite) TestTypoMatchingUsesOnlyTitleNamesAndKeepsEvidence() {
+	index := NewIndex([]Record{
+		{ID: "comment", Title: "ignored", Fields: []Field{{Kind: FieldComment, Value: "Firefox"}}},
+		{ID: "keyword", Title: "ignored", Fields: []Field{{Kind: FieldKeyword, Value: "Firefox"}}},
+		{ID: "generic", Title: "ignored", Fields: []Field{{Kind: FieldGenericName, Value: "Firefox"}}},
+		{ID: "subtitle", Title: "ignored", Fields: []Field{{Kind: FieldSubtitle, Value: "Firefox"}}},
+		{ID: "id", Title: "ignored", ProviderID: "firefox", DisplayID: "Firefox"},
+		{ID: "punctuation", Title: "ignored", Fields: []Field{{Kind: FieldName, Value: "Firefox — Web Browser"}}},
+	}, DefaultPolicy())
+	s.Equal([]string{"punctuation"}, recordIDs(index.Search(context.Background(), "friefox")))
+	rows, explanations := index.Explain(context.Background(), "friefox web", "", Personalization{}, nil)
+	s.Equal([]string{"punctuation"}, recordIDs(rows))
+	s.Require().Len(explanations, 1)
+	s.True(explanations[0].Repair)
+	s.Equal(1, explanations[0].EditDistance)
+	s.Equal("used", explanations[0].Fallback)
+	s.Require().Len(explanations[0].Tokens, 2)
+	s.Equal("firefox", explanations[0].Tokens[0].MatchedValue)
+	s.Equal(FieldName, explanations[0].Tokens[0].Field)
+}
+
+func (s *TypoSuite) TestLiteralKeywordSuppressesTypoAndStrictAliasWinsWithoutRepair() {
+	policy := DefaultPolicy()
+	policy.ResultLimit = 1
+	index := NewIndex([]Record{
+		{ID: "typo", Title: "Firefox"},
+		{ID: "keyword", Title: "ignored", Fields: []Field{{Kind: FieldKeyword, Value: "friefox"}}},
+	}, policy)
+	rows := index.Search(context.Background(), "friefox")
+	s.Equal([]string{"keyword"}, recordIDs(rows))
+	aliases := func(r Record) (Alias, bool) { return Alias{Key: "friefox", Length: 7}, r.ID == "typo" }
+	rows = index.SearchWithAliases(context.Background(), "friefox", "friefox", Personalization{}, aliases)
+	s.Require().Len(rows, 1)
+	s.Equal("typo", rows[0].ID)
+	s.Equal(uint8(1), rows[0].RelevanceClass)
+	s.False(rows[0].Repair)
+	aliasOnly := NewIndex([]Record{{ID: "alias", Title: "Other"}}, policy)
+	s.Empty(aliasOnly.SearchWithAliases(context.Background(), "friefox", "friefox", Personalization{},
+		func(Record) (Alias, bool) { return Alias{Key: "firefox", Length: 7}, true }))
+}
+
+func (s *TypoSuite) TestFullIdentityIsPreservedAcrossRepairedMatches() {
+	index := NewIndex([]Record{
+		{ID: "same", ProviderID: "a", DisplayID: "x", Title: "abxdxfzh"},
+		{ID: "same", ProviderID: "b", DisplayID: "x", Title: "abcdefgh"},
+	}, DefaultPolicy())
+	got := index.SearchWithUsage(context.Background(), "abxdxfgh", Personalization{})
+	s.Require().Len(got, 2)
+	s.Equal([]string{"same", "same"}, recordIDs(got))
+	s.Equal([]string{"a", "b"}, []string{got[0].ProviderID, got[1].ProviderID})
+}
+
+func (s *TypoSuite) TestTypoDoesNotUseQueryPreferenceBonus() {
+	index := NewIndex([]Record{{ID: "firefox", Title: "Firefox"}}, DefaultPolicy())
+	rows, explanations := index.Explain(context.Background(), "friefox", "", Personalization{
+		QueryStrength: func(Record) float64 { return 100 },
+	}, nil)
+	s.Equal([]string{"firefox"}, recordIDs(rows))
+	s.Require().Len(explanations, 1)
+	s.True(explanations[0].Repair)
+	s.Zero(explanations[0].QueryBonus)
+}
+
+func (s *TypoSuite) TestTotalEditsBeforeRemainingTextAndFrecencyOnlyBreaksTextTies() {
+	index := NewIndex([]Record{
+		{ID: "one", Fields: []Field{
+			{Kind: FieldName, Value: "abxdxfzh"}, {Kind: FieldComment, Value: "browser"},
+		}},
+		{ID: "two", Title: "abcdefgh browser"},
+	}, DefaultPolicy())
+	rows, explanations := index.Explain(context.Background(), "abxdxfgh browser", "", Personalization{
+		Frecency:      map[string]frecency.Value{"two": {Score: 100}},
+		QueryStrength: func(Record) float64 { return 100 },
+	}, nil)
+	s.Equal([]string{"one", "two"}, recordIDs(rows))
+	s.Require().Len(explanations, 2)
+	s.Equal(1, explanations[0].EditDistance)
+	s.Equal(2, explanations[1].EditDistance)
+	s.Less(explanations[0].TextScore, explanations[1].TextScore)
+	s.Zero(explanations[1].QueryBonus)
+
+	ties := NewIndex([]Record{{ID: "a", Title: "Firefox"}, {ID: "b", Title: "Firefox"}}, DefaultPolicy())
+	s.Equal([]string{"b", "a"}, recordIDs(ties.SearchWithUsage(context.Background(), "friefox", Personalization{
+		Counts:   map[string]int64{"a": 1000},
+		Frecency: map[string]frecency.Value{"b": {Score: 1}},
+	})))
+}
+
+func (s *TypoSuite) TestLazyIntentVetoRestoresLiteralDescription() {
+	index := NewIndex([]Record{{ID: "firefox", Title: "Firefox", Fields: []Field{
+		{Kind: FieldName, Value: "Firefox"}, {Kind: FieldComment, Value: "friefox"},
+	}}}, DefaultPolicy())
+	called := false
+	rows, explanations := index.Explain(context.Background(), "friefox", "", Personalization{
+		LayoutAllowed: func(_ context.Context, query string) bool {
+			called = true
+			s.Equal("friefox", query)
+			return false
+		},
+	}, nil)
+	s.True(called)
+	s.Require().Len(rows, 1)
+	s.False(rows[0].Repair)
+	s.Equal(uint8(7), rows[0].RelevanceClass)
+	s.Require().Len(explanations, 1)
+	s.Equal("excluded", explanations[0].Fallback)
+	s.Equal(FieldComment, explanations[0].Tokens[0].Field)
+}
+
+func (s *TypoSuite) TestRepeatedNamesKeepIndependentFieldsAndOriginalHighlights() {
+	index := NewIndex([]Record{
+		{ID: "first", Title: "Firefox", Fields: []Field{
+			{Kind: FieldName, Value: "Firefox"}, {Kind: FieldComment, Value: "Unrelated"},
+		}},
+		{ID: "second", Title: "Firefox", Fields: []Field{
+			{Kind: FieldComment, Value: "Unrelated"}, {Kind: FieldName, Value: "Firefox"},
+		}},
+		{ID: "alternative", Title: "Other", Fields: []Field{{Kind: FieldName, Value: "Firefox"}}},
+	}, DefaultPolicy())
+	rows, explanations := index.Explain(context.Background(), "ffx", "", Personalization{}, nil)
+	s.Require().Len(rows, 3)
+	for n, row := range rows {
+		s.Equal(FieldName, explanations[n].Tokens[0].Field)
+		s.Equal("subsequence", explanations[n].Tokens[0].Match)
+		if row.ID == "alternative" {
+			s.Empty(row.TitleRanges)
+		} else {
+			s.Equal([]TextRange{{Start: 0, End: 1}, {Start: 4, End: 5}, {Start: 6, End: 7}}, row.TitleRanges)
+		}
+	}
+	s.Empty(index.Search(context.Background(), "zzzz"))
+	s.Len(index.Search(context.Background(), "firwfox"), 3)
 }

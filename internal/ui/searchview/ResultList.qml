@@ -15,6 +15,11 @@ FocusScope {
     readonly property alias view: list
     property bool providerLoading: false
     property bool selectionVisible: true
+    property bool additionalResultsPending: false
+    property bool additionalResultsVisible: false
+    readonly property bool presentationPending: !!info.loading || additionalResultsPending
+    onAdditionalResultsPendingChanged: updatePresentation()
+    onAdditionalResultsVisibleChanged: updatePresentation()
 
     property var onMoveBoundary: null
     property var onPointerSelection: null
@@ -22,8 +27,20 @@ FocusScope {
     property int rowsRevision: -1
     property int revealRevision: -1
     property var viewportAnchor: null
-    property int restoreEpoch: 0
     property bool queryPending: false
+    property bool rowsPending: false
+    property int feedbackGeneration: -1
+    property bool searchProgressVisible: false
+    property bool presentedEmpty: false
+    property string presentedQuery: ""
+    property string presentedSelectedID: ""
+
+    Timer {
+        id: searchFeedbackDelay
+        interval: 1000
+        onTriggered: root.searchProgressVisible = root.presentationPending
+            && root.feedbackGeneration === root.info.generation
+    }
     function decodedRanges(encodedRanges) {
         try {
             const value = JSON.parse(encodedRanges || "[]")
@@ -54,7 +71,8 @@ FocusScope {
         // Keep the first intersecting identity and its clipped offset, not a row index.
         let first = null
         for (const child of list.contentItem.children) {
-            if (child.recordKey !== undefined && child.y + child.height > list.contentY
+            if (child.recordKey !== undefined && child.rowIndex >= 0 && child.visible
+                    && child.y + child.height > list.contentY
                     && (!first || child.y < first.y)) first = child
         }
         if (first) viewportAnchor = {id: first.recordKey, index: first.rowIndex,
@@ -133,7 +151,8 @@ FocusScope {
         command("icons-stats")
         const rows = []
         for (const child of list.contentItem.children) {
-            if (child.recordKey !== undefined && child.y + child.height > list.contentY
+            if (child.recordKey !== undefined && child.rowIndex >= 0 && child.visible
+                    && child.y + child.height > list.contentY
                     && child.y < list.contentY + list.height)
                 rows.push({index: child.rowIndex, id: child.recordKey, title: child.rowTitle,
                     title_ranges: root.decodedRanges(child.titleRanges),
@@ -150,38 +169,49 @@ FocusScope {
                 content_y: list.contentY, origin_y: list.originY, visible_rows: rows,
                 empty_state: emptyState.item && emptyState.visible ? emptyState.item.inspect() : null}
     }
+    function updatePresentation() {
+        if (info.loading || additionalResultsPending) {
+            const generation = info.generation || 0
+            if (feedbackGeneration !== generation) {
+                feedbackGeneration = generation
+                searchProgressVisible = false
+                searchFeedbackDelay.restart()
+            }
+        } else {
+            searchFeedbackDelay.stop()
+            feedbackGeneration = -1
+            searchProgressVisible = false
+            presentedEmpty = info.count === 0 && !additionalResultsVisible
+            presentedQuery = info.query || ""
+            presentedSelectedID = info.selected_id || ""
+        }
+    }
     onInfoChanged: {
+        updatePresentation()
         if (queryRevision !== info.query_revision) {
             queryRevision = info.query_revision
             queryPending = true
             viewportAnchor = null
-            ++restoreEpoch
-            beginning()
         }
         if (rowsRevision !== info.rows_revision) {
             rowsRevision = info.rows_revision
+            rowsPending = true
             if (!queryPending) captureViewport()
-            // The adapter publishes this intent before resetting the Qt model.
+            // The adapter publishes this intent before changing model rows.
+        }
+        if (!info.loading && rowsPending) {
+            rowsPending = false
+            list.forceLayout()
+            if (queryPending) beginning()
+            else restoreViewport()
         }
         if (revealRevision !== info.reveal_revision) {
             revealRevision = info.reveal_revision
             if (!info.loading && info.selected_index >= 0) {
-                ++restoreEpoch
                 revealSelection()
             }
         }
         if (!info.loading) queryPending = false
-    }
-    Connections {
-        target: searchRows
-        function onModelReset() {
-            const epoch = ++root.restoreEpoch
-            Qt.callLater(function() {
-                if (epoch !== root.restoreEpoch) return
-                list.forceLayout()
-                root.restoreViewport()
-            })
-        }
     }
     Keys.onUpPressed: move(-1)
     Keys.onDownPressed: move(1)
@@ -265,8 +295,9 @@ FocusScope {
             Accessible.name: title
             Accessible.description: (subtitle ? subtitle + ", " : "") + type
                 + (userAlias ? ", Alias: " + userAlias : "") + (pinned ? ", Pinned to Favorites" : "")
-            highlighted: root.selectionVisible && index === root.info.selected_index
-            enabled: !root.info.loading
+            highlighted: root.selectionVisible && recordID === root.presentedSelectedID
+            // Pending searches block input, not presentation: disabling the row
+            // would flash every label into its disabled color on each keystroke.
             focusPolicy: Qt.NoFocus
             hoverEnabled: true
             background: Item {
@@ -373,6 +404,7 @@ FocusScope {
                 id: pointer
                 anchors.fill: parent
                 acceptedButtons: Qt.LeftButton
+                enabled: !root.info.loading
                 hoverEnabled: true
                 property var target: null
                 onPressed: target = {id: row.recordID, generation: root.info.applied_generation}
@@ -395,21 +427,22 @@ FocusScope {
     Loader {
         id: emptyState
         anchors.fill: parent
-        active: list.count === 0
+        active: list.count === 0 && !root.additionalResultsVisible
+            && (root.presentedEmpty || root.searchProgressVisible || root.providerLoading)
         visible: active
         sourceComponent: runixEmptyStateComponent
         onLoaded: {
             item.kind = Qt.binding(function() {
-                return root.info.loading || root.providerLoading ? "loading"
-                    : root.info.query ? "no-results" : "empty"
+                return root.searchProgressVisible || root.providerLoading ? "loading"
+                    : root.presentedQuery ? "no-results" : "empty"
             })
             item.title = Qt.binding(function() {
-                return root.info.loading ? "Searching…" : root.providerLoading ? "Loading items…"
-                    : root.info.query ? "No results" : "No items yet"
+                return root.searchProgressVisible ? "Searching…" : root.providerLoading ? "Loading items…"
+                    : root.presentedQuery ? "No results" : "No items yet"
             })
             item.description = Qt.binding(function() {
-                return root.info.loading || root.providerLoading ? "Please wait."
-                    : root.info.query ? "Try a different search." : "Available items will appear here."
+                return root.searchProgressVisible || root.providerLoading ? "Please wait."
+                    : root.presentedQuery ? "Try a different search." : "Available items will appear here."
             })
         }
     }
@@ -417,8 +450,9 @@ FocusScope {
         id: providerStatus
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        visible: list.count > 0 && root.providerLoading
-        text: "Loading applications…"
+        visible: (list.count > 0 || root.additionalResultsVisible)
+            && (root.searchProgressVisible || root.providerLoading)
+        text: root.searchProgressVisible ? "Searching…" : "Loading applications…"
         textFormat: Text.PlainText
         color: runixControlStyle.loader
         padding: runixControlStyle.spacing

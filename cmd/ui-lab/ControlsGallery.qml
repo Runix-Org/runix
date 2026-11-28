@@ -128,7 +128,7 @@ ScrollView {
             Layout.fillWidth: true
             sourceComponent: runixCalculatorCardComponent
             onLoaded: {
-                item.state = calculatorFixtureState
+                item.info = Qt.binding(function() { return JSON.parse(calculatorFixtureState.snapshot) })
                 item.selected = true
             }
         }

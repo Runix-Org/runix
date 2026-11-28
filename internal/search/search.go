@@ -92,11 +92,13 @@ type Find func(context.Context, string) []Record
 type indexedField struct {
 	kind                 FieldKind
 	original, normalized string
+	runes                int
 	words                []indexedWord
 	acronym              string
 	priority             int
 	policy               FieldPolicy
 	titleMap             *titleMap
+	sharedFuzzy          bool
 }
 
 type indexedWord struct {
@@ -108,6 +110,7 @@ type queryToken struct {
 	text         string
 	runes, edits int
 	distances    map[string]int
+	fuzzy        map[string]tokenQuality
 }
 
 type indexedRecord struct {
@@ -131,7 +134,7 @@ type Personalization struct {
 	Frecency      map[string]frecency.Value
 	NowMS         int64
 	QueryStrength func(Record) float64
-	// DisableLayout protects explicit special modes; LayoutAllowed lazily checks product intent.
+	// DisableLayout and LayoutAllowed protect both correction branches from special-mode intent.
 	DisableLayout bool
 	LayoutAllowed func(context.Context, string) bool
 }
@@ -153,6 +156,8 @@ type Explanation struct {
 	FinalScore    float64         `json:"final_score"`
 	Repair        bool            `json:"repair"`
 	RepairKind    string          `json:"repair_kind,omitempty"`
+	EditDistance  int             `json:"edit_distance"`
+	Fallback      string          `json:"fallback"`
 	AliasMatch    AliasMatch      `json:"alias_match"`
 	AliasLength   int             `json:"alias_length,omitempty"`
 	LegacyCount   int64           `json:"legacy_count"`
@@ -170,6 +175,7 @@ type TokenEvidence struct {
 	MatcherScore int       `json:"matcher_score"`
 	TextScore    float64   `json:"text_score"`
 	EditDistance int       `json:"edit_distance"`
+	MatchedValue string    `json:"matched_value,omitempty"`
 }
 
 // NewIndex builds an immutable index. Search retains original-order ties for the laboratory;
@@ -179,6 +185,7 @@ func NewIndex(records []Record, policy Policy) *Index {
 		panic("search: policy requires a positive result limit and a normalizer")
 	}
 	i := &Index{records: make([]indexedRecord, len(records)), policy: policy}
+	nameCounts := make(map[string]int)
 	for n, r := range records {
 		fields := r.Fields
 		if fields == nil {
@@ -205,9 +212,10 @@ func NewIndex(records []Record, policy Policy) *Index {
 			words, acronym := prepareWords(original, policy.Normalize, fieldPolicy.Operations.allows(MatchAcronym))
 			if fieldPolicy.Operations.allows(MatchSubsequence) {
 				item.names = append(item.names, len(item.fields))
+				nameCounts[original]++
 			}
 			item.fields = append(item.fields, indexedField{
-				kind: field.Kind, original: original, normalized: value,
+				kind: field.Kind, original: original, normalized: value, runes: utf8.RuneCountInString(value),
 				words: words, acronym: acronym, priority: priority, policy: fieldPolicy,
 			})
 			if field.Kind == FieldName && field.Value == r.Title {
@@ -217,6 +225,12 @@ func NewIndex(records []Record, policy Policy) *Index {
 		item.record.Fields = slices.Clone(r.Fields)
 		i.maxFields = max(i.maxFields, len(item.fields))
 		i.records[n] = item
+	}
+	for n := range i.records {
+		for _, f := range i.records[n].names {
+			field := &i.records[n].fields[f]
+			field.sharedFuzzy = nameCounts[field.original] > 1
+		}
 	}
 	return i
 }
@@ -386,10 +400,19 @@ func (i *Index) search(
 		}
 		return out
 	}
-	matches := make(worstHeap, 0, min(len(i.records), i.policy.ResultLimit))
-	// Keep both bounded orders until the complete literal search establishes the gate.
-	var fallback worstHeap
+	typoEnabled := false
+	for _, token := range tokens {
+		typoEnabled = typoEnabled || token.edits > 0
+	}
+	canRepair := len(tokens) != 0 && (i.policy.LayoutEnabled || typoEnabled) &&
+		!personalization.DisableLayout && !layoutURL(originalQuery)
 	strongLiteral := false
+	if canRepair {
+		strongLiteral = i.hasStrongLiteral(ctx, fullQuery, query, tokens, aliasKey, aliases, &scratch)
+	}
+	scratch.allowTypos = canRepair && !strongLiteral && typoEnabled
+	repairFound := false
+	matches := make(worstHeap, 0, min(len(i.records), i.policy.ResultLimit))
 	for n := range i.records {
 		if ctx.Err() != nil {
 			return nil
@@ -403,6 +426,7 @@ func (i *Index) search(
 				ctx, item, fullQuery, query, tokens, &scratch, explanations != nil,
 			)
 		}
+		repairFound = repairFound || ok && textQuality.class == 8
 		aliasMatch, aliasLength := NoAliasMatch, 0
 		if aliasKey != "" && aliases != nil {
 			if alias, found := aliases(item.record); found && alias.Key != "" {
@@ -424,17 +448,13 @@ func (i *Index) search(
 		}
 		d := 0.0
 		q := 0.0
-		if useUsage && aliasMatch == NoAliasMatch && ok && textQuality.class >= 3 && textQuality.class <= 7 {
-			if personalization.QueryStrength != nil {
+		if useUsage && aliasMatch == NoAliasMatch && ok && textQuality.class >= 3 && textQuality.class <= 8 {
+			if textQuality.class <= 7 && personalization.QueryStrength != nil {
 				q = personalization.QueryStrength(item.record)
 				textQuality.queryBonus = min(3*q, 12)
 			}
 			d = frecency.Effective(personalization.Frecency[item.record.ID], personalization.NowMS)
-			bonus := 2 * d / (d + 3)
-			if bonus >= 2 {
-				bonus = math.Nextafter(2, 0)
-			}
-			textQuality.frecencyBonus = bonus
+			textQuality.frecencyBonus = min(2*(d/(d+3)), math.Nextafter(2, 0))
 		}
 		count := int64(0)
 		if aliasMatch != NoAliasMatch || textQuality.class == 0 {
@@ -443,27 +463,31 @@ func (i *Index) search(
 		match := candidate{
 			item: item, quality: textQuality, effectiveD: d, effectiveQ: q, count: count, usage: useUsage,
 			alias: aliasMatch, aliasLength: aliasLength, textMatch: ok, evidence: evidence, ranges: scratch.ranges,
+			fallback: canRepair && !strongLiteral,
 		}
 		if aliasMatch != NoAliasMatch || ok && textQuality.class >= 3 && textQuality.class <= 5 {
 			strongLiteral = true
-			fallback = nil
-		}
-		if !strongLiteral && len(tokens) != 0 {
-			if fallback == nil {
-				fallback = make(worstHeap, 0, min(len(i.records), i.policy.ResultLimit))
-			}
-			match.fallback = true
-			fallback.offer(match, i.policy.ResultLimit)
-			match.fallback = false
 		}
 		matches.offer(match, i.policy.ResultLimit)
 	}
+	fallbackState := "suppressed-strong-literal"
 	if !strongLiteral && len(tokens) != 0 {
-		matches = fallback
-		if i.policy.LayoutEnabled && !personalization.DisableLayout {
-			corrected := i.layoutMatches(ctx, originalQuery, useUsage, explanations != nil)
-			if len(corrected) != 0 && (personalization.LayoutAllowed == nil ||
-				personalization.LayoutAllowed(ctx, originalQuery)) {
+		for n := range matches {
+			matches[n].fallback = true
+		}
+		fallbackState = "excluded"
+		if canRepair {
+			var corrected worstHeap
+			if i.policy.LayoutEnabled {
+				corrected = i.layoutMatches(ctx, originalQuery, useUsage, explanations != nil)
+			}
+			if repairFound || len(corrected) != 0 {
+				if personalization.LayoutAllowed != nil && !personalization.LayoutAllowed(ctx, originalQuery) {
+					// A lazy special-mode veto must restore literal descriptions replaced by title repairs.
+					personalization.DisableLayout = true
+					return i.search(ctx, originalQuery, personalization, useUsage, aliasKey, aliases, explanations)
+				}
+				fallbackState = "used"
 				matches = mergeLayout(matches, corrected, i.policy.ResultLimit)
 			}
 		}
@@ -492,9 +516,35 @@ func (i *Index) search(
 		}
 		if explanations != nil {
 			(*explanations)[n] = explainCandidate(match)
+			(*explanations)[n].Fallback = fallbackState
 		}
 	}
 	return out
+}
+
+// hasStrongLiteral establishes correction admission without subsequence or edit work.
+func (i *Index) hasStrongLiteral(
+	ctx context.Context, full, distinct string, tokens []queryToken, aliasKey string,
+	aliases AliasLookup, scratch *scoreScratch,
+) bool {
+	scratch.strongOnly = true
+	defer func() { scratch.strongOnly = false }()
+	for n := range i.records {
+		if ctx.Err() != nil {
+			return false
+		}
+		item := &i.records[n]
+		if aliasKey != "" && aliases != nil {
+			if alias, found := aliases(item.record); found && alias.Key != "" &&
+				strings.HasPrefix(alias.Key, aliasKey) {
+				return true
+			}
+		}
+		if _, _, found := i.scoreRecord(ctx, item, full, distinct, tokens, scratch, false); found {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *worstHeap) offer(match candidate, limit int) {
@@ -564,7 +614,8 @@ func explainCandidate(match candidate) Explanation {
 		EffectiveD: match.effectiveD, FrecencyBonus: match.quality.frecencyBonus,
 		EffectiveQ: match.effectiveQ, QueryBonus: match.quality.queryBonus,
 		FinalScore: match.quality.finalScore(), Repair: repairKind(match) != "", RepairKind: repairKind(match),
-		AliasMatch: match.alias, AliasLength: match.aliasLength,
+		EditDistance: match.quality.distance,
+		AliasMatch:   match.alias, AliasLength: match.aliasLength,
 		LegacyCount: count, TypeRank: typeRank(r.Type),
 		TieKeys: []string{r.Type, match.item.titleLower, r.ProviderID, r.DisplayID, r.ID}, Tokens: match.evidence,
 	}

@@ -50,6 +50,27 @@ const calculatorSelectionDriver = `
         property var captured: null
         property var previousRevisions: null
         property var previousRouteRevision: 0
+        property var retainedLayout: null
+        function checkRetainedPresentation() {
+            if (!retainedLayout) return true
+            const loader = find("calculator-card", window.contentItem), card = loader.item
+            const results = find("search-results", window.contentItem)
+            const footer = find("context-footer", window.contentItem).item
+            const pair = [card.info.expression, card.info.answer]
+            const layout = [loader.y, loader.height, results.y, results.height]
+            if (!loader.visible || !card.visible || card.implicitHeight !== 176
+                    || JSON.stringify(layout) !== JSON.stringify(retainedLayout)
+                    || !card.selected || !["1+1:2", "1+11:12"].includes(pair.join(":"))
+                    || footer.primaryControl.text !== "Copy answer" || !footer.actionsControl.visible
+                    || results.item.inspect().empty_state) {
+                fail("replacement changed card geometry, selection, expression/answer pair or footer"); return false
+            }
+            if (window.searchPresentationPending && (card.inputAllowed
+                    || footer.primaryControl.enabled || footer.actionsControl.enabled)) {
+                fail("retained presentation remained actionable"); return false
+            }
+            return true
+        }
         function fail(message) {
             console.error("Calculator selection regression at stage " + stage + ": " + message)
             Qt.exit(30 + stage)
@@ -188,6 +209,45 @@ const calculatorSelectionDriver = `
                 if (!window.settingsOpen) return
                 if (window.settingsWindow.page !== "calculator") {
                     fail("calculator Configure returned the wrong destination"); return
+                }
+                window.settingsWindow.requestNavigation({action: "close"})
+                window.searchContext.submitQuery("1+1")
+                stage++
+                break
+            case 9:
+                if (window.calculatorInfo.status !== "ready" || window.searchInfo.loading) return
+                if (window.searchInfo.count !== 0 || window.calculatorInfo.answer !== "2") {
+                    fail("calculator-only fixture did not settle"); return
+                }
+                const card = find("calculator-card", window.contentItem)
+                const results = find("search-results", window.contentItem)
+                retainedLayout = [card.y, card.height, results.y, results.height]
+                window.afterAnimating.connect(checkRetainedPresentation)
+                captured = window.contextActions[0]
+                window.searchContext.submitQuery("1+11")
+                if (!checkRetainedPresentation()) return
+                if (window.dispatchContextAction(captured, captured.context)) {
+                    fail("retained answer authorized a stale action"); return
+                }
+                stage++
+                break
+            case 10:
+                if (!checkRetainedPresentation()) return
+                if (window.calculatorInfo.status !== "ready" || window.searchInfo.loading) return
+                if (window.calculatorInfo.answer !== "12") { fail("replacement answer missing"); return }
+                window.afterAnimating.disconnect(checkRetainedPresentation)
+                retainedLayout = null
+                window.searchContext.submitQuery("zzzzzzzzzz")
+                stage++
+                break
+            case 11:
+                if (window.calculatorInfo.status === "loading" || window.searchInfo.loading) return
+                const empty = find("search-results", window.contentItem).item.inspect().empty_state
+                if (!empty || empty.kind !== "no-results") {
+                    fail("non-calculator empty query did not restore no-results"); return
+                }
+                if (find("calculator-card", window.contentItem).visible) {
+                    fail("completed ordinary query retained the calculator card"); return
                 }
                 Qt.quit()
             }

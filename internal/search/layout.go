@@ -129,15 +129,20 @@ func repairKind(match candidate) string {
 
 // Both inputs are independently capped; their union contains the final distinct top-K.
 func mergeLayout(literal, corrected worstHeap, limit int) worstHeap {
+	if len(corrected) == 0 {
+		return literal
+	}
 	matches := append(literal, corrected...)
 	sortCandidates(matches)
-	seen := make(map[*indexedRecord]struct{}, min(len(matches), limit))
+	type identity struct{ provider, local, ui string }
+	seen := make(map[identity]struct{}, min(len(matches), limit))
 	out := matches[:0]
 	for _, match := range matches {
-		if _, exists := seen[match.item]; exists {
+		key := identity{match.item.record.ProviderID, match.item.record.DisplayID, match.item.record.ID}
+		if _, exists := seen[key]; exists {
 			continue
 		}
-		seen[match.item] = struct{}{}
+		seen[key] = struct{}{}
 		out = append(out, match)
 		if len(out) == limit {
 			break

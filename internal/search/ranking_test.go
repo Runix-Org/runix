@@ -49,10 +49,10 @@ func (s *relevanceSuite) TestClassesAndExplanationsShareRealOrder() {
 	explained, evidence := index.Explain(context.Background(), "code", "code", personalization, aliases)
 	s.Equal(normal, explained)
 	s.Equal([]string{
-		"alias", "alias-prefix", "exact", "leading", "word", "prefix", "semantic", "weak", "comment", "repair",
+		"alias", "alias-prefix", "exact", "leading", "word", "prefix", "semantic", "weak", "comment",
 	}, recordIDs(normal))
 	s.Require().Len(evidence, len(normal))
-	classes := []string{"R1", "R2", "R3", "R4", "R4", "R4", "R5", "R6", "R7", "repair"}
+	classes := []string{"R1", "R2", "R3", "R4", "R4", "R4", "R5", "R6", "R7"}
 	for n, explanation := range evidence {
 		s.Equal(normal[n].ID, explanation.ID)
 		s.Equal(classes[n], explanation.Class)
@@ -61,7 +61,7 @@ func (s *relevanceSuite) TestClassesAndExplanationsShareRealOrder() {
 			s.Equal(1_000_000.0, explanation.EffectiveD)
 			s.GreaterOrEqual(explanation.FrecencyBonus, 0.0)
 			s.Less(explanation.FrecencyBonus, 2.0)
-		case "alias", "alias-prefix", "repair":
+		case "alias", "alias-prefix":
 			s.Zero(explanation.EffectiveD)
 			s.Zero(explanation.FrecencyBonus)
 		}
@@ -70,6 +70,7 @@ func (s *relevanceSuite) TestClassesAndExplanationsShareRealOrder() {
 			explanation.FinalScore,
 		)
 		s.Zero(explanation.QueryBonus)
+		s.Equal("suppressed-strong-literal", explanation.Fallback)
 		switch explanation.ID {
 		case "alias":
 			s.Equal(int64(12), explanation.LegacyCount)
@@ -108,7 +109,7 @@ func (s *relevanceSuite) TestQueryStrengthIsBoundedAndDoesNotPromoteClasses() {
 		}
 		return Alias{}, false
 	})
-	s.Require().Len(rows, 3)
+	s.Require().Len(rows, 2)
 	byID := make(map[string]Explanation, len(explanations))
 	for _, explanation := range explanations {
 		byID[explanation.ID] = explanation
@@ -116,14 +117,11 @@ func (s *relevanceSuite) TestQueryStrengthIsBoundedAndDoesNotPromoteClasses() {
 	s.Equal("R3", byID["exact"].Class)
 	s.Equal(uint8(3), rows[indexOf(rows, "exact")].RelevanceClass)
 	s.Equal(uint8(1), rows[indexOf(rows, "keyword")].RelevanceClass)
-	s.Equal(uint8(8), rows[indexOf(rows, "repair")].RelevanceClass)
-	s.True(rows[indexOf(rows, "repair")].Repair)
 	s.Equal(100.0, byID["exact"].EffectiveQ)
 	s.Equal(12.0, byID["exact"].QueryBonus)
 	s.Zero(byID["keyword"].EffectiveQ)
 	s.Zero(byID["keyword"].QueryBonus)
-	s.Zero(byID["repair"].EffectiveQ)
-	s.Zero(byID["repair"].QueryBonus)
+	s.NotContains(byID, "repair")
 }
 
 func indexOf(records []Record, id string) int {
