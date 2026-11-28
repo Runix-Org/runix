@@ -39,7 +39,10 @@ func (s *aliasProjectionSuite) TestCommittedChangesPreserveCapturedSearchAndHome
 	s.Require().NoError(err)
 	defer registry.Close()
 	s.Require().NoError(registry.Start(ctx, func(launchable.Update) {}))
-	s.Require().Eventually(func() bool { return registry.Catalog().Count() == 3 }, time.Second, time.Millisecond)
+	s.Require().Eventually(func() bool {
+		_, _, available := registry.Catalog().Lookup(historyID.String())
+		return available && !registry.Catalog().Loading()
+	}, time.Second, time.Millisecond)
 	counts := &usage.Snapshot{Counts: map[string]int64{historyID.String(): 1000}}
 	before := newCatalogSearch(registry.Catalog(), counts, preferences.Snapshot(), nil)
 	withAlias := func(records []search.Record, text string) []search.Record {

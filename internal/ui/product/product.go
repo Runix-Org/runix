@@ -31,6 +31,7 @@ import (
 	"runix/internal/search"
 	"runix/internal/settingsnavigation"
 	"runix/internal/shortcuts"
+	"runix/internal/translation"
 	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/historyview"
 	"runix/internal/ui/icons"
@@ -39,6 +40,7 @@ import (
 	"runix/internal/ui/notificationview"
 	"runix/internal/ui/searchview"
 	"runix/internal/ui/shared"
+	"runix/internal/ui/translationview"
 	"runix/internal/ui/tray"
 	"runix/internal/ui/windowpolicy"
 	"runix/internal/usage"
@@ -101,6 +103,11 @@ func Run(args []string, options Options) error {
 		})
 	}
 	defer networkManager.Close()
+	translationService, translationErr := translation.NewService(preferences.New(configRoot))
+	if translationErr != nil {
+		return fmt.Errorf("load translation settings: %w", translationErr)
+	}
+	defer translationService.Close()
 	calculatorRuntime := calculator.Shared()
 	defer calculatorRuntime.Close()
 	if formatErr := configureCalculatorFormatting(calculatorRuntime, displayFormat); formatErr != nil {
@@ -347,6 +354,7 @@ func Run(args []string, options Options) error {
 	var networkUI *networkSettings
 	var confirmationUI *confirmationAdapter
 	var historyUI *historyview.Adapter
+	var translationUI *translationview.Adapter
 	iconSource := icons.New(nil, nil)
 	formIcon := qt.NewQVariant14(iconSource.URL("runix-shortcut", ""))
 	engine.RootContext().SetContextProperty2("shortcutFormIcon", formIcon)
@@ -375,6 +383,10 @@ func Run(args []string, options Options) error {
 			return
 		}
 		stopped = true
+		if translationUI != nil {
+			translationUI.Stop()
+		}
+		translationService.Close()
 		stopAppearance()
 		stopScale()
 		stopContentLanguage()
@@ -438,6 +450,9 @@ func Run(args []string, options Options) error {
 		if networkUI != nil {
 			networkUI.delete()
 		}
+		if translationUI != nil {
+			translationUI.Delete()
+		}
 		state.model.Delete()
 	}()
 	if err = windowpolicy.Install(engine); err != nil {
@@ -458,6 +473,10 @@ func Run(args []string, options Options) error {
 		return err
 	}
 	historyUI, err = historyview.Install(engine, notificationService, confirmationService, displayFormat)
+	if err != nil {
+		return err
+	}
+	translationUI, err = translationview.Install(engine, translationService, confirmationService, notificationService)
 	if err != nil {
 		return err
 	}
@@ -541,6 +560,8 @@ func Run(args []string, options Options) error {
 			navigation = "openShortcutFormFromCommand()"
 		case "notifications-history":
 			navigation = "openNotificationsHistoryFromCommand()"
+		case "translate":
+			navigation = "openTranslateFromCommand()"
 		default:
 			return false
 		}

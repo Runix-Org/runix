@@ -72,6 +72,20 @@ func (s *ProviderSuite) TestAliasesRankingAndValidatedNavigation() {
 	historyTarget.Generation++
 	_, historyErr = registry.Execute(context.Background(), historyTarget)
 	s.Error(historyErr)
+	translateID := launchable.Identity{ProviderID: "runix", ItemID: "translate"}
+	for _, query := range []string{"Translate", "translator", "перевод", "переводчик"} {
+		translated := catalog.Search(context.Background(), query, personalization)
+		s.Require().NotEmpty(translated, query)
+		s.Equal(translateID.String(), translated[0].ID, query)
+	}
+	_, translateTarget, found := catalog.Lookup(translateID.String())
+	s.Require().True(found)
+	openedTranslate, translateErr := registry.Execute(context.Background(), translateTarget)
+	s.Require().NoError(translateErr)
+	s.Equal("translate", openedTranslate.Navigation)
+	translateTarget.Generation++
+	_, translateErr = registry.Execute(context.Background(), translateTarget)
+	s.Error(translateErr)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err = provider.Execute(ctx, "settings", 1)

@@ -27,8 +27,11 @@ func (s *rankingDiagnosticSuite) TestEvidenceRequiresExplicitRequestAndKeepsComm
 	s.Require().NoError(err)
 	defer registry.Close()
 	s.Require().NoError(registry.Start(ctx, func(launchable.Update) {}))
-	s.Require().Eventually(func() bool { return registry.Catalog().Count() == 3 }, time.Second, time.Millisecond)
 	owner := launchable.Identity{ProviderID: "runix", ItemID: "notifications-history"}
+	s.Require().Eventually(func() bool {
+		_, _, available := registry.Catalog().Lookup(owner.String())
+		return available && !registry.Catalog().Loading()
+	}, time.Second, time.Millisecond)
 	input := &catalogSearch{
 		catalog: registry.Catalog(), history: &usage.Snapshot{},
 		aliases: map[launchable.Identity]search.Alias{owner: {Key: "settings", Length: 8}},

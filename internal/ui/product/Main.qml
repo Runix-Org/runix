@@ -91,10 +91,37 @@ ApplicationWindow {
     property bool onboarding: false
     property bool historyOpen: false
     property int historyRequestEpoch: -1
+    property bool translateOpen: false
+    readonly property var translateInfo: translatePanel.item ? translatePanel.item.info : ({active: false})
+    readonly property bool translationPopupActive: !!translatePanel.item && translatePanel.item.popupOpen
+    function closeActions() {
+        if (actionPanel.item && actionPanel.item.opened) actionPanel.item.close(true)
+    }
+    function openTranslateFromCommand(initialText) {
+        if (!window.visible || translateOpen || historyOpen || shortcutFormOpen || aliasFormOpen || onboarding
+                || confirmationActive || nativePopupActive || notificationFocused || shortcutInfo.recording
+                || translationPopupActive
+                || !translatePanel.item) return false
+        useFeedbackHost(window)
+        translatePanel.item.request("open", {text: initialText || ""})
+        if (!translatePanel.item.info.active) return false
+        translateOpen = true
+        return true
+    }
+    function backFromTranslate() {
+        if (actionPanel.item && actionPanel.item.opened) actionPanel.item.close(true)
+        if (translatePanel.item) translatePanel.item.request("end")
+        translateOpen = false
+    }
+    onTranslateOpenChanged: {
+        actionEpoch++
+        Qt.callLater(window.restoreFormOrSearchFocus)
+    }
     property var pendingDesktopNotification: null
     function canRequestDesktopNotification() {
         return !onboarding && !aliasFormOpen && !shortcutInfo.recording && !confirmationActive && !nativePopupActive
             && !shortcutFormOpen && !launchInfo.busy && !notificationFocused
+            && !translationPopupActive
             && !(actionPanel.item && actionPanel.item.opened)
             && !(settingsWindow && settingsWindow.nativePopupActive)
             && !(settingsWindow && settingsWindow.actionsPanel && settingsWindow.actionsPanel.opened)
@@ -119,7 +146,7 @@ ApplicationWindow {
 
     readonly property var historyInfo: historyPanel.item ? historyPanel.item.info : ({})
     function canOpenHistory() {
-        return window.visible && !historyOpen && !aliasFormOpen && !onboarding && !shortcutInfo.recording
+        return window.visible && !translateOpen && !historyOpen && !aliasFormOpen && !onboarding && !shortcutInfo.recording
             && !confirmationActive && !nativePopupActive && !shortcutFormOpen && !notificationFocused
     }
     function openNotificationsHistoryFromCommand() {
@@ -134,6 +161,7 @@ ApplicationWindow {
                 || confirmationActive || nativePopupActive || launchInfo.busy) return false
         if (notifications.item && notifications.item.expanded) notifications.item.closeDetails()
         if (shortcutFormOpen) return leaveShortcutForm("notifications-history")
+        if (translateOpen) backFromTranslate()
         if (!canOpenHistory()) return false
         historyRequestEpoch = actionEpoch
         launchRepeater.itemAt(0).send({action: "notifications-history"})
@@ -224,6 +252,7 @@ ApplicationWindow {
     readonly property bool confirmationActive: !!confirmationInfo.active
         || !!confirmationDialog.item && confirmationDialog.item.active
     readonly property bool confirmationBlocked: onboarding || !!shortcutInfo.recording || notificationFocused
+        || translationPopupActive
         || (nativePopupActive || settingsWindow && settingsWindow.nativePopupActive) && !confirmationActive
     property Item confirmationInvokingFocus: null
     property bool confirmationRestorePending: false
@@ -291,7 +320,7 @@ ApplicationWindow {
         if (decisionHost === window) launcher.query = confirmationDialog.item.cancelControl
     }
     function openShortcutFormFromCommand() {
-        if (!window.visible || historyOpen || onboarding || shortcutFormOpen || aliasFormOpen || confirmationActive
+        if (!window.visible || translateOpen || historyOpen || onboarding || shortcutFormOpen || aliasFormOpen || confirmationActive
                 || nativePopupActive || !shortcutForm.item || shortcutInfo.recording) return false
         shortcutForm.item.request("open")
         return shortcutFormOpen
@@ -308,6 +337,7 @@ ApplicationWindow {
         launcher.query = confirmationActive && confirmationDialog.item ? confirmationDialog.item.cancelControl
             : aliasFormOpen && aliasForm.item ? aliasForm.item.focusControl
             : shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
+            : translateOpen && translatePanel.item ? translatePanel.item.focusControl
             : historyOpen && historyPanel.item ? historyPanel.item.focusControl
             : onboarding && onboardingShortcut.item ? onboardingShortcut.item.actionFocusControl
             : searchContext ? searchContext.queryControl : null
@@ -325,7 +355,8 @@ ApplicationWindow {
     }
     property int actionEpoch: 0
     readonly property string actionSurface: notificationFocused ? "notification-details"
-        : aliasFormOpen ? "alias-editor" : shortcutFormOpen ? "create-shortcut" : historyOpen ? "notifications-history"
+        : aliasFormOpen ? "alias-editor" : shortcutFormOpen ? "create-shortcut" : translateOpen ? "translate"
+        : historyOpen ? "notifications-history"
         : onboarding ? "shortcut" : "search"
     // Modal scrims opt into the guard; they remain above this nonmodal overlay.
     Overlay.modal: Rectangle {
@@ -345,10 +376,11 @@ ApplicationWindow {
     }
     readonly property bool notificationFocused: !!notifications.item
         && !!notifications.item.expanded
-    readonly property bool actionInputAllowed: window.visible && !nativePopupActive && !notificationFocused
+    readonly property bool actionInputAllowed: window.visible && !nativePopupActive && !translationPopupActive && !notificationFocused
         && !confirmationActive && !shortcutInfo.recording
     readonly property bool contextualInputAllowed: (window.visible || notificationFocused && feedbackHost === settingsWindow && settingsOpen)
         && !nativePopupActive && !(settingsWindow && settingsWindow.nativePopupActive)
+        && !translationPopupActive
         && !confirmationActive && !shortcutInfo.recording
     readonly property string actionContextKey: actionSurface + ":" + actionEpoch + ":" + (actionSurface === "notification-details"
         ? JSON.stringify([notifications.item.expanded.id, notifications.item.expanded.action_revision])
@@ -367,6 +399,7 @@ ApplicationWindow {
         : actionSurface === "create-shortcut" ? JSON.stringify([shortcutFormInfo.instance,
             shortcutFormInfo.revision, shortcutFormInfo.busy, shortcutFormInfo.private_supported])
         : actionSurface === "notifications-history" ? (historyPanel.item ? historyPanel.item.actionRevision : "")
+        : actionSurface === "translate" ? (translatePanel.item ? translatePanel.item.contextKey : "")
         : actionSurface === "shortcut" ? JSON.stringify([onboarding, shortcutInfo.saved, shortcutInfo.candidate,
                                                          shortcutInfo.can_save, shortcutInfo.recording]) : "")
     // Stable launchable.Identity encoding of the registered runix/settings command.
@@ -404,6 +437,10 @@ ApplicationWindow {
         return values.find(value => value.enabled && !value.busy) || null
     }
     readonly property var baseContextActions: {
+        if (actionSurface === "translate" && translatePanel.item)
+            return translatePanel.item.actions.map(function(value) {
+                return Object.assign({}, value, {context: actionContextKey})
+            })
         if (actionSurface === "notifications-history" && historyPanel.item)
             return historyPanel.item.contextActions.map(function(value) {
                 return Object.assign({}, value, {context: actionContextKey, historyAction: value})
@@ -527,6 +564,8 @@ ApplicationWindow {
             else return false
         } else if (actionSurface === "create-shortcut" && shortcutForm.item) {
             shortcutForm.item.submit()
+        } else if (actionSurface === "translate" && translatePanel.item) {
+            return translatePanel.item.request(current.id)
         } else if (actionSurface === "notifications-history" && historyPanel.item) {
             prepareConfirmation(window)
             return historyPanel.item.dispatchCaptured(captured.historyAction)
@@ -559,6 +598,14 @@ ApplicationWindow {
             && !(actionPanel.item && actionPanel.item.opened)
         onActivated: window.dispatchContextAction(window.contextActions[0], window.actionContextKey)
     }
+    Shortcut {
+        sequences: ["Ctrl+Return", "Ctrl+Enter"]
+        context: Qt.WindowShortcut
+        autoRepeat: false
+        enabled: window.translateOpen && window.actionInputAllowed
+            && !(actionPanel.item && actionPanel.item.opened)
+        onActivated: window.dispatchContextAction(window.contextActions[0], window.actionContextKey)
+    }
     function shortcutRequest(action) {
         const panel = shortcutPanel.itemAt(0)
         if (panel) panel.request(action)
@@ -575,7 +622,7 @@ ApplicationWindow {
     property string pendingSettingsRoute: ""
     function requestSettingsRoute(section) {
         if (!section || aliasFormOpen || shortcutInfo.recording || confirmationActive || nativePopupActive
-                || settingsWindow && settingsWindow.nativePopupActive) return false
+                || translationPopupActive || settingsWindow && settingsWindow.nativePopupActive) return false
         if (shortcutStartupResolved && onboarding) return false
         if (shortcutFormOpen) return leaveShortcutForm(section)
         pendingSettingsRoute = section
@@ -604,6 +651,7 @@ ApplicationWindow {
         Qt.callLater(window.restoreConfirmationFocus)
     }
     onVisibleChanged: {
+        if (!visible && translateOpen) backFromTranslate()
         if (visible && aliasFormOpen && aliasForm.item) Qt.callLater(aliasForm.item.ensureFocus)
         if (visible) Qt.callLater(window.completeDesktopNotification)
         if (!visible && (!settingsWindow || !settingsWindow.active)) shortcutRequest("cancel")
@@ -668,12 +716,13 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         autoRepeat: false
-        enabled: !window.shortcutInfo.recording && !window.nativePopupActive && !window.confirmationActive
+        enabled: !window.shortcutInfo.recording && !window.nativePopupActive && !window.translationPopupActive && !window.confirmationActive
         onActivated: {
             if (window.shortcutInfo.recording) return
             if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return }
             if (notifications.item && notifications.item.closeFocusedDetails()) return
             if (window.aliasFormOpen) { aliasForm.item.cancel(); return }
+            if (window.translateOpen) { window.backFromTranslate(); return }
             if (window.historyOpen) { window.backFromHistory(); return }
             if (window.shortcutFormOpen) { window.leaveShortcutForm(null); return }
             if (window.onboarding) return
@@ -757,10 +806,10 @@ ApplicationWindow {
         anchors.bottomMargin: 0
         spacing: 8
         RowLayout {
-            visible: window.historyOpen || window.shortcutFormOpen || window.aliasFormOpen || window.onboarding
+            visible: window.translateOpen || window.historyOpen || window.shortcutFormOpen || window.aliasFormOpen || window.onboarding
             // These surfaces preserve the invoking launcher search.
             Label {
-                text: window.historyOpen ? "Notifications History"
+                text: window.translateOpen ? "Translate" : window.historyOpen ? "Notifications History"
                     : window.aliasFormOpen ? window.aliasFormLabel
                     : window.shortcutFormOpen ? window.shortcutFormLabel
                     : window.onboarding ? "Shortcut setup" : "Settings"
@@ -772,12 +821,25 @@ ApplicationWindow {
                 text: "Back"
                 id: backButton
                 objectName: "settings-back"
-                visible: window.historyOpen || window.shortcutFormOpen || window.aliasFormOpen
+                visible: window.translateOpen || window.historyOpen || window.shortcutFormOpen || window.aliasFormOpen
                 enabled: (!window.shortcutFormOpen || !window.shortcutFormInfo.busy)
                     && (!window.aliasFormOpen || !window.aliasFormInfo.busy)
-                onClicked: window.historyOpen ? window.backFromHistory()
+                    && (!window.translateOpen || window.actionInputAllowed)
+                onClicked: window.translateOpen ? window.backFromTranslate() : window.historyOpen ? window.backFromHistory()
                     : window.aliasFormOpen ? aliasForm.item.cancel()
                     : window.leaveShortcutForm(null)
+            }
+        }
+        Loader {
+            id: translatePanel
+            objectName: "translate-panel"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: window.translateOpen
+            sourceComponent: runixTranslateComponent
+            onLoaded: {
+                item.owner = window
+                item.footerControl = Qt.binding(function() { return contextFooter.item ? contextFooter.item.primaryControl : null })
             }
         }
         Loader {
@@ -1096,6 +1158,7 @@ ApplicationWindow {
                                 launcher.query = window.confirmationActive && confirmationDialog.item
                                     ? confirmationDialog.item.cancelControl
                                     : window.shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
+                                    : window.translateOpen && translatePanel.item ? translatePanel.item.focusControl
                                     : window.historyOpen && historyPanel.item ? historyPanel.item.focusControl
                                     : window.onboarding && onboardingShortcut.item
                                         ? onboardingShortcut.item.actionFocusControl : item
@@ -1106,6 +1169,7 @@ ApplicationWindow {
                                 target: window
                                 function onSearchResetSignalChanged() { search.resetSearch() }
                                 function onHistoryOpenChanged() { query.updateFocus() }
+                                function onTranslateOpenChanged() { query.updateFocus() }
                                 function onOnboardingChanged() { query.updateFocus() }
                             }
                         }
@@ -1199,7 +1263,7 @@ ApplicationWindow {
             onLoaded: {
                 window.bindNotificationFooter(item, window)
                 item.contextLabel = Qt.binding(function() {
-                    return window.aliasFormOpen ? window.aliasFormLabel
+                    return window.translateOpen ? "Translate" : window.aliasFormOpen ? window.aliasFormLabel
                         : window.shortcutFormOpen ? window.shortcutFormLabel : ""
                 })
                 item.contextIcon = Qt.binding(function() {
@@ -1245,7 +1309,7 @@ ApplicationWindow {
             item.contextKey = Qt.binding(function() { return window.actionContextKey })
             item.allowed = Qt.binding(function() { return window.contextualInputAllowed && !window.onboarding })
             item.fallbackFocus = Qt.binding(function() {
-                return launcher.query
+                return window.translateOpen && translatePanel.item ? translatePanel.item.focusControl : launcher.query
             })
             item.bottomInset = Qt.binding(function() { return contextFooter.height + 16 })
             item.triggered.connect(window.dispatchContextAction)
@@ -1307,6 +1371,7 @@ ApplicationWindow {
                 return window.onboarding || window.aliasFormOpen || window.confirmationActive || window.nativePopupActive
                     || !!settingsWindow && settingsWindow.nativePopupActive
                     || !!actionPanel.item && actionPanel.item.opened
+                    || window.translationPopupActive
                     || !!settingsWindow && !!settingsWindow.actionsPanel && settingsWindow.actionsPanel.opened
             })
             item.recording = Qt.binding(function() { return !!window.shortcutInfo.recording })

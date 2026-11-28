@@ -194,6 +194,19 @@ Item {
         register("shortcut-browser-guidance", "text", "Browser guidance", [])
         register("shortcut-form-private", "checkbox", "Private", ["focus"])
     }
+    function registerTranslateControls() {
+        for (const id of ["translate-source", "translate-result"])
+            semanticDebug.registerControl(id, control(id), "textbox", id === "translate-source" ? "Source" : "Result",
+                ["focus"], null, true, window)
+        for (const [id, label] of [["translate-provider", "Provider"], ["translate-source-language", "Source language"],
+                ["translate-target-language", "Target language"], ["translate-swap", "Swap languages"],
+                ["translate-clear", "Clear Source"]])
+            if (control(id)) register(id, "button", label, ["focus"])
+    }
+    Connections {
+        target: debug.find("translate-panel", window.contentItem)
+        function onLoaded() { Qt.callLater(debug.registerTranslateControls) }
+    }
     function registerAliasFormControls() {
         register("alias-form-input", "textbox", "Alias", ["focus", "replace", "select"])
     }
@@ -282,12 +295,17 @@ Item {
             return {screen: window.aliasFormOpen ? (window.aliasFormInfo.editing ? "edit-alias" : "assign-alias")
                         : window.shortcutFormOpen ? (window.shortcutFormInfo.editing ? "edit-shortcut" : "create-shortcut")
                         : window.onboarding ? "onboarding"
-                        : window.historyOpen ? "notifications-history" : "search",
+                        : window.translateOpen ? "translate" : window.historyOpen ? "notifications-history" : "search",
                     ready: window.shortcutStartupResolved,
                     search: results ? results.inspect() : null,
                     ranking_reset: window.rankingResetInfo,
                     calculator: window.calculatorInfo,
                     notification_history: window.historyInfo,
+                    translation: {active: !!window.translateInfo.active, state: window.translateInfo.state,
+                        contextKey: window.translateInfo.contextKey, provider: window.translateInfo.provider,
+                        sourceLanguage: window.translateInfo.sourceLanguage, targetLanguage: window.translateInfo.targetLanguage,
+                        actualSource: window.translateInfo.actualSource, actualTarget: window.translateInfo.actualTarget,
+                        canCopy: !!window.translateInfo.canCopy, canSwap: !!window.translateInfo.canSwap},
                     selected_target: window.selectedTarget,
                     actions: control("context-actions-panel") ? control("context-actions-panel").inspect() : null,
                     confirmation: control("confirmation-dialog") ? control("confirmation-dialog").inspect() : null,
@@ -383,6 +401,7 @@ Item {
         }
         registerFooterControls()
         registerAliasFormControls()
+        registerTranslateControls()
         const confirmation = control("confirmation-dialog")
         semanticDebug.registerControl("confirmation-cancel", confirmation.cancelControl,
                                       "button", "Cancel confirmation", ["focus"], null, false)

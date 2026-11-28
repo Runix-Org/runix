@@ -1,0 +1,211 @@
+package product
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+	"runix/internal/launchable"
+	"runix/internal/usage"
+)
+
+type translateSuite struct{ suite.Suite }
+
+func TestTranslateSuite(t *testing.T) { suite.Run(t, new(translateSuite)) }
+
+func (s *translateSuite) TestCommandEditorConsentAndSessionLifetime() {
+	if runQtTestSubprocess(s.T()) {
+		return
+	}
+	root, err := os.MkdirTemp("", "runix-translate-test-")
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(os.RemoveAll(root)) })
+	for _, name := range []string{"CONFIG", "DATA", "STATE", "CACHE"} {
+		s.T().Setenv("XDG_"+name+"_HOME", filepath.Join(root, name))
+	}
+	s.T().Setenv("XDG_DATA_DIRS", root)
+	s.T().Setenv("XDG_CONFIG_DIRS", root)
+	s.T().Setenv("QT_QUICK_BACKEND", "software")
+	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
+	config := filepath.Join(root, "CONFIG", "runix")
+	s.Require().NoError(os.MkdirAll(config, 0o700))
+	s.Require().NoError(os.WriteFile(filepath.Join(config, "config.json"),
+		[]byte(`{"shortcut_onboarding_dismissed":true}`), 0o600))
+	original := document
+	defer func() { document = original }()
+	body := bytes.TrimSpace(original)
+	document = append(append([]byte(nil), body[:len(body)-1]...), []byte(translateDriver)...)
+	s.Require().NoError(Run([]string{"translate-test", "-platform", "offscreen"}, Options{
+		ActivationSocket: filepath.Join(root, "activation.sock"), InitialOperation: "show",
+	}))
+	store, err := usage.Open(context.Background(), usage.Environment{StateHome: filepath.Join(root, "STATE")})
+	s.Require().NoError(err)
+	defer func() { s.NoError(store.Close(context.Background())) }()
+	counts, err := store.Load(context.Background())
+	s.Require().NoError(err)
+	s.Equal(int64(3), counts[launchable.Identity{ProviderID: "runix", ItemID: "translate"}].Count)
+	persisted, err := os.ReadFile(filepath.Join(config, "config.json"))
+	s.Require().NoError(err)
+	s.NotContains(string(persisted), "private editor text")
+	s.NotContains(string(persisted), "translation", "cancelled consent must not save authorization")
+}
+
+const translateDriver = `
+    Timer {
+        interval: 20
+        running: true
+        repeat: true
+        property int stage: 0
+        property int ticks: 0
+        property var events: null
+        property var captured: null
+        property string selectedID: ""
+        property bool dispatching: false
+        function fail(message) {
+            running = false
+            console.error("Translate regression at stage " + stage + ": " + message)
+            Qt.exit(80 + stage)
+        }
+        function source() { return translatePanel.item ? translatePanel.item.focusControl : null }
+        function findChoice(item, name) {
+            if (!item) return null
+            if (item.objectName === name) return item
+            for (const child of item.children || []) {
+                const found = findChoice(child, name)
+                if (found) return found
+            }
+            return null
+        }
+        function choose(name, id) {
+            const picker = findChoice(translatePanel.item, name)
+            return picker && picker.open() && picker.invoke(id, String(picker.snapshot.generation))
+        }
+        onTriggered: {
+            if (dispatching) return
+            dispatching = true
+            try {
+            if (++ticks > 300) { fail("timed out"); return }
+            switch (stage) {
+            case 0:
+                if (!window.shortcutStartupResolved || window.searchInfo.loading || !window.searchContext) return
+                events = Qt.createQmlObject('import QtTest; TestEvent {}', window.searchContext.queryControl)
+                window.searchContext.submitQuery("Translate")
+                stage++
+                break
+            case 1:
+                if (window.searchInfo.loading || !window.searchInfo.activation_enabled) return
+                if (window.searchInfo.selected_provider !== "runix") { fail("command not selected"); return }
+                selectedID = window.searchInfo.selected_id
+                window.searchContext.activatePrimary()
+                stage++
+                break
+            case 2:
+                if (!window.translateOpen || !source() || !source().activeFocus) return
+                if (source().text || window.translateInfo.source || window.openTranslateFromCommand()) {
+                    fail("ordinary activation imported text or reopened the active session"); return
+                }
+                source().insert(0, "private editor text")
+                source().cursorPosition = source().length
+                events.keyClick(Qt.Key_Return, Qt.NoModifier, 0)
+                stage++
+                break
+            case 3:
+                if (window.translateInfo.source !== "private editor text\n") {
+                    fail("Enter was not a native newline"); return
+                }
+                captured = window.contextActions[0]
+                source().insert(source().length, "second line")
+                if (window.dispatchContextAction(captured, captured.context)) {
+                    fail("stale primary action accepted changed text"); return
+                }
+                source().select(0, 7)
+                events.keyClick(Qt.Key_C, Qt.ControlModifier, 0)
+                if (source().selectedText !== "private") { fail("native Copy lost selection"); return }
+                events.keyClick(Qt.Key_Return, Qt.ControlModifier, 0)
+                stage++
+                break
+            case 4:
+                if (!window.confirmationActive || !confirmationDialog.item.active) return
+                if (window.translateInfo.canCopy || !window.translateOpen) {
+                    fail("consent exposed a stale result or closed Translate"); return
+                }
+                events.keyClick(Qt.Key_Escape, Qt.NoModifier, 0)
+                stage++
+                break
+            case 5:
+                if (window.confirmationActive || window.nativePopupActive) return
+                if (window.translateInfo.state !== "consent_required" || !source().text) {
+                    fail("cancelled consent changed content or authorized translation"); return
+                }
+                if (!choose("translate-provider-choice", "yandex")
+                        || !choose("translate-source-choice", "en") || window.translateInfo.sourceLanguage !== "en"
+                        || !choose("translate-source-choice", "auto")) {
+                    fail("provider/source choices did not reach the session"); return
+                }
+                if (!choose("translate-target-choice", "en") || window.translateInfo.targetLanguage !== "en"
+                        || window.translateInfo.reverseTargetLanguage !== "ru"
+                        || window.translateInfo.state !== "consent_required"
+                        || !choose("translate-target-choice", "ru")
+                        || window.translateInfo.reverseTargetLanguage !== "en") {
+                    fail("target selection broke the distinct Auto reverse destination"); return
+                }
+                window.toggleActions()
+                stage++
+                break
+            case 6:
+                if (!actionPanel.item.opened) return
+                events.keyClick(Qt.Key_Escape, Qt.NoModifier, 0)
+                stage++
+                break
+            case 7:
+                if (actionPanel.item.opened) return
+                if (!window.translateOpen || !source().activeFocus || source().selectedText !== "private") {
+                    fail("Actions close lost the translation editor selection"); return
+                }
+                events.keyClick(Qt.Key_Escape, Qt.NoModifier, 0)
+                stage++
+                break
+            case 8:
+                if (window.translateOpen || window.searchInfo.loading) return
+                if (window.translateInfo.active || window.translateInfo.source || window.translateInfo.result
+                        || window.searchInfo.query !== "Translate" || window.searchInfo.selected_id !== selectedID) {
+                    fail("Back retained private content or lost Root Search context"); return
+                }
+                window.searchContext.activatePrimary()
+                stage++
+                break
+            case 9:
+                if (!window.translateOpen || !source().activeFocus) return
+                if (source().text) { fail("reopening retained source"); return }
+                source().insert(0, "private editor text")
+                window.hide()
+                stage++
+                break
+            case 10:
+                if (window.translateOpen || window.translateInfo.active || window.translateInfo.source) {
+                    fail("hide retained a translation session"); return
+                }
+                window.show()
+                stage++
+                break
+            case 11:
+                if (!window.visible || window.searchInfo.loading || window.launchInfo.busy) return
+                window.searchContext.activatePrimary()
+                stage++
+                break
+            case 12:
+                if (!window.translateOpen || !source().activeFocus) return
+                if (source().text || window.translateInfo.result) { fail("hide/reopen restored content"); return }
+                running = false
+                events.destroy()
+                Qt.quit()
+                break
+            }
+            } finally { dispatching = false }
+        }
+    }
+}
+`
