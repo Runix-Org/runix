@@ -60,6 +60,7 @@ ApplicationWindow {
     }
     onVisibleChanged: {
         if (!visible && formItem) formItem.cancel()
+        if (!visible && controlsGallery.item) controlsGallery.item.closeChoice()
     }
     visible: !launcherStartHidden
     flags: Qt.Window | Qt.FramelessWindowHint
@@ -100,6 +101,8 @@ ApplicationWindow {
         sequence: "Escape"
         autoRepeat: false
         onActivated: {
+            if (controlsGallery.item && controlsGallery.item.choiceIsComposing()) return
+            if (controlsGallery.item && controlsGallery.item.closeChoice()) return
             if (controlsGallery.item && controlsGallery.item.closeContextActions()) return
             window.requestVisibility("hide")
         }

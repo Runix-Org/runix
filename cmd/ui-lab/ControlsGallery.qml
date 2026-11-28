@@ -30,6 +30,23 @@ ScrollView {
     property string selectedRole: "primary"
     readonly property var selectedControl: controls[selectedID]
     property int activationCount: 0
+    property var activeChoice: null
+    function choiceIsComposing() {
+        return activeChoice && activeChoice.opened && activeChoice.searchFieldItem.inputMethodComposing
+    }
+    function closeChoice() {
+        if (activeChoice && activeChoice.opened) { activeChoice.close(); return true }
+        return false
+    }
+    function openChoice(loader, focusItem) {
+        const picker = loader.item
+        closeContextActions()
+        for (const candidate of [providerPicker.item, sourcePicker.item, targetPicker.item, longPicker.item])
+            if (candidate && candidate !== picker && candidate.opened) candidate.close(false)
+        picker.fallbackFocus = focusItem || firstInput
+        activeChoice = picker
+        picker.open()
+    }
     function closeContextActions() {
         if (!contextActions.item || !contextActions.item.opened) return false
         contextActions.item.close()
@@ -42,7 +59,10 @@ ScrollView {
         z: 50
         sourceComponent: runixActionPanelComponent
         onLoaded: {
-            item.allowed = Qt.binding(function() { return gallery.visible })
+            item.allowed = Qt.binding(function() {
+                return gallery.visible && !(gallery.activeChoice && gallery.activeChoice.opened)
+                    && !(dialogPopup.item && dialogPopup.item.opened)
+            })
             item.contextKey = "gallery-context-actions"
             item.fallbackFocus = Qt.binding(function() { return gallery.firstInput })
             item.bottomInset = 16
@@ -63,6 +83,7 @@ ScrollView {
     }
     onVisibleChanged: if (!visible) clearPassword()
     function reveal(item) {
+        if (item === sourceEditor.item) item = sourceScroll
         const view = contentItem
         const y = item.mapToItem(galleryContent, 0, 0).y + galleryContent.y
         const maximum = Math.max(0, contentHeight - availableHeight)
@@ -70,7 +91,21 @@ ScrollView {
         else if (y + item.height > view.contentY + availableHeight)
             view.contentY = Math.min(maximum, y + item.height + 4 - availableHeight)
     }
+    function choiceInspection(picker) {
+        const result = {opened: picker.opened, commits: picker.snapshot.commits,
+            chosen_id: picker.snapshot.chosen_id, editor_focused: sourceEditor.item.activeFocus,
+            selection_start: sourceEditor.item.selectionStart, selection_end: sourceEditor.item.selectionEnd,
+            cursor_position: sourceEditor.item.cursorPosition, scroll_y: sourceScroll.contentItem.contentY}
+        if (picker.opened) Object.assign(result, {query: picker.query, selected_id: picker.selectedId,
+            generation: picker.snapshot.generation, filter_pending: picker.filterPending,
+            focused: picker.searchFieldItem.activeFocus, panel: picker.inspect()})
+        return result
+    }
     function inspect(control) {
+        if (control === choiceProviderButton.item) return choiceInspection(providerPicker.item)
+        if (control === choiceSourceButton.item) return choiceInspection(sourcePicker.item)
+        if (control === choiceTargetButton.item) return choiceInspection(targetPicker.item)
+        if (control === choiceLongButton.item) return choiceInspection(longPicker.item)
         const result = {
             focused: control.activeFocus, visual_focus: control.visualFocus,
             hovered: control.hovered, pressed: control.pressed,
@@ -108,6 +143,171 @@ ScrollView {
         y: 4
         width: Math.max(0, gallery.availableWidth - 8)
         spacing: runixControlStyle.spacing
+        Label { text: "Translation choice laboratory"; font.bold: true }
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: "Local specimens only. These controls do not send translation requests."
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Loader {
+                id: choiceProviderButton
+                Layout.fillWidth: true
+                sourceComponent: runixButtonComponent
+                onLoaded: { item.text = "Provider"; item.focusPolicy = Qt.TabFocus; item.objectName = "gallery-choice-provider"; item.clicked.connect(function() { gallery.openChoice(providerPicker, gallery.firstInput) }) }
+            }
+            Loader {
+                id: choiceSourceButton
+                Layout.fillWidth: true
+                sourceComponent: runixButtonComponent
+                onLoaded: { item.text = "Source"; item.focusPolicy = Qt.TabFocus; item.objectName = "gallery-choice-source"; item.clicked.connect(function() { gallery.openChoice(sourcePicker, sourceEditor.item) }) }
+            }
+            Loader {
+                id: choiceTargetButton
+                Layout.fillWidth: true
+                sourceComponent: runixButtonComponent
+                onLoaded: { item.text = "Target"; item.focusPolicy = Qt.TabFocus; item.objectName = "gallery-choice-target"; item.clicked.connect(function() { gallery.openChoice(targetPicker, sourceEditor.item) }) }
+            }
+            Loader {
+                id: choiceLongButton
+                Layout.fillWidth: true
+                sourceComponent: runixButtonComponent
+                onLoaded: { item.text = "Long catalog"; item.focusPolicy = Qt.TabFocus; item.objectName = "gallery-choice-long"; item.clicked.connect(function() { gallery.openChoice(longPicker, gallery.firstInput) }) }
+            }
+        }
+        Label { text: "Source editor — focus and selection specimen" }
+        ScrollView {
+            id: sourceScroll
+            Layout.fillWidth: true
+            Layout.preferredHeight: 100
+            contentWidth: availableWidth
+            contentHeight: sourceEditor.height
+            clip: true
+            ScrollBar.vertical: runixScrollBarComponent.createObject(null)
+            Loader {
+                id: sourceEditor
+                width: sourceScroll.availableWidth
+                height: item ? Math.max(sourceScroll.availableHeight, item.implicitHeight) : 100
+                sourceComponent: runixTextAreaComponent
+                onLoaded: {
+                    item.objectName = "gallery-translation-source"
+                    item.Accessible.name = "Translation source editor"
+                    item.text = Array.from({length: 16}, (_, index) => "Source line " + (index + 1)).join("\n")
+                }
+            }
+        }
+        Loader {
+            id: providerPicker
+            parent: gallery.Window.window ? gallery.Window.window.contentItem : gallery
+            anchors.fill: parent
+            z: 60
+            sourceComponent: runixSearchableChoiceComponent
+        }
+        Loader {
+            id: sourcePicker
+            parent: gallery.Window.window ? gallery.Window.window.contentItem : gallery
+            anchors.fill: parent
+            z: 60
+            sourceComponent: runixSearchableChoiceComponent
+        }
+        Loader {
+            id: targetPicker
+            parent: gallery.Window.window ? gallery.Window.window.contentItem : gallery
+            anchors.fill: parent
+            z: 60
+            sourceComponent: runixSearchableChoiceComponent
+        }
+        Loader {
+            id: longPicker
+            parent: gallery.Window.window ? gallery.Window.window.contentItem : gallery
+            anchors.fill: parent
+            z: 60
+            sourceComponent: runixSearchableChoiceComponent
+        }
+        Repeater {
+            model: galleryProviderChoices
+            delegate: Item {
+                id: providerChoiceState
+                required property var model
+                Binding { target: providerPicker.item; property: "snapshot"; value: JSON.parse(providerChoiceState.model.snapshot) }
+                Connections {
+                    target: providerPicker.item
+                    function onFilterRequested(query) {
+                        providerChoiceState.model.command = JSON.stringify({action: "filter", query: query})
+                    }
+                    function onChosen(id, generation) {
+                        providerChoiceState.model.command = JSON.stringify({action: "choose", id: id, generation: generation})
+                    }
+                }
+            }
+        }
+        Repeater {
+            model: gallerySourceChoices
+            delegate: Item {
+                id: sourceChoiceState
+                required property var model
+                Binding { target: sourcePicker.item; property: "snapshot"; value: JSON.parse(sourceChoiceState.model.snapshot) }
+                Connections {
+                    target: sourcePicker.item
+                    function onFilterRequested(query) {
+                        sourceChoiceState.model.command = JSON.stringify({action: "filter", query: query})
+                    }
+                    function onChosen(id, generation) {
+                        sourceChoiceState.model.command = JSON.stringify({action: "choose", id: id, generation: generation})
+                    }
+                }
+            }
+        }
+        Repeater {
+            model: galleryTargetChoices
+            delegate: Item {
+                id: targetChoiceState
+                required property var model
+                Binding { target: targetPicker.item; property: "snapshot"; value: JSON.parse(targetChoiceState.model.snapshot) }
+                Connections {
+                    target: targetPicker.item
+                    function onFilterRequested(query) {
+                        targetChoiceState.model.command = JSON.stringify({action: "filter", query: query})
+                    }
+                    function onChosen(id, generation) {
+                        targetChoiceState.model.command = JSON.stringify({action: "choose", id: id, generation: generation})
+                    }
+                }
+            }
+        }
+        Repeater {
+            model: galleryLongChoices
+            delegate: Item {
+                id: longChoiceState
+                required property var model
+                Binding { target: longPicker.item; property: "snapshot"; value: JSON.parse(longChoiceState.model.snapshot) }
+                Connections {
+                    target: longPicker.item
+                    function onFilterRequested(query) {
+                        longChoiceState.model.command = JSON.stringify({action: "filter", query: query})
+                    }
+                    function onChosen(id, generation) {
+                        longChoiceState.model.command = JSON.stringify({action: "choose", id: id, generation: generation})
+                    }
+                }
+            }
+        }
+        Component.onCompleted: {
+            for (const pair of [[providerPicker, "galleryProviderChoices", "Choose a provider"],
+                [sourcePicker, "gallerySourceChoices", "Choose a source language"],
+                [targetPicker, "galleryTargetChoices", "Choose a target language"],
+                [longPicker, "galleryLongChoices", "Laboratory long catalog"]]) {
+                const picker = pair[0].item
+                picker.allowed = Qt.binding(function() {
+                    return gallery.visible && !(dialogPopup.item && dialogPopup.item.opened)
+                })
+                picker.contextKey = pair[1]
+                picker.title = pair[2]
+                picker.bottomInset = 16
+                picker.currentId = Qt.binding(function() { return picker.snapshot.chosen_id || "" })
+            }
+        }
         Label { text: "Shared controls"; font.pixelSize: 18 }
         Label {
             Layout.fillWidth: true
@@ -692,6 +892,7 @@ ScrollView {
             ["gallery-notes-error", errorNotes, "multiline", "Notes validation", false],
             ["gallery-notes-readonly", readOnlyNotes, "multiline", "Read-only notes", false],
             ["gallery-notes-disabled", disabledNotes, "multiline", "Disabled notes", false],
+            ["gallery-translation-source", sourceEditor, "multiline", "Translation source editor", false],
             ["gallery-settings-long", gallery.settingsLongField, "textbox", "Long description sample", false],
             ["gallery-settings-choice", gallery.settingsChoice, "combobox", "Immediate choice", false],
             ["gallery-settings-text", gallery.settingsTextField, "textbox", "Sample label", false],
@@ -729,7 +930,11 @@ ScrollView {
             ["gallery-status", statusSample, "status", "Status", false],
             ["gallery-icon-sample", iconSample, "status", "Monochrome icon", false],
             ["gallery-empty", emptySample, "status", "Empty state", false],
-            ["gallery-loading", loadingSample, "status", "Loading state", false]
+            ["gallery-loading", loadingSample, "status", "Loading state", false],
+            ["gallery-choice-provider", choiceProviderButton, "button", "Provider choice", false],
+            ["gallery-choice-source", choiceSourceButton, "button", "Source choice", false],
+            ["gallery-choice-target", choiceTargetButton, "button", "Target choice", false],
+            ["gallery-choice-long", choiceLongButton, "button", "Long choice catalog", false],
         ]
         for (let index = 0; index < semanticStates.count; ++index) {
             const loader = semanticStates.itemAt(index)
@@ -748,7 +953,20 @@ ScrollView {
             semanticDebug.registerControl(entry[0], control, entry[2], entry[3], actions,
                 button ? function() { control.click() } : null, entry[4])
             semanticDebug.controls[entry[0]].inspect = function() {
+                // Keep offscreen specimen details from crowding the bounded snapshot.
+                if (!entry[0].startsWith("gallery-choice-") && control !== gallery.selectedControl) {
+                    const y = gallery.visible ? control.mapToItem(gallery, 0, 0).y : 0
+                    if (!gallery.visible || y + control.height <= 0 || y >= gallery.height)
+                        return {focused: control.activeFocus}
+                }
                 return typeof control.inspect === "function" ? control.inspect() : gallery.inspect(control)
+            }
+            if (entry[0] === "gallery-translation-source") {
+                semanticDebug.controls[entry[0]].inspect = function() {
+                    return {text: control.text, focused: control.activeFocus,
+                        selection_start: control.selectionStart, selection_end: control.selectionEnd,
+                        cursor_position: control.cursorPosition, scroll_y: sourceScroll.contentItem.contentY}
+                }
             }
             if (entry[0] === "gallery-settings-text") {
                 semanticDebug.controls[entry[0]].inspect = function() {

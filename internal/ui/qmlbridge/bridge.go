@@ -7,10 +7,13 @@ import (
 	"runtime"
 
 	"runix/internal/activation"
+	"runix/internal/choices"
 	"runix/internal/commands"
 	"runix/internal/search"
 	"runix/internal/table"
+	"runix/internal/translation"
 	"runix/internal/ui/appearanceview"
+	"runix/internal/ui/choiceview"
 	"runix/internal/ui/detailview"
 	"runix/internal/ui/formview"
 	"runix/internal/ui/icons"
@@ -87,6 +90,7 @@ func Run(
 	stopDebug := func() {}
 	var grid *tableview.Adapter
 	var form *formview.Adapter
+	var choiceAdapters []*choiceview.Adapter
 	var detail *detailview.Adapter
 	defer func() {
 		stopDebug()
@@ -100,6 +104,9 @@ func Run(
 		if detail != nil {
 			detail.Stop()
 		}
+		for _, adapter := range choiceAdapters {
+			adapter.Stop()
+		}
 		qt.QCoreApplication_SendPostedEvents2(nil, int(qt.QEvent__MetaCall))
 		engine.Delete() // QML objects die before the context model.
 		if grid != nil {
@@ -110,6 +117,9 @@ func Run(
 		}
 		if detail != nil {
 			detail.Delete()
+		}
+		for _, adapter := range choiceAdapters {
+			adapter.Delete()
 		}
 	}()
 	grid, err = tableview.Install(engine, options.TableRecords, options.Activate)
@@ -123,6 +133,48 @@ func Run(
 	detail, err = detailview.Install(engine, options.DetailContent, options.DetailLink)
 	if err != nil {
 		return err
+	}
+	if len(options.ControlsGallery) > 0 {
+		providerCatalog := translation.Providers()
+		// Admission metadata is local; gallery construction never starts a translation service.
+		providerView, choiceErr := choiceview.Install(
+			engine, "galleryProviderChoices", translation.ProviderChoices(providerCatalog), nil,
+		)
+		if choiceErr != nil {
+			return choiceErr
+		}
+		choiceAdapters = append(choiceAdapters, providerView)
+		sourceView, choiceErr := choiceview.Install(
+			engine, "gallerySourceChoices", translation.LanguageChoices(providerCatalog[0], true, "ru"), nil,
+		)
+		if choiceErr != nil {
+			return choiceErr
+		}
+		choiceAdapters = append(choiceAdapters, sourceView)
+		targetView, choiceErr := choiceview.Install(
+			engine, "galleryTargetChoices", translation.LanguageChoices(providerCatalog[0], false, "en"), nil,
+		)
+		if choiceErr != nil {
+			return choiceErr
+		}
+		choiceAdapters = append(choiceAdapters, targetView)
+		longItems := make([]choices.Item, 240)
+		for index := range longItems {
+			longItems[index] = choices.Item{
+				ID: fmt.Sprintf("lab-code-%02d", index), Name: fmt.Sprintf("Laboratory language entry %02d", index),
+				Code: fmt.Sprintf("x-laboratory-long-code-%02d", index), Group: "Laboratory fixture",
+				Available: index%5 != 0,
+			}
+			if !longItems[index].Available {
+				longItems[index].Reason = "Laboratory-only disabled example. This explanation is intentionally long " +
+					"to test wrapping and readable row geometry."
+			}
+		}
+		longView, choiceErr := choiceview.Install(engine, "galleryLongChoices", longItems, nil)
+		if choiceErr != nil {
+			return choiceErr
+		}
+		choiceAdapters = append(choiceAdapters, longView)
 	}
 	if policyErr := windowpolicy.Install(engine); policyErr != nil {
 		return policyErr
