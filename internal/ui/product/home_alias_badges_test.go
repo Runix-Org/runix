@@ -94,6 +94,20 @@ func (s *aliasBadgeProjectionSuite) TestAllTypesKeepIdentityMetadataAcrossRename
 			s.Equal(original.Type, record.Type)
 			s.Equal(original.PrimaryAction, record.PrimaryAction)
 			s.Empty(original.Alias, "catalog lookup must retain provider-owned metadata")
+			switch query {
+			case "":
+				s.Empty(record.TitleRanges)
+				s.Empty(record.AliasRanges)
+			case "renamed":
+				s.Equal(
+					[]search.TextRange{{Start: len(record.Type) + 1, End: len(record.Type) + 8}},
+					record.TitleRanges,
+				)
+				s.Empty(record.AliasRanges)
+			case "alias":
+				s.Empty(record.TitleRanges)
+				s.Equal([]search.TextRange{{Start: 0, End: 5}}, record.AliasRanges)
+			}
 		}
 	}
 }

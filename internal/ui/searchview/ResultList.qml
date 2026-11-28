@@ -24,6 +24,28 @@ FocusScope {
     property var viewportAnchor: null
     property int restoreEpoch: 0
     property bool queryPending: false
+    function decodedRanges(encodedRanges) {
+        try {
+            const value = JSON.parse(encodedRanges || "[]")
+            return Array.isArray(value) ? value : []
+        } catch (_) { return [] }
+    }
+    function escaped(value) {
+        return value.replace(/&/g, "&amp;").replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;").replace(/\"/g, "&quot;").replace(/'/g, "&#39;")
+            .replace(/ /g, "&#160;").replace(/\t/g, "&#9;")
+    }
+    function highlightedText(value, ranges) {
+        let result = "", offset = 0
+        for (const range of ranges) {
+            const start = Math.max(offset, Math.min(value.length, Number(range.start)))
+            const end = Math.max(start, Math.min(value.length, Number(range.end)))
+            if (start > offset) result += escaped(value.slice(offset, start))
+            if (end > start) result += "<b>" + escaped(value.slice(start, end)) + "</b>"
+            offset = end
+        }
+        return result + escaped(value.slice(offset))
+    }
     function beginning() {
         list.cancelFlick()
         list.positionViewAtBeginning()
@@ -114,10 +136,13 @@ FocusScope {
             if (child.recordKey !== undefined && child.y + child.height > list.contentY
                     && child.y < list.contentY + list.height)
                 rows.push({index: child.rowIndex, id: child.recordKey, title: child.rowTitle,
+                    title_ranges: root.decodedRanges(child.titleRanges),
+                    alias_ranges: root.decodedRanges(child.aliasRanges),
+                    rendered_title: child.renderedTitle, accessible_title: child.accessibleTitle,
                     icon_status: child.iconStatus, icon_width: child.iconWidth,
                     section: child.homeSection, pinned: child.pinned,
                     alias: child.userAlias, badge: child.badgeGeometry,
-                    y: child.y, height: child.height,
+                    y: child.y, height: child.height, title_width: child.titleWidth,
                     selected: child.highlighted, hovered: child.hovered, pressed: child.pressed})
         }
         rows.sort(function(a, b) { return a.index - b.index })
@@ -216,8 +241,18 @@ FocusScope {
             required property string homeSection
             required property bool pinned
             required property string userAlias
+            required property string titleRanges
+            required property string aliasRanges
+            readonly property var titleMatches: root.decodedRanges(titleRanges)
+            readonly property var aliasMatches: root.decodedRanges(aliasRanges)
+            readonly property string renderedTitle: titleMatches.length ? root.highlightedText(title, titleMatches) : title
+            readonly property string aliasText: userAlias.replace(/ /g, "␣")
+            readonly property string renderedAlias: aliasMatches.length ? root.highlightedText(aliasText, aliasMatches) : ""
+            readonly property string accessibleTitle: title
+            readonly property real titleWidth: titleLabel.width
             readonly property var badgeGeometry: ({x: aliasBadge.x, width: aliasBadge.width,
                 height: aliasBadge.height, text: aliasBadge.item ? aliasBadge.item.text : "",
+                styled_text: aliasBadge.item ? aliasBadge.item.styledText : "",
                 title_width: titleLabel.width, region_width: textRegion.width})
             readonly property int iconStatus: rowImage.status
             readonly property int iconWidth: rowImage.implicitWidth
@@ -270,8 +305,8 @@ FocusScope {
                         id: titleLabel
                         width: Math.min(implicitWidth, Math.max(0, parent.width - aliasBadge.width - parent.aliasGap))
                         anchors.verticalCenter: parent.verticalCenter
-                        text: row.title
-                        textFormat: Text.PlainText
+                        text: row.renderedTitle
+                        textFormat: row.titleMatches.length ? Text.StyledText : Text.PlainText
                         color: row.enabled ? runixControlStyle.text : runixControlStyle.disabled
                         elide: Text.ElideRight
                         maximumLineCount: 1
@@ -285,7 +320,10 @@ FocusScope {
                         width: active ? Math.min(implicitWidth,
                             Math.max(0, (parent.width - root.textSpacing) / 3)) : 0
                         sourceComponent: runixTextBadgeComponent
-                        onLoaded: item.text = Qt.binding(function() { return row.userAlias.replace(/ /g, "␣") })
+                        onLoaded: {
+                            item.text = Qt.binding(function() { return row.aliasText })
+                            item.styledText = Qt.binding(function() { return row.renderedAlias })
+                        }
                     }
                     Label {
                         x: aliasBadge.visible ? aliasBadge.x + aliasBadge.width + root.textSpacing

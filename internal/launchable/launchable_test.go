@@ -183,6 +183,17 @@ func (s *LaunchableSuite) TestCatalogDiagnosticsAndSearchIndexReuse() {
 	b := buildCatalog(map[string]*Snapshot{"alpha": second}, a)
 	s.Same(a.index, b.index)
 	s.Equal(uint64(2), b.Records()[0].CatalogGeneration)
+	for _, result := range [][]search.Record{
+		b.Search(context.Background(), "alp", search.Personalization{}),
+		b.SearchWithAliases(context.Background(), "alp", "", search.Personalization{}, nil),
+	} {
+		s.Require().Len(result, 1)
+		s.Equal(uint64(2), result[0].CatalogGeneration)
+		s.Equal([]search.TextRange{{Start: 0, End: 3}}, result[0].TitleRanges)
+	}
+	explained, _ := b.Explain(context.Background(), "alp", "", search.Personalization{}, nil)
+	s.Require().Len(explained, 1)
+	s.Equal([]search.TextRange{{Start: 0, End: 3}}, explained[0].TitleRanges)
 }
 
 func (s *LaunchableSuite) TestCatalogAliasSearchPreservesMatchAndFreshPresentation() {

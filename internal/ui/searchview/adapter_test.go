@@ -153,14 +153,16 @@ func (s *ActivationSuite) TestCommittedTextStartsFreshSelectionButSameTextDoesNo
 
 func (s *ActivationSuite) TestObsoleteCompletionCannotReplaceCurrentProjection() {
 	a := &Adapter{
-		records: []search.Record{{ID: "current"}},
+		records: []search.Record{{ID: "current", TitleRanges: []search.TextRange{{Start: 3, End: 5}}}},
 		value: snapshot{
 			Generation: 8, AppliedGeneration: 7, Loading: true,
 			SelectedIndex: -1, Query: "new",
 		},
 	}
-	a.apply(search.Update{Generation: 7, Records: []search.Record{{ID: "obsolete"}}})
-	s.Equal([]search.Record{{ID: "current"}}, a.records)
+	a.apply(search.Update{Generation: 7, Records: []search.Record{
+		{ID: "obsolete", TitleRanges: []search.TextRange{{Start: 0, End: 2}}},
+	}})
+	s.Equal([]search.Record{{ID: "current", TitleRanges: []search.TextRange{{Start: 3, End: 5}}}}, a.records)
 	s.True(a.value.Loading)
 	s.Equal("new", a.value.Query)
 	s.Empty(a.value.SelectedID)

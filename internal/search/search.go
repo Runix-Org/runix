@@ -50,6 +50,12 @@ type Alias struct {
 // AliasLookup finds an alias for an available record.
 type AliasLookup func(Record) (Alias, bool)
 
+// TextRange is a half-open span in UTF-16 code units of the original display text.
+type TextRange struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
 // Record is a searchable item. ID is the stable identity supplied by callers.
 type Record struct {
 	ID, Title, Subtitle, Category string
@@ -68,6 +74,8 @@ type Record struct {
 	Section string
 	// Alias is the full committed display text, separate from searchable provider fields.
 	Alias string
+	// TitleRanges and AliasRanges belong only to the accepted search projection.
+	TitleRanges, AliasRanges []TextRange
 	// Pinned marks a saved favorite without affecting search ranking.
 	Pinned     bool
 	AliasMatch AliasMatch
@@ -87,6 +95,7 @@ type indexedField struct {
 	acronym              string
 	priority             int
 	policy               FieldPolicy
+	titleMap             *titleMap
 }
 
 type indexedWord struct {
@@ -174,6 +183,7 @@ func NewIndex(records []Record, policy Policy) *Index {
 			}
 		}
 		item := indexedRecord{record: r, titleLower: policy.Normalize(r.Title), ordinal: n}
+		item.record.TitleRanges, item.record.AliasRanges = nil, nil
 		seen := make(map[Field]struct{}, len(fields))
 		for _, field := range fields {
 			value := policy.Normalize(field.Value)
@@ -195,6 +205,9 @@ func NewIndex(records []Record, policy Policy) *Index {
 				kind: field.Kind, original: original, normalized: value,
 				words: words, acronym: acronym, priority: priority, policy: fieldPolicy,
 			})
+			if field.Kind == FieldName && field.Value == r.Title {
+				item.fields[len(item.fields)-1].titleMap = mapTitle(r.Title, policy.Normalize)
+			}
 		}
 		item.record.Fields = slices.Clone(r.Fields)
 		i.maxFields = max(i.maxFields, len(item.fields))
@@ -235,6 +248,7 @@ type candidate struct {
 	aliasLength int
 	textMatch   bool
 	evidence    []TokenEvidence
+	ranges      []TextRange
 }
 
 type worstHeap []candidate
@@ -366,6 +380,7 @@ func (i *Index) search(
 		}
 		item := &i.records[n]
 		textQuality, ok := quality{}, len(tokens) == 0
+		scratch.ranges = scratch.ranges[:0]
 		var evidence []TokenEvidence
 		if len(tokens) != 0 {
 			textQuality, evidence, ok = i.scoreRecord(
@@ -411,7 +426,7 @@ func (i *Index) search(
 		}
 		match := candidate{
 			item: item, quality: textQuality, effectiveD: d, effectiveQ: q, count: count, usage: useUsage,
-			alias: aliasMatch, aliasLength: aliasLength, textMatch: ok, evidence: evidence,
+			alias: aliasMatch, aliasLength: aliasLength, textMatch: ok, evidence: evidence, ranges: scratch.ranges,
 		}
 		matches.offer(match, i.policy.ResultLimit)
 	}
@@ -426,6 +441,7 @@ func (i *Index) search(
 	for n, match := range matches {
 		out[n] = match.item.record
 		out[n].Fields = slices.Clone(out[n].Fields)
+		out[n].TitleRanges = match.ranges
 		out[n].AliasMatch = match.alias
 		out[n].RelevanceClass = match.quality.class
 		out[n].Repair = match.alias == NoAliasMatch && match.quality.class == 8
@@ -444,9 +460,11 @@ func (i *Index) search(
 
 func (h *worstHeap) offer(match candidate, limit int) {
 	if len(*h) < limit {
+		match.ranges = slices.Clone(match.ranges)
 		*h = append(*h, match)
 		heap.Fix(h, len(*h)-1)
 	} else if better(match, (*h)[0]) {
+		match.ranges = append((*h)[0].ranges[:0], match.ranges...)
 		(*h)[0] = match
 		heap.Fix(h, 0)
 	}

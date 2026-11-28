@@ -3,7 +3,8 @@ import QtQuick.Controls
 
 Rectangle {
     id: root
-    property alias text: label.text
+    property string text: ""
+    property string styledText: ""
     implicitWidth: label.implicitWidth + 2 * runixControlStyle.textBadgePadding
     implicitHeight: label.implicitHeight + 2 * runixControlStyle.textBadgePadding
     radius: runixControlStyle.textBadgeRadius
@@ -15,7 +16,8 @@ Rectangle {
         id: label
         anchors.fill: parent
         anchors.margins: runixControlStyle.textBadgePadding
-        textFormat: Text.PlainText
+        text: root.styledText || root.text
+        textFormat: root.styledText ? Text.StyledText : Text.PlainText
         font.pixelSize: runixControlStyle.textBadgeSize
         color: root.enabled ? runixControlStyle.secondary : runixControlStyle.disabled
         elide: Text.ElideRight

@@ -53,10 +53,12 @@ func (s *aliasProjectionSuite) TestCommittedChangesPreserveCapturedSearchAndHome
 	}
 	rows := before.find(ctx, "STRASSE")
 	s.Require().Len(rows, 1)
-	s.Equal(settings.String(), rows[0].ID)
+	s.Require().Len(rows[0].AliasRanges, 1)
+	s.Equal(search.TextRange{Start: 0, End: 6}, rows[0].AliasRanges[0])
 	s.Equal(search.ExactAliasMatch, rows[0].AliasMatch)
-	s.Equal("straße", rows[0].Alias)
-	s.Equal(search.PrefixAliasMatch, before.find(ctx, "stras")[0].AliasMatch)
+	prefix := before.find(ctx, "stras")
+	s.Equal(search.PrefixAliasMatch, prefix[0].AliasMatch)
+	s.Equal([]search.TextRange{{Start: 0, End: 5}}, prefix[0].AliasRanges)
 	home := before.find(ctx, "")
 	s.Equal(withAlias(registry.Catalog().Home(ctx, []launchable.Identity{historyID},
 		counts.Counts, counts.LastSuccess), "straße"), home)

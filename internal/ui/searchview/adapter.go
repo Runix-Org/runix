@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime"
+	"slices"
 	"time"
 
 	"runix/internal/launchable"
@@ -32,6 +33,8 @@ const (
 	sectionRole
 	pinnedRole
 	aliasRole
+	aliasRangeRole
+	titleRangeRole
 )
 
 type snapshot struct {
@@ -67,6 +70,8 @@ type Activation struct {
 	QueryRevision, ProjectionRevision uint64
 }
 
+type rangeJSON struct{ title, alias string }
+
 // Adapter owns models and the search controller. All methods run on the GUI thread.
 type Adapter struct {
 	state      *qt.QAbstractListModel
@@ -74,6 +79,7 @@ type Adapter struct {
 	root       *qt.QModelIndex
 	controller *search.Controller
 	records    []search.Record
+	ranges     []rangeJSON
 	value      snapshot
 	activate   func(Activation)
 	selected   func(string)
@@ -185,7 +191,8 @@ func Install(
 			idRole: []byte("recordID"), titleRole: []byte("title"),
 			subtitleRole: []byte("subtitle"), typeRole: []byte("type"),
 			iconRole: []byte("iconSource"), sectionRole: []byte("homeSection"), pinnedRole: []byte("pinned"),
-			aliasRole: []byte("userAlias"),
+			aliasRole: []byte("userAlias"), aliasRangeRole: []byte("aliasRanges"),
+			titleRangeRole: []byte("titleRanges"),
 		}
 	})
 	a.rows.OnData(func(index *qt.QModelIndex, role int) *qt.QVariant {
@@ -210,6 +217,10 @@ func Install(
 			return qt.NewQVariant8(record.Pinned)
 		case aliasRole:
 			return qt.NewQVariant14(record.Alias)
+		case aliasRangeRole:
+			return qt.NewQVariant14(a.ranges[index.Row()].alias)
+		case titleRangeRole:
+			return qt.NewQVariant14(a.ranges[index.Row()].title)
 		default:
 			return qt.NewQVariant()
 		}
@@ -300,6 +311,14 @@ func (a *Adapter) resetRows() {
 	a.rows.EndResetModel()
 }
 
+func encodeRanges(ranges []search.TextRange) string {
+	if len(ranges) == 0 {
+		return "[]"
+	}
+	data, _ := json.Marshal(ranges) // Integer-only range values cannot fail JSON encoding.
+	return string(data)
+}
+
 func (a *Adapter) apply(update search.Update) {
 	previousSection := ""
 	if a.value.SelectedIndex >= 0 && a.value.SelectedIndex < len(a.records) {
@@ -313,6 +332,10 @@ func (a *Adapter) apply(update search.Update) {
 	a.value.ExactAliasID = ""
 	a.beginRowsReset()
 	a.records = update.Records
+	a.ranges = slices.Grow(a.ranges[:0], len(a.records))[:len(a.records)]
+	for index, record := range a.records {
+		a.ranges[index] = rangeJSON{title: encodeRanges(record.TitleRanges), alias: encodeRanges(record.AliasRanges)}
+	}
 	a.value.ExactAliasID = exactAliasID(update.Records)
 	if cap(a.value.RowIDs) < len(a.records) {
 		a.value.RowIDs = make([]string, len(a.records))

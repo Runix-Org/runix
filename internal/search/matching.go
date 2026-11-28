@@ -37,38 +37,40 @@ func compareQuality(a, b quality) int {
 	return cmp.Compare(b.matcherScore, a.matcherScore)
 }
 
-func (i *Index) lexicalKind(field *indexedField, token *queryToken) (MatchKind, bool) {
+func (i *Index) lexicalKind(field *indexedField, token *queryToken) (MatchKind, int, bool) {
 	allowed := field.policy.Operations
 	if token.runes < field.policy.MinRunes {
-		return 0, false
+		return 0, 0, false
 	}
 	if allowed.allows(MatchExact) && field.normalized == token.text {
-		return MatchExact, true
+		return MatchExact, 0, true
 	}
-	wordPrefix := false
+	wordPrefix := -1
 	if token.runes >= field.policy.WordMinRunes {
-		for _, word := range field.words {
+		for n, word := range field.words {
 			if token.runes > 1 && allowed.allows(MatchWord) && word.text == token.text {
-				return MatchWord, true
+				return MatchWord, n, true
 			}
-			wordPrefix = wordPrefix || strings.HasPrefix(word.text, token.text)
+			if wordPrefix < 0 && strings.HasPrefix(word.text, token.text) {
+				wordPrefix = n
+			}
 		}
 	}
 	if allowed.allows(MatchPrefix) && strings.HasPrefix(field.normalized, token.text) {
-		return MatchPrefix, true
+		return MatchPrefix, 0, true
 	}
-	if allowed.allows(MatchWordPrefix) && wordPrefix {
-		return MatchWordPrefix, true
+	if allowed.allows(MatchWordPrefix) && wordPrefix >= 0 {
+		return MatchWordPrefix, wordPrefix, true
 	}
 	if allowed.allows(MatchAcronym) && token.runes >= i.policy.AcronymMinRunes &&
 		strings.HasPrefix(field.acronym, token.text) {
-		return MatchAcronym, true
+		return MatchAcronym, 0, true
 	}
 	if allowed.allows(MatchSubstring) && token.runes >= i.policy.SubstringMinRunes &&
 		strings.Contains(field.normalized, token.text) {
-		return MatchSubstring, true
+		return MatchSubstring, strings.Index(field.normalized, token.text), true
 	}
-	return 0, false
+	return 0, 0, false
 }
 
 type tokenQuality struct {
@@ -78,6 +80,8 @@ type tokenQuality struct {
 	score                         float64
 	matcher, comparable, distance int
 	matched                       bool
+	position                      int
+	indexes                       []int
 }
 
 // scoreScratch is query-local and reused for every record, including failed matches.
@@ -85,6 +89,7 @@ type tokenQuality struct {
 type scoreScratch struct {
 	matrix []tokenQuality
 	chosen []tokenQuality
+	ranges []TextRange
 }
 
 func betterToken(a, b tokenQuality, fields []indexedField) bool {
@@ -111,11 +116,11 @@ func betterToken(a, b tokenQuality, fields []indexedField) bool {
 }
 
 func (i *Index) lexicalQuality(field *indexedField, fieldIndex int, token *queryToken) tokenQuality {
-	kind, matched := i.lexicalKind(field, token)
+	kind, position, matched := i.lexicalKind(field, token)
 	if !matched {
 		return tokenQuality{}
 	}
-	value := tokenQuality{kind: kind, fieldIndex: fieldIndex, matched: true}
+	value := tokenQuality{kind: kind, fieldIndex: fieldIndex, position: position, matched: true}
 	scores := i.policy.Scores
 	switch field.kind {
 	case FieldName:
@@ -160,6 +165,7 @@ func (i *Index) scoreRecord(
 	ctx context.Context, record *indexedRecord, query, distinctQuery string, tokens []queryToken,
 	scratch *scoreScratch, trace bool,
 ) (quality, []TokenEvidence, bool) {
+	scratch.ranges = scratch.ranges[:0]
 	for _, field := range record.fields {
 		if ctx.Err() != nil {
 			return quality{}, nil, false
@@ -171,6 +177,10 @@ func (i *Index) scoreRecord(
 				evidence = []TokenEvidence{{
 					Token: query, Field: field.kind, Value: field.original, Match: "full-name-exact",
 				}}
+			}
+			if field.titleMap != nil {
+				scratch.ranges = appendMapped(scratch.ranges, field.titleMap.normalized, 0,
+					len(field.titleMap.normalized.spans))
 			}
 			return quality{class: 3, textScore: i.policy.Scores.ExactName, reason: "full-name-exact"}, evidence, true
 		}
@@ -233,6 +243,7 @@ func (i *Index) scoreRecord(
 					kind: MatchSubsequence, class: 6, fieldIndex: f,
 					score:   i.policy.Scores.SubsequenceBase + evidenceScore,
 					matcher: match.Score, comparable: int(evidenceScore * 1000), matched: true,
+					indexes: match.MatchedIndexes,
 				}
 				minimum = min(minimum, 6)
 			}
@@ -304,6 +315,14 @@ func (i *Index) scoreRecord(
 		}
 	}
 	var evidence []TokenEvidence
+	for n, token := range tokens {
+		value := scratch.chosen[n]
+		if chosenField >= 0 {
+			value = matrix[n*width+chosenField]
+		}
+		scratch.ranges = appendTokenRanges(scratch.ranges, &record.fields[value.fieldIndex], value, token)
+	}
+	scratch.ranges = mergeRanges(scratch.ranges)
 	if trace {
 		evidence = make([]TokenEvidence, len(tokens))
 		for n, token := range tokens {

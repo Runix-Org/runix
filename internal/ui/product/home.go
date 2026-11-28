@@ -2,8 +2,13 @@ package product
 
 import (
 	"context"
+	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 
 	"runix/internal/launchable"
 	"runix/internal/querykey"
@@ -19,6 +24,7 @@ type catalogSearch struct {
 	preferences *usage.PreferenceSnapshot
 	aliases     map[launchable.Identity]search.Alias
 	aliasSource *usage.AliasSnapshot
+	aliasRanges map[launchable.Identity][]search.TextRange
 	learning    *usage.LearningSnapshot
 }
 
@@ -30,6 +36,7 @@ func newCatalogSearch(catalog *launchable.Catalog, history *usage.Snapshot,
 	if previous != nil {
 		next.aliases = previous.aliases
 		next.aliasSource = previous.aliasSource
+		next.aliasRanges = previous.aliasRanges
 		before := previous.aliasSource
 		operation := current.Operation()
 		if !current.Known() || operation.Pending || operation.Err != nil ||
@@ -42,8 +49,10 @@ func newCatalogSearch(catalog *launchable.Catalog, history *usage.Snapshot,
 	}
 	next.aliasSource = current
 	next.aliases = make(map[launchable.Identity]search.Alias, current.Len())
+	next.aliasRanges = make(map[launchable.Identity][]search.TextRange, current.Len())
 	for index := range current.Len() {
 		entry := current.At(index)
+		next.aliasRanges[entry.Identity] = aliasKeyRanges(entry.Alias.Text, entry.Alias.Key)
 		next.aliases[entry.Identity] = search.Alias{
 			Key: entry.Alias.Key, Length: utf8.RuneCountInString(entry.Alias.Text),
 		}
@@ -77,13 +86,54 @@ func (s *catalogSearch) find(ctx context.Context, query string) []search.Record 
 	personalization := s.personalization(query, time.Now().UnixMilli())
 	rows := catalogResults(ctx, s.catalog, query, s.history, s.preferences, s.alias, personalization)
 	if s.aliasSource != nil {
+		aliasQuery, validAliasQuery := usage.NormalizeAliasQuery(query)
 		for index := range rows {
 			record := &rows[index]
-			alias, _ := s.aliasSource.Get(launchable.Identity{ProviderID: record.ProviderID, ItemID: record.DisplayID})
+			identity := launchable.Identity{ProviderID: record.ProviderID, ItemID: record.DisplayID}
+			alias, _ := s.aliasSource.Get(identity)
 			record.Alias = alias.Text
+			if validAliasQuery && record.AliasMatch != search.NoAliasMatch && aliasQuery.Key != "" {
+				spans := s.aliasRanges[identity]
+				count := utf8.RuneCountInString(aliasQuery.Key)
+				if count > 0 && count <= len(spans) {
+					record.AliasRanges = []search.TextRange{{Start: spans[0].Start, End: spans[count-1].End}}
+				}
+			}
 		}
 	}
 	return rows
+}
+
+// aliasKeyRanges maps canonical-fold expansions once per committed preference snapshot.
+func aliasKeyRanges(text, key string) []search.TextRange {
+	var iterator norm.Iter
+	iterator.InitString(norm.NFC, text)
+	var canonical strings.Builder
+	var spans []search.TextRange
+	units := 0
+	folder := cases.Fold()
+	for !iterator.Done() {
+		start := iterator.Pos()
+		segment := string(iterator.Next())
+		end := iterator.Pos()
+		if end <= start {
+			return nil
+		}
+		span := search.TextRange{Start: units}
+		for _, r := range text[start:end] {
+			units += utf16.RuneLen(r)
+		}
+		span.End = units
+		folded := norm.NFC.String(folder.String(segment))
+		canonical.WriteString(folded)
+		for range folded {
+			spans = append(spans, span)
+		}
+	}
+	if canonical.String() != key {
+		return nil
+	}
+	return spans
 }
 
 // catalogResults forms presentation data on the search worker, never in delegates.
