@@ -371,6 +371,12 @@ func Run(args []string, options Options) error {
 	captureSearch := func() {
 		input := newCatalogSearch(catalog.Load(), history.Snapshot(), history.Favorites(), searchInput.Load())
 		input.learning = history.QueryPreferences()
+		input.calculatorIntent = func(ctx context.Context, query string) bool {
+			result := calculatorRuntime.EvaluateQuery(ctx, query)
+			syntax := result.Syntax
+			return syntax.Operation || syntax.Function || syntax.Conversion || syntax.Vector ||
+				syntax.Incomplete || syntax.Repaired || syntax.Currency
+		}
 		searchInput.Store(input)
 	}
 	history = usage.NewSession(usage.Environment{

@@ -132,7 +132,9 @@ func (s *activationLearningSuite) TestExcludedOriginsKeepUsageWithoutSavingQuery
 	s.Require().Eventually(func() bool { return session.QueryPreferences().Known() }, time.Second, time.Millisecond)
 	key, eligible := querykey.Prepare("code")
 	s.Require().True(eligible)
-	for _, origin := range []string{"direct", "home", "exact alias", "alias prefix", "repair", "corrected", "stale"} {
+	for _, origin := range []string{
+		"direct", "home", "exact alias", "alias prefix", "repair", "corrected", "repair-kind", "stale",
+	} {
 		query := launchable.QueryContext{
 			Key: key, QueryRevision: 1, ProjectionRevision: 2,
 			EventRevision: session.NextLearningRevision(), RelevanceClass: 4,
@@ -150,6 +152,8 @@ func (s *activationLearningSuite) TestExcludedOriginsKeepUsageWithoutSavingQuery
 			query.RelevanceClass, query.Repair = 8, true
 		case "corrected":
 			query.Repair = true
+		case "repair-kind":
+			query.RepairKind = "layout"
 		case "stale":
 			query.ProjectionRevision = 0
 		}
@@ -167,7 +171,9 @@ func (s *activationLearningSuite) TestExcludedOriginsKeepUsageWithoutSavingQuery
 	s.Zero(preferences.Len())
 	counts, err := store.Load(ctx)
 	s.Require().NoError(err)
-	for _, origin := range []string{"direct", "home", "exact alias", "alias prefix", "repair", "corrected", "stale"} {
+	for _, origin := range []string{
+		"direct", "home", "exact alias", "alias prefix", "repair", "corrected", "repair-kind", "stale",
+	} {
 		s.Equal(int64(1), counts[launchable.Identity{ProviderID: "fixture", ItemID: origin}].Count)
 	}
 }

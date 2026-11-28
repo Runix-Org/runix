@@ -145,7 +145,8 @@ func (s *Session) Success(activation launchable.Activation) {
 	s.mu.Unlock()
 	query := activation.Query
 	if query.Key.Valid() && query.QueryRevision != 0 && query.ProjectionRevision != 0 &&
-		query.EventRevision != 0 && query.RelevanceClass >= 3 && query.RelevanceClass <= 7 && !query.Repair {
+		query.EventRevision != 0 && query.RelevanceClass >= 3 && query.RelevanceClass <= 7 &&
+		!query.Repair && query.RepairKind == "" {
 		// Usage and learning are independent commits; neither failure undoes the other.
 		_, _ = s.learnQuery(QuerySelection{Key: query.Key, Identity: id, TimeMS: event.UnixMS}, revision)
 	}

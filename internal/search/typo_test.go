@@ -82,7 +82,7 @@ func (s *TypoSuite) TestPolicyOverridesAndSnapshot() {
 	s.Empty(NewIndex(records, policy).Search(context.Background(), "abxd"))
 }
 
-func (s *TypoSuite) TestOrdinaryDominanceAndStableProductTiesBeforeLimit() {
+func (s *TypoSuite) TestTypoBeforeCommentAndStableProductTiesBeforeLimit() {
 	records := []Record{
 		{ID: "popular-typo", Title: "Firefox"},
 		{ID: "ordinary", Title: "Other", Fields: []Field{{Kind: FieldComment, Value: "firefxo"}}},
@@ -94,11 +94,11 @@ func (s *TypoSuite) TestOrdinaryDominanceAndStableProductTiesBeforeLimit() {
 	policy := DefaultPolicy()
 	index := NewIndex(records, policy)
 	for range 3 {
-		s.Equal([]string{"ordinary", "a", "popular-typo", "z"},
+		s.Equal([]string{"a", "popular-typo", "z", "ordinary"},
 			recordIDs(index.SearchWithUsage(context.Background(), "firefxo", personalization)))
 	}
 	policy.ResultLimit = 1
-	s.Equal([]string{"ordinary"}, recordIDs(NewIndex(records, policy).SearchWithUsage(
+	s.Equal([]string{"a"}, recordIDs(NewIndex(records, policy).SearchWithUsage(
 		context.Background(), "firefxo", personalization)))
 }
 

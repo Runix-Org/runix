@@ -12,9 +12,9 @@ import (
 func rootSearchQuery(captured searchview.Activation, history *usage.Session) launchable.QueryContext {
 	record := captured.Record
 	if record.ProviderID == "" || record.DisplayID == "" || record.Section != "" ||
-		record.AliasMatch != search.NoAliasMatch || record.Repair ||
-		record.RelevanceClass < 3 || record.RelevanceClass > 7 ||
-		captured.QueryRevision == 0 || captured.ProjectionRevision == 0 {
+		record.AliasMatch != search.NoAliasMatch ||
+		record.RelevanceClass < 3 || record.RelevanceClass > 7 || captured.QueryRevision == 0 ||
+		captured.ProjectionRevision == 0 {
 		return launchable.QueryContext{}
 	}
 	key, eligible := querykey.Prepare(captured.Query)
@@ -23,7 +23,8 @@ func rootSearchQuery(captured searchview.Activation, history *usage.Session) lau
 	}
 	return launchable.QueryContext{
 		Key: key, QueryRevision: captured.QueryRevision, ProjectionRevision: captured.ProjectionRevision,
-		EventRevision: history.NextLearningRevision(), RelevanceClass: record.RelevanceClass, Repair: record.Repair,
+		EventRevision: history.NextLearningRevision(), RelevanceClass: record.RelevanceClass,
+		Repair: record.Repair || record.RepairKind != "", RepairKind: record.RepairKind,
 	}
 }
 

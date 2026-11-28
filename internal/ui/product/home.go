@@ -26,6 +26,8 @@ type catalogSearch struct {
 	aliasSource *usage.AliasSnapshot
 	aliasRanges map[launchable.Identity][]search.TextRange
 	learning    *usage.LearningSnapshot
+	// calculatorIntent is called only if the search engine reaches the layout fallback gate.
+	calculatorIntent func(context.Context, string) bool
 }
 
 func newCatalogSearch(catalog *launchable.Catalog, history *usage.Snapshot,
@@ -78,6 +80,9 @@ func (s *catalogSearch) personalization(query string, nowMS int64) search.Person
 			})
 			return value.Effective(nowMS)
 		}
+	}
+	input.LayoutAllowed = func(ctx context.Context, query string) bool {
+		return s.calculatorIntent == nil || !s.calculatorIntent(ctx, query)
 	}
 	return input
 }

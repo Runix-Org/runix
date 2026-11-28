@@ -17,6 +17,37 @@ type searchLearningSuite struct{ suite.Suite }
 
 func TestSearchLearningSuite(t *testing.T) { suite.Run(t, new(searchLearningSuite)) }
 
+func (s *searchLearningSuite) TestRepairKindCarriesNonlearningActivationProvenance() {
+	captured := searchview.Activation{
+		Record: search.Record{
+			ProviderID: "fixture", DisplayID: "app", RelevanceClass: 4, RepairKind: "layout",
+		},
+		Query: "ашкуащч", QueryRevision: 1, ProjectionRevision: 1,
+	}
+	query := rootSearchQuery(captured, &usage.Session{})
+	s.True(query.Repair)
+	s.Equal("layout", query.RepairKind)
+	s.Equal(captured.QueryRevision, query.QueryRevision)
+	s.Equal(captured.ProjectionRevision, query.ProjectionRevision)
+}
+
+func (s *searchLearningSuite) TestPersonalizationKeepsOriginalQueryForLazyIntentCheck() {
+	ctx := context.Background()
+	var gotQuery string
+	var gotContext context.Context
+	input := &catalogSearch{
+		history: &usage.Snapshot{},
+		calculatorIntent: func(callbackContext context.Context, query string) bool {
+			gotContext, gotQuery = callbackContext, query
+			return false
+		},
+	}
+	personalization := input.personalization("sqrt(625)", 1)
+	s.True(personalization.LayoutAllowed(ctx, "sqrt(625)"))
+	s.Equal(ctx, gotContext)
+	s.Equal("sqrt(625)", gotQuery)
+}
+
 func (s *searchLearningSuite) TestSuccessfulRootChoicesCommitExactIndependentRanking() {
 	ctx := context.Background()
 	env := usage.Environment{StateHome: s.T().TempDir()}
@@ -25,6 +56,12 @@ func (s *searchLearningSuite) TestSuccessfulRootChoicesCommitExactIndependentRan
 	obs := launchable.Identity{ProviderID: "fixture", ItemID: "obs"}
 	obsidian := launchable.Identity{ProviderID: "fixture", ItemID: "obsidian"}
 	store, err := usage.Open(ctx, env)
+	s.Require().NoError(err)
+	repairKey, eligibleRepair := querykey.Prepare("сфдсгдфещк")
+	s.Require().True(eligibleRepair)
+	_, err = store.SelectQueryPreference(ctx, usage.QuerySelection{
+		Key: repairKey, Identity: calendar, TimeMS: time.Now().UnixMilli(),
+	})
 	s.Require().NoError(err)
 	for range 12 {
 		s.Require().NoError(store.Increment(ctx, usage.SuccessEvent{
@@ -135,6 +172,14 @@ func (s *searchLearningSuite) TestSuccessfulRootChoicesCommitExactIndependentRan
 	s.Equal(beforeAlias, afterAlias, "alias activation cannot weaken ordinary query preferences")
 	_, learnedAlias := history.QueryPreferences().Lookup(cKey, calendar)
 	s.False(learnedAlias)
+	beforeRepair, exists := history.QueryPreferences().Lookup(repairKey, calendar)
+	s.Require().True(exists)
+	choose("сфдсгдфещк", calculator, false)
+	afterRepair, exists := history.QueryPreferences().Lookup(repairKey, calendar)
+	s.True(exists)
+	s.Equal(beforeRepair, afterRepair, "a corrected choice cannot weaken a competing learned preference")
+	_, learnedRepair := history.QueryPreferences().Lookup(repairKey, calculator)
+	s.False(learnedRepair)
 	history.Close()
 	persisted, err := usage.Open(ctx, env)
 	s.Require().NoError(err)
@@ -146,7 +191,7 @@ func (s *searchLearningSuite) TestSuccessfulRootChoicesCommitExactIndependentRan
 	s.Equal(beforeAlias, value)
 	counts, err := persisted.Load(ctx)
 	s.Require().NoError(err)
-	s.Equal(int64(2), counts[calculator].Count)
+	s.Equal(int64(3), counts[calculator].Count)
 	s.Equal(int64(14), counts[calendar].Count)
 	s.Equal(int64(1), counts[obs].Count)
 	s.NotContains(counts, obsidian)

@@ -213,6 +213,32 @@ func (s *LaunchableSuite) TestCatalogAliasSearchPreservesMatchAndFreshPresentati
 	s.Equal(uint8(2), got[0].RelevanceClass)
 }
 
+func (s *LaunchableSuite) TestCatalogRestoresLayoutRepairProvenance() {
+	snapshot, err := NewSnapshot(1, []Item{{
+		ID: "firefox", Title: "Firefox", Fields: []search.Field{{Kind: search.FieldName, Value: "Firefox"}},
+	}}, nil)
+	s.Require().NoError(err)
+	catalog := buildCatalog(map[string]*Snapshot{"fixture": snapshot}, nil)
+	personalization := search.Personalization{LayoutAllowed: func(context.Context, string) bool { return true }}
+	query := "ашкуащч"
+
+	rows := catalog.Search(context.Background(), query, personalization)
+	s.Require().Len(rows, 1)
+	s.Equal("layout", rows[0].RepairKind)
+	s.True(rows[0].Repair)
+	s.NotEmpty(rows[0].TitleRanges)
+
+	rows = catalog.SearchWithAliases(context.Background(), query, "", personalization, nil)
+	s.Require().Len(rows, 1)
+	s.Equal("layout", rows[0].RepairKind)
+
+	rows, explanations := catalog.Explain(context.Background(), query, "", personalization, nil)
+	s.Require().Len(rows, 1)
+	s.Equal("layout", rows[0].RepairKind)
+	s.Require().Len(explanations, 1)
+	s.Equal("layout", explanations[0].RepairKind)
+}
+
 func (s *LaunchableSuite) TestCatalogSearchUsesRelevanceBeforeCountsAndKeepsStableIdentities() {
 	items := []Item{
 		{ID: "exact", Title: "Code", Fields: []search.Field{{Kind: search.FieldName, Value: "Code"}}},

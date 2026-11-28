@@ -87,9 +87,10 @@ type tokenQuality struct {
 // scoreScratch is query-local and reused for every record, including failed matches.
 // The matrix retains alternatives until the complete AND class is known.
 type scoreScratch struct {
-	matrix []tokenQuality
-	chosen []tokenQuality
-	ranges []TextRange
+	matrix     []tokenQuality
+	chosen     []tokenQuality
+	ranges     []TextRange
+	strongOnly bool
 }
 
 func betterToken(a, b tokenQuality, fields []indexedField) bool {
@@ -198,12 +199,15 @@ func (i *Index) scoreRecord(
 				return quality{}, nil, false
 			}
 			row[f] = i.lexicalQuality(&record.fields[f], f, token)
+			if scratch.strongOnly && row[f].class > 5 {
+				row[f] = tokenQuality{}
+			}
 			if row[f].matched {
 				minimum = min(minimum, row[f].class)
 			}
 		}
 		// R4/R5 and literal substrings are stronger than any subsequence.
-		if minimum > 6 && len(record.names) != 0 && token.runes >= i.policy.FuzzyMinRunes {
+		if !scratch.strongOnly && minimum > 6 && len(record.names) != 0 && token.runes >= i.policy.FuzzyMinRunes {
 			matches := fuzzy.FindFromIterNoSort(token.text, func(yield func(string) bool) {
 				for _, f := range record.names {
 					if ctx.Err() != nil || !yield(record.fields[f].original) {
@@ -249,7 +253,7 @@ func (i *Index) scoreRecord(
 			}
 		}
 		// Preserve shipped typo matching, but only when this token has no literal evidence.
-		if minimum == 9 && token.edits > 0 {
+		if !scratch.strongOnly && minimum == 9 && token.edits > 0 {
 			for f := range record.fields {
 				row[f] = i.typoMatch(ctx, &record.fields[f], f, token)
 				if row[f].matched {

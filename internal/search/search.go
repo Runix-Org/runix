@@ -82,6 +82,7 @@ type Record struct {
 	// RelevanceClass and Repair capture the chosen match provenance for this result.
 	RelevanceClass uint8
 	Repair         bool
+	RepairKind     string
 }
 
 // Find performs a query and returns matching records. Implementations may ignore
@@ -130,6 +131,9 @@ type Personalization struct {
 	Frecency      map[string]frecency.Value
 	NowMS         int64
 	QueryStrength func(Record) float64
+	// DisableLayout protects explicit special modes; LayoutAllowed lazily checks product intent.
+	DisableLayout bool
+	LayoutAllowed func(context.Context, string) bool
 }
 
 // Explanation describes the evidence and ordering keys used for one result.
@@ -148,6 +152,7 @@ type Explanation struct {
 	QueryBonus    float64         `json:"query_bonus"`
 	FinalScore    float64         `json:"final_score"`
 	Repair        bool            `json:"repair"`
+	RepairKind    string          `json:"repair_kind,omitempty"`
 	AliasMatch    AliasMatch      `json:"alias_match"`
 	AliasLength   int             `json:"alias_length,omitempty"`
 	LegacyCount   int64           `json:"legacy_count"`
@@ -249,6 +254,8 @@ type candidate struct {
 	textMatch   bool
 	evidence    []TokenEvidence
 	ranges      []TextRange
+	layout      bool
+	fallback    bool
 }
 
 type worstHeap []candidate
@@ -283,6 +290,11 @@ func better(a, b candidate) bool {
 	}
 	if a.textMatch != b.textMatch {
 		return a.textMatch
+	}
+	if a.fallback && b.fallback {
+		if order := fallbackTier(a) - fallbackTier(b); order != 0 {
+			return order < 0
+		}
 	}
 	if order := compareQuality(a.quality, b.quality); order != 0 {
 		return order < 0
@@ -356,6 +368,7 @@ func (i *Index) search(
 	if i == nil {
 		return nil
 	}
+	originalQuery := query
 	fullQuery, query, tokens := i.prepareQuery(query)
 	scratch := scoreScratch{
 		matrix: make([]tokenQuality, len(tokens)*i.maxFields),
@@ -374,6 +387,9 @@ func (i *Index) search(
 		return out
 	}
 	matches := make(worstHeap, 0, min(len(i.records), i.policy.ResultLimit))
+	// Keep both bounded orders until the complete literal search establishes the gate.
+	var fallback worstHeap
+	strongLiteral := false
 	for n := range i.records {
 		if ctx.Err() != nil {
 			return nil
@@ -428,7 +444,29 @@ func (i *Index) search(
 			item: item, quality: textQuality, effectiveD: d, effectiveQ: q, count: count, usage: useUsage,
 			alias: aliasMatch, aliasLength: aliasLength, textMatch: ok, evidence: evidence, ranges: scratch.ranges,
 		}
+		if aliasMatch != NoAliasMatch || ok && textQuality.class >= 3 && textQuality.class <= 5 {
+			strongLiteral = true
+			fallback = nil
+		}
+		if !strongLiteral && len(tokens) != 0 {
+			if fallback == nil {
+				fallback = make(worstHeap, 0, min(len(i.records), i.policy.ResultLimit))
+			}
+			match.fallback = true
+			fallback.offer(match, i.policy.ResultLimit)
+			match.fallback = false
+		}
 		matches.offer(match, i.policy.ResultLimit)
+	}
+	if !strongLiteral && len(tokens) != 0 {
+		matches = fallback
+		if i.policy.LayoutEnabled && !personalization.DisableLayout {
+			corrected := i.layoutMatches(ctx, originalQuery, useUsage, explanations != nil)
+			if len(corrected) != 0 && (personalization.LayoutAllowed == nil ||
+				personalization.LayoutAllowed(ctx, originalQuery)) {
+				matches = mergeLayout(matches, corrected, i.policy.ResultLimit)
+			}
+		}
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -444,7 +482,8 @@ func (i *Index) search(
 		out[n].TitleRanges = match.ranges
 		out[n].AliasMatch = match.alias
 		out[n].RelevanceClass = match.quality.class
-		out[n].Repair = match.alias == NoAliasMatch && match.quality.class == 8
+		out[n].RepairKind = repairKind(match)
+		out[n].Repair = out[n].RepairKind != ""
 		switch match.alias {
 		case ExactAliasMatch:
 			out[n].RelevanceClass = 1
@@ -524,7 +563,7 @@ func explainCandidate(match candidate) Explanation {
 		Class: label, Kind: kind, TextScore: match.quality.textScore, MatcherScore: match.quality.matcherScore,
 		EffectiveD: match.effectiveD, FrecencyBonus: match.quality.frecencyBonus,
 		EffectiveQ: match.effectiveQ, QueryBonus: match.quality.queryBonus,
-		FinalScore: match.quality.finalScore(), Repair: match.alias == NoAliasMatch && class == 8,
+		FinalScore: match.quality.finalScore(), Repair: repairKind(match) != "", RepairKind: repairKind(match),
 		AliasMatch: match.alias, AliasLength: match.aliasLength,
 		LegacyCount: count, TypeRank: typeRank(r.Type),
 		TieKeys: []string{r.Type, match.item.titleLower, r.ProviderID, r.DisplayID, r.ID}, Tokens: match.evidence,

@@ -71,13 +71,14 @@ type Policy struct {
 	AcronymMinRunes, SubstringMinRunes, FuzzyMinRunes int
 	FuzzyMinDensity                                   float64
 	Typo                                              TypoPolicy
+	LayoutEnabled                                     bool
 }
 
 // DefaultPolicy returns independently owned product tuning, without global knobs.
 func DefaultPolicy() Policy {
 	semantic := operations(MatchExact, MatchWord, MatchWordPrefix)
 	return Policy{
-		ResultLimit: 200, Normalize: normalize,
+		ResultLimit: 200, Normalize: normalize, LayoutEnabled: true,
 		Fields: [5]FieldPolicy{
 			{Kind: FieldName, Operations: operations(MatchExact, MatchPrefix, MatchWord, MatchWordPrefix,
 				MatchAcronym, MatchSubstring, MatchSubsequence, MatchTypo), MinRunes: 1, WordMinRunes: 1},

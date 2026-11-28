@@ -24,6 +24,7 @@ type (
 		EventRevision      uint64
 		RelevanceClass     uint8
 		Repair             bool
+		RepairKind         string
 	}
 	Activation struct {
 		Target Target

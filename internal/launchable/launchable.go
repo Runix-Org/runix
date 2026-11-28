@@ -173,11 +173,11 @@ func (c *Catalog) Search(ctx context.Context, q string, personalization search.P
 	for i := range r {
 		fields := r[i].Fields
 		titleRanges, aliasRanges := r[i].TitleRanges, r[i].AliasRanges
-		class, repair := r[i].RelevanceClass, r[i].Repair
+		class, repair, repairKind := r[i].RelevanceClass, r[i].Repair, r[i].RepairKind
 		r[i] = c.byID[r[i].ID]
 		r[i].Fields = fields
 		r[i].TitleRanges, r[i].AliasRanges = titleRanges, aliasRanges
-		r[i].RelevanceClass, r[i].Repair = class, repair
+		r[i].RelevanceClass, r[i].Repair, r[i].RepairKind = class, repair, repairKind
 	}
 	return r
 }
@@ -193,12 +193,12 @@ func (c *Catalog) SearchWithAliases(
 	for i := range r {
 		fields, aliasMatch := r[i].Fields, r[i].AliasMatch
 		titleRanges, aliasRanges := r[i].TitleRanges, r[i].AliasRanges
-		class, repair := r[i].RelevanceClass, r[i].Repair
+		class, repair, repairKind := r[i].RelevanceClass, r[i].Repair, r[i].RepairKind
 		r[i] = c.byID[r[i].ID]
 		r[i].Fields = fields
 		r[i].TitleRanges, r[i].AliasRanges = titleRanges, aliasRanges
 		r[i].AliasMatch = aliasMatch
-		r[i].RelevanceClass, r[i].Repair = class, repair
+		r[i].RelevanceClass, r[i].Repair, r[i].RepairKind = class, repair, repairKind
 	}
 	return r
 }
@@ -214,12 +214,12 @@ func (c *Catalog) Explain(
 	for index := range rows {
 		fields, aliasMatch := rows[index].Fields, rows[index].AliasMatch
 		titleRanges, aliasRanges := rows[index].TitleRanges, rows[index].AliasRanges
-		class, repair := rows[index].RelevanceClass, rows[index].Repair
+		class, repair, repairKind := rows[index].RelevanceClass, rows[index].Repair, rows[index].RepairKind
 		rows[index] = c.byID[rows[index].ID]
 		rows[index].Fields = fields
 		rows[index].TitleRanges, rows[index].AliasRanges = titleRanges, aliasRanges
 		rows[index].AliasMatch = aliasMatch
-		rows[index].RelevanceClass, rows[index].Repair = class, repair
+		rows[index].RelevanceClass, rows[index].Repair, rows[index].RepairKind = class, repair, repairKind
 	}
 	return rows, explanations
 }
