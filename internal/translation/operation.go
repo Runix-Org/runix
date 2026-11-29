@@ -101,6 +101,11 @@ func (e *Engine) Close() {
 // Translate executes one immutable intent; active providers reject additional work rather
 // than queue obsolete edits. Callers must still guard their own session/revision on delivery.
 func (e *Engine) Translate(ctx context.Context, request Request) (Result, error) {
+	return e.translate(ctx, request, nil)
+}
+
+// dispatch revalidates product policy after admission waits and before each corrective send.
+func (e *Engine) translate(ctx context.Context, request Request, dispatch func() error) (Result, error) {
 	request.Source = normalizeLanguage(request.Source)
 	request.Target = normalizeLanguage(request.Target)
 	request.ReverseTarget = normalizeLanguage(request.ReverseTarget)
@@ -135,6 +140,11 @@ func (e *Engine) Translate(ctx context.Context, request Request) (Result, error)
 		return Result{}, err
 	}
 	defer e.release(state)
+	if dispatch != nil {
+		if err := dispatch(); err != nil {
+			return Result{}, err
+		}
+	}
 	item, err := state.adapter.translate(ctx, request.Source, request.Target, request.Text)
 	if err != nil {
 		return Result{}, e.failure(ctx, state, err)
@@ -153,6 +163,11 @@ func (e *Engine) Translate(ctx context.Context, request Request) (Result, error)
 	// provider, admission slot and deadline, and uses the known source explicitly.
 	if !supports(metadata, result.Source, result.Target) {
 		return Result{}, &Error{Category: Unsupported}
+	}
+	if dispatch != nil {
+		if dispatchErr := dispatch(); dispatchErr != nil {
+			return Result{}, dispatchErr
+		}
 	}
 	corrected, err := state.adapter.translate(ctx, result.Source, result.Target, request.Text)
 	if err != nil {
