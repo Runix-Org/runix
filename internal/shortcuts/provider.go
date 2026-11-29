@@ -14,6 +14,14 @@ import (
 	"runix/internal/search"
 )
 
+type mutation uint8
+
+const (
+	createMutation mutation = iota
+	updateMutation
+	deleteMutation
+)
+
 // Provider owns the content store and publishes only committed shortcuts.
 // Call mutations off the GUI thread. Publication callbacks must only enqueue updates.
 type Provider struct {
@@ -167,7 +175,7 @@ func (p *Provider) Capture(id string, generation uint64) (Shortcut, error) {
 	return item, nil
 }
 
-func (p *Provider) mutate(ctx context.Context, operation string, item Shortcut) (Shortcut, error) {
+func (p *Provider) mutate(ctx context.Context, operation mutation, item Shortcut) (Shortcut, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed || p.store == nil {
@@ -176,17 +184,19 @@ func (p *Provider) mutate(ctx context.Context, operation string, item Shortcut) 
 	var result Shortcut
 	var err error
 	switch operation {
-	case "create":
+	case createMutation:
 		result, err = p.store.Create(ctx, item)
-	case "update":
+	case updateMutation:
 		result, err = p.store.Update(ctx, item)
-	case "delete":
+	case deleteMutation:
 		err = p.store.Delete(ctx, item.ID, item.Revision)
+	default:
+		return Shortcut{}, errors.New("unknown shortcut mutation")
 	}
 	if err != nil {
 		return Shortcut{}, err
 	}
-	if operation == "delete" {
+	if operation == deleteMutation {
 		delete(p.current, item.ID)
 		if p.deleted != nil {
 			p.deleted(launchable.Identity{ProviderID: p.ID(), ItemID: item.ID})
@@ -199,15 +209,15 @@ func (p *Provider) mutate(ctx context.Context, operation string, item Shortcut) 
 }
 
 func (p *Provider) Create(ctx context.Context, item Shortcut) (Shortcut, error) {
-	return p.mutate(ctx, "create", item)
+	return p.mutate(ctx, createMutation, item)
 }
 
 func (p *Provider) Update(ctx context.Context, item Shortcut) (Shortcut, error) {
-	return p.mutate(ctx, "update", item)
+	return p.mutate(ctx, updateMutation, item)
 }
 
 func (p *Provider) Delete(ctx context.Context, id string, revision int64) error {
-	_, err := p.mutate(ctx, "delete", Shortcut{ID: id, Revision: revision})
+	_, err := p.mutate(ctx, deleteMutation, Shortcut{ID: id, Revision: revision})
 	return err
 }
 

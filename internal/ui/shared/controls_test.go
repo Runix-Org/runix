@@ -16,6 +16,9 @@ type ControlsSuite struct{ suite.Suite }
 func TestControlsSuite(t *testing.T) { suite.Run(t, new(ControlsSuite)) }
 
 func (s *ControlsSuite) TestPopupAndActionPanelFocusAndDispatch() {
+	if runQtTestSubprocess(s.T()) {
+		return
+	}
 	s.T().Setenv("XDG_CONFIG_HOME", s.T().TempDir())
 	s.T().Setenv("QT_QUICK_BACKEND", "software")
 	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")

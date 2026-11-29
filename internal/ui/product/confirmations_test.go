@@ -57,6 +57,8 @@ ApplicationWindow {
     readonly property bool buttonsAtRight: dialog.item && Math.abs(dialog.item.confirmControl.mapToItem(
         dialog.item.popup.contentItem, dialog.item.confirmControl.width, 0).x
         - dialog.item.popup.contentItem.width) < 1
+    // Collect dynamic content while closed and open, including between replacement requests.
+    Timer { interval: 10; running: true; repeat: true; onTriggered: gc() }
     Repeater {
         id: bridge; model: confirmationState
         delegate: Item {

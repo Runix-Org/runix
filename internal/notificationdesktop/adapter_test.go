@@ -1,6 +1,7 @@
 package notificationdesktop
 
 import (
+	"bufio"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,8 +64,6 @@ type privateBus struct {
 	cmd     *exec.Cmd
 	daemon  *fakeDaemon
 	conn    *dbus.Conn
-	old     string
-	had     bool
 }
 
 func startPrivateBus(t *testing.T, caps []string) *privateBus {
@@ -88,39 +87,42 @@ func startPrivateBus(t *testing.T, caps []string) *privateBus {
 	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	line := make([]byte, 4096)
-	n, err := stdout.Read(line)
-	if err != nil {
-		_ = cmd.Process.Kill()
-		t.Fatal(err)
+	b := &privateBus{cmd: cmd, daemon: &fakeDaemon{caps: append([]string(nil), caps...)}}
+	scanner := bufio.NewScanner(stdout)
+	ready := make(chan bool, 1)
+	scanDone := make(chan struct{})
+	t.Cleanup(func() {
+		b.close()
+		<-scanDone
+	})
+	go func() {
+		defer close(scanDone)
+		ready <- scanner.Scan()
+	}()
+	select {
+	case ok := <-ready:
+		if !ok {
+			t.Fatalf("private bus did not print its address: %v", scanner.Err())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("private bus did not start")
 	}
-	b := &privateBus{
-		address: strings.TrimSpace(string(line[:n])), cmd: cmd,
-		daemon: &fakeDaemon{caps: append([]string(nil), caps...)},
-	}
+	b.address = strings.TrimSpace(scanner.Text())
 	if b.address == "" {
-		_ = cmd.Process.Kill()
 		t.Fatal("private bus returned empty address")
 	}
-	b.old, b.had = os.LookupEnv("DBUS_SESSION_BUS_ADDRESS")
-	if err = os.Setenv("DBUS_SESSION_BUS_ADDRESS", b.address); err != nil {
-		_ = cmd.Process.Kill()
-		t.Fatal(err)
-	}
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", b.address)
 	b.conn, err = dbus.Connect(b.address)
 	if err != nil {
-		_ = cmd.Process.Kill()
 		t.Fatal(err)
 	}
 	if err = b.conn.Export(b.daemon, objectPath, iface); err != nil {
-		b.close()
 		t.Fatal(err)
 	}
-	if _, err = b.conn.RequestName(busName, dbus.NameFlagDoNotQueue); err != nil {
-		b.close()
-		t.Fatal(err)
+	reply, err := b.conn.RequestName(busName, dbus.NameFlagDoNotQueue)
+	if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
+		t.Fatalf("private notification daemon did not acquire its name: reply=%v, error=%v", reply, err)
 	}
-	t.Cleanup(b.close)
 	return b
 }
 
@@ -131,11 +133,6 @@ func (b *privateBus) close() {
 	if b.cmd != nil && b.cmd.Process != nil {
 		_ = b.cmd.Process.Kill()
 		_ = b.cmd.Wait()
-	}
-	if b.had {
-		_ = os.Setenv("DBUS_SESSION_BUS_ADDRESS", b.old)
-	} else {
-		_ = os.Unsetenv("DBUS_SESSION_BUS_ADDRESS")
 	}
 }
 

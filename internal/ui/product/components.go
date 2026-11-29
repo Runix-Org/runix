@@ -1,0 +1,66 @@
+package product
+
+import (
+	_ "embed"
+	"fmt"
+
+	qt "github.com/mappu/miqt/qt6"
+	"github.com/mappu/miqt/qt6/qml"
+)
+
+//go:embed AppearanceSettings.qml
+var appearanceDocument []byte
+
+//go:embed BrowserSettings.qml
+var browserDocument []byte
+
+//go:embed CalculatorSettings.qml
+var calculatorSettingsDocument []byte
+
+//go:embed NetworkSettings.qml
+var networkSettingsDocument []byte
+
+//go:embed ShortcutForm.qml
+var shortcutFormDocument []byte
+
+//go:embed AliasForm.qml
+var aliasFormDocument []byte
+
+// productResource registers a component without creating its visual tree.
+// The engine owns the component on both successful and failed installation.
+type productResource struct {
+	name, path, description string
+	data                    []byte
+}
+
+func (r productResource) install(engine *qml.QQmlApplicationEngine) error {
+	component := qml.NewQQmlComponent2(engine.QQmlEngine)
+	component.SetParent(engine.QObject)
+	url := qt.NewQUrl3("qrc:/runix/product/" + r.path)
+	component.SetData(r.data, url)
+	url.Delete()
+	if !component.IsReady() {
+		return fmt.Errorf("load %s: %s", r.description, component.ErrorString())
+	}
+	engine.RootContext().SetContextProperty(r.name, component.QObject)
+	return nil
+}
+
+func installProductComponents(engine *qml.QQmlApplicationEngine) error {
+	for _, resource := range [...]productResource{
+		{"runixAppearanceSettingsComponent", "AppearanceSettings.qml", "appearance settings", appearanceDocument},
+		{"runixBrowserSettingsComponent", "BrowserSettings.qml", "browser settings", browserDocument},
+		{
+			"runixCalculatorSettingsComponent", "CalculatorSettings.qml",
+			"calculator settings", calculatorSettingsDocument,
+		},
+		{"runixNetworkSettingsComponent", "NetworkSettings.qml", "general settings", networkSettingsDocument},
+		{"runixShortcutFormComponent", "ShortcutForm.qml", "shortcut form", shortcutFormDocument},
+		{"runixAliasFormComponent", "AliasForm.qml", "alias form", aliasFormDocument},
+	} {
+		if err := resource.install(engine); err != nil {
+			return err
+		}
+	}
+	return nil
+}

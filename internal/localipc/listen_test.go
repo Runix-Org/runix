@@ -32,7 +32,7 @@ func (s *ListenSuite) TestRemovesStaleSocketAndStartsListener() {
 	unixListener.SetUnlinkOnClose(false)
 	s.Require().NoError(stale.Close())
 
-	stop, err := Listen(path, func(context.Context, net.Conn) {})
+	stop, err := Listen(path, func(_ context.Context, conn net.Conn) { _ = conn.Close() })
 	s.Require().NoError(err)
 	defer stop()
 	conn, err := (&net.Dialer{}).DialContext(s.T().Context(), "unix", path)
@@ -48,7 +48,7 @@ func (s *ListenSuite) TestPreservesActiveSocket() {
 	before, err := os.Lstat(path)
 	s.Require().NoError(err)
 
-	_, err = Listen(path, func(context.Context, net.Conn) {})
+	_, err = Listen(path, func(_ context.Context, conn net.Conn) { _ = conn.Close() })
 	s.Error(err)
 	s.Contains(err.Error(), "already active")
 	after, err := os.Lstat(path)
@@ -64,7 +64,7 @@ func (s *ListenSuite) TestPreservesNonSocketAndSymlink() {
 	path := filepath.Join(dir, "service.sock")
 	data := []byte("keep this file")
 	s.Require().NoError(os.WriteFile(path, data, 0o600))
-	_, err := Listen(path, func(context.Context, net.Conn) {})
+	_, err := Listen(path, func(_ context.Context, conn net.Conn) { _ = conn.Close() })
 	s.Error(err)
 	got, readErr := os.ReadFile(path)
 	s.Require().NoError(readErr)
@@ -74,7 +74,7 @@ func (s *ListenSuite) TestPreservesNonSocketAndSymlink() {
 	target := filepath.Join(dir, "target")
 	s.Require().NoError(os.WriteFile(target, data, 0o600))
 	s.Require().NoError(os.Symlink(target, path))
-	_, err = Listen(path, func(context.Context, net.Conn) {})
+	_, err = Listen(path, func(_ context.Context, conn net.Conn) { _ = conn.Close() })
 	s.Error(err)
 	info, statErr := os.Lstat(path)
 	s.Require().NoError(statErr)
@@ -97,7 +97,7 @@ func (s *ListenSuite) TestPreservesForeignOwnerSocket() {
 	}
 	before, err := os.Lstat(path)
 	s.Require().NoError(err)
-	_, err = Listen(path, func(context.Context, net.Conn) {})
+	_, err = Listen(path, func(_ context.Context, conn net.Conn) { _ = conn.Close() })
 	s.Error(err)
 	s.Contains(err.Error(), "not owned by this user")
 	after, err := os.Lstat(path)
@@ -107,34 +107,36 @@ func (s *ListenSuite) TestPreservesForeignOwnerSocket() {
 
 func (s *ListenSuite) TestCompetingStartupDoesNotRemoveWinner() {
 	path := filepath.Join(s.privateDir(), "service.sock")
-	starts := make(chan struct{}, 2)
-	results := make(chan error, 2)
-	stops := make(chan func(), 2)
+	type result struct {
+		stop func()
+		err  error
+	}
+	results := make(chan result, 2)
+	start := make(chan struct{})
 	for range 2 {
 		go func() {
-			starts <- struct{}{}
-			stop, err := Listen(path, func(context.Context, net.Conn) {})
-			results <- err
-			if err == nil {
-				stops <- stop
-			}
+			<-start
+			stop, err := Listen(path, func(_ context.Context, conn net.Conn) { _ = conn.Close() })
+			results <- result{stop: stop, err: err}
 		}()
 	}
-	<-starts
-	<-starts
-	err1, err2 := <-results, <-results
-	if err1 == nil {
-		s.Error(err2)
-	} else {
-		s.Error(err1)
-		s.NoError(err2)
+	close(start)
+	var successes int
+	var loser error
+	for range 2 {
+		got := <-results
+		if got.err == nil {
+			successes++
+			s.T().Cleanup(got.stop)
+		} else {
+			loser = got.err
+		}
 	}
-	stop := <-stops
-	defer stop()
+	s.Require().Equal(1, successes, "exactly one listener must win startup")
+	s.Require().Error(loser)
+	s.True(strings.Contains(loser.Error(), "already active") || strings.Contains(loser.Error(), "cannot create"),
+		"unexpected startup error: %v", loser)
 	conn, dialErr := (&net.Dialer{}).DialContext(s.T().Context(), "unix", path)
 	s.Require().NoError(dialErr)
 	s.NoError(conn.Close())
-	if err1 != nil {
-		s.True(strings.Contains(err1.Error(), "already active") || strings.Contains(err1.Error(), "cannot create"))
-	}
 }

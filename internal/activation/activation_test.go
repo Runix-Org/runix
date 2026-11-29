@@ -53,12 +53,15 @@ func (s *TransportSuite) TestRejectsMalformedRequests() {
 			path := s.socketPath()
 			called := make(chan struct{}, 1)
 			stop, err := Listen(path, func(context.Context, commands.Request) (func(), error) {
-				return func() { called <- struct{}{} }, nil
+				called <- struct{}{}
+				return nil, nil
 			})
 			s.Require().NoError(err)
 			defer stop()
 			conn, err := (&net.Dialer{}).DialContext(context.Background(), "unix", path)
 			s.Require().NoError(err)
+			defer conn.Close()
+			s.Require().NoError(conn.SetDeadline(time.Now().Add(time.Second)))
 			_, err = conn.Write([]byte(payload + "\n"))
 			s.Require().NoError(err)
 			var resp response
@@ -66,6 +69,7 @@ func (s *TransportSuite) TestRejectsMalformedRequests() {
 			s.False(resp.Success)
 			s.NotEmpty(resp.Error)
 			s.NoError(conn.Close())
+			stop()
 			select {
 			case <-called:
 				s.Fail("invalid request reached the handler")

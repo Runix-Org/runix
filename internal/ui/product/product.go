@@ -47,24 +47,6 @@ import (
 //go:embed Main.qml
 var document []byte
 
-//go:embed AppearanceSettings.qml
-var appearanceDocument []byte
-
-//go:embed BrowserSettings.qml
-var browserDocument []byte
-
-//go:embed CalculatorSettings.qml
-var calculatorSettingsDocument []byte
-
-//go:embed NetworkSettings.qml
-var networkSettingsDocument []byte
-
-//go:embed ShortcutForm.qml
-var shortcutFormDocument []byte
-
-//go:embed AliasForm.qml
-var aliasFormDocument []byte
-
 // Options contains the product's explicit window and activation integrations.
 type Options struct {
 	DebugOptions
@@ -223,78 +205,11 @@ func Run(args []string, options Options) error {
 		}
 	}
 	defer stopNotificationUI()
-	appearanceComponent := qml.NewQQmlComponent2(engine.QQmlEngine)
-	appearanceComponent.SetParent(engine.QObject)
-	appearanceURL := qt.NewQUrl3("qrc:/runix/product/AppearanceSettings.qml")
-	appearanceComponent.SetData(appearanceDocument, appearanceURL)
-	appearanceURL.Delete()
-	if !appearanceComponent.IsReady() {
+	if componentErr := installProductComponents(engine); componentErr != nil {
 		stopNotificationUI()
-		componentErr := fmt.Errorf("load appearance settings: %s", appearanceComponent.ErrorString())
 		deleteEngine()
 		return componentErr
 	}
-	engine.RootContext().SetContextProperty("runixAppearanceSettingsComponent", appearanceComponent.QObject)
-	browserComponent := qml.NewQQmlComponent2(engine.QQmlEngine)
-	browserComponent.SetParent(engine.QObject)
-	browserURL := qt.NewQUrl3("qrc:/runix/product/BrowserSettings.qml")
-	browserComponent.SetData(browserDocument, browserURL)
-	browserURL.Delete()
-	if !browserComponent.IsReady() {
-		stopNotificationUI()
-		componentErr := fmt.Errorf("load browser settings: %s", browserComponent.ErrorString())
-		deleteEngine()
-		return componentErr
-	}
-	engine.RootContext().SetContextProperty("runixBrowserSettingsComponent", browserComponent.QObject)
-	calculatorComponent := qml.NewQQmlComponent2(engine.QQmlEngine)
-	calculatorComponent.SetParent(engine.QObject)
-	calculatorURL := qt.NewQUrl3("qrc:/runix/product/CalculatorSettings.qml")
-	calculatorComponent.SetData(calculatorSettingsDocument, calculatorURL)
-	calculatorURL.Delete()
-	if !calculatorComponent.IsReady() {
-		stopNotificationUI()
-		componentErr := fmt.Errorf("load calculator settings: %s", calculatorComponent.ErrorString())
-		deleteEngine()
-		return componentErr
-	}
-	engine.RootContext().SetContextProperty("runixCalculatorSettingsComponent", calculatorComponent.QObject)
-	networkComponent := qml.NewQQmlComponent2(engine.QQmlEngine)
-	networkComponent.SetParent(engine.QObject)
-	networkURL := qt.NewQUrl3("qrc:/runix/product/NetworkSettings.qml")
-	networkComponent.SetData(networkSettingsDocument, networkURL)
-	networkURL.Delete()
-	if !networkComponent.IsReady() {
-		stopNotificationUI()
-		componentErr := fmt.Errorf("load general settings: %s", networkComponent.ErrorString())
-		deleteEngine()
-		return componentErr
-	}
-	engine.RootContext().SetContextProperty("runixNetworkSettingsComponent", networkComponent.QObject)
-	formComponent := qml.NewQQmlComponent2(engine.QQmlEngine)
-	formComponent.SetParent(engine.QObject)
-	formURL := qt.NewQUrl3("qrc:/runix/product/ShortcutForm.qml")
-	formComponent.SetData(shortcutFormDocument, formURL)
-	formURL.Delete()
-	if !formComponent.IsReady() {
-		stopNotificationUI()
-		componentErr := fmt.Errorf("load shortcut form: %s", formComponent.ErrorString())
-		deleteEngine()
-		return componentErr
-	}
-	engine.RootContext().SetContextProperty("runixShortcutFormComponent", formComponent.QObject)
-	aliasComponent := qml.NewQQmlComponent2(engine.QQmlEngine)
-	aliasComponent.SetParent(engine.QObject)
-	aliasURL := qt.NewQUrl3("qrc:/runix/product/AliasForm.qml")
-	aliasComponent.SetData(aliasFormDocument, aliasURL)
-	aliasURL.Delete()
-	if !aliasComponent.IsReady() {
-		stopNotificationUI()
-		componentErr := fmt.Errorf("load alias form: %s", aliasComponent.ErrorString())
-		deleteEngine()
-		return componentErr
-	}
-	engine.RootContext().SetContextProperty("runixAliasFormComponent", aliasComponent.QObject)
 
 	var catalog atomic.Pointer[launchable.Catalog]
 	var deliveryMu sync.Mutex
@@ -331,40 +246,7 @@ func Run(args []string, options Options) error {
 		return registryErr
 	}
 	defer registry.Close()
-	loading := true
-	state := qt.NewQAbstractListModel()
-	state.OnRowCount(func(parent *qt.QModelIndex) int {
-		if parent.IsValid() {
-			return 0
-		}
-		return 1
-	})
-	const loadingRole = int(qt.UserRole) + 1
-	state.OnRoleNames(func(_ func() map[int][]byte) map[int][]byte {
-		return map[int][]byte{
-			loadingRole: []byte("loading"),
-		}
-	})
-	state.OnData(func(index *qt.QModelIndex, role int) *qt.QVariant {
-		if !index.IsValid() || index.Row() != 0 {
-			return qt.NewQVariant()
-		}
-		switch role {
-		case loadingRole:
-			return qt.NewQVariant8(loading)
-		default:
-			return qt.NewQVariant()
-		}
-	})
-
-	notifyState := func() {
-		parent := qt.NewQModelIndex()
-		defer parent.Delete()
-		index := state.Index(0, 0, parent)
-		runtime.SetFinalizer(index, nil)
-		defer index.Delete()
-		state.DataChanged(index, index)
-	}
+	state := newCatalogState()
 	lastHistoryWarning := ""
 	activeDiagnostics := make(map[string]string)
 	var results *searchview.Adapter
@@ -421,7 +303,7 @@ func Run(args []string, options Options) error {
 					})
 				}
 			}
-			notifyState()
+			state.refresh()
 			currentUsage := history.Snapshot()
 			usageChanged := previousUsage == nil || !maps.Equal(previousUsage.Counts, currentUsage.Counts) ||
 				!maps.Equal(previousUsage.LastSuccess, currentUsage.LastSuccess) ||
@@ -444,7 +326,7 @@ func Run(args []string, options Options) error {
 	})
 	defer history.Close()
 	captureSearch()
-	engine.RootContext().SetContextProperty("catalogState", state.QObject)
+	engine.RootContext().SetContextProperty("catalogState", state.model.QObject)
 	find := func(queryContext context.Context, query string) []search.Record {
 		if search.DefaultPolicy().Normalize(query) == "" {
 			select {
@@ -480,7 +362,7 @@ func Run(args []string, options Options) error {
 		cancel()
 		stopNotificationUI()
 		deleteEngine()
-		state.Delete()
+		state.model.Delete()
 		return err
 	}
 	stopDesktopActions := func() {}
@@ -496,6 +378,7 @@ func Run(args []string, options Options) error {
 		stopAppearance()
 		stopScale()
 		stopContentLanguage()
+		stopFormattingLocale()
 		if networkUI != nil {
 			networkUI.stop()
 		}
@@ -555,7 +438,7 @@ func Run(args []string, options Options) error {
 		if networkUI != nil {
 			networkUI.delete()
 		}
-		state.Delete()
+		state.model.Delete()
 	}()
 	if err = windowpolicy.Install(engine); err != nil {
 		return err
@@ -771,7 +654,7 @@ func Run(args []string, options Options) error {
 			if current == nil {
 				return
 			}
-			loading = current.Loading()
+			state.loading = current.Loading()
 			launches.controller.SetCatalog(current)
 			browserPreferences.refresh()
 			captureSearch()
@@ -783,12 +666,7 @@ func Run(args []string, options Options) error {
 			} else if iconsChanged {
 				results.RefreshIcons()
 			}
-			parent := qt.NewQModelIndex()
-			defer parent.Delete()
-			index := state.Index(0, 0, parent)
-			runtime.SetFinalizer(index, nil)
-			defer index.Delete()
-			state.DataChanged(index, index)
+			state.refresh()
 		})
 	})
 	app.OnAboutToQuit(stop)

@@ -16,6 +16,9 @@ type SettingsSuite struct{ suite.Suite }
 func TestSettingsSuite(t *testing.T) { suite.Run(t, new(SettingsSuite)) }
 
 func (s *SettingsSuite) TestIntentCompletionRollbackAndStaleResults() {
+	if runQtTestSubprocess(s.T()) {
+		return
+	}
 	s.T().Setenv("XDG_CONFIG_HOME", s.T().TempDir())
 	s.T().Setenv("QT_QUICK_BACKEND", "software")
 	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
