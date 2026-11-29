@@ -2,8 +2,11 @@ package networksettings
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,7 +19,123 @@ import (
 
 type settingsSuite struct{ suite.Suite }
 
+func (s *settingsSuite) TestNewDirectClientFailsClosedWithoutStandardTransport() {
+	previous := http.DefaultTransport
+	http.DefaultTransport = nil
+	defer func() { http.DefaultTransport = previous }()
+
+	client := NewDirectClient()
+	request, err := http.NewRequestWithContext(s.T().Context(), http.MethodGet, "http://target.invalid/", nil)
+	s.Require().NoError(err)
+	response, err := client.Do(request)
+	if response != nil {
+		s.NoError(response.Body.Close())
+	}
+	s.Require().Error(err)
+	s.ErrorContains(err, "proxy credentials unavailable")
+}
+
 func TestNetworkSettingsSuite(t *testing.T) { suite.Run(t, new(settingsSuite)) }
+func (s *settingsSuite) TestNewDirectClientBypassesCommittedProxy() {
+	proxyMethods := make(chan string, 2)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyMethods <- r.Method
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer proxy.Close()
+	store := preferences.New(s.T().TempDir())
+	m, err := newManager(store, &memorySecrets{})
+	s.Require().NoError(err)
+	defer m.Close()
+	s.Require().NoError(m.Save(s.T().Context(), Config{Mode: "custom", URL: proxy.URL}, "", false))
+
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.Equal("/direct", r.URL.Path)
+		s.Empty(r.Header.Get("Proxy-Authorization"))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer origin.Close()
+	originURL, err := url.Parse(origin.URL)
+	s.Require().NoError(err)
+	direct := NewDirectClient()
+	defer direct.CloseIdleConnections()
+	transport, ok := direct.Transport.(*http.Transport)
+	s.Require().True(ok)
+	roots := x509.NewCertPool()
+	roots.AddCert(origin.Certificate())
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots, ServerName: "example.com"}
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		_, port, splitErr := net.SplitHostPort(address)
+		if splitErr != nil {
+			return nil, splitErr
+		}
+		if port != originURL.Port() {
+			return nil, fmt.Errorf("unexpected dial target port %s", port)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
+	}
+	request, err := http.NewRequestWithContext(s.T().Context(), http.MethodGet,
+		"https://example.com:"+originURL.Port()+"/direct", nil)
+	s.Require().NoError(err)
+	response, err := direct.Do(request)
+	s.Require().NoError(err)
+	s.Equal(http.StatusNoContent, response.StatusCode)
+	s.NoError(response.Body.Close())
+	s.Empty(proxyMethods)
+
+	status, err := proxyRequest(s, m.Client(), "http://external.invalid/path")
+	s.Require().NoError(err)
+	s.Equal(http.StatusNoContent, status)
+	s.Equal(http.MethodGet, <-proxyMethods)
+}
+
+func (s *settingsSuite) TestNewDirectClientBypassesEnvironmentProxy() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	serverURL, err := url.Parse(server.URL)
+	s.Require().NoError(err)
+
+	proxySeen := false
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxySeen = true
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	for _, key := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"} {
+		s.T().Setenv(key, proxy.URL)
+	}
+	for _, key := range []string{"NO_PROXY", "no_proxy"} {
+		s.T().Setenv(key, "")
+	}
+
+	client := NewDirectClient()
+	defer client.CloseIdleConnections()
+	transport, ok := client.Transport.(*http.Transport)
+	s.Require().True(ok)
+	s.Nil(transport.Proxy)
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		_, port, splitErr := net.SplitHostPort(address)
+		if splitErr != nil {
+			return nil, splitErr
+		}
+		if port != serverURL.Port() {
+			return nil, fmt.Errorf("unexpected dial target port %s", port)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
+	}
+	request, err := http.NewRequestWithContext(s.T().Context(), http.MethodGet,
+		"http://target.invalid:"+serverURL.Port()+"/direct", nil)
+	s.Require().NoError(err)
+	response, err := client.Do(request)
+	s.Require().NoError(err)
+	s.Equal(http.StatusNoContent, response.StatusCode)
+	s.NoError(response.Body.Close())
+	s.False(proxySeen)
+	transport.CloseIdleConnections()
+}
+
 func (s *settingsSuite) TestValidationAndLocalBypass() {
 	for _, c := range []Config{
 		{Mode: "system"},

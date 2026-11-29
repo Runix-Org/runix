@@ -67,16 +67,33 @@ func (r *redactingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	return resp, nil
 }
 
+// NewDirectClient returns an HTTP client that connects without using a proxy.
+// The caller owns the client and should close its idle connections when done.
+func NewDirectClient() *http.Client {
+	if t := newBaseTransport(); t != nil {
+		return &http.Client{Transport: t}
+	}
+	return &http.Client{Transport: unavailableTransport{}}
+}
+
+func newBaseTransport() *http.Transport {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return nil
+	}
+	t := base.Clone()
+	t.Proxy = nil
+	return t
+}
+
 func (m *Manager) makeTransport(c Config, password string) http.RoundTripper {
 	if c.Mode == "custom" && c.Username != "" && password == "" {
 		return unavailableTransport{}
 	}
-	base, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
+	t := newBaseTransport()
+	if t == nil {
 		return unavailableTransport{}
 	}
-	t := base.Clone()
-	t.Proxy = nil
 	if c.Mode == "system" {
 		t.Proxy = func(r *http.Request) (*url.URL, error) {
 			if bypass(r.URL.Hostname()) {

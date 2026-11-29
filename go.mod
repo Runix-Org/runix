@@ -10,6 +10,7 @@ require (
 	github.com/mappu/miqt v0.15.0
 	github.com/sahilm/fuzzy v0.1.3
 	github.com/stretchr/testify v1.11.1
+	github.com/woozymasta/transitext v0.1.2
 	github.com/yuin/goldmark v1.8.2
 	golang.org/x/sys v0.49.0
 	golang.org/x/text v0.44.0

@@ -1,0 +1,97 @@
+// Package translation owns Qt-free translation operations. It is not composed into the product
+// until committed cloud authorization is available.
+package translation
+
+import (
+	"context"
+	"time"
+)
+
+type Route string
+
+const (
+	RouteDirect      Route = "direct"
+	RouteApplication Route = "application"
+)
+
+type Pair struct{ Source, Target string }
+
+type Provider struct {
+	ID, Name                            string
+	Pairs                               []Pair
+	MaxCodePoints, MaxBytes             int
+	Admitted                            bool
+	UnavailableReason                   string
+	Recipients                          []string
+	Route                               Route
+	Experimental, Cloud                 bool
+	TermsURL, PrivacyURL, NoticeVersion string
+}
+
+type Request struct {
+	Provider, Text                string
+	Source, Target, ReverseTarget string
+	AutoReverse                   bool
+}
+
+type Result struct {
+	Provider, Text, Source, Target                          string
+	Reversed, SameLanguage, UnknownSource, UnchangedWarning bool
+}
+
+type Category string
+
+const (
+	Cancelled       Category = "cancelled"
+	Network         Category = "network"
+	Timeout         Category = "timeout"
+	RateLimited     Category = "rate_limited"
+	AccessDenied    Category = "access_denied"
+	Unsupported     Category = "unsupported"
+	TooLong         Category = "too_long"
+	Unavailable     Category = "unavailable"
+	InvalidInput    Category = "invalid_input"
+	InvalidResponse Category = "invalid_response"
+	Busy            Category = "busy"
+)
+
+// Error contains only safe category and remaining admission delay, never provider errors or text.
+type Error struct {
+	Category   Category
+	RetryAfter time.Duration
+}
+
+func (e *Error) Error() string {
+	switch e.Category {
+	case Cancelled:
+		return "Translation was cancelled."
+	case Network:
+		return "Could not connect to the translation service."
+	case Timeout:
+		return "Translation timed out. Try again."
+	case RateLimited:
+		return "Too many requests. Wait before translating again."
+	case AccessDenied:
+		return "The translation service blocked this request."
+	case Unsupported:
+		return "Choose a supported source and target language."
+	case TooLong:
+		return "Text exceeds the translation limit."
+	case Unavailable:
+		return "This translation provider is unavailable."
+	case InvalidInput:
+		return "Enter valid text and language choices."
+	case Busy:
+		return "A translation is already running for this provider."
+	default:
+		return "The translation service returned an invalid result."
+	}
+}
+
+// exchange is one bounded HTTP translation, not a complete language operation.
+type (
+	exchange struct{ Text, Source string }
+	adapter  interface {
+		translate(context.Context, string, string, string) (exchange, error)
+	}
+)
