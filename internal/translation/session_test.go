@@ -234,9 +234,35 @@ func (s *sessionSuite) TestManualPolicyChoicesValidationAndDefaultsStaySeparate(
 	s.Equal("en", ready.Result.Target)
 	s.Equal("ru", ready.Choices.Target)
 	s.Equal("auto", ready.Choices.Source)
-	s.NoError(<-controller.SaveDefaults(ready.Identity))
+	s.NoError(<-controller.SaveLanguageDefaults(ready.Identity))
 	s.Equal(choices.LanguageDefaults, service.Snapshot().Settings.LanguageDefaults)
 	s.Equal("auto", service.Snapshot().Settings.Source)
+}
+
+func (s *sessionSuite) TestExplicitDefaultActionsSaveOnlyTheirCapturedPreference() {
+	controller, service, _ := s.fixture(authorizedSettings(), &recordingAdapter{})
+	controller.Open("привет")
+	choices := controller.View().Choices
+	choices.Provider = "yandex"
+	choices.Source, choices.Target, choices.ReverseTarget = "auto", "ru", "en"
+	choices.AutoReverse = true
+	controller.Choose(choices)
+	identity := controller.View().Identity
+	before := service.Snapshot()
+	s.NoError(<-controller.SaveProviderDefault(identity))
+	providerSaved := service.Snapshot()
+	s.Equal("yandex", providerSaved.Settings.DefaultProvider)
+	s.Equal(before.Settings.LanguageDefaults, providerSaved.Settings.LanguageDefaults)
+	s.Equal(before.Settings.AutoTranslate, providerSaved.Settings.AutoTranslate)
+
+	identity = controller.View().Identity
+	s.NoError(<-controller.SaveLanguageDefaults(identity))
+	saved := service.Snapshot()
+	s.Equal(choices.LanguageDefaults, saved.Settings.LanguageDefaults)
+	s.Equal(providerSaved.Settings.DefaultProvider, saved.Settings.DefaultProvider)
+	s.Equal(providerSaved.Settings.AutoTranslate, saved.Settings.AutoTranslate)
+	s.Equal("auto", saved.Settings.Source)
+	s.Equal("ru", saved.Settings.Target)
 }
 
 func (s *sessionSuite) TestSwapUsesCurrentActualDirectionAndResultOnly() {
@@ -254,6 +280,7 @@ func (s *sessionSuite) TestSwapUsesCurrentActualDirectionAndResultOnly() {
 	s.Equal("перевод\nполный", view.Source)
 	s.Equal("ru", view.Choices.Source)
 	s.Equal("en", view.Choices.Target)
+	s.Equal("ru", view.Choices.ReverseTarget)
 	s.Equal(AwaitingInput, view.State)
 	s.False(view.CanCopy)
 	s.Equal("auto", service.Snapshot().Settings.Source)
@@ -367,11 +394,12 @@ func (s *sessionSuite) TestFailedDefaultsKeepCommittedPolicyAndSessionChoices() 
 	store.updateErr = errors.New("synthetic save failure")
 	controller.Open("")
 	choices := controller.View().Choices
-	choices.AutoTranslate = false
+	choices.Target, choices.ReverseTarget = "en", "ru"
 	controller.Choose(choices)
-	s.ErrorIs(<-controller.SaveDefaults(controller.View().Identity), ErrSave)
-	s.True(service.Snapshot().Settings.AutoTranslate)
-	s.False(controller.View().Choices.AutoTranslate)
+	s.ErrorIs(<-controller.SaveLanguageDefaults(controller.View().Identity), ErrSave)
+	s.Equal(authorizedSettings().LanguageDefaults, service.Snapshot().Settings.LanguageDefaults)
+	s.Equal(authorizedSettings().AutoTranslate, service.Snapshot().Settings.AutoTranslate)
+	s.Equal("en", controller.View().Choices.Target)
 	s.Equal(Idle, controller.View().State)
 }
 
@@ -394,17 +422,18 @@ func (s *sessionSuite) TestPersistenceNeverBlocksEditsOrPublishesUncommittedPoli
 	service.store = store
 	controller.Open("")
 	choices := controller.View().Choices
-	choices.AutoTranslate = false
+	choices.Target, choices.ReverseTarget = "en", "ru"
 	controller.Choose(choices)
-	result := controller.SaveDefaults(controller.View().Identity)
+	result := controller.SaveLanguageDefaults(controller.View().Identity)
 	<-store.entered
 	// A blocked writer holds Service.mu. Neither snapshot nor edits may acquire it.
 	controller.Edit("new committed text", false)
 	s.Equal("new committed text", controller.View().Source)
-	s.True(service.Snapshot().Settings.AutoTranslate)
+	s.Equal(authorizedSettings().LanguageDefaults, service.Snapshot().Settings.LanguageDefaults)
 	close(release)
 	s.NoError(<-result)
-	s.False(service.Snapshot().Settings.AutoTranslate)
+	s.Equal(choices.LanguageDefaults, service.Snapshot().Settings.LanguageDefaults)
+	s.Equal(authorizedSettings().AutoTranslate, service.Snapshot().Settings.AutoTranslate)
 	s.Equal("new committed text", controller.View().Source)
 }
 

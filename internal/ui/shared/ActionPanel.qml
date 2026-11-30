@@ -17,6 +17,8 @@ Item {
     property string selectedActionId: ""
     property string capturedContext: ""
     property Item capturedFocus: null
+    property var capturedEditor: null
+    property var capturedScroll: []
     property var openingIds: []
 
     function revisionsMatch(captured, current) {
@@ -36,6 +38,16 @@ Item {
         if (!allowed || opened) return
         capturedContext = contextKey
         capturedFocus = activeWindow && activeWindow.activeFocusItem ? activeWindow.activeFocusItem : null
+        const editor = capturedFocus
+        capturedEditor = editor && editor.cursorPosition !== undefined ? {
+            cursor: editor.cursorPosition, start: editor.selectionStart, end: editor.selectionEnd
+        } : null
+        const scroll = []
+        for (let parent = editor ? editor.parent : null; parent; parent = parent.parent) {
+            if (parent.contentY !== undefined && parent.contentX !== undefined)
+                scroll.push({item: parent, x: parent.contentX, y: parent.contentY})
+        }
+        capturedScroll = scroll
         openingIds = actions.map(a => a.id)
         if (searchField.item) searchField.item.text = ""
         selectFirst()
@@ -50,13 +62,32 @@ Item {
             const invoking = capturedFocus && capturedFocus.visible && capturedFocus.enabled
                 && capturedFocus.Window.window === activeWindow ? capturedFocus : null
             const target = invoking || fallbackFocus
-            if (target && target.visible && target.enabled && target.Window.window === activeWindow) target.forceActiveFocus()
+            if (target && target.visible && target.enabled && target.Window.window === activeWindow) {
+                target.forceActiveFocus()
+                if (invoking && capturedEditor) {
+                    if (capturedEditor.start !== undefined && capturedEditor.start !== capturedEditor.end) {
+                        if (capturedEditor.cursor === capturedEditor.start)
+                            target.select(capturedEditor.end, capturedEditor.start)
+                        else target.select(capturedEditor.start, capturedEditor.end)
+                    } else target.cursorPosition = capturedEditor.cursor
+                }
+                if (invoking) {
+                    for (const scroll of capturedScroll) {
+                        if (scroll.item) {
+                            scroll.item.contentX = scroll.x
+                            scroll.item.contentY = scroll.y
+                        }
+                    }
+                }
+            }
             if (!invoking && target) Qt.callLater(function() {
                 if (!root.opened && root.allowed && target.visible && target.enabled
                         && target.Window.window === root.activeWindow) target.forceActiveFocus()
             })
         }
         capturedFocus = null
+        capturedEditor = null
+        capturedScroll = []
         selectedActionId = ""
         openingIds = []
     }

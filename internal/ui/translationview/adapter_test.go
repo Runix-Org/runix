@@ -58,23 +58,46 @@ func (s *AdapterSuite) TestCapturedIdentityRejectsStaleCommands() {
 }
 
 func (s *AdapterSuite) TestPrimaryActionTracksTranslationEligibility() {
-	ready := primaryActions(translation.SessionView{Active: true, State: translation.Ready, CanCopy: true})
-	s.Require().Len(ready, 1)
-	s.Equal(action{ID: "copy", Label: "Copy Translation", Enabled: true}, ready[0])
+	ready := primaryAction(translation.SessionView{Active: true, State: translation.Ready, CanCopy: true})
+	s.Equal("copy", ready.ID)
+	s.True(ready.Enabled)
+	for _, state := range []translation.SessionState{
+		translation.Loading, translation.SameLanguage, translation.Idle, translation.Invalid,
+	} {
+		s.False(primaryAction(translation.SessionView{Active: true, State: state}).Enabled)
+	}
+	for _, state := range []translation.SessionState{
+		translation.ConsentRequired, translation.AwaitingInput, translation.Pending, translation.Failed,
+	} {
+		s.True(primaryAction(translation.SessionView{Active: true, State: state}).Enabled)
+		s.False(primaryAction(translation.SessionView{Active: true, Preedit: true, State: state}).Enabled)
+	}
+}
 
-	loading := primaryActions(translation.SessionView{Active: true, State: translation.Loading})
-	s.Require().Len(loading, 1)
-	s.False(loading[0].Enabled)
-
-	consent := primaryActions(translation.SessionView{Active: true, State: translation.ConsentRequired})
-	s.Require().Len(consent, 1)
-	s.Equal("primary", consent[0].ID)
-	s.True(consent[0].Enabled)
-
-	preedit := primaryActions(translation.SessionView{Active: true, Preedit: true, State: translation.AwaitingInput})
-	s.Require().Len(preedit, 1)
-	s.False(preedit[0].Enabled)
-	s.Empty(primaryActions(translation.SessionView{Active: true, State: translation.SameLanguage}))
+func (s *AdapterSuite) TestDisabledAndStaleActionsNeverReachEditorOrDefaults() {
+	service, err := translation.NewService(preferences.New(s.T().TempDir()))
+	s.Require().NoError(err)
+	defer service.Close()
+	session := translation.NewSession(service)
+	defer session.Close()
+	session.Open("")
+	a := &Adapter{session: session, savingDefaults: true}
+	identity := identityKey(session.View().Identity)
+	committed := service.Snapshot()
+	for _, id := range []string{
+		"copy", "copy-source", "clear", "swap", "primary", "default-provider", "default-languages",
+	} {
+		a.dispatch(command{Action: id, ContextKey: identity})
+	}
+	s.Equal(uint64(0), a.effectSequence)
+	s.Equal(committed, service.Snapshot())
+	session.Edit("current source", true)
+	for _, id := range []string{"paste-source", "change-provider", "change-source", "change-target"} {
+		a.dispatch(command{Action: id, ContextKey: identity})
+		a.dispatch(command{Action: id, ContextKey: identityKey(session.View().Identity)})
+	}
+	s.Equal(uint64(0), a.effectSequence)
+	s.Equal("current source", session.View().Source)
 }
 
 func (s *AdapterSuite) TestCopyFeedbackNeverContainsTranslationText() {

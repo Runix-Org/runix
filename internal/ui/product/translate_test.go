@@ -64,6 +64,7 @@ const translateDriver = `
         property var captured: null
         property string selectedID: ""
         property bool dispatching: false
+        property string beforePaste: ""
         function fail(message) {
             running = false
             console.error("Translate regression at stage " + stage + ": " + message)
@@ -152,7 +153,18 @@ const translateDriver = `
                         || window.translateInfo.reverseTargetLanguage !== "en") {
                     fail("target selection broke the distinct Auto reverse destination"); return
                 }
+                const beforeBrowse = window.translateInfo.source
                 window.toggleActions()
+                if (!actionPanel.item.opened || window.translateInfo.source !== beforeBrowse) {
+                    fail("opening Actions changed the translation session"); return
+                }
+                const required = ["primary", "copy-source", "paste-source", "change-provider",
+                    "change-source", "change-target", "swap", "clear", "default-provider", "default-languages"]
+                for (const id of required) {
+                    if (!window.contextActions.some(action => action.id === id)) {
+                        fail("missing Translate action " + id); return
+                    }
+                }
                 stage++
                 break
             case 6:
@@ -165,8 +177,43 @@ const translateDriver = `
                 if (!window.translateOpen || !source().activeFocus || source().selectedText !== "private") {
                     fail("Actions close lost the translation editor selection"); return
                 }
+                beforePaste = source().text
+                source().select(0, 7)
+                source().copy()
+                source().select(8, 14)
+                const paste = window.contextActions.find(action => action.id === "paste-source")
+                if (!window.dispatchContextAction(paste, paste.context)) { fail("Paste Source rejected"); return }
+                stage = 22
+                break
+            case 22:
+                if (source().text !== beforePaste.slice(0, 8) + "private" + beforePaste.slice(14)) {
+                    fail("explicit Paste did not replace the native selection"); return
+                }
+                source().undo()
+                if (source().text !== beforePaste) { fail("Paste bypassed native Undo"); return }
+                const copy = window.contextActions.find(action => action.id === "copy-source")
+                if (!window.dispatchContextAction(copy, copy.context)) { fail("Copy Source rejected"); return }
+                source().selectAll()
+                source().paste()
+                if (source().text !== beforePaste) { fail("Copy Source did not copy full source"); return }
+                const disabled = window.contextActions.find(action => action.id === "swap")
+                if (disabled.enabled || window.dispatchContextAction(disabled, disabled.context)) {
+                    fail("unknown Auto Swap was dispatched"); return
+                }
+                const change = window.contextActions.find(action => action.id === "change-source")
+                if (!window.dispatchContextAction(change, change.context)) { fail("picker action rejected"); return }
+                stage = 20
+                break
+            case 20:
+                if (!window.translationPopupActive) return
                 events.keyClick(Qt.Key_Escape, Qt.NoModifier, 0)
-                stage++
+                stage = 21
+                break
+            case 21:
+                if (window.translationPopupActive) return
+                if (!source().activeFocus) { fail("picker action lost Source focus"); return }
+                events.keyClick(Qt.Key_Escape, Qt.NoModifier, 0)
+                stage = 8
                 break
             case 8:
                 if (window.translateOpen || window.searchInfo.loading) return

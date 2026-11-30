@@ -28,9 +28,11 @@ const (
 )
 
 type action struct {
-	ID      string `json:"id"`
-	Label   string `json:"label"`
-	Enabled bool   `json:"enabled"`
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Enabled  bool   `json:"enabled"`
+	Busy     bool   `json:"busy"`
+	Shortcut string `json:"shortcut"`
 }
 
 type snapshot struct {
@@ -59,6 +61,8 @@ type snapshot struct {
 	SwapReason            string   `json:"swapReason"`
 	Actions               []action `json:"actions"`
 	CodePoints            int      `json:"codePoints"`
+	Effect                string   `json:"effect"`
+	EffectSequence        string   `json:"effectSequence"`
 }
 
 type command struct {
@@ -85,6 +89,9 @@ type Adapter struct {
 	uiError         string
 	deliveryPending atomic.Bool
 	stopSignal      chan struct{}
+	savingDefaults  bool
+	effect          string
+	effectSequence  uint64
 }
 
 // Install exposes translationState and the three searchable choice catalogs.
@@ -227,7 +234,7 @@ func (a *Adapter) publish() {
 		ActualSource: v.Result.Source, ActualTarget: v.Result.Target, Reversed: v.Result.Reversed,
 		UnknownSource: v.Result.UnknownSource, UnchangedWarning: v.Result.UnchangedWarning, CanCopy: v.CanCopy,
 		CanSwap: v.CanSwap, DetectedSource: v.Result.Source, SwapReason: v.SwapReason,
-		Actions: primaryActions(v),
+		Actions: a.actions(v), Effect: a.effect, EffectSequence: strconv.FormatUint(a.effectSequence, 10),
 	}
 	if a.uiError != "" {
 		s.Error = a.uiError
@@ -244,20 +251,45 @@ func (a *Adapter) publish() {
 	a.model.DataChanged(index, index)
 }
 
-func primaryActions(v translation.SessionView) []action {
+func (a *Adapter) actions(v translation.SessionView) []action {
+	primary := primaryAction(v)
+	primary.Shortcut = "Ctrl+Enter"
+	ready := v.Active && !v.Preedit
+	return []action{
+		primary,
+		{ID: "copy-source", Label: "Copy Source", Enabled: ready && v.Source != ""},
+		{ID: "paste-source", Label: "Paste Source", Enabled: ready},
+		{ID: "change-provider", Label: "Change Provider", Enabled: ready},
+		{ID: "change-source", Label: "Change Source Language", Enabled: ready, Shortcut: "Ctrl+Shift+P"},
+		{ID: "change-target", Label: "Change Target Language", Enabled: ready, Shortcut: "Ctrl+P"},
+		{ID: "swap", Label: "Swap", Enabled: ready && v.CanSwap, Shortcut: "Ctrl+S"},
+		{ID: "clear", Label: "Clear Source", Enabled: ready && v.Source != ""},
+		{
+			ID: "default-provider", Label: "Set Current Provider as Default",
+			Enabled: ready && !a.savingDefaults, Busy: a.savingDefaults,
+		},
+		{
+			ID: "default-languages", Label: "Save Languages as Defaults",
+			Enabled: ready && !a.savingDefaults, Busy: a.savingDefaults,
+		},
+	}
+}
+
+func primaryAction(v translation.SessionView) action {
+	ready := v.Active && !v.Preedit
 	switch v.State {
 	case translation.Ready:
-		return []action{{ID: "copy", Label: "Copy Translation", Enabled: v.CanCopy}}
+		return action{ID: "copy", Label: "Copy Translation", Enabled: ready && v.CanCopy}
 	case translation.Loading:
-		return []action{{ID: "primary", Label: "Translating", Enabled: false}}
+		return action{ID: "primary", Label: "Translating"}
 	case translation.ConsentRequired:
-		return []action{{ID: "primary", Label: "Enable cloud translation", Enabled: v.Active && !v.Preedit}}
+		return action{ID: "primary", Label: "Enable cloud translation", Enabled: ready}
 	case translation.AwaitingInput, translation.Pending:
-		return []action{{ID: "primary", Label: "Translate Now", Enabled: v.Active && !v.Preedit}}
+		return action{ID: "primary", Label: "Translate Now", Enabled: ready}
 	case translation.Failed:
-		return []action{{ID: "primary", Label: "Retry", Enabled: v.Active && !v.Preedit}}
+		return action{ID: "primary", Label: "Retry", Enabled: ready}
 	default:
-		return nil
+		return action{ID: "primary", Label: "Translate Now"}
 	}
 }
 
@@ -301,16 +333,28 @@ func (a *Adapter) dispatch(c command) {
 		a.publish()
 		return
 	}
+	v := a.session.View()
 	identity, ok := parseIdentity(c.ContextKey)
-	if !ok || identity != a.session.View().Identity {
+	if !ok || identity != v.Identity || !v.Active {
 		return
+	}
+	if c.Action != "edit" && c.Action != "provider" && c.Action != "source" && c.Action != "target" {
+		allowed := false
+		for _, candidate := range a.actions(v) {
+			if candidate.ID == c.Action && candidate.Enabled && !candidate.Busy {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return
+		}
 	}
 	a.uiError = ""
 	switch c.Action {
 	case "edit":
 		a.session.Edit(c.Text, c.Preedit)
-	case "primary", "translate":
-		v := a.session.View()
+	case "primary":
 		if v.CanCopy {
 			a.copy(identity)
 		} else if v.State == translation.ConsentRequired {
@@ -320,6 +364,22 @@ func (a *Adapter) dispatch(c command) {
 		}
 	case "copy":
 		a.copy(identity)
+	case "copy-source":
+		text, err := a.session.CopySource(identity)
+		if err == nil {
+			qt.QGuiApplication_Clipboard().SetText(text)
+			if a.publisher != nil {
+				a.publisher.Create(notifications.Message{
+					Source: "translation", Group: "copy", Severity: notifications.Success,
+					Title: "Copied source", Persistence: notifications.Ephemeral,
+				})
+			}
+		}
+	case "paste-source", "change-provider", "change-source", "change-target":
+		a.effect = c.Action
+		a.effectSequence++
+	case "default-provider", "default-languages":
+		a.saveDefaults(identity, c.Action == "default-provider")
 	case "swap":
 		_ = a.session.Swap(identity)
 	case "clear":
@@ -332,6 +392,38 @@ func (a *Adapter) dispatch(c command) {
 		a.chooseLanguage(false, c.Value)
 	}
 	a.publish()
+}
+
+func (a *Adapter) saveDefaults(identity translation.SessionIdentity, provider bool) {
+	a.savingDefaults = true
+	var reply <-chan error
+	if provider {
+		reply = a.session.SaveProviderDefault(identity)
+	} else {
+		reply = a.session.SaveLanguageDefaults(identity)
+	}
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		err := <-reply
+		mainthread.Start(func() {
+			if a.stopped {
+				return
+			}
+			a.savingDefaults = false
+			if a.session.View().Identity.Session == identity.Session {
+				if err != nil {
+					a.uiError = "Could not save translation defaults. Try again."
+				} else if a.publisher != nil {
+					a.publisher.Create(notifications.Message{
+						Source: "translation", Group: "defaults", Severity: notifications.Success,
+						Title: "Saved translation defaults", Persistence: notifications.Ephemeral,
+					})
+				}
+			}
+			a.publish()
+		})
+	}()
 }
 
 func (a *Adapter) chooseProvider(id string) {

@@ -233,19 +233,48 @@ func (s *serviceSuite) TestDefaultsAreExplicitAtomicAndFailWithoutChangingCommit
 	s.Require().NoError(err)
 	s.Zero(store.writes)
 	invalid := LanguageDefaults{Source: "auto", Target: "ru", ReverseTarget: "ru", AutoReverse: true}
-	s.Error(service.SaveDefaults(before.Revision, "yandex", invalid, false))
+	s.Error(service.SaveLanguageDefaults(before.Revision, invalid))
 	s.Equal(before, service.Snapshot())
 	languages := LanguageDefaults{Source: "ru", Target: "en", ReverseTarget: "ru", AutoReverse: false}
-	s.Require().NoError(service.SaveDefaults(before.Revision, "yandex", languages, false))
+	s.Require().NoError(service.SaveLanguageDefaults(before.Revision, languages))
 	s.Equal(languages, service.Snapshot().Settings.LanguageDefaults)
-	s.False(service.Snapshot().Settings.AutoTranslate)
+	s.Equal(before.Settings.AutoTranslate, service.Snapshot().Settings.AutoTranslate)
 	_, err = service.Resolve(c, confirmation.Confirmed)
 	s.ErrorIs(err, ErrStaleIntent)
 	store.updateErr = errors.New("write failed")
 	committed := service.Snapshot()
-	s.ErrorIs(service.SaveDefaults(committed.Revision, "yandex", DefaultSettings().LanguageDefaults, true), ErrSave)
+	s.ErrorIs(service.SaveLanguageDefaults(committed.Revision, DefaultSettings().LanguageDefaults), ErrSave)
 	s.Equal(committed, service.Snapshot())
 	s.Empty(a.snapshot())
+}
+
+func (s *serviceSuite) TestProviderAndLanguageDefaultsSaveIndependently() {
+	service, _, store := s.fixture()
+	before := service.Snapshot()
+	languages := LanguageDefaults{Source: "auto", Target: "ru", ReverseTarget: "en", AutoReverse: true}
+	s.Require().NoError(service.SaveProviderDefault(before.Revision, "yandex"))
+	providerSaved := service.Snapshot()
+	s.Equal("yandex", providerSaved.Settings.DefaultProvider)
+	s.Equal(before.Settings.LanguageDefaults, providerSaved.Settings.LanguageDefaults)
+	s.Equal(before.Settings.AutoTranslate, providerSaved.Settings.AutoTranslate)
+
+	s.Require().NoError(service.SaveLanguageDefaults(providerSaved.Revision, languages))
+	languagesSaved := service.Snapshot()
+	s.Equal(languages, languagesSaved.Settings.LanguageDefaults)
+	s.Equal(providerSaved.Settings.DefaultProvider, languagesSaved.Settings.DefaultProvider)
+	s.Equal(providerSaved.Settings.AutoTranslate, languagesSaved.Settings.AutoTranslate)
+
+	s.ErrorIs(service.SaveProviderDefault(before.Revision, "yandex"), ErrStaleIntent)
+	committed := service.Snapshot()
+	s.Error(service.SaveLanguageDefaults(committed.Revision, LanguageDefaults{
+		Source: "auto", Target: "ru", ReverseTarget: "ru", AutoReverse: true,
+	}))
+	s.Equal(committed, service.Snapshot())
+	store.updateErr = errors.New("write failed")
+	s.ErrorIs(service.SaveProviderDefault(committed.Revision, "yandex"), ErrSave)
+	s.Equal(committed, service.Snapshot())
+	s.ErrorIs(service.SaveLanguageDefaults(committed.Revision, languages), ErrSave)
+	s.Equal(committed, service.Snapshot())
 }
 
 func (s *serviceSuite) TestRealPreferenceStoreRetainsUnrelatedDataAndReloadsConsent() {

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
+import QtQml.Models
 
 ApplicationWindow {
     id: window
@@ -565,7 +566,7 @@ ApplicationWindow {
         } else if (actionSurface === "create-shortcut" && shortcutForm.item) {
             shortcutForm.item.submit()
         } else if (actionSurface === "translate" && translatePanel.item) {
-            return translatePanel.item.request(current.id)
+            return translatePanel.item.request(current.id, {}, captured.contextKey)
         } else if (actionSurface === "notifications-history" && historyPanel.item) {
             prepareConfirmation(window)
             return historyPanel.item.dispatchCaptured(captured.historyAction)
@@ -605,6 +606,25 @@ ApplicationWindow {
         enabled: window.translateOpen && window.actionInputAllowed
             && !(actionPanel.item && actionPanel.item.opened)
         onActivated: window.dispatchContextAction(window.contextActions[0], window.actionContextKey)
+    }
+    Instantiator {
+        model: [
+            {sequence: "Ctrl+Shift+P", action: "change-source"},
+            {sequence: "Ctrl+P", action: "change-target"},
+            {sequence: "Ctrl+S", action: "swap"}
+        ]
+        delegate: Shortcut {
+            required property var modelData
+            sequence: modelData.sequence
+            context: Qt.WindowShortcut
+            autoRepeat: false
+            enabled: window.translateOpen && window.actionInputAllowed
+                && !(actionPanel.item && actionPanel.item.opened)
+            onActivated: {
+                const action = window.contextActions.find(value => value.id === modelData.action)
+                window.dispatchContextAction(action, window.actionContextKey)
+            }
+        }
     }
     function shortcutRequest(action) {
         const panel = shortcutPanel.itemAt(0)

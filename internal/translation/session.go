@@ -449,10 +449,14 @@ func (s *Session) Swap(identity SessionIdentity) error {
 		return ErrStaleIntent
 	}
 	c, text := s.view.Choices, s.view.Source
+	oldTarget := c.Target
 	if s.view.State == Ready {
 		c.Source, c.Target, text = s.view.Result.Target, s.view.Result.Source, s.view.Result.Text
 	} else {
 		c.Source, c.Target = c.Target, c.Source
+	}
+	if c.Target == c.ReverseTarget {
+		c.ReverseTarget = oldTarget
 	}
 	s.invalidateLocked()
 	s.view.Choices, s.view.Source = c, text
@@ -535,8 +539,17 @@ func (s *Session) ResolveConsent(consent *SessionConsent, outcome confirmation.O
 	return reply
 }
 
-// SaveDefaults captures preferences, not actual result direction, and never performs IO in the caller.
-func (s *Session) SaveDefaults(identity SessionIdentity) <-chan error {
+// SaveProviderDefault captures the provider choice and policy revision before asynchronous IO.
+func (s *Session) SaveProviderDefault(identity SessionIdentity) <-chan error {
+	return s.saveCapturedDefaults(identity, true)
+}
+
+// SaveLanguageDefaults captures preferred language choices, not actual result directions.
+func (s *Session) SaveLanguageDefaults(identity SessionIdentity) <-chan error {
+	return s.saveCapturedDefaults(identity, false)
+}
+
+func (s *Session) saveCapturedDefaults(identity SessionIdentity, provider bool) <-chan error {
 	reply := make(chan error, 1)
 	s.mu.Lock()
 	s.refreshLocked()
@@ -550,7 +563,11 @@ func (s *Session) SaveDefaults(identity SessionIdentity) <-chan error {
 	s.mu.Unlock()
 	go func() {
 		defer s.workers.Done()
-		reply <- s.service.SaveDefaults(revision, choices.Provider, choices.LanguageDefaults, choices.AutoTranslate)
+		if provider {
+			reply <- s.service.SaveProviderDefault(revision, choices.Provider)
+			return
+		}
+		reply <- s.service.SaveLanguageDefaults(revision, choices.LanguageDefaults)
 	}()
 	return reply
 }

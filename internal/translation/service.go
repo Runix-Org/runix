@@ -296,8 +296,23 @@ func (s *Service) commit(next Settings) error {
 	return nil
 }
 
-// SaveDefaults stores explicit preferences, never result directions or session content.
-func (s *Service) SaveDefaults(revision uint64, provider string, languages LanguageDefaults, autoTranslate bool) error {
+// SaveProviderDefault stores only the explicitly chosen provider.
+func (s *Service) SaveProviderDefault(revision uint64, provider string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || revision != s.revision {
+		return ErrStaleIntent
+	}
+	if _, ok := s.provider(provider); !ok || !slices.Contains(s.settings.EnabledProviders, provider) {
+		return &Error{Category: Unavailable}
+	}
+	next := cloneSettings(s.settings)
+	next.DefaultProvider = provider
+	return s.commit(next)
+}
+
+// SaveLanguageDefaults stores only preferred language choices, never actual result directions.
+func (s *Service) SaveLanguageDefaults(revision uint64, languages LanguageDefaults) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || revision != s.revision {
@@ -306,11 +321,8 @@ func (s *Service) SaveDefaults(revision uint64, provider string, languages Langu
 	if err := validateLanguages(languages); err != nil {
 		return err
 	}
-	if _, ok := s.provider(provider); !ok || !slices.Contains(s.settings.EnabledProviders, provider) {
-		return &Error{Category: Unavailable}
-	}
 	next := cloneSettings(s.settings)
-	next.DefaultProvider, next.LanguageDefaults, next.AutoTranslate = provider, languages, autoTranslate
+	next.LanguageDefaults = languages
 	return s.commit(next)
 }
 

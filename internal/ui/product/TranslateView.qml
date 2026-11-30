@@ -31,8 +31,9 @@ Item {
     readonly property var actions: {
         const values = info.actions || []
         return values.map(function(value) {
-            return {id: value.id, label: value.label, enabled: !!value.enabled, busy: false,
-                destructive: value.id === "clear", shortcut: "", context: root.contextKey}
+            return {id: value.id, label: value.label, enabled: !!value.enabled, busy: !!value.busy,
+                destructive: value.id === "clear", shortcut: value.shortcut || "", context: root.contextKey,
+                contextKey: root.contextKey}
         })
     }
     readonly property string contextKey: String(info.contextKey || "")
@@ -40,6 +41,7 @@ Item {
     property bool applyingSnapshot: false
     property string observedSource: ""
     property Item footerControl: null
+    property string observedEffect: ""
 
     Repeater {
         id: stateBridge
@@ -75,9 +77,30 @@ Item {
             resultEditor.item.text = String(value.result || "")
         applyingSnapshot = false
         if (value.active && !previousActive) Qt.callLater(root.focusSource)
+        const sequence = String(value.effectSequence || "")
+        if (sequence !== observedEffect) {
+            observedEffect = sequence
+            if (value.active && value.effect) {
+                const effect = value.effect
+                const key = String(value.contextKey)
+                Qt.callLater(function() {
+                    if (root.info.active && root.contextKey === key && root.observedEffect === sequence)
+                        root.applyEffect(effect)
+                })
+            }
+        }
     }
 
-    function request(action, values) {
+    function applyEffect(effect) {
+        if (effect === "paste-source" && sourceEditor.item) {
+            focusSource()
+            sourceEditor.item.paste()
+        } else if (effect === "change-provider") openChoice(providerPickerLoader.item)
+        else if (effect === "change-source") openChoice(sourcePickerLoader.item)
+        else if (effect === "change-target") openChoice(targetPickerLoader.item)
+    }
+
+    function request(action, values, capturedKey) {
         if (!owner || !stateBridge.itemAt(0)) return false
         if (action === "open" || action === "end")
             return stateBridge.itemAt(0).send(action, values || {})
@@ -86,7 +109,8 @@ Item {
             if (!owner.prepareConfirmation) return false
             owner.prepareConfirmation(owner)
         }
-        return stateBridge.itemAt(0).send(action, values || {})
+        return stateBridge.itemAt(0).send(action,
+            Object.assign({}, values || {}, {contextKey: capturedKey === undefined ? root.contextKey : capturedKey}))
     }
     function sendEdit() {
         const editor = sourceEditor.item
