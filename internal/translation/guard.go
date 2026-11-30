@@ -7,6 +7,15 @@ import (
 	"runix/internal/translationwire"
 )
 
+func guardedBingClient(base *http.Client) *http.Client {
+	client := *base
+	paced := &pacedTransport{next: translationwire.BingTransport(base.Transport), token: make(chan struct{}, 1)}
+	paced.token <- struct{}{}
+	client.Transport = paced
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client
+}
+
 func guardedYandexClient(base *http.Client) *http.Client {
 	client := *base
 	paced := &pacedTransport{next: translationwire.YandexTransport(base.Transport), token: make(chan struct{}, 1)}

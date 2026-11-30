@@ -26,7 +26,7 @@ func (s *adapterSuite) TestUnavailableProviderNeverSendsToAdmittedService() {
 		}),
 	}, newTestOperationClock())
 	defer engine.Close()
-	for _, provider := range []string{"google", "deepl", "microsoft", "unknown"} {
+	for _, provider := range []string{"google", "deepl", "unknown"} {
 		req := request("en", "ru", "private text")
 		req.Provider = provider
 		_, err := engine.Translate(context.Background(), req)
@@ -123,7 +123,7 @@ func (s *adapterSuite) TestRecipientAndStatusFailuresAreSafe() {
 
 func (s *adapterSuite) TestAutoCanReturnUnrecognizedLanguageCode() {
 	adapter := &yandexAdapter{translator: fixedTranslator{result: transitext.Result{Items: []transitext.TranslatedItem{{
-		ID: yandexRequestID, Text: "translation", DetectedSource: "zz",
+		ID: translationRequestID, Text: "translation", DetectedSource: "zz",
 	}}}}}
 	result, err := adapter.translate(context.Background(), "auto", "ru", "text")
 	s.Require().NoError(err)

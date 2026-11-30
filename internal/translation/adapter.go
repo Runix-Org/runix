@@ -10,31 +10,45 @@ import (
 	"unicode/utf8"
 
 	"github.com/woozymasta/transitext"
+	"github.com/woozymasta/transitext/providers/bingfree"
 	"github.com/woozymasta/transitext/providers/yandexfree"
 	"runix/internal/networksettings"
 	"runix/internal/translationwire"
 )
 
-const yandexRequestID = "runix-translation"
+const translationRequestID = "runix-translation"
 
 type yandexAdapter struct {
 	translator transitext.Translator
 }
 
-// makeAdapters constructs only providers admitted by the fixed registry. Each typed upstream
-// constructor receives an independently owned, recipient-guarded client.
-func makeAdapters() (map[string]adapter, func(), error) {
-	base := networksettings.NewDirectClient()
-	if base == nil || base.Transport == nil {
+type bingAdapter struct {
+	translator transitext.Translator
+}
+
+// makeAdapters constructs admitted providers with independently guarded clients.
+func makeAdapters(applicationClient *http.Client) (map[string]adapter, func(), error) {
+	if applicationClient == nil || applicationClient.Transport == nil {
 		return nil, nil, errors.New("translation transport is unavailable")
 	}
-	client := guardedYandexClient(base)
-	translator := yandexfree.New(yandexfree.Options{
-		HTTPClient: client, MaxItems: 1, MaxChars: 10000, MaxTextChars: 10000,
+	yandexBase := networksettings.NewDirectClient()
+	if yandexBase == nil || yandexBase.Transport == nil {
+		return nil, nil, errors.New("translation transport is unavailable")
+	}
+	yandexClient := guardedYandexClient(yandexBase)
+	yandexTranslator := yandexfree.New(yandexfree.Options{
+		HTTPClient: yandexClient, MaxItems: 1, MaxChars: 10000, MaxTextChars: 10000,
 	})
-	return map[string]adapter{"yandex": &yandexAdapter{translator: translator}}, func() {
-		client.CloseIdleConnections()
-		base.CloseIdleConnections()
+	bingClient := guardedBingClient(applicationClient)
+	bingTranslator := bingfree.New(bingfree.Options{
+		HTTPClient: bingClient, MaxItems: 1, MaxChars: 1000, MaxTextChars: 1000,
+	})
+	return map[string]adapter{
+		"yandex":    &yandexAdapter{translator: yandexTranslator},
+		"microsoft": &bingAdapter{translator: bingTranslator},
+	}, func() {
+		yandexClient.CloseIdleConnections()
+		yandexBase.CloseIdleConnections()
 	}, nil
 }
 
@@ -47,7 +61,7 @@ func (a *yandexAdapter) translate(ctx context.Context, source, target, text stri
 	}
 	request := transitext.Request{
 		SourceLang: source, TargetLang: target,
-		Items: []transitext.Item{{ID: yandexRequestID, Text: text}},
+		Items: []transitext.Item{{ID: translationRequestID, Text: text}},
 		Batch: transitext.BatchOptions{
 			OnOverflow: transitext.OverflowError, MaxItems: 1, MaxChars: 10000, MaxTextChars: 10000,
 		},
@@ -57,7 +71,40 @@ func (a *yandexAdapter) translate(ctx context.Context, source, target, text stri
 	if err != nil {
 		return exchange{}, sanitizeAdapterError(ctx, err)
 	}
-	if len(result.Items) != 1 || result.Items[0].ID != yandexRequestID ||
+	if len(result.Items) != 1 || result.Items[0].ID != translationRequestID ||
+		result.Items[0].Error != nil || strings.TrimSpace(result.Items[0].Text) == "" {
+		return exchange{}, &Error{Category: InvalidResponse}
+	}
+	detected := result.Items[0].DetectedSource
+	if detected != "" && !validAdapterLanguage(detected) {
+		return exchange{}, &Error{Category: InvalidResponse}
+	}
+	if !strings.EqualFold(source, "auto") && detected != "" && !strings.EqualFold(source, detected) {
+		return exchange{}, &Error{Category: InvalidResponse}
+	}
+	return exchange{Text: result.Items[0].Text, Source: detected}, nil
+}
+
+func (a *bingAdapter) translate(ctx context.Context, source, target, text string) (exchange, error) {
+	if a == nil || a.translator == nil || source == "" || target == "" || text == "" || !utf8.ValidString(text) {
+		return exchange{}, &Error{Category: InvalidInput}
+	}
+	if len(text) > 1000 {
+		return exchange{}, &Error{Category: TooLong}
+	}
+	request := transitext.Request{
+		SourceLang: source, TargetLang: target,
+		Items: []transitext.Item{{ID: translationRequestID, Text: text}},
+		Batch: transitext.BatchOptions{
+			OnOverflow: transitext.OverflowError, MaxItems: 1, MaxChars: 1000, MaxTextChars: 1000,
+		},
+	}
+	ctx = translationwire.WithTargetContext(ctx, target)
+	result, err := a.translator.Translate(ctx, request)
+	if err != nil {
+		return exchange{}, sanitizeAdapterError(ctx, err)
+	}
+	if len(result.Items) != 1 || result.Items[0].ID != translationRequestID ||
 		result.Items[0].Error != nil || strings.TrimSpace(result.Items[0].Text) == "" {
 		return exchange{}, &Error{Category: InvalidResponse}
 	}

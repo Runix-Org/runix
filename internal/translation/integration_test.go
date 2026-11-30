@@ -159,7 +159,7 @@ func (s *integrationSuite) TestExplicitDirectionAndSameLanguageShortCircuit() {
 func (s *integrationSuite) TestAdapterItemErrorIsSafe() {
 	providerAdapter := &yandexAdapter{translator: integrationTranslator{result: transitext.Result{
 		Items: []transitext.TranslatedItem{{
-			ID: yandexRequestID, Error: &transitext.ItemError{Message: "private provider detail"},
+			ID: translationRequestID, Error: &transitext.ItemError{Message: "private provider detail"},
 		}},
 	}}}
 	engine := newEngine(map[string]adapter{"yandex": providerAdapter}, wallClock{})

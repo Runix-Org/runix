@@ -3,6 +3,7 @@ package translation
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -83,7 +84,7 @@ type Service struct {
 	closeOnce     sync.Once
 }
 
-func NewService(store *preferences.Store) (*Service, error) {
+func NewService(store *preferences.Store, applicationClient *http.Client) (*Service, error) {
 	if store == nil {
 		return nil, ErrSave
 	}
@@ -91,7 +92,7 @@ func NewService(store *preferences.Store) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	engine, err := NewEngine()
+	engine, err := NewEngine(applicationClient)
 	if err != nil {
 		return nil, err
 	}

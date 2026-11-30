@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/woozymasta/transitext"
+	"github.com/woozymasta/transitext/providers/bingfree"
 	"github.com/woozymasta/transitext/providers/deeplfree"
 	"github.com/woozymasta/transitext/providers/googlefree"
 	"github.com/woozymasta/transitext/providers/yandexfree"
@@ -53,10 +54,17 @@ func New(provider string, transport http.RoundTripper) (*Probe, error) {
 		endpoint = endpointPolicy{"translate.yandex.net", "/api/v1/tr.json/translate", 5000, 10000}
 	case "deepl":
 		endpoint = endpointPolicy{"www2.deepl.com", "/jsonrpc", 5000, 5000}
+	case "microsoft":
+		endpoint = endpointPolicy{"www.bing.com", "/ttranslatev3", 1000, 1000}
 	default:
 		return nil, errors.New("unsupported provider")
 	}
-	guard := &guardTransport{next: transport, policy: endpoint}
+	var guard http.RoundTripper
+	if provider == "microsoft" {
+		guard = translationwire.BingTransport(transport)
+	} else {
+		guard = &guardTransport{next: transport, policy: endpoint}
+	}
 	client := &http.Client{
 		Transport:     guard,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -69,6 +77,9 @@ func New(provider string, transport http.RoundTripper) (*Probe, error) {
 		return &Probe{translator: p, policy: endpoint}, nil
 	case "yandex":
 		p := yandexfree.New(yandexfree.Options{HTTPClient: client, MaxItems: 1, MaxChars: 10000, MaxTextChars: 10000})
+		return &Probe{translator: p, policy: endpoint}, nil
+	case "microsoft":
+		p := bingfree.New(bingfree.Options{HTTPClient: client, MaxItems: 1, MaxChars: 1000, MaxTextChars: 1000})
 		return &Probe{translator: p, policy: endpoint}, nil
 	default:
 		p := deeplfree.New(deeplfree.Options{HTTPClient: client, MaxItems: 1, MaxChars: 5000, MaxTextChars: 5000})
@@ -100,6 +111,7 @@ func (p *Probe) Translate(ctx context.Context, source, target, text string) (tra
 			MaxChars: policy.byteLimit, MaxTextChars: policy.byteLimit,
 		},
 	}
+	ctx = translationwire.WithTargetContext(ctx, target)
 	requestCtx := context.WithValue(ctx, targetContextKey{}, target)
 	result, err := p.translator.Translate(requestCtx, request)
 	if ctx.Err() != nil {
@@ -141,6 +153,14 @@ func safeError(err error) error {
 	var status *StatusError
 	if errors.As(err, &status) {
 		return status
+	}
+	var wireStatus *translationwire.StatusError
+	if errors.As(err, &wireStatus) {
+		return &StatusError{StatusCode: wireStatus.StatusCode, RetryAfter: wireStatus.RetryAfter}
+	}
+	var invalid translationwire.InvalidResponseError
+	if errors.As(err, &invalid) {
+		return invalid
 	}
 	if errors.Is(err, context.Canceled) {
 		return context.Canceled

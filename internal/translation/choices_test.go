@@ -43,6 +43,8 @@ func (s *choicesSuite) TestRegistryProjectionUsesAdmissionCatalog() {
 	s.True(items[0].Available)
 	s.False(items[1].Available)
 	s.NotEmpty(items[1].Reason)
+	s.True(items[3].Available)
+	s.Empty(items[3].Reason)
 	provider := Providers()[0]
 	s.Equal([]string{"auto", "en", "ru"}, choiceIDs(LanguageChoices(provider, true, "ru")))
 }

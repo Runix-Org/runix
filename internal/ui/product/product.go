@@ -105,7 +105,7 @@ func Run(args []string, options Options) error {
 		})
 	}
 	defer networkManager.Close()
-	translationService, translationErr := translation.NewService(preferences.New(configRoot))
+	translationService, translationErr := translation.NewService(preferences.New(configRoot), networkManager.Client())
 	if translationErr != nil {
 		return fmt.Errorf("load translation settings: %w", translationErr)
 	}

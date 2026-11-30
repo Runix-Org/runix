@@ -21,7 +21,7 @@ func (s *AdapterSuite) TestEffectiveRoutesRespectProviderProxyPolicy() {
 			direct = provider
 		case "google":
 			google = provider
-		case "deepl":
+		case "microsoft":
 			application = provider
 		}
 	}

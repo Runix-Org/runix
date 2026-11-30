@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 )
@@ -79,6 +80,7 @@ func (s *probeSuite) TestByteAndRuneBoundsWithoutSend() {
 		{"deepl", strings.Repeat("a", 5001)},
 		{"yandex", strings.Repeat("a", 10001)},
 		{"yandex", strings.Repeat("a", 5001)},
+		{"microsoft", strings.Repeat("a", 1001)},
 	} {
 		s.requests = 0
 		p, err := New(tc.provider, s.transport())
@@ -212,6 +214,124 @@ func (s *probeSuite) TestCancellation() {
 	cancel()
 	_, err = p.Translate(ctx, "en", "ru", "x")
 	s.Error(err)
+}
+
+func (s *probeSuite) bingTransport() http.RoundTripper {
+	next := s.transport()
+	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/translator" {
+			return next.RoundTrip(r)
+		}
+		body := fmt.Sprintf(`var params_AbusePreventionHelper = [%d,"fixture-token",3600000]; `+
+			`IG:"fixture-group" data-iid="fixture-iid"`, time.Now().UnixMilli())
+		return &http.Response{
+			StatusCode: http.StatusOK, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(body)), Request: r,
+		}, nil
+	})
+}
+
+func (s *probeSuite) TestBingRefusalNeverRetriesLegacyMode() {
+	for _, status := range []int{400, 401, 403, 429, 500} {
+		s.Run(fmt.Sprint(status), func() {
+			s.requests = 0
+			s.status = status
+			s.body = "private response"
+			s.retry = "60"
+			p, err := New("microsoft", s.bingTransport())
+			s.Require().NoError(err)
+			_, err = p.Translate(s.T().Context(), "en", "ru", "Hello")
+			var statusErr *StatusError
+			s.Require().ErrorAs(err, &statusErr)
+			s.Equal(status, statusErr.StatusCode)
+			s.Equal("60", statusErr.RetryAfter)
+			s.NotContains(err.Error(), "private")
+			s.Equal(1, s.requests)
+		})
+	}
+}
+
+func (s *probeSuite) TestBingExactTextAndVerifiedDirection() {
+	s.body = `[{"detectedLanguage":{"language":"en"},"translations":[{"text":"Привет","to":"ru"}]}]`
+	p, err := New("microsoft", s.bingTransport())
+	s.Require().NoError(err)
+	const source = "  Hello 👋\n\nworld\t "
+	item, err := p.Translate(s.T().Context(), "auto", "ru", source)
+	s.Require().NoError(err)
+	s.Equal("Привет", item.Text)
+	s.Equal("en", item.DetectedSource)
+	s.Equal(1, s.requests)
+	s.Equal("www.bing.com", s.last.URL.Host)
+	s.Equal("/ttranslatev3", s.last.URL.Path)
+	s.Equal(http.MethodPost, s.last.Method)
+	s.Require().NoError(s.last.ParseForm())
+	s.Equal(source, s.last.PostForm.Get("text"))
+	s.Equal("auto-detect", s.last.PostForm.Get("fromLang"))
+	s.Equal("ru", s.last.PostForm.Get("to"))
+}
+
+func (s *probeSuite) TestBingAcceptsSourceTransliterationMetadata() {
+	s.body = `[{"detectedLanguage":{"language":"ru"},"translations":[{"text":"Hello","to":"en"}]},` +
+		`{"inputTransliteration":"Privet","script":"Latn"}]`
+	p, err := New("microsoft", s.bingTransport())
+	s.Require().NoError(err)
+	item, err := p.Translate(s.T().Context(), "ru", "en", "Привет")
+	s.Require().NoError(err)
+	s.Equal("Hello", item.Text)
+	s.Equal("ru", item.DetectedSource)
+	s.Equal(1, s.requests)
+}
+
+func (s *probeSuite) TestBingRejectsIncompleteOrWrongDirection() {
+	for _, body := range []string{
+		`{"statusCode":403}`,
+		`[{"translations":[{"text":"wrong","to":"de"}]}]`,
+		`[{"translations":[{"text":"partial","to":"ru"},{"text":"extra","to":"ru"}]}]`,
+		`[{"translations":[{"text":"","to":"ru"}]}]`,
+		`[{"translations":[{"text":"one","to":"ru"}]},{"translations":[{"text":"extra","to":"ru"}]}]`,
+		`[{"translations":[{"text":"one","to":"ru"}]},{}]`,
+	} {
+		s.requests = 0
+		s.body = body
+		p, err := New("microsoft", s.bingTransport())
+		s.Require().NoError(err)
+		_, err = p.Translate(s.T().Context(), "en", "ru", "Hello")
+		s.Error(err)
+		s.Equal(1, s.requests)
+	}
+}
+
+func (s *probeSuite) TestBingBootstrapRefusalStopsBeforeTextSend() {
+	s.status = http.StatusForbidden
+	s.body = "private bootstrap response"
+	p, err := New("microsoft", s.transport())
+	s.Require().NoError(err)
+	_, err = p.Translate(s.T().Context(), "en", "ru", "Hello")
+	var statusErr *StatusError
+	s.Require().ErrorAs(err, &statusErr)
+	s.Equal(http.StatusForbidden, statusErr.StatusCode)
+	s.Equal(1, s.requests)
+	s.Equal(http.MethodGet, s.last.Method)
+	s.Equal("/translator", s.last.URL.Path)
+	s.Empty(s.last.URL.RawQuery)
+	s.NotContains(err.Error(), "private")
+}
+
+func (s *probeSuite) TestBingBootstrapRedirectAndOversizeStopBeforeTextSend() {
+	for _, status := range []int{http.StatusFound, http.StatusOK} {
+		s.requests = 0
+		s.status = status
+		s.body = "redirect"
+		if status == http.StatusOK {
+			s.body = strings.Repeat("x", responseLimit+1)
+		}
+		p, err := New("microsoft", s.transport())
+		s.Require().NoError(err)
+		_, err = p.Translate(s.T().Context(), "en", "ru", "Hello")
+		s.Error(err)
+		s.Equal(1, s.requests)
+		s.Equal("/translator", s.last.URL.Path)
+	}
 }
 func TestProbeSuite(t *testing.T) { suite.Run(t, new(probeSuite)) }
 func (s *probeSuite) TestMissingTransportRejected() {

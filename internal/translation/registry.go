@@ -14,7 +14,7 @@ func Providers() []Provider {
 			PrivacyURL: "https://yandex.com/legal/confidential/",
 		},
 		{
-			ID: "google", Name: "Google", UnavailableReason: "This provider has not passed admission.",
+			ID: "google", Name: "Google", UnavailableReason: "This provider returned a rate limit error.",
 			MaxCodePoints: 5000, MaxBytes: 5000,
 			Recipients: []string{"translate.googleapis.com"}, Route: RouteDirect,
 			Experimental: true, Cloud: true, NoticeVersion: "google-private-direct-v1",
@@ -28,8 +28,9 @@ func Providers() []Provider {
 			TermsURL: "https://www.deepl.com/en/terms-of-use", PrivacyURL: "https://www.deepl.com/en/privacy",
 		},
 		{
-			ID: "microsoft", Name: "Bing / Microsoft", UnavailableReason: "This provider retries blocked requests.",
-			MaxCodePoints: 5000, MaxBytes: 1000,
+			ID: "microsoft", Name: "Bing / Microsoft", Admitted: true,
+			Pairs:         []Pair{{"en", "ru"}, {"ru", "en"}, {"auto", "ru"}, {"auto", "en"}},
+			MaxCodePoints: 1000, MaxBytes: 1000,
 			Recipients: []string{"www.bing.com"}, Route: RouteApplication,
 			Experimental: true, Cloud: true, NoticeVersion: "microsoft-private-application-v1",
 			TermsURL:   "https://www.microsoft.com/en-us/servicesagreement",

@@ -3,6 +3,7 @@ package translation
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -59,8 +60,8 @@ type Engine struct {
 	closed    bool
 }
 
-func NewEngine() (*Engine, error) {
-	adapters, cleanup, err := makeAdapters()
+func NewEngine(applicationClient *http.Client) (*Engine, error) {
+	adapters, cleanup, err := makeAdapters(applicationClient)
 	if err != nil {
 		return nil, err
 	}

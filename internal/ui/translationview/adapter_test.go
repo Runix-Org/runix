@@ -1,6 +1,7 @@
 package translationview
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -9,6 +10,18 @@ import (
 	"runix/internal/preferences"
 	"runix/internal/translation"
 )
+
+type isolatedRoundTripper func(*http.Request) (*http.Response, error)
+
+func (roundTrip isolatedRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	return roundTrip(request)
+}
+
+func isolatedClient() *http.Client {
+	return &http.Client{Transport: isolatedRoundTripper(func(*http.Request) (*http.Response, error) {
+		panic("offline translation test attempted a network request")
+	})}
+}
 
 type AdapterSuite struct{ suite.Suite }
 
@@ -27,18 +40,23 @@ func (s *AdapterSuite) TestVerifiedLanguageChoicesFollowCurrentCounterpart() {
 	s.True(target[1].Available)
 }
 
-func (s *AdapterSuite) TestUnavailableProviderChoicesRemainDisabled() {
+func (s *AdapterSuite) TestProviderChoicesReflectAvailability() {
 	items := translation.ProviderChoices(translation.Providers())
 	s.Require().Len(items, 4)
+	s.Equal("yandex", items[0].ID)
 	s.True(items[0].Available)
-	for _, item := range items[1:] {
-		s.False(item.Available)
-		s.NotEmpty(item.Reason)
-	}
+	s.Equal("google", items[1].ID)
+	s.False(items[1].Available)
+	s.NotEmpty(items[1].Reason)
+	s.Equal("deepl", items[2].ID)
+	s.False(items[2].Available)
+	s.NotEmpty(items[2].Reason)
+	s.Equal("microsoft", items[3].ID)
+	s.True(items[3].Available)
 }
 
 func (s *AdapterSuite) TestCapturedIdentityRejectsStaleCommands() {
-	service, err := translation.NewService(preferences.New(s.T().TempDir()))
+	service, err := translation.NewService(preferences.New(s.T().TempDir()), isolatedClient())
 	s.Require().NoError(err)
 	defer service.Close()
 	session := translation.NewSession(service)
@@ -75,7 +93,7 @@ func (s *AdapterSuite) TestPrimaryActionTracksTranslationEligibility() {
 }
 
 func (s *AdapterSuite) TestDisabledAndStaleActionsNeverReachEditorOrDefaults() {
-	service, err := translation.NewService(preferences.New(s.T().TempDir()))
+	service, err := translation.NewService(preferences.New(s.T().TempDir()), isolatedClient())
 	s.Require().NoError(err)
 	defer service.Close()
 	session := translation.NewSession(service)

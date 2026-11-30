@@ -32,9 +32,9 @@ type liveStats struct {
 func TestLiveAdmission(t *testing.T) {
 	provider := os.Getenv("RUNIX_TRANSLATION_LIVE")
 	if provider == "" {
-		t.Skip("set RUNIX_TRANSLATION_LIVE=google|yandex|deepl to opt in")
+		t.Skip("set RUNIX_TRANSLATION_LIVE=google|yandex|deepl|microsoft to opt in")
 	}
-	if provider != "google" && provider != "yandex" && provider != "deepl" {
+	if provider != "google" && provider != "yandex" && provider != "deepl" && provider != "microsoft" {
 		t.Fatalf("unsupported live provider %q", provider)
 	}
 	corpusBytes, err := os.ReadFile(filepath.Join("testdata", "corpus.json"))
@@ -48,7 +48,7 @@ func TestLiveAdmission(t *testing.T) {
 	full := os.Getenv("RUNIX_TRANSLATION_CORPUS") == "1"
 	cases := corpus
 	if !full {
-		cases = []corpusCase{corpus[0], corpus[20], corpus[40]}
+		cases = []corpusCase{corpus[0], corpus[20], corpus[40], corpus[41]}
 	}
 
 	var clientBase *http.Client
@@ -105,6 +105,9 @@ func TestLiveAdmission(t *testing.T) {
 					break
 				}
 			}
+			if !full {
+				break
+			}
 			continue
 		}
 		stats.successes++
@@ -119,8 +122,9 @@ func TestLiveAdmission(t *testing.T) {
 	if full {
 		printSummary(t, "edge11", edgeStats)
 	}
-	if mainStats.successes+edgeStats.successes == 0 {
-		t.Fatal("live provider produced no successful translations")
+	successes := mainStats.successes + edgeStats.successes
+	if successes == 0 || (!full && successes != len(cases)) {
+		t.Fatal("live provider did not pass the selected admission checks")
 	}
 }
 
