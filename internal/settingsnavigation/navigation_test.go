@@ -40,6 +40,21 @@ func (s *HistorySuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonyms()
 	s.Empty(Search("secret-endpoint-value"))
 }
 
+func (s *HistorySuite) TestTranslatorSearchResolvesUnloadedPageWithoutValues() {
+	for _, query := range []string{"translation providers", "провайдеры", "proxy direct"} {
+		results := Search(query)
+		s.Require().NotEmpty(results)
+		s.Equal(Route{Page: Translator, Anchor: "translator-providers"}, results[0].Route)
+		resolved, err := Resolve(results[0].Route)
+		s.NoError(err)
+		s.Equal(results[0].Route, resolved)
+	}
+	s.Equal(Route{Page: Translator, Anchor: "translator-cloud"}, Search("cloud translation")[0].Route)
+	s.Equal(Route{Page: Translator, Anchor: "translator-languages"}, Search("языки перевода")[0].Route)
+	s.Empty(Search("acceptedProviderNotices"))
+	s.Empty(Search("private translation source"))
+}
+
 func (s *HistorySuite) TestSearchFindsResetRankingOperationInEnglishAndRussian() {
 	for _, query := range []string{
 		"reset ranking", "search personalization", "сбросить ранжирование", "настройки поиска",

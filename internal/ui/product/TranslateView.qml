@@ -98,6 +98,8 @@ Item {
         } else if (effect === "change-provider") openChoice(providerPickerLoader.item)
         else if (effect === "change-source") openChoice(sourcePickerLoader.item)
         else if (effect === "change-target") openChoice(targetPickerLoader.item)
+        else if (effect === "open-settings" && owner.requestSettingsRoute)
+            owner.requestSettingsRoute("translator#translator-default-provider")
     }
 
     function request(action, values, capturedKey) {

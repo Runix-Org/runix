@@ -170,7 +170,7 @@ func (s *Service) RequireConsent(i *Intent, providers []string, comparison bool)
 	if !s.validIntent(i) {
 		return nil, ErrStaleIntent
 	}
-	if len(providers) == 0 || (!comparison && len(providers) != 1) || (comparison && len(providers) > 2) {
+	if len(providers) == 0 || len(providers) > 2 {
 		return nil, &Error{Category: InvalidInput}
 	}
 	c := &Consent{
@@ -185,7 +185,6 @@ func (s *Service) RequireConsent(i *Intent, providers []string, comparison bool)
 		if slices.ContainsFunc(c.providers, func(other Provider) bool { return other.ID == id }) {
 			return nil, &Error{Category: InvalidInput}
 		}
-		// Ordinary consent can explicitly enable a provider; comparison never changes enabled choices.
 		if comparison && !slices.Contains(s.settings.EnabledProviders, id) {
 			return nil, ErrConsent
 		}
@@ -195,13 +194,32 @@ func (s *Service) RequireConsent(i *Intent, providers []string, comparison bool)
 	return c, nil
 }
 
+// RequireCloudConsent captures the current cloud notice without admitting or authorizing a provider.
+func (s *Service) RequireCloudConsent(i *Intent) (*Consent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.validIntent(i) {
+		return nil, ErrStaleIntent
+	}
+	return &Consent{CloudVersion: CloudNoticeVersion, intent: i, revision: s.revision}, nil
+}
+
 // Confirmation builds a plain-text request for the shared presenter. Caller context must be the intent context.
 func (c *Consent) Confirmation(source string) confirmation.Request {
 	var message strings.Builder
-	message.WriteString("Send text to the named cloud services in experimental no-key mode. " +
-		"These services process your text and may stop working. Auto Translate sends typed, pasted or supplied text " +
-		"after a pause when enabled. Turn off cloud translation in Translation Settings to stop new requests. " +
-		"Text already sent cannot be retracted.")
+	if len(c.providers) == 0 {
+		message.WriteString("Enable cloud translation to send text to experimental no-key services. " +
+			"These services process your text and may stop working. " +
+			"Auto Translate sends typed, pasted or supplied text " +
+			"after a pause when enabled. Turn off cloud translation in Translation Settings to stop new requests. " +
+			"Text already sent cannot be retracted.")
+	} else {
+		message.WriteString("Send text to the named cloud services in experimental no-key mode. " +
+			"These services process your text and may stop working. " +
+			"Auto Translate sends typed, pasted or supplied text " +
+			"after a pause when enabled. Turn off cloud translation in Translation Settings to stop new requests. " +
+			"Text already sent cannot be retracted.")
+	}
 	for _, p := range c.providers {
 		message.WriteString("\n" + p.Name + ": " + strings.Join(p.Recipients, ", ") + ". ")
 		if p.Route == RouteDirect {
@@ -311,6 +329,59 @@ func (s *Service) SaveProviderDefault(revision uint64, provider string) error {
 	return s.commit(next)
 }
 
+// SaveAutoTranslate commits only the independent automatic-translation preference.
+func (s *Service) SaveAutoTranslate(revision uint64, enabled bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || revision != s.revision {
+		return ErrStaleIntent
+	}
+	if s.settings.AutoTranslate == enabled {
+		return nil
+	}
+	next := cloneSettings(s.settings)
+	next.AutoTranslate = enabled
+	return s.commit(next)
+}
+
+// SetProviderEnabled commits provider choice without granting consent.
+func (s *Service) SetProviderEnabled(revision uint64, provider string, enabled bool, replacement string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || revision != s.revision {
+		return ErrStaleIntent
+	}
+	if enabled {
+		p, ok := s.provider(provider)
+		if !ok || !p.Admitted {
+			return &Error{Category: Unavailable}
+		}
+
+		if slices.Contains(s.settings.EnabledProviders, provider) {
+			return nil
+		}
+		next := cloneSettings(s.settings)
+		next.EnabledProviders = append(next.EnabledProviders, provider)
+		return s.commit(next)
+	}
+	next := cloneSettings(s.settings)
+	if provider == next.DefaultProvider {
+		if replacement == provider || !slices.Contains(next.EnabledProviders, replacement) {
+			return ErrConsent
+		}
+		if _, ok := s.provider(replacement); !ok {
+			return &Error{Category: Unavailable}
+		}
+		next.DefaultProvider = replacement
+	}
+	if !slices.Contains(next.EnabledProviders, provider) {
+		return nil
+	}
+	next.EnabledProviders = slices.DeleteFunc(next.EnabledProviders, func(id string) bool { return id == provider })
+	delete(next.AcceptedProviderNotices, provider)
+	return s.commit(next)
+}
+
 // SaveLanguageDefaults stores only preferred language choices, never actual result directions.
 func (s *Service) SaveLanguageDefaults(revision uint64, languages LanguageDefaults) error {
 	s.mu.Lock()
@@ -338,26 +409,27 @@ func (s *Service) DisableCloud() error {
 	return s.commit(next)
 }
 
-// DisableProvider requires an explicit replacement when disabling the saved default.
-func (s *Service) DisableProvider(revision uint64, provider, replacement string) error {
+// SetCloudEnabled commits cloud-off immediately and requires consent to turn it on.
+func (s *Service) SetCloudEnabled(revision uint64, enabled bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || revision != s.revision {
 		return ErrStaleIntent
 	}
-	next := cloneSettings(s.settings)
-	if provider == next.DefaultProvider {
-		if replacement == provider || !slices.Contains(next.EnabledProviders, replacement) {
-			return ErrConsent
-		}
-		if _, ok := s.provider(replacement); !ok {
-			return &Error{Category: Unavailable}
-		}
-		next.DefaultProvider = replacement
+	if s.settings.CloudEnabled == enabled {
+		return nil
 	}
-	next.EnabledProviders = slices.DeleteFunc(next.EnabledProviders, func(id string) bool { return id == provider })
-	delete(next.AcceptedProviderNotices, provider)
+	if enabled {
+		return ErrConsent
+	}
+	next := cloneSettings(s.settings)
+	next.CloudEnabled = false
 	return s.commit(next)
+}
+
+// DisableProvider requires an explicit replacement when disabling the saved default.
+func (s *Service) DisableProvider(revision uint64, provider, replacement string) error {
+	return s.SetProviderEnabled(revision, provider, false, replacement)
 }
 
 func (s *Service) authorized(i *Intent, provider string, grant *ComparisonGrant) error {

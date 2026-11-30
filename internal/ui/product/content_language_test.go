@@ -33,8 +33,10 @@ const contentLanguageDriver = `
             case 1:
                 if (settings.page !== "appearance" || !settings.visible) return
                 settings.updateSearch("язык")
-                if (settings.searchResults.length !== 1) { fail("missing unloaded-page language search"); return }
-                settings.activateSearch(settings.searchResults[0], settings.searchQuery)
+                const target = settings.searchResults.find(value => value.route.page === "general"
+                    && value.route.anchor === "content-language")
+                if (!target) { fail("missing unloaded-page language search"); return }
+                settings.activateSearch(target, settings.searchQuery)
                 stage++
                 break
             case 2:

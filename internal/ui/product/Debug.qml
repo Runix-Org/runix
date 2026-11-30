@@ -13,7 +13,8 @@ Item {
             return window.feedbackHost || window
         if (name === "shortcut-record") return window.onboarding ? window : settingsWindow
         if (name.indexOf("settings-") === 0 || name.indexOf("network-") === 0
-                || name.indexOf("appearance-") === 0 || name === "shortcut-autostart")
+                || name.indexOf("appearance-") === 0 || name.indexOf("translator-") === 0
+                || name === "shortcut-autostart")
             return settingsWindow
         return window
     }
@@ -72,7 +73,7 @@ Item {
     function registerFooterControls() {
 		for (const id of ["search-primary-action", "settings-scale-restart", "appearance-import-cancel",
                           "network-proxy-cancel", "shortcut-submit", "settings-formatting-locale",
-                          "settings-ranking-reset"])
+                          "settings-ranking-reset", "translator-cancel"])
 			delete semanticDebug.controls[id]
         const footer = control("context-footer")
         if (!footer) return
@@ -95,6 +96,9 @@ Item {
 			if (footer.secondaryActionID === "cancel" && settingsWindow.page === "network")
 				semanticDebug.registerControl("network-proxy-cancel", footer.secondaryControl,
 					"button", "Cancel proxy profile", ["focus"], null, false, settingsWindow)
+            if (footer.secondaryActionID === "cancel" && settingsWindow.page === "translator")
+                semanticDebug.registerControl("translator-cancel", footer.secondaryControl,
+                    "button", "Cancel language defaults", ["focus"], null, false, settingsWindow)
         } else if (window.actionSurface === "search") {
             semanticDebug.registerControl("search-primary-action", footer.primaryControl,
                 "button", "Primary action", [], null, false, host)
@@ -114,7 +118,10 @@ Item {
             Qt.callLater(debug.registerShortcutControls)
             Qt.callLater(debug.registerFooterControls)
         }
-        function onActionContextKeyChanged() { Qt.callLater(debug.registerFooterControls) }
+        function onActionContextKeyChanged() {
+            Qt.callLater(debug.registerFooterControls)
+            if (settingsWindow.page === "translator") Qt.callLater(debug.registerTranslatorControls)
+        }
     }
 
     function registerScaleControls() {
@@ -158,6 +165,29 @@ Item {
         register("network-proxy-clear-password", "checkbox", "Remove saved credentials", ["focus"])
         register("network-proxy-guidance", "text", "Secret storage guidance", ["focus"])
         register("network-proxy-status", "text", "Proxy status", ["focus"])
+    }
+    function registerTranslatorControls() {
+        const panel = control("settings-translator-panel")
+        if (!panel) return
+        const ids = panel.inspection && panel.inspection.controls ? panel.inspection.controls : [
+            "translator-default-provider", "translator-auto-translate", "translator-languages",
+            "translator-providers", "translator-cloud", "translator-integration",
+            "translator-source-language", "translator-preferred-language", "translator-reverse-language",
+            "translator-auto-reverse"]
+        for (const id of ids)
+            if (control(id)) register(id, "control", id, ["focus"])
+        registerFooterControls()
+    }
+    Connections {
+        id: translatorChanges
+        target: debug.find("settings-translator-panel", settingsWindow.contentItem)
+        function onLoaded() { Qt.callLater(debug.registerTranslatorControls) }
+        function onItemChanged() {
+            if (!translatorChanges.target.item) {
+                for (const name of Object.keys(semanticDebug.controls))
+                    if (name.indexOf("translator-") === 0) delete semanticDebug.controls[name]
+            }
+        }
     }
     Connections {
         id: networkChanges
@@ -278,6 +308,7 @@ Item {
             const results = control("search-results")
             const appearance = control("settings-appearance-panel")
             const network = control("settings-network-panel")
+            const translator = control("settings-translator-panel")
 			function safeProxySnapshot() {
 				if (!network || !network.info) return null
 				const value = network.info
@@ -346,6 +377,7 @@ Item {
                         page: settingsWindow.page, navigation: settingsWindow.navigation,
                         highlighted_anchor: settingsWindow.highlightedAnchor,
                         search: settingsWindow.inspectSearch(),
+                        translator: translator && translator.inspect ? translator.inspect() : null,
                         content_language: {
                             info: {committed: settingsWindow.contentLanguageInfo.committed,
                                 effective: settingsWindow.contentLanguageInfo.effective,
@@ -452,6 +484,9 @@ Item {
         })
         register("settings-calculator", "button", "Calculator", ["focus", "activate"], function() {
             control("settings-calculator").clicked()
+        })
+        register("settings-translator", "button", "Translator", ["focus", "activate"], function() {
+            control("settings-translator").clicked()
         })
         register("settings-window-reset", "button", "Reset launcher layout", ["focus", "activate"], function() {
             control("settings-window-reset").clicked()

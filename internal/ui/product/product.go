@@ -40,6 +40,7 @@ import (
 	"runix/internal/ui/notificationview"
 	"runix/internal/ui/searchview"
 	"runix/internal/ui/shared"
+	"runix/internal/ui/translationsettings"
 	"runix/internal/ui/translationview"
 	"runix/internal/ui/tray"
 	"runix/internal/ui/windowpolicy"
@@ -355,6 +356,7 @@ func Run(args []string, options Options) error {
 	var confirmationUI *confirmationAdapter
 	var historyUI *historyview.Adapter
 	var translationUI *translationview.Adapter
+	var translatorSettingsUI *translationsettings.Adapter
 	iconSource := icons.New(nil, nil)
 	formIcon := qt.NewQVariant14(iconSource.URL("runix-shortcut", ""))
 	engine.RootContext().SetContextProperty2("shortcutFormIcon", formIcon)
@@ -385,6 +387,9 @@ func Run(args []string, options Options) error {
 		stopped = true
 		if translationUI != nil {
 			translationUI.Stop()
+		}
+		if translatorSettingsUI != nil {
+			translatorSettingsUI.Stop()
 		}
 		translationService.Close()
 		stopAppearance()
@@ -453,6 +458,9 @@ func Run(args []string, options Options) error {
 		if translationUI != nil {
 			translationUI.Delete()
 		}
+		if translatorSettingsUI != nil {
+			translatorSettingsUI.Delete()
+		}
 		state.model.Delete()
 	}()
 	if err = windowpolicy.Install(engine); err != nil {
@@ -477,6 +485,12 @@ func Run(args []string, options Options) error {
 		return err
 	}
 	translationUI, err = translationview.Install(engine, translationService, confirmationService, notificationService)
+	if err != nil {
+		return err
+	}
+	translatorSettingsUI, err = translationsettings.Install(
+		engine, translationService, confirmationService, networkManager,
+	)
 	if err != nil {
 		return err
 	}

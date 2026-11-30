@@ -26,8 +26,18 @@ func ProviderChoices(providers []Provider) []choices.Item {
 // LanguageChoices exposes only codes observed in the provider's verified pairs.
 // counterpart is the other side of the pair; incompatible observed codes remain visible but disabled.
 func LanguageChoices(provider Provider, source bool, counterpart string) []choices.Item {
-	codes := make([]string, 0)
-	seen := make(map[string]struct{})
+	return languageChoices(provider, source, counterpart, true)
+}
+
+// LanguageDefaultChoices exposes every verified code for a typed default tuple, without
+// filtering against the currently committed counterpart language.
+func LanguageDefaultChoices(provider Provider, source bool) []choices.Item {
+	return languageChoices(provider, source, "", false)
+}
+
+func languageChoices(provider Provider, source bool, counterpart string, filterPairs bool) []choices.Item {
+	codes := make([]string, 0, len(provider.Pairs))
+	seen := make(map[string]struct{}, len(provider.Pairs))
 	hasAuto := false
 	for _, pair := range provider.Pairs {
 		if pair.Source == "auto" {
@@ -58,7 +68,7 @@ func LanguageChoices(provider Provider, source bool, counterpart string) []choic
 	}
 	items := make([]choices.Item, 0, len(ordered)+1)
 	if source && hasAuto {
-		available := providerAvailable(provider) && supports(provider, "auto", counterpart)
+		available := providerAvailable(provider) && (!filterPairs || supports(provider, "auto", counterpart))
 		reason := ""
 		if !available {
 			reason = providerUnavailableReason(provider)
@@ -72,7 +82,8 @@ func LanguageChoices(provider Provider, source bool, counterpart string) []choic
 		})
 	}
 	for _, code := range ordered {
-		available := providerAvailable(provider) && supportsForChoice(provider, source, code, counterpart)
+		available := providerAvailable(provider) &&
+			(!filterPairs || supportsForChoice(provider, source, code, counterpart))
 		reason := ""
 		if !available {
 			reason = providerUnavailableReason(provider)

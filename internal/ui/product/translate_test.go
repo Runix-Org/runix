@@ -159,7 +159,8 @@ const translateDriver = `
                     fail("opening Actions changed the translation session"); return
                 }
                 const required = ["primary", "copy-source", "paste-source", "change-provider",
-                    "change-source", "change-target", "swap", "clear", "default-provider", "default-languages"]
+                    "change-source", "change-target", "swap", "clear", "default-provider",
+                    "default-languages", "open-settings"]
                 for (const id of required) {
                     if (!window.contextActions.some(action => action.id === id)) {
                         fail("missing Translate action " + id); return
@@ -212,6 +213,43 @@ const translateDriver = `
             case 21:
                 if (window.translationPopupActive) return
                 if (!source().activeFocus) { fail("picker action lost Source focus"); return }
+                beforePaste = source().text
+                source().select(0, 7)
+                const settingsAction = window.contextActions.find(action => action.id === "open-settings")
+                if (!window.dispatchContextAction(settingsAction, settingsAction.context)) {
+                    fail("Settings action rejected"); return
+                }
+                stage = 23
+                break
+            case 23:
+                if (!window.settingsWindow.visible || window.settingsWindow.page !== "translator"
+                        || window.settingsWindow.highlightedAnchor !== "translator-default-provider") return
+                if (!window.translateOpen || source().text !== beforePaste || source().selectedText !== "private") {
+                    fail("independent Settings replaced the Translate editor"); return
+                }
+                if (!window.settingsWindow.updateSearch("translation providers")) {
+                    fail("Translator settings search was rejected"); return
+                }
+                stage = 24
+                break
+            case 24:
+                const destinations = window.settingsWindow.searchResults
+                if (!destinations.length) return
+                if (destinations[0].route.page !== "translator"
+                        || destinations[0].route.anchor !== "translator-providers") {
+                    fail("Translator search did not use the canonical provider anchor"); return
+                }
+                window.settingsWindow.clearSearch(false)
+                if (!window.settingsWindow.requestNavigation({action: "close"})) {
+                    fail("Settings close was rejected"); return
+                }
+                stage = 25
+                break
+            case 25:
+                if (window.settingsWindow.visible || !source().activeFocus) return
+                if (!window.translateOpen || source().text !== beforePaste || source().selectedText !== "private") {
+                    fail("Settings close lost native editor state"); return
+                }
                 events.keyClick(Qt.Key_Escape, Qt.NoModifier, 0)
                 stage = 8
                 break

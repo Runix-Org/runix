@@ -18,6 +18,7 @@ const (
 	Browser    Page = "browser"
 	Network    Page = "network"
 	Calculator Page = "calculator"
+	Translator Page = "translator"
 )
 
 // Route identifies a page and, optionally, a nested object and setting anchor.
@@ -57,6 +58,7 @@ var pages = []PageInfo{
 	{Browser, "Browser", "browser"},
 	{Network, "Network", "network"},
 	{Calculator, "Calculator", "calculator"},
+	{Translator, "Translator", "translate"},
 }
 
 // Pages returns canonical page metadata in deterministic sidebar order.
@@ -212,6 +214,42 @@ var settings = []Setting{
 			"персонализация поиска", "настройки поиска",
 		},
 		Route: Route{Page: General, Anchor: "reset-search-ranking"},
+	},
+	{
+		ID: "translator-default-provider", Label: "Default translation provider", Category: "Translator",
+		Description: "Choose the provider for new Translate sessions",
+		Keywords:    []string{"translator", "переводчик", "провайдер", "перевод"},
+		Route:       Route{Page: Translator, Anchor: "translator-default-provider"},
+	},
+	{
+		ID: "translator-auto-translate", Label: "Auto Translate", Category: "Translator",
+		Description: "Translate edited text after a pause when cloud access is allowed",
+		Keywords:    []string{"automatic translation", "автоперевод", "переводчик"},
+		Route:       Route{Page: Translator, Anchor: "translator-auto-translate"},
+	},
+	{
+		ID: "translator-languages", Label: "Translation language defaults", Category: "Translator",
+		Description: "Configure source, primary and reverse languages together",
+		Keywords:    []string{"language", "auto reverse", "языки перевода", "обратный перевод"},
+		Route:       Route{Page: Translator, Anchor: "translator-languages"},
+	},
+	{
+		ID: "translator-providers", Label: "Translation providers", Category: "Translator",
+		Description: "Manage enabled providers and view admission, privacy and proxy routing",
+		Keywords:    []string{"Yandex", "Google", "DeepL", "Bing", "direct", "proxy", "прокси", "провайдеры"},
+		Route:       Route{Page: Translator, Anchor: "translator-providers"},
+	},
+	{
+		ID: "translator-cloud", Label: "Cloud translation", Category: "Translator",
+		Description: "Review cloud consent or stop pending translation requests",
+		Keywords:    []string{"privacy", "consent", "облако", "согласие", "конфиденциальность"},
+		Route:       Route{Page: Translator, Anchor: "translator-cloud"},
+	},
+	{
+		ID: "translator-integration", Label: "Translation desktop integration", Category: "Translator",
+		Description: "Use manual Paste and Copy; selected text and paste-back are not available",
+		Keywords:    []string{"selection", "clipboard", "вставка", "буфер", "выделенный текст"},
+		Route:       Route{Page: Translator, Anchor: "translator-integration"},
 	},
 }
 

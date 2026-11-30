@@ -40,22 +40,26 @@ type State struct {
 	Warning       string `json:"warning"`
 }
 type Manager struct {
-	saveMu   sync.Mutex
-	mu       sync.RWMutex
-	store    *preferences.Store
-	config   Config
-	secretID string
-	password string
-	client   *http.Client
-	dynamic  *dynamicTransport
-	secrets  secretStore
-	closed   bool
-	warning  string
+	saveMu      sync.Mutex
+	mu          sync.RWMutex
+	store       *preferences.Store
+	config      Config
+	secretID    string
+	password    string
+	client      *http.Client
+	dynamic     *dynamicTransport
+	secrets     secretStore
+	closed      bool
+	warning     string
+	subscribers map[chan struct{}]struct{}
 }
 
 func New(store *preferences.Store) (*Manager, error) { return newManager(store, dbusSecrets{}) }
 func newManager(store *preferences.Store, secrets secretStore) (*Manager, error) {
-	m := &Manager{config: Config{Mode: "system"}, secrets: secrets}
+	m := &Manager{
+		config: Config{Mode: "system"}, secrets: secrets,
+		subscribers: make(map[chan struct{}]struct{}),
+	}
 	m.dynamic = &dynamicTransport{}
 	m.dynamic.load = m.loadSavedCredentials
 	m.client = &http.Client{Transport: &redactingTransport{base: m.dynamic}}
@@ -246,12 +250,44 @@ func (m *Manager) ValidateDraft(c Config, password string, clear bool) (string, 
 }
 func credentialID(c Config) string      { return c.URL + "\x00" + c.Username }
 func (m *Manager) Client() *http.Client { return m.client }
+
+// ModeSnapshot returns only the committed application network mode, without probing services.
+func (m *Manager) ModeSnapshot() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.config.Mode
+}
+
+// SubscribeConfig reports committed network changes without triggering I/O.
+func (m *Manager) SubscribeConfig() (<-chan struct{}, func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	changes := make(chan struct{}, 1)
+	if m.closed {
+		close(changes)
+	} else {
+		m.subscribers[changes] = struct{}{}
+	}
+	return changes, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if _, ok := m.subscribers[changes]; ok {
+			delete(m.subscribers, changes)
+			close(changes)
+		}
+	}
+}
+
 func (m *Manager) Close() {
 	m.saveMu.Lock()
 	defer m.saveMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.closed = true
+	for ch := range m.subscribers {
+		delete(m.subscribers, ch)
+		close(ch)
+	}
 	m.password = ""
 	if m.dynamic != nil {
 		m.dynamic.close()
@@ -443,6 +479,12 @@ func (m *Manager) Save(ctx context.Context, c Config, password string, clear boo
 	m.password = next
 	m.warning = ""
 	m.dynamic.set(prepared)
+	for ch := range m.subscribers {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 	m.mu.Unlock()
 	if oldID != "" && oldID != id {
 		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)

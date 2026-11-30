@@ -272,6 +272,7 @@ func (a *Adapter) actions(v translation.SessionView) []action {
 			ID: "default-languages", Label: "Save Languages as Defaults",
 			Enabled: ready && !a.savingDefaults, Busy: a.savingDefaults,
 		},
+		{ID: "open-settings", Label: "Open Translation Settings", Enabled: ready},
 	}
 }
 
@@ -375,7 +376,7 @@ func (a *Adapter) dispatch(c command) {
 				})
 			}
 		}
-	case "paste-source", "change-provider", "change-source", "change-target":
+	case "paste-source", "change-provider", "change-source", "change-target", "open-settings":
 		a.effect = c.Action
 		a.effectSequence++
 	case "default-provider", "default-languages":

@@ -92,7 +92,7 @@ func (s *AdapterSuite) TestDisabledAndStaleActionsNeverReachEditorOrDefaults() {
 	s.Equal(uint64(0), a.effectSequence)
 	s.Equal(committed, service.Snapshot())
 	session.Edit("current source", true)
-	for _, id := range []string{"paste-source", "change-provider", "change-source", "change-target"} {
+	for _, id := range []string{"paste-source", "change-provider", "change-source", "change-target", "open-settings"} {
 		a.dispatch(command{Action: id, ContextKey: identity})
 		a.dispatch(command{Action: id, ContextKey: identityKey(session.View().Identity)})
 	}

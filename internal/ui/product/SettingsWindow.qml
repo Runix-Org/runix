@@ -34,6 +34,7 @@ ApplicationWindow {
     }
     readonly property bool narrow: width < 800
     readonly property bool nativePopupActive: {
+        if (page === "translator" && currentPanel && currentPanel.choicePopupActive) return true
         const children = Overlay.overlay ? Overlay.overlay.children : []
         for (const child of children) if (child.visible) return true
         return false
@@ -44,7 +45,8 @@ ApplicationWindow {
     onNativePopupActiveChanged: if (!nativePopupActive) Qt.callLater(owner.restoreConfirmationFocus)
     readonly property var currentPanel: page === "appearance" ? appearanceSettings.item
         : page === "network" ? networkSettings.item : page === "browser" ? browserSettings.item
-        : page === "calculator" ? calculatorSettings.item : page === "shortcut" ? shortcutSettings.item : generalPage
+        : page === "calculator" ? calculatorSettings.item : page === "translator" ? translatorSettings.item
+        : page === "shortcut" ? shortcutSettings.item : generalPage
     readonly property var actionFocusControl: searching ? settingsSearch.item
         : currentPanel && currentPanel.actionFocusControl ? currentPanel.actionFocusControl : categoryPicker.item
     readonly property string actionContextKey: owner.notificationFocused && owner.feedbackHost === settings
@@ -205,7 +207,7 @@ ApplicationWindow {
         }
         if (command.action === "route" && navigation.current
                 && sameRoute(navigation.current.route, command.route)
-                && !(page === "network" && currentPanel && currentPanel.editorOpen)) {
+                && !((page === "network" || page === "translator") && currentPanel && currentPanel.editorOpen)) {
             if (searching) clearSearch(false)
             revealRoute()
             return true
@@ -218,8 +220,8 @@ ApplicationWindow {
             if (!owner.confirmationActive) pendingNavigation = null
             return !!pendingNavigation
         }
-        if (command.action === "cancel-network-editor") {
-            if (currentPanel && currentPanel.closeEditor) currentPanel.closeEditor()
+        if (command.action === "cancel-network-editor" || command.action === "cancel-translator-editor") {
+            if (currentPanel && currentPanel.editorOpen && currentPanel.closeEditor) currentPanel.closeEditor()
             if (actionFocusControl) actionFocusControl.forceActiveFocus(Qt.TabFocusReason)
             return true
         }
@@ -241,10 +243,10 @@ ApplicationWindow {
     }
     function applyNavigation(command) {
         if (!searching) saveView()
-        if (page === "network" && currentPanel && currentPanel.editorOpen && currentPanel.closeEditor)
+        if ((page === "network" || page === "translator") && currentPanel && currentPanel.editorOpen && currentPanel.closeEditor)
             currentPanel.closeEditor()
-        if (command.action === "cancel-network-editor") {
-            if (currentPanel && currentPanel.closeEditor) currentPanel.closeEditor()
+        if (command.action === "cancel-network-editor" || command.action === "cancel-translator-editor") {
+            if (currentPanel && currentPanel.editorOpen && currentPanel.closeEditor) currentPanel.closeEditor()
             if (actionFocusControl) actionFocusControl.forceActiveFocus(Qt.TabFocusReason)
             return true
         }
@@ -309,7 +311,7 @@ ApplicationWindow {
             "light-theme": "settings-light-theme", "dark-theme": "settings-dark-theme",
             "improve-contrast": "settings-improve-contrast", "import-theme": "settings-import-theme",
             "import-source": "appearance-import-source", "import-json": "appearance-import-json",
-            "import-file": "appearance-import-file"}
+            "import-file": "appearance-import-file", "translator-providers": "translator-provider-yandex"}
         const target = find(names[anchor] || anchor, contentItem)
         if (!target || !target.visible) return
         if (currentPanel && currentPanel.reveal) currentPanel.reveal(target)
@@ -434,6 +436,10 @@ ApplicationWindow {
             }
             if (settings.page === "network" && settings.currentPanel && settings.currentPanel.editorOpen) {
                 settings.requestNavigation({action: "cancel-network-editor"})
+                return
+            }
+            if (settings.page === "translator" && settings.currentPanel && settings.currentPanel.editorOpen) {
+                settings.requestNavigation({action: "cancel-translator-editor"})
                 return
             }
             if (settings.navigation.canBack) settings.requestNavigation({action: "back"})
@@ -572,7 +578,8 @@ ApplicationWindow {
                                     anchors.leftMargin: 8
                                     sourceComponent: runixButtonComponent
                                     onLoaded: {
-                                        const glyphs = {general: "⚙", appearance: "◐", shortcut: "⌨", browser: "◎", network: "⇄", calculator: "∑"}
+                                        const glyphs = {general: "⚙", appearance: "◐", shortcut: "⌨", browser: "◎",
+                                            network: "⇄", calculator: "∑", translator: "⇆"}
                                         item.text = (glyphs[category.modelData.id] || "") + "  " + category.modelData.label
                                         item.iconOnly = true
                                         item.Accessible.name = category.modelData.label
@@ -591,7 +598,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumWidth: 0
-                currentIndex: ["general", "appearance", "shortcut", "browser", "network", "calculator"].indexOf(settings.page)
+                currentIndex: ["general", "appearance", "shortcut", "browser", "network", "calculator", "translator"].indexOf(settings.page)
                 ScrollView {
                     id: generalPage
                     property var languageInfo: ({choices: [], committed: "en", effective: "en"})
@@ -1008,6 +1015,21 @@ ApplicationWindow {
                         Qt.callLater(settings.restoreView)
                     }
                 }
+                Loader {
+                    id: translatorSettings
+                    objectName: "settings-translator-panel"
+                    sourceComponent: settings.page === "translator" ? runixTranslatorSettingsComponent : null
+                    onLoaded: {
+                        item.interactionActive = Qt.binding(function() {
+                            return settings.visible && settings.page === "translator" && !settings.searching
+                        })
+                        item.cancelRequested.connect(function() {
+                            settings.requestNavigation({action: "cancel-translator-editor"})
+                        })
+                        item.consentRequested.connect(function() { owner.prepareConfirmation(settings) })
+                        Qt.callLater(settings.restoreView)
+                    }
+                }
             }
         }
         Item {
@@ -1120,8 +1142,8 @@ ApplicationWindow {
                 item.secondaryActionID = Qt.binding(function() {
                     if (settings.page === "appearance" && settings.currentPanel && settings.currentPanel.editorOpen)
                         return "appearance-import-cancel"
-                    return settings.page === "network" && settings.currentPanel && settings.currentPanel.editorOpen
-                        ? "cancel" : ""
+                    return (settings.page === "network" || settings.page === "translator")
+                        && settings.currentPanel && settings.currentPanel.editorOpen ? "cancel" : ""
                 })
                 item.actions = Qt.binding(function() { return owner.notificationFocused ? [] : settings.baseContextActions })
                 item.actionsAvailable = Qt.binding(function() { return settings.contextActions.length > 0 })
