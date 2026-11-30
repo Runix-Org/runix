@@ -60,7 +60,8 @@ type shortcutAdapter struct {
 }
 
 func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQmlApplicationEngine,
-	hidden bool, toggle func(uint32), publisher notifications.Publisher, decisions *confirmation.Service,
+	hidden bool, dispatch func(hotkeysettings.Assignment, uint32, func() bool),
+	publisher notifications.Publisher, decisions *confirmation.Service,
 ) *shortcutAdapter {
 	a := &shortcutAdapter{
 		model: qt.NewQAbstractListModel2(engine.QObject), filter: qt.NewQObject2(engine.QObject),
@@ -69,7 +70,7 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 	}
 	a.handle = cgo.NewHandle(a)
 	a.capture = C.runix_capture_new(C.uintptr_t(a.handle))
-	a.native = newNativeHotkeys(toggle)
+	a.native = newNativeHotkeys(dispatch)
 	a.timer = qt.NewQTimer2(engine.QObject)
 	a.timer.OnTimeout(func() {
 		if a.stopped || !a.recording || a.busy || !a.captureActive {

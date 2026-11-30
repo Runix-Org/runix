@@ -42,6 +42,7 @@ struct Binding {
     wl_proxy *proxy;
     bool bound = false;
     bool pressed = false;
+    bool selected = false;
 };
 struct Native {
     uintptr_t handle;
@@ -60,7 +61,6 @@ struct Native {
     wl_proxy *token = nullptr;
     QMetaObject::Connection visibility;
     std::string activationToken;
-    uint64_t selected = 0;
     std::unordered_map<uint64_t, Binding *> bindings;
 };
 void event(Native *n, uint64_t id, int kind, uint32_t reason = 0, const char *message = "") {
@@ -74,19 +74,20 @@ void bound(void *data, wl_proxy *) {
 void denied(void *data, wl_proxy *, uint32_t reason, const char *message) {
     auto *b = static_cast<Binding *>(data);
     b->bound = false;
+    b->selected = false;
     event(b->owner, b->id, 2, reason, message);
 }
 void revoked(void *data, wl_proxy *, uint32_t reason, const char *message) {
     auto *b = static_cast<Binding *>(data);
     b->bound = false;
-    if (b->owner->selected == b->id) b->owner->selected = 0;
+    b->selected = false;
     event(b->owner, b->id, 3, reason, message);
 }
 void pressed(void *data, wl_proxy *, uint32_t serial, uint32_t) {
     auto *b = static_cast<Binding *>(data);
     if (!b->bound || b->pressed) return;
     b->pressed = true;
-    if (b->owner->selected == b->id) event(b->owner, b->id, 4, serial);
+    if (b->selected) event(b->owner, b->id, 4, serial);
 }
 void released(void *data, wl_proxy *, uint32_t, uint32_t) {
     static_cast<Binding *>(data)->pressed = false;
@@ -161,8 +162,10 @@ void global(void *data, wl_registry *registry, uint32_t name, const char *interf
 void globalRemove(void *data, wl_registry *, uint32_t name) {
     auto *n = static_cast<Native *>(data);
     if (name == n->managerName) {
-        n->selected = 0;
-        for (auto &item : n->bindings) item.second->bound = false;
+        for (auto &item : n->bindings) {
+            item.second->bound = false;
+            item.second->selected = false;
+        }
         wl_proxy_marshal_flags(n->manager, 0, nullptr, 1, WL_MARSHAL_FLAG_DESTROY);
         n->manager = nullptr;
         n->managerName = 0;
@@ -228,11 +231,11 @@ void *runix_hotkey_new(uintptr_t handle) {
     wl_display_flush(n->display);
     return n;
 }
-int runix_hotkey_bind(void *value, uint64_t id, uint32_t keysym, uint32_t modifiers) {
+int runix_hotkey_bind(void *value, uint64_t id, uint32_t keysym, uint32_t modifiers, const char *description) {
     auto *n = static_cast<Native *>(value);
     if (!n->manager || n->bindings.count(id)) return 0;
     auto *proxy = wl_proxy_marshal_flags(n->manager, 1, &hotkeyInterface, 1, 0,
-        nullptr, keysym, modifiers, nullptr, "runix", "Show or hide runix");
+        nullptr, keysym, modifiers, nullptr, "runix", description);
     if (!proxy) return 0;
     auto *b = new Binding{n, id, proxy};
     n->bindings.emplace(id, b);
@@ -245,7 +248,8 @@ void runix_hotkey_close(void *value, uint64_t id) {
     auto item = n->bindings.find(id);
     if (item == n->bindings.end()) return;
     auto *b = item->second;
-    if (n->selected == id) n->selected = 0;
+    b->selected = false;
+    b->bound = false;
     wl_proxy_marshal_flags(b->proxy, 0, nullptr, 1, WL_MARSHAL_FLAG_DESTROY);
     n->bindings.erase(item);
     delete b;
@@ -254,7 +258,7 @@ void runix_hotkey_close(void *value, uint64_t id) {
 void runix_hotkey_select(void *value, uint64_t id) {
     auto *n = static_cast<Native *>(value);
     auto item = n->bindings.find(id);
-    n->selected = item != n->bindings.end() && item->second->bound ? id : 0;
+    if (item != n->bindings.end() && item->second->bound) item->second->selected = true;
 }
 uint32_t runix_hotkey_symbol(void *value, uint32_t scan) {
     auto *n = static_cast<Native *>(value);

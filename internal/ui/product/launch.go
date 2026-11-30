@@ -19,6 +19,7 @@ type launchAdapter struct {
 	controller    *launchable.LaunchController
 	model         *qt.QAbstractListModel
 	notifications notifications.Publisher
+	commandGuard  func() bool
 	stopped       bool
 	value         struct {
 		Busy bool `json:"busy"`
@@ -84,6 +85,9 @@ func installLaunch(
 	changed := func(outcome launchable.LaunchOutcome) {
 		if a.stopped {
 			return
+		}
+		if !outcome.State.Busy {
+			a.commandGuard = nil
 		}
 		a.value.Busy = outcome.State.Busy
 		if outcome.State.Phase == "failed" {

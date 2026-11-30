@@ -16,15 +16,75 @@ import (
 	"runix/internal/waylandhotkey"
 )
 
-// Assignment is the saved intent for the single toggle action.
+// Assignment is the saved intent for one toggle or permanent command target.
 type Assignment struct {
 	Action string `json:"action"`
 	waylandhotkey.Combination
+	ProviderID string `json:"provider_id,omitempty"`
+	ItemID     string `json:"item_id,omitempty"`
+}
+
+func (a Assignment) ValidateTarget() error {
+	if a.Action == "toggle" && a.ProviderID == "" && a.ItemID == "" {
+		return nil
+	}
+	if a.Action == "command" && a.ProviderID == "runix" && permanentCommand(a.ItemID) {
+		return nil
+	}
+	return errors.New("unsupported hotkey assignment target")
+}
+
+func (a Assignment) Validate() error {
+	if err := a.Combination.Validate(); err != nil {
+		return err
+	}
+	return a.ValidateTarget()
+}
+
+func permanentCommand(id string) bool {
+	switch id {
+	case "settings", "create-shortcut", "notifications-history", "translate":
+		return true
+	}
+	return false
+}
+
+func sameTarget(a, b Assignment) bool {
+	return a.Action == b.Action && a.ProviderID == b.ProviderID && a.ItemID == b.ItemID
 }
 
 type document struct {
 	Version     int          `json:"version"`
 	Assignments []Assignment `json:"assignments"`
+}
+
+// Version 2 did not allow command identity fields, even when they were empty.
+type legacyDocument struct {
+	Version     int `json:"version"`
+	Assignments []struct {
+		Action string `json:"action"`
+		waylandhotkey.Combination
+	} `json:"assignments"`
+}
+
+func validateAssignments(assignments []Assignment) error {
+	if len(assignments) > 32 {
+		return errors.New("too many hotkey assignments")
+	}
+	for i, a := range assignments {
+		if err := a.Validate(); err != nil {
+			return err
+		}
+		for _, previous := range assignments[:i] {
+			if sameTarget(a, previous) {
+				return errors.New("duplicate hotkey target")
+			}
+			if a.Combination == previous.Combination {
+				return errors.New("duplicate hotkey combination")
+			}
+		}
+	}
+	return nil
 }
 
 type store struct {
@@ -44,7 +104,7 @@ func configPath() (string, error) {
 	return filepath.Join(root, "runix", "hotkeys.json"), nil
 }
 
-func (s store) read() (*Assignment, string, error) {
+func (s store) readAll() ([]Assignment, string, error) {
 	f, err := os.OpenFile(s.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, "absent", nil
@@ -79,27 +139,38 @@ func (s store) read() (*Assignment, string, error) {
 	if err = decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return nil, token, errors.New("hotkey assignments must contain one JSON object")
 	}
-	if saved.Version != 2 || saved.Assignments == nil || len(saved.Assignments) > 1 {
+	if saved.Assignments == nil {
 		return nil, token, errors.New("unsupported hotkey assignments schema")
 	}
-	if len(saved.Assignments) == 0 {
-		return nil, token, nil
+	if saved.Version == 2 {
+		legacyDecoder := json.NewDecoder(bytes.NewReader(data))
+		legacyDecoder.DisallowUnknownFields()
+		if err = legacyDecoder.Decode(new(legacyDocument)); err != nil {
+			return nil, token, fmt.Errorf("read version 2 hotkey assignments: %w", err)
+		}
+		if len(saved.Assignments) > 1 {
+			return nil, token, errors.New("unsupported hotkey assignments schema")
+		}
+		if len(saved.Assignments) == 1 && saved.Assignments[0].Action != "toggle" {
+			return nil, token, errors.New("unsupported hotkey action")
+		}
+	} else if saved.Version != 3 {
+		return nil, token, errors.New("unsupported hotkey assignments schema")
 	}
-	assignment := saved.Assignments[0]
-	if assignment.Action != "toggle" {
-		return nil, token, errors.New("unsupported hotkey action")
-	}
-	if err = assignment.Validate(); err != nil {
+	if err = validateAssignments(saved.Assignments); err != nil {
 		return nil, token, err
 	}
-	return &assignment, token, nil
+	return saved.Assignments, token, nil
 }
 
-func (s store) save(assignment *Assignment) (bool, error) {
-	saved := document{Version: 2, Assignments: []Assignment{}}
-	if assignment != nil {
-		saved.Assignments = append(saved.Assignments, *assignment)
+func (s store) saveAll(assignments []Assignment) (bool, error) {
+	if assignments == nil {
+		assignments = []Assignment{}
 	}
+	if err := validateAssignments(assignments); err != nil {
+		return false, err
+	}
+	saved := document{Version: 3, Assignments: assignments}
 	data, err := json.MarshalIndent(saved, "", "  ")
 	if err != nil {
 		return false, err

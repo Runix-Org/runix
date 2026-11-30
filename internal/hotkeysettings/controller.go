@@ -12,15 +12,25 @@ import (
 	"runix/internal/waylandhotkey"
 )
 
-// UICommand is one serialized settings operation. Hidden is used only on initial startup.
+// UICommand is one serialized settings operation. A zero Target means launcher toggle.
 type UICommand struct {
 	Action      string                    `json:"action"`
 	Combination waylandhotkey.Combination `json:"combination"`
+	Target      Assignment                `json:"target"`
 	Hidden      bool                      `json:"hidden"`
+}
+
+type TargetStatus struct {
+	Target     Assignment `json:"target"`
+	Status     string     `json:"status"`
+	Error      string     `json:"error,omitempty"`
+	CheckAgain bool       `json:"check_again"`
 }
 
 type UISnapshot struct {
 	Saved           *Assignment                `json:"saved"`
+	Assignments     []Assignment               `json:"assignments"`
+	Targets         []TargetStatus             `json:"targets"`
 	Status          string                     `json:"status"`
 	Error           string                     `json:"error"`
 	ErrorEvent      bool                       `json:"-"`
@@ -52,43 +62,88 @@ type (
 		Available bool
 	}
 	Backend interface {
-		Request(context.Context, waylandhotkey.Combination) (Binding, error)
+		Request(context.Context, Assignment) (Binding, error)
 		Events() <-chan Event
 	}
 )
 
-// Controller is owned by the product's serial worker.
+type assignmentTarget struct{ action, provider, item string }
+
+func targetKey(a Assignment) assignmentTarget {
+	return assignmentTarget{action: a.Action, provider: a.ProviderID, item: a.ItemID}
+}
+
+type targetRuntime struct {
+	binding Binding
+	revoked bool
+	retry   bool
+	restore bool
+	err     string
+}
+
+// Controller is owned by the product's serial worker; all targets share one commit path.
 type Controller struct {
-	backend           Backend
-	store             store
-	snapshot          UISnapshot
-	active            Binding
-	activeCombination waylandhotkey.Combination
-	observedFile      bool
-	available         bool
-	suspended         bool
-	revoked           bool
-	loaded            bool
-	fileToken         string
-	setupDismissed    bool
+	backend        Backend
+	store          store
+	snapshot       UISnapshot
+	assignments    []Assignment
+	states         map[assignmentTarget]*targetRuntime
+	selectedTarget Assignment
+	observedFile   bool
+	available      bool
+	suspended      bool
+	loaded         bool
+	invalid        bool
+	fileToken      string
+	setupDismissed bool
 }
 
 func NewController(backend Backend) *Controller {
 	path, err := configPath()
+	c := &Controller{
+		backend: backend, store: store{path: path, write: durableWrite},
+		states: make(map[assignmentTarget]*targetRuntime), selectedTarget: Assignment{Action: "toggle"},
+	}
 	if err != nil {
-		return &Controller{
-			backend:  backend,
-			snapshot: UISnapshot{Status: "degraded", Error: err.Error(), ErrorEvent: true},
+		c.invalid = true
+		c.fail(err.Error())
+	}
+	return c
+}
+
+func (c *Controller) state(target Assignment) *targetRuntime {
+	key := targetKey(target)
+	runtime := c.states[key]
+	if runtime == nil {
+		runtime = &targetRuntime{}
+		c.states[key] = runtime
+	}
+	return runtime
+}
+
+func (c *Controller) assignmentFor(target Assignment) (Assignment, bool) {
+	for _, a := range c.assignments {
+		if sameTarget(a, target) {
+			return a, true
 		}
 	}
-	return &Controller{
-		backend: backend, store: store{path: path, write: durableWrite},
-		snapshot: UISnapshot{Status: "unassigned"},
-	}
+	return Assignment{}, false
 }
 
 func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 	c.snapshot.Completed = false
+	switch command.Action {
+	case "candidate", "apply", "remove", "check", "select", "refresh":
+		target := command.Target
+		if target.Action == "" && target.ProviderID == "" && target.ItemID == "" {
+			target.Action = "toggle"
+		}
+		if err := target.ValidateTarget(); err != nil {
+			c.fail(err.Error())
+			return c.view()
+		}
+		c.selectedTarget = target
+	}
 	switch command.Action {
 	case "startup":
 		c.startup(ctx, command.Hidden)
@@ -96,23 +151,22 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 		c.refresh()
 	case "candidate":
 		c.record(command.Combination)
-	case "check":
-		if !c.snapshot.CheckAgain {
-			c.fail("There is no shortcut re-registration to retry.")
-			break
-		}
-		c.snapshot.CheckAgain = false
-		c.revoked = false
-		c.snapshot.Error = ""
-		c.snapshot.ErrorEvent = false
-		c.bindSaved(ctx)
 	case "apply":
 		c.apply(ctx)
 	case "remove":
 		c.remove()
+	case "check":
+		a, found := c.assignmentFor(c.selectedTarget)
+		runtime := c.state(c.selectedTarget)
+		if !found || !runtime.retry || c.suspended {
+			c.fail("There is no shortcut re-registration to retry.")
+			break
+		}
+		c.snapshot.Error, c.snapshot.ErrorEvent = "", false
+		runtime.revoked = false
+		c.bindSaved(ctx, a)
 	case "skip":
-		c.snapshot.Onboarding = false
-		c.snapshot.Completed = true
+		c.snapshot.Onboarding, c.snapshot.Completed = false, true
 		if err := dismissShortcutSetup(); err != nil {
 			c.fail("Setup skipped, but the choice was not saved: " + err.Error())
 		}
@@ -121,7 +175,53 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 	case "resume":
 		c.resume(ctx)
 	}
-	return c.snapshot
+	return c.view()
+}
+
+// view allocates only the immutable snapshot handed to the asynchronous GUI consumer.
+func (c *Controller) view() UISnapshot {
+	result := c.snapshot
+	result.Assignments = append([]Assignment(nil), c.assignments...)
+	result.Targets = make([]TargetStatus, 0, len(c.assignments))
+	for _, a := range c.assignments {
+		runtime := c.state(a)
+		status := "inactive"
+		if c.suspended {
+			status = "suspended"
+		} else if runtime.binding != nil && runtime.binding.Valid() {
+			status = "active"
+		}
+		result.Targets = append(result.Targets, TargetStatus{
+			Target: a, Status: status, Error: runtime.err, CheckAgain: runtime.retry && !c.suspended,
+		})
+	}
+	result.Saved, result.SavedLabel, result.CheckAgain = nil, "", false
+	result.Status = "unassigned"
+	if saved, found := c.assignmentFor(c.selectedTarget); found {
+		result.Saved, result.SavedLabel = &saved, saved.Label()
+		runtime := c.state(saved)
+		result.Status = "inactive"
+		result.CheckAgain = runtime.retry && !c.suspended
+		if runtime.binding != nil && runtime.binding.Valid() {
+			result.Status = "active"
+		}
+	}
+	if c.suspended {
+		result.Status = "suspended"
+	}
+	if c.invalid {
+		result.Status = "degraded"
+	}
+	result.Available, result.Suspended = c.available, c.suspended
+	if result.Candidate != nil {
+		candidate := *result.Candidate
+		result.Candidate = &candidate
+	}
+	// Keep the selected projection available to serial controller consumers as well.
+	c.snapshot.Saved, c.snapshot.SavedLabel = result.Saved, result.SavedLabel
+	c.snapshot.Status, c.snapshot.CheckAgain = result.Status, result.CheckAgain
+	c.snapshot.Available, c.snapshot.Suspended = result.Available, result.Suspended
+	return result
 }
 
 func (c *Controller) startup(ctx context.Context, hidden bool) {
@@ -135,135 +235,176 @@ func (c *Controller) startup(ctx context.Context, hidden bool) {
 		c.setupDismissed = dismissed
 	}
 	c.refresh()
-	if c.snapshot.Error != "" {
+	if c.invalid {
 		return
 	}
-	if c.snapshot.Saved != nil {
-		c.bindSaved(ctx)
+	for _, a := range c.assignments {
+		c.bindSaved(ctx, a)
 	}
-	c.snapshot.Onboarding = !hidden && c.snapshot.Saved == nil && !c.setupDismissed
+	_, toggleAssigned := c.assignmentFor(Assignment{Action: "toggle"})
+	c.snapshot.Onboarding = !hidden && !toggleAssigned && !c.setupDismissed
+}
+
+func (c *Controller) closeBindings() {
+	for _, runtime := range c.states {
+		if runtime.binding != nil {
+			runtime.binding.Close()
+			runtime.binding = nil
+		}
+	}
 }
 
 func (c *Controller) refresh() {
 	if c.store.path == "" {
 		return
 	}
-	saved, token, err := c.store.read()
+	assignments, token, err := c.store.readAll()
 	changed := c.observedFile && token != c.fileToken
-	if changed && c.active != nil {
-		c.active.Close()
-		c.active = nil
-		c.revoked = false
+	if changed || err != nil {
+		c.closeBindings()
 	}
-	c.observedFile = true
-	c.snapshot.Saved = saved
-	c.fileToken = token
-	c.snapshot.SavedLabel = ""
-	if saved != nil {
-		c.snapshot.SavedLabel = saved.Label()
-	}
+	c.observedFile, c.fileToken, c.invalid = true, token, err != nil
 	if err != nil {
-		c.snapshot.Status = "degraded"
 		c.fail(err.Error())
 		return
 	}
+	c.assignments = assignments
 	if changed {
-		c.snapshot.Status = "inactive"
+		clear(c.states)
+		for _, a := range assignments {
+			c.state(a).retry = c.available
+		}
 		c.fail("The shortcut assignment file changed outside runix.")
+	}
+}
+
+func (c *Controller) unchangedFile() bool {
+	_, token, err := c.store.readAll()
+	if err != nil || token != c.fileToken {
+		c.fail("The shortcut file changed externally or is invalid; refresh and repair it before saving.")
+		return false
+	}
+	return true
+}
+
+func (c *Controller) request(ctx context.Context, a Assignment) (Binding, error) {
+	if c.backend == nil {
+		return nil, errors.New("the native Wayland shortcut backend is unavailable")
+	}
+	req, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	binding, err := c.backend.Request(req, a)
+	if err == nil {
+		err = req.Err()
+	}
+	if err == nil && (binding == nil || !binding.Valid()) {
+		err = errors.New("the native backend returned no active binding")
+	}
+	if err != nil && binding != nil {
+		binding.Close()
+		binding = nil
+	}
+	return binding, err
+}
+
+func (c *Controller) bindSaved(ctx context.Context, a Assignment) {
+	runtime := c.state(a)
+	if runtime.revoked || c.suspended {
 		return
 	}
-	if saved == nil {
-		c.snapshot.Status = "unassigned"
-	} else if c.active != nil && c.active.Valid() && c.activeCombination == saved.Combination {
-		c.snapshot.Status = "active"
-	} else {
-		c.snapshot.Status = "inactive"
+	if runtime.binding != nil && runtime.binding.Valid() {
+		runtime.binding.Activate()
+		runtime.restore = false
+		return
 	}
-	c.snapshot.Available = c.available
-	if c.active != nil && saved == nil {
-		c.active.Close()
-		c.active = nil
+	if runtime.binding != nil {
+		runtime.binding.Close()
+		runtime.binding = nil
 	}
+	binding, err := c.request(ctx, a)
+	if err != nil {
+		runtime.err, runtime.retry = err.Error(), true
+		c.fail(err.Error())
+		return
+	}
+	if !c.unchangedFile() {
+		binding.Close()
+		runtime.err, runtime.retry = c.snapshot.Error, true
+		return
+	}
+	runtime.binding, runtime.err, runtime.retry, runtime.restore = binding, "", false, false
+	c.available = true
+	binding.Activate()
 }
 
 func (c *Controller) record(combination waylandhotkey.Combination) {
 	c.snapshot.Candidate = &combination
 	c.snapshot.CandidateLabel = combination.Label()
-	c.snapshot.CanSave = false
-	c.snapshot.CandidateError = ""
-	c.snapshot.CandidateStatus = "recorded"
+	c.snapshot.CanSave, c.snapshot.CandidateError, c.snapshot.CandidateStatus = false, "", "recorded"
 	if err := combination.Validate(); err != nil {
-		c.snapshot.CandidateError = err.Error()
-		c.snapshot.CandidateStatus = "invalid"
+		c.snapshot.CandidateError, c.snapshot.CandidateStatus = err.Error(), "invalid"
 		return
 	}
 	c.snapshot.CanSave = true
 }
 
 func (c *Controller) apply(ctx context.Context) {
-	c.snapshot.Error = ""
-	c.snapshot.ErrorEvent = false
+	c.snapshot.Error, c.snapshot.ErrorEvent = "", false
 	if c.snapshot.Candidate == nil {
 		c.fail("Record a shortcut before saving.")
 		return
 	}
-	combination := *c.snapshot.Candidate
-	if err := combination.Validate(); err != nil {
+	desired := c.selectedTarget
+	desired.Combination = *c.snapshot.Candidate
+	if err := desired.Validate(); err != nil {
 		c.fail(err.Error())
 		return
 	}
-	_, token, readErr := c.store.read()
-	if token != c.fileToken || readErr != nil {
-		c.fail("The shortcut file changed externally or is invalid; refresh and repair it before saving.")
+	if !c.unchangedFile() {
 		return
 	}
-	if c.snapshot.Saved != nil && c.snapshot.Saved.Combination == combination &&
-		c.active != nil && c.active.Valid() && c.activeCombination == combination {
-		c.active.Activate()
-		c.snapshot.Completed = true
-		c.snapshot.Status = "active"
-		c.snapshot.CandidateStatus = "active"
-		c.snapshot.Onboarding = false
+	proposed := make([]Assignment, 0, len(c.assignments)+1)
+	old, found := c.assignmentFor(desired)
+	for _, a := range c.assignments {
+		if sameTarget(a, desired) {
+			proposed = append(proposed, desired)
+		} else {
+			proposed = append(proposed, a)
+		}
+	}
+	if !found {
+		proposed = append(proposed, desired)
+	}
+	if err := validateAssignments(proposed); err != nil {
+		c.fail(err.Error())
 		return
 	}
-	if c.backend == nil {
-		c.fail("The native Wayland shortcut backend is unavailable.")
+	runtime := c.state(desired)
+	if found && old == desired && runtime.binding != nil && runtime.binding.Valid() {
+		if !c.suspended {
+			runtime.binding.Activate()
+		}
+		c.snapshot.Completed, c.snapshot.CandidateStatus = true, "active"
+		c.snapshot.Onboarding, c.snapshot.CanSave = false, false
 		return
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	binding, err := c.backend.Request(requestCtx, combination)
+	binding, err := c.request(ctx, desired)
 	if err != nil {
-		c.snapshot.CandidateStatus = "denied"
-		c.snapshot.CandidateError = err.Error()
+		c.snapshot.CandidateStatus, c.snapshot.CandidateError = "denied", err.Error()
 		c.fail(err.Error())
 		return
 	}
-	if binding == nil {
-		c.fail("The native backend returned no binding.")
-		return
-	}
-	if err = requestCtx.Err(); err != nil {
+	if !c.unchangedFile() || ctx.Err() != nil || !binding.Valid() {
 		binding.Close()
-		c.fail(err.Error())
+		if c.snapshot.Error == "" {
+			c.fail("The shortcut request became stale before saving.")
+		}
 		return
 	}
-	_, token, readErr = c.store.read()
-	if token != c.fileToken || readErr != nil || !binding.Valid() {
-		binding.Close()
-		c.fail("The shortcut file changed externally or the native request became stale; refresh and try again.")
-		return
-	}
-	if err = requestCtx.Err(); err != nil {
-		binding.Close()
-		c.fail(err.Error())
-		return
-	}
-	desired := &Assignment{Action: "toggle", Combination: combination}
 	committed := true
 	var writeErr error
-	if c.snapshot.Saved == nil || c.snapshot.Saved.Combination != combination {
-		committed, writeErr = c.store.save(desired)
+	if !found || old != desired {
+		committed, writeErr = c.store.saveAll(proposed)
 	}
 	if !committed {
 		binding.Close()
@@ -273,55 +414,51 @@ func (c *Controller) apply(ctx context.Context) {
 		c.fail("Could not save shortcut: " + writeErr.Error())
 		return
 	}
-	old := c.active
-	c.active = nil
-	if old != nil {
-		old.Close()
+	if runtime.binding != nil {
+		runtime.binding.Close()
 	}
-	c.snapshot.Saved = desired
-	c.snapshot.SavedLabel = combination.Label()
-	_, c.fileToken, _ = c.store.read()
+	c.assignments = proposed
+	_, c.fileToken, _ = c.store.readAll()
 	c.observedFile = true
+	runtime.binding, runtime.err, runtime.revoked, runtime.retry = binding, "", false, false
+	runtime.restore = c.suspended
 	if binding.Valid() {
-		c.active = binding
-		c.activeCombination = combination
+		if !c.suspended {
+			binding.Activate()
+		}
 		c.available = true
-		c.snapshot.Available = true
-		binding.Activate()
-		c.snapshot.Status = "active"
-		c.snapshot.Completed = true
-		c.snapshot.CandidateStatus = "active"
+		c.snapshot.Completed, c.snapshot.CandidateStatus = true, "active"
 	} else {
 		binding.Close()
-		c.snapshot.Status = "inactive"
+		runtime.binding = nil
+		runtime.retry = true
 		c.snapshot.CandidateStatus = "denied"
 		c.fail("The shortcut was saved, but the native binding was revoked before activation.")
 	}
-	c.snapshot.Onboarding = false
-	c.snapshot.CanSave = false
+	c.snapshot.Onboarding, c.snapshot.CanSave = false, false
 	if writeErr != nil {
 		c.fail("Shortcut was saved, but durability could not be confirmed: " + writeErr.Error())
 	}
 }
 
 func (c *Controller) remove() {
-	if c.store.path == "" {
+	c.snapshot.Error, c.snapshot.ErrorEvent = "", false
+	if !c.unchangedFile() {
 		return
 	}
-	_, token, err := c.store.read()
-	if err != nil {
-		c.fail(err.Error())
-		return
+	if c.selectedTarget.Action == "toggle" {
+		if err := dismissShortcutSetup(); err != nil {
+			c.fail("Could not remember shortcut removal; the assignment was not changed: " + err.Error())
+			return
+		}
 	}
-	if token != c.fileToken {
-		c.fail("The shortcut file changed externally; refresh before removing it.")
-		return
+	proposed := make([]Assignment, 0, len(c.assignments))
+	for _, a := range c.assignments {
+		if !sameTarget(a, c.selectedTarget) {
+			proposed = append(proposed, a)
+		}
 	}
-	if err = dismissShortcutSetup(); err != nil {
-		c.fail("Could not remember shortcut removal; the assignment was not changed: " + err.Error())
-		return
-	}
-	committed, writeErr := c.store.save(nil)
+	committed, writeErr := c.store.saveAll(proposed)
 	if !committed {
 		if writeErr == nil {
 			writeErr = errors.New("assignment was not committed")
@@ -329,133 +466,100 @@ func (c *Controller) remove() {
 		c.fail("Could not save shortcut removal: " + writeErr.Error())
 		return
 	}
-	if c.active != nil {
-		c.active.Close()
-		c.active = nil
+	runtime := c.state(c.selectedTarget)
+	if runtime.binding != nil {
+		runtime.binding.Close()
 	}
-	c.snapshot.Saved = nil
-	c.snapshot.SavedLabel = ""
-	c.snapshot.Status = "unassigned"
-	_, c.fileToken, _ = c.store.read()
+	delete(c.states, targetKey(c.selectedTarget))
+	c.assignments = proposed
+	_, c.fileToken, _ = c.store.readAll()
 	c.observedFile = true
-	c.snapshot.Completed = true
-	c.snapshot.Onboarding = false
-	c.snapshot.CheckAgain = false
+	c.snapshot.Completed, c.snapshot.Onboarding = true, false
 	if writeErr != nil {
 		c.fail("Shortcut removal was saved, but durability could not be confirmed: " + writeErr.Error())
 	}
 }
 
-func (c *Controller) bindSaved(ctx context.Context) {
-	if c.snapshot.Saved == nil || c.backend == nil || c.suspended {
-		return
-	}
-	if c.active != nil && c.active.Valid() && c.activeCombination == c.snapshot.Saved.Combination {
-		c.active.Activate()
-		c.snapshot.Status = "active"
-		return
-	}
-	if c.active != nil {
-		c.active.Close()
-		c.active = nil
-	}
-	req, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	b, err := c.backend.Request(req, c.snapshot.Saved.Combination)
-	if err != nil {
-		c.snapshot.Status = "inactive"
-		c.snapshot.CheckAgain = true
-		c.fail(err.Error())
-		return
-	}
-	if b == nil {
-		c.snapshot.Status = "inactive"
-		c.snapshot.CheckAgain = true
-		c.fail("The native backend returned no binding.")
-		return
-	}
-	if req.Err() != nil || ctx.Err() != nil || !b.Valid() {
-		b.Close()
-		c.snapshot.Status = "inactive"
-		return
-	}
-	c.active = b
-	c.activeCombination = c.snapshot.Saved.Combination
-	c.available = true
-	c.snapshot.Available = true
-	c.snapshot.CheckAgain = false
-	b.Activate()
-	c.snapshot.Status = "active"
-	c.snapshot.Error = ""
-	c.snapshot.ErrorEvent = false
-}
-
 func (c *Controller) suspend() {
-	if c.active != nil {
-		c.active.Close()
-		c.active = nil
+	if c.suspended {
+		return
 	}
+	for _, runtime := range c.states {
+		runtime.restore = runtime.binding != nil && runtime.binding.Valid()
+	}
+	c.closeBindings()
 	c.suspended = true
-	c.snapshot.Suspended = true
-	c.snapshot.Status = "suspended"
 }
 
 func (c *Controller) resume(ctx context.Context) {
+	if !c.suspended {
+		return
+	}
+	previousError, previousEvent := c.snapshot.Error, c.snapshot.ErrorEvent
 	c.suspended = false
-	c.snapshot.Suspended = false
-	if !c.revoked && c.snapshot.Saved != nil {
-		previousError, previousEvent := c.snapshot.Error, c.snapshot.ErrorEvent
-		c.bindSaved(ctx)
-		if previousError != "" {
-			if c.snapshot.Error != "" && c.snapshot.Error != previousError {
-				c.snapshot.Error = previousError + " Could not restore the saved shortcut: " + c.snapshot.Error
-			} else {
-				c.snapshot.Error = previousError
-			}
-			c.snapshot.ErrorEvent = previousEvent
+	c.snapshot.Error, c.snapshot.ErrorEvent = "", false
+	for _, a := range c.assignments {
+		runtime := c.state(a)
+		if runtime.restore && !runtime.revoked {
+			runtime.restore = false
+			c.bindSaved(ctx, a)
 		}
-	} else if c.snapshot.Saved != nil {
-		c.snapshot.Status = "inactive"
+	}
+	if previousError != "" {
+		if c.snapshot.Error != "" && c.snapshot.Error != previousError {
+			c.snapshot.Error = previousError + " Could not restore the saved shortcut: " + c.snapshot.Error
+		} else {
+			c.snapshot.Error = previousError
+		}
+		c.snapshot.ErrorEvent = previousEvent
 	}
 }
 
-func (c *Controller) Observe(ctx context.Context, event Event) UISnapshot {
+func (c *Controller) Observe(_ context.Context, event Event) UISnapshot {
 	switch event.Kind {
 	case "available":
 		c.available = event.Available
-		c.snapshot.Available = event.Available
 		if !event.Available {
-			if c.active != nil {
-				c.active.Close()
-				c.active = nil
+			c.closeBindings()
+			for _, runtime := range c.states {
+				runtime.retry, runtime.restore = false, false
 			}
-			c.revoked = false
-			c.snapshot.Status = "inactive"
-			c.snapshot.CheckAgain = false
 			message := event.Message
 			if message == "" {
 				message = "The compositor does not provide the native Wayland shortcut protocol."
 			}
 			c.fail(message)
 		} else {
-			if c.snapshot.Saved == nil {
-				c.snapshot.Status = "unassigned"
-			} else if c.active == nil {
-				c.snapshot.CheckAgain = true
+			for _, a := range c.assignments {
+				runtime := c.state(a)
+				if runtime.binding == nil || !runtime.binding.Valid() {
+					if runtime.binding != nil {
+						runtime.binding.Close()
+						runtime.binding = nil
+					}
+					if !runtime.revoked {
+						runtime.retry = true
+					}
+				}
 			}
 		}
 	case "revoked":
-		if c.active != nil && event.Binding != nil && event.Binding.ID() == c.active.ID() {
-			c.active.Close()
-			c.active = nil
-			c.revoked = true
-			c.snapshot.Status = "inactive"
-			c.snapshot.CheckAgain = event.Reason == 1
-			message := revocationMessage(event.Reason, event.Message)
-			c.fail(message)
+		if event.Binding == nil {
+			break
+		}
+		for _, runtime := range c.states {
+			if runtime.binding == nil || runtime.binding.ID() != event.Binding.ID() {
+				continue
+			}
+			runtime.binding.Close()
+			runtime.binding = nil
+			runtime.revoked, runtime.restore, runtime.retry = true, false, event.Reason == 1
+			runtime.err = revocationMessage(event.Reason, event.Message)
+			c.fail(runtime.err)
+			break
 		}
 	}
-	return c.snapshot
+	return c.view()
 }
 
 func revocationMessage(reason uint32, advisory string) string {
@@ -475,8 +579,7 @@ func revocationMessage(reason uint32, advisory string) string {
 }
 
 func (c *Controller) fail(message string) {
-	c.snapshot.Error = message
-	c.snapshot.ErrorEvent = message != ""
+	c.snapshot.Error, c.snapshot.ErrorEvent = message, message != ""
 }
 
 func preferenceRoot() string {

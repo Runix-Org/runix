@@ -22,6 +22,7 @@ import (
 	"runix/internal/desktop"
 	"runix/internal/desktopintegration"
 	"runix/internal/formattinglocale"
+	"runix/internal/hotkeysettings"
 	"runix/internal/launchable"
 	"runix/internal/networksettings"
 	"runix/internal/notificationdesktop"
@@ -503,19 +504,29 @@ func Run(args []string, options Options) error {
 		engine, history, results, registry.Catalog, notificationService, confirmationService,
 	)
 	hiddenShortcutStartup := options.StartHidden && options.InitialOperation == ""
-	shortcutSetup = installShortcuts(ctx, app, engine, hiddenShortcutStartup, func(serial uint32) {
-		if stopped {
-			return
-		}
-		if toggleErr := lifecycle.Enqueue("toggle"); toggleErr != nil {
-			notificationService.Create(notifications.Message{
-				Source: "shortcut", Group: "toggle", Severity: notifications.Error,
-				Title: "Could not toggle runix", SessionDetails: toggleErr.Error(),
-			})
-			return
-		}
-		shortcutSetup.activate(serial)
-	}, notificationService, confirmationService)
+	shortcutSetup = installShortcuts(ctx, app, engine, hiddenShortcutStartup,
+		func(assignment hotkeysettings.Assignment, serial uint32, current func() bool) {
+			if stopped || shortcutSetup.recording || shortcutSetup.draining || !current() {
+				return
+			}
+			if assignment.Action == "command" {
+				if launches.requestCommandHotkey(lifecycle, registry, assignment, current) {
+					shortcutSetup.activate(serial)
+				}
+				return
+			}
+			if assignment.Action != "toggle" || assignment.ValidateTarget() != nil {
+				return
+			}
+			if toggleErr := lifecycle.Enqueue("toggle"); toggleErr != nil {
+				notificationService.Create(notifications.Message{
+					Source: "shortcut", Group: "toggle", Severity: notifications.Error,
+					Title: "Could not toggle runix", SessionDetails: toggleErr.Error(),
+				})
+				return
+			}
+			shortcutSetup.activate(serial)
+		}, notificationService, confirmationService)
 	browserPreferences = installBrowserSettings(engine, desktopProvider.Browsers(), notificationService)
 	calculatorUI.help = &calculatorHelp{
 		browsers: desktopProvider.Browsers(), preference: browserPreferences.preference, publisher: notificationService,
@@ -565,7 +576,7 @@ func Run(args []string, options Options) error {
 		return err
 	}
 	stopDebug = debugCleanup
-	launches.controller.SetNavigationHandler(func(destination string) bool {
+	launches.setNavigationHandler(func(destination string) bool {
 		navigation := ""
 		switch destination {
 		case "settings":

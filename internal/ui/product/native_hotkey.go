@@ -3,6 +3,7 @@ package product
 /*
 #cgo CXXFLAGS: -std=c++17
 #cgo pkg-config: Qt6Gui wayland-client xkbcommon
+#include <stdlib.h>
 #include "native_hotkey.h"
 */
 import "C"
@@ -20,7 +21,6 @@ import (
 	"unsafe"
 
 	"runix/internal/hotkeysettings"
-	"runix/internal/waylandhotkey"
 
 	"github.com/mappu/miqt/qt6/mainthread"
 )
@@ -29,6 +29,8 @@ import (
 //
 //go:embed hotkey-protocol.LICENSE
 var hotkeyProtocolLicense string
+
+const nativeEventCapacity = 64
 
 type nativeHotkeys struct {
 	pointer   unsafe.Pointer
@@ -40,21 +42,25 @@ type nativeHotkeys struct {
 	next      uint64
 	bindings  map[uint64]*nativeBinding
 	events    chan hotkeysettings.Event
-	toggle    func(uint32)
+	dispatch  func(hotkeysettings.Assignment, uint32, func() bool)
 	license   string
 }
 
 type nativeBinding struct {
-	owner *nativeHotkeys
-	id    uint64
-	reply chan error
-	valid atomic.Bool
+	owner      *nativeHotkeys
+	id         uint64
+	assignment hotkeysettings.Assignment
+	reply      chan error
+	valid      atomic.Bool
+	selected   atomic.Bool
+	closed     atomic.Bool
 }
 
-func newNativeHotkeys(toggle func(uint32)) *nativeHotkeys {
+func newNativeHotkeys(dispatch func(hotkeysettings.Assignment, uint32, func() bool)) *nativeHotkeys {
 	n := &nativeHotkeys{
 		ready: make(chan struct{}), bindings: make(map[uint64]*nativeBinding),
-		events: make(chan hotkeysettings.Event, 16), toggle: toggle, license: hotkeyProtocolLicense,
+		events:   make(chan hotkeysettings.Event, nativeEventCapacity),
+		dispatch: dispatch, license: hotkeyProtocolLicense,
 	}
 	n.handle = cgo.NewHandle(n)
 	n.pointer = C.runix_hotkey_new(C.uintptr_t(n.handle))
@@ -65,8 +71,11 @@ func (n *nativeHotkeys) Events() <-chan hotkeysettings.Event { return n.events }
 
 // Request waits on the worker while Qt continues dispatching its own display.
 func (n *nativeHotkeys) Request(
-	ctx context.Context, combination waylandhotkey.Combination,
+	ctx context.Context, assignment hotkeysettings.Assignment,
 ) (hotkeysettings.Binding, error) {
+	if err := assignment.Validate(); err != nil {
+		return nil, err
+	}
 	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	select {
@@ -81,18 +90,18 @@ func (n *nativeHotkeys) Request(
 			return
 		}
 		n.next++
-		b := &nativeBinding{owner: n, id: n.next, reply: make(chan error, 1)}
+		b := &nativeBinding{owner: n, id: n.next, assignment: assignment, reply: make(chan error, 1)}
 		n.bindings[b.id] = b
-		if C.runix_hotkey_bind(n.pointer, C.uint64_t(b.id), C.uint32_t(combination.Keysym),
-			C.uint32_t(combination.Modifiers)) == 0 {
+		description := C.CString(nativeDescription(assignment))
+		defer C.free(unsafe.Pointer(description))
+		if C.runix_hotkey_bind(n.pointer, C.uint64_t(b.id), C.uint32_t(assignment.Keysym),
+			C.uint32_t(assignment.Modifiers), description) == 0 {
 			delete(n.bindings, b.id)
 			created <- nil
 			return
 		}
 		created <- b
 	})
-	// The GUI creation closure is cancellation-aware. Never leave a created
-	// object behind if cancellation wins before this worker receives it.
 	var b *nativeBinding
 	select {
 	case b = <-created:
@@ -127,19 +136,38 @@ func (n *nativeHotkeys) Request(
 	}
 }
 
+func nativeDescription(assignment hotkeysettings.Assignment) string {
+	if assignment.Action == "command" {
+		return "Open runix command"
+	}
+	return "Show or hide runix"
+}
+
 func (b *nativeBinding) ID() uint64  { return b.id }
-func (b *nativeBinding) Valid() bool { return b.valid.Load() }
+func (b *nativeBinding) Valid() bool { return b.valid.Load() && !b.closed.Load() }
 func (b *nativeBinding) Activate() {
 	mainthread.Start(func() {
-		if !b.owner.stopped && b.owner.bindings[b.id] == b {
+		if !b.owner.stopped && !b.closed.Load() && b.owner.bindings[b.id] == b && b.valid.Load() {
 			C.runix_hotkey_select(b.owner.pointer, C.uint64_t(b.id))
+			b.selected.Store(true)
 		}
 	})
 }
-func (b *nativeBinding) Close() { mainthread.Start(b.closeOnGUI) }
+
+func (b *nativeBinding) Close() {
+	b.invalidate()
+	mainthread.Start(b.closeOnGUI)
+}
+
+func (b *nativeBinding) invalidate() {
+	b.closed.Store(true)
+	b.valid.Store(false)
+	b.selected.Store(false)
+}
+
 func (b *nativeBinding) closeOnGUI() {
 	n := b.owner
-	b.valid.Store(false)
+	b.invalidate()
 	if !n.stopped && n.bindings[b.id] == b {
 		C.runix_hotkey_close(n.pointer, C.uint64_t(b.id))
 		delete(n.bindings, b.id)
@@ -149,7 +177,9 @@ func (b *nativeBinding) closeOnGUI() {
 func (n *nativeHotkeys) stop() {
 	n.stopped = true
 	for _, binding := range n.bindings {
+		binding.closed.Store(true)
 		binding.valid.Store(false)
+		binding.selected.Store(false)
 	}
 	C.runix_hotkey_delete(n.pointer)
 	n.pointer = nil
@@ -159,12 +189,62 @@ func (n *nativeHotkeys) stop() {
 	runtime.KeepAlive(n.license)
 }
 
+// enqueueEvent coalesces availability snapshots and removes revocations whose
+// registrations have since closed. Live assignments cap the queue at 32 revocations.
+func (n *nativeHotkeys) enqueueEvent(event hotkeysettings.Event) {
+	var pending [nativeEventCapacity]hotkeysettings.Event
+	count := 0
+	var available hotkeysettings.Event
+	hasAvailability := false
+	retainRevocation := func(candidate hotkeysettings.Event) bool {
+		binding, ok := candidate.Binding.(*nativeBinding)
+		return ok && n.bindings[binding.id] == binding && !binding.closed.Load()
+	}
+	for {
+		select {
+		case queued := <-n.events:
+			switch queued.Kind {
+			case "available":
+				available = queued
+				hasAvailability = true
+			case "revoked":
+				if retainRevocation(queued) {
+					pending[count] = queued
+					count++
+				}
+			default:
+				pending[count] = queued
+				count++
+			}
+		default:
+			if event.Kind == "available" {
+				available = event
+				hasAvailability = true
+			} else if event.Kind != "revoked" || retainRevocation(event) {
+				pending[count] = event
+				count++
+			}
+			for i := range count {
+				n.events <- pending[i]
+			}
+			if hasAvailability {
+				n.events <- available
+			}
+			return
+		}
+	}
+}
+
 //export runixHotkeyEvent
 func runixHotkeyEvent(handle C.uintptr_t, id C.uint64_t, kind C.int, reason C.uint32_t, message *C.char) {
 	n, ok := cgo.Handle(handle).Value().(*nativeHotkeys)
 	if !ok {
 		panic("invalid native hotkey handle")
 	}
+	nativeHotkeyEvent(n, uint64(id), int(kind), uint32(reason), C.GoString(message))
+}
+
+func nativeHotkeyEvent(n *nativeHotkeys, id uint64, kind int, reason uint32, message string) {
 	if n.stopped {
 		return
 	}
@@ -173,33 +253,50 @@ func runixHotkeyEvent(handle C.uintptr_t, id C.uint64_t, kind C.int, reason C.ui
 		if !n.available {
 			for _, binding := range n.bindings {
 				binding.valid.Store(false)
+				binding.selected.Store(false)
 			}
 		}
 		n.readyOnce.Do(func() { close(n.ready) })
-		n.events <- hotkeysettings.Event{Kind: "available", Available: n.available}
+		n.enqueueEvent(hotkeysettings.Event{Kind: "available", Available: n.available})
 		return
 	}
-	b := n.bindings[uint64(id)]
-	if b == nil {
+	b := n.bindings[id]
+	if b == nil || b.closed.Load() {
+		return
+	}
+	if !b.valid.Load() && kind != 1 && kind != 2 {
 		return
 	}
 	switch kind {
 	case 1:
 		b.valid.Store(true)
-		b.reply <- nil
+		select {
+		case b.reply <- nil:
+		default:
+		}
 	case 2:
 		labels := []string{"Already in use", "Not allowed by the compositor", "Unsupported key combination"}
 		label := "Unknown denial reason"
 		if int(reason) < len(labels) {
 			label = labels[int(reason)]
 		}
-		b.reply <- fmt.Errorf("%s (reason %d). %s", label, uint32(reason), C.GoString(message))
+		select {
+		case b.reply <- fmt.Errorf("%s (reason %d). %s", label, reason, message):
+		default:
+		}
 	case 3:
 		b.valid.Store(false)
-		n.events <- hotkeysettings.Event{
-			Kind: "revoked", Binding: b, Reason: uint32(reason), Message: C.GoString(message),
-		}
+		b.selected.Store(false)
+		// enqueueEvent discards closed generations, keeping pending work bounded.
+		n.enqueueEvent(hotkeysettings.Event{Kind: "revoked", Binding: b, Reason: reason, Message: message})
 	case 4:
-		n.toggle(uint32(reason))
+		if !b.selected.Load() {
+			return
+		}
+		if n.dispatch != nil {
+			n.dispatch(b.assignment, reason, func() bool {
+				return !n.stopped && !b.closed.Load() && b.valid.Load() && b.selected.Load() && n.bindings[b.id] == b
+			})
+		}
 	}
 }

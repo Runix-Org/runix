@@ -238,6 +238,43 @@ func (a *Adapter) Request(command string) bool {
 	return true
 }
 
+// RequestNavigation shows the launcher and submits one guarded internal navigation.
+// Call on the GUI thread. Repeated requests are rejected rather than queued.
+func (a *Adapter) RequestNavigation(valid, navigate func() bool) bool {
+	if valid == nil || navigate == nil || !valid() {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 1500*time.Millisecond)
+	a.previousMu.Lock()
+	if a.stopped.Load() || a.quitting.Load() || !a.pending.CompareAndSwap(false, true) {
+		a.previousMu.Unlock()
+		cancel()
+		return false
+	}
+	a.activeCancel = cancel
+	a.workers.Add(1)
+	a.previousMu.Unlock()
+	go func() {
+		defer a.workers.Done()
+		defer a.finishActivation()
+		if err := a.handleGuarded(ctx, "show", valid); err != nil {
+			return
+		}
+		done := make(chan struct{}, 1)
+		mainthread.Start(func() {
+			if !a.stopped.Load() && !a.quitting.Load() && ctx.Err() == nil && valid() {
+				navigate()
+			}
+			done <- struct{}{}
+		})
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}()
+	return true
+}
+
 func (a *Adapter) finishActivation() {
 	a.previousMu.Lock()
 	if a.activeCancel != nil {
@@ -263,10 +300,14 @@ type guiReply struct {
 	err     error
 }
 
-func (a *Adapter) gui(ctx context.Context, command string) (bool, error) {
+func (a *Adapter) gui(ctx context.Context, command string, valid func() bool) (bool, error) {
 	done := make(chan guiReply, 1)
 	mainthread.Start(func() {
 		if a.stopped.Load() || ctx.Err() != nil {
+			return
+		}
+		if valid != nil && (a.quitting.Load() || !valid()) {
+			done <- guiReply{err: errors.New("command shortcut is no longer active")}
 			return
 		}
 		if command == "show" && a.beforeShow != nil {
@@ -341,6 +382,10 @@ func isSettingsCommand(command string) bool {
 }
 
 func (a *Adapter) handle(parent context.Context, command string) error {
+	return a.handleGuarded(parent, command, nil)
+}
+
+func (a *Adapter) handleGuarded(parent context.Context, command string, valid func() bool) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	stop := context.AfterFunc(a.ctx, cancel)
@@ -363,7 +408,7 @@ func (a *Adapter) handle(parent context.Context, command string) error {
 		}
 		return nil
 	}
-	visible, err := a.gui(ctx, "state")
+	visible, err := a.gui(ctx, "state", valid)
 	if err != nil {
 		return err
 	}
@@ -383,7 +428,7 @@ func (a *Adapter) handle(parent context.Context, command string) error {
 		a.previousMu.Lock()
 		a.previous = active
 		a.previousMu.Unlock()
-		if _, err = a.gui(ctx, "show"); err != nil {
+		if _, err = a.gui(ctx, "show", valid); err != nil {
 			return err
 		}
 		if a.hyprland {
@@ -391,7 +436,7 @@ func (a *Adapter) handle(parent context.Context, command string) error {
 		}
 		return nil
 	}
-	if _, err = a.gui(ctx, "hide"); err != nil {
+	if _, err = a.gui(ctx, "hide", valid); err != nil {
 		return err
 	}
 	a.previousMu.Lock()
