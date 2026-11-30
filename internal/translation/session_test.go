@@ -519,3 +519,88 @@ func (s *sessionSuite) TestEndingSessionCancelsCapturedConsentAndReopenCannotRev
 	s.False(service.Snapshot().Settings.CloudEnabled)
 	s.Equal("replacement", controller.View().Source)
 }
+
+func (s *sessionSuite) TestComparisonReusesPrimaryPromotesRetriesAndInvalidatesStaleActions() {
+	settings := authorizedSettings()
+	settings.DefaultProvider, settings.LanguageDefaults = "yandex", LanguageDefaults{Source: "en", Target: "ru"}
+	settings.AutoTranslate = false
+	settings.EnabledProviders = []string{"yandex", "microsoft"}
+	yandex := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "основа", Source: "en"}}}}
+	microsoft := &recordingAdapter{replies: []adapterReply{
+		{err: errors.New("synthetic failure")},
+		{result: exchange{Text: "перевод", Source: "en"}},
+	}}
+	engine := newEngine(map[string]adapter{"yandex": yandex, "microsoft": microsoft}, newTestOperationClock())
+	service := newService(&memoryPreferenceStore{}, engine, settings)
+	clock := &sessionClock{waits: make(chan sessionWait, 8)}
+	controller := newSession(service, clock)
+	s.T().Cleanup(func() { controller.Close(); service.Close() })
+	controller.Open("hello")
+	s.NoError(controller.TranslateNow(controller.View().Identity))
+	ready := s.state(controller, Ready)
+	s.Equal([]string{"microsoft"}, providerIDs(controller.ComparisonChoices(ready.Identity)))
+	s.Empty(microsoft.snapshot())
+	consentReply := <-controller.BeginComparison(ready.Identity, []string{"microsoft"})
+	s.Require().NoError(consentReply.Err)
+	s.Require().NotNil(consentReply.Consent)
+	s.Empty(microsoft.snapshot())
+	s.ErrorIs(<-controller.ResolveComparison(consentReply.Consent, confirmation.Cancelled), ErrConsent)
+	s.Empty(microsoft.snapshot())
+	consentReply = <-controller.BeginComparison(ready.Identity, []string{"microsoft"})
+	s.Require().NoError(consentReply.Err)
+	s.Empty(microsoft.snapshot())
+	s.NoError(<-controller.ResolveComparison(consentReply.Consent, confirmation.Confirmed))
+	comparison := s.comparisonState(controller, func(view SessionView) bool {
+		return len(view.Comparison.Items) == 2 && view.Comparison.Items[1].State == Failed
+	})
+	s.Equal(Ready, comparison.Comparison.Items[0].State)
+	s.Equal("основа", comparison.Comparison.Items[0].Result.Text)
+	s.Len(yandex.snapshot(), 1)
+	s.Len(microsoft.snapshot(), 1)
+	failedRun := comparison.Comparison.Run
+	s.NoError(controller.RetryComparison(comparison.Identity, failedRun, "microsoft"))
+	comparison = s.comparisonState(controller, func(view SessionView) bool {
+		return len(view.Comparison.Items) == 2 && view.Comparison.Items[1].State == Ready
+	})
+	copyText, err := controller.CopyComparison(comparison.Identity, failedRun, "microsoft")
+	s.NoError(err)
+	s.Equal("перевод", copyText)
+	s.NoError(controller.UseComparison(comparison.Identity, failedRun, "microsoft"))
+	promoted := controller.View()
+	s.Equal("microsoft", promoted.Choices.Provider)
+	s.Equal("перевод", promoted.Result.Text)
+	s.Equal(failedRun, promoted.Comparison.Run)
+	s.Len(promoted.Comparison.Items, 2)
+	s.Len(yandex.snapshot(), 1)
+	s.Len(microsoft.snapshot(), 2)
+	controller.Edit("changed", false)
+	_, err = controller.CopyComparison(promoted.Identity, failedRun, "microsoft")
+	s.ErrorIs(err, ErrStaleIntent)
+	s.ErrorIs(controller.UseComparison(promoted.Identity, failedRun, "microsoft"), ErrStaleIntent)
+	s.Empty(controller.View().Comparison.Items)
+}
+
+func providerIDs(providers []Provider) []string {
+	ids := make([]string, len(providers))
+	for index := range providers {
+		ids[index] = providers[index].ID
+	}
+	return ids
+}
+
+func (s *sessionSuite) comparisonState(controller *Session, matches func(SessionView) bool) SessionView {
+	s.T().Helper()
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	for {
+		view := controller.View()
+		if matches(view) {
+			return view
+		}
+		select {
+		case <-controller.Changes():
+		case <-timer.C:
+			s.FailNow("comparison state did not arrive", "got %#v", view.Comparison)
+		}
+	}
+}

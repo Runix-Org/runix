@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,62 +37,85 @@ type action struct {
 }
 
 type snapshot struct {
-	ContextKey            string   `json:"contextKey"`
-	Active                bool     `json:"active"`
-	Source                string   `json:"source"`
-	Preedit               bool     `json:"preedit"`
-	Provider              string   `json:"provider"`
-	SourceLanguage        string   `json:"sourceLanguage"`
-	TargetLanguage        string   `json:"targetLanguage"`
-	ReverseTargetLanguage string   `json:"reverseTargetLanguage"`
-	AutoReverse           bool     `json:"autoReverse"`
-	AutoTranslate         bool     `json:"autoTranslate"`
-	State                 string   `json:"state"`
-	Result                string   `json:"result"`
-	ActualSource          string   `json:"actualSource"`
-	ActualTarget          string   `json:"actualTarget"`
-	Reversed              bool     `json:"reversed"`
-	UnknownSource         bool     `json:"unknownSource"`
-	UnchangedWarning      bool     `json:"unchangedWarning"`
-	CanCopy               bool     `json:"canCopy"`
-	CanSwap               bool     `json:"canSwap"`
-	DetectedSource        string   `json:"detectedSource"`
-	Status                string   `json:"status"`
-	Error                 string   `json:"error"`
-	SwapReason            string   `json:"swapReason"`
-	Actions               []action `json:"actions"`
-	CodePoints            int      `json:"codePoints"`
-	Effect                string   `json:"effect"`
-	EffectSequence        string   `json:"effectSequence"`
+	ContextKey            string          `json:"contextKey"`
+	Active                bool            `json:"active"`
+	Source                string          `json:"source"`
+	Preedit               bool            `json:"preedit"`
+	Provider              string          `json:"provider"`
+	SourceLanguage        string          `json:"sourceLanguage"`
+	TargetLanguage        string          `json:"targetLanguage"`
+	ReverseTargetLanguage string          `json:"reverseTargetLanguage"`
+	AutoReverse           bool            `json:"autoReverse"`
+	AutoTranslate         bool            `json:"autoTranslate"`
+	State                 string          `json:"state"`
+	Result                string          `json:"result"`
+	ActualSource          string          `json:"actualSource"`
+	ActualTarget          string          `json:"actualTarget"`
+	Reversed              bool            `json:"reversed"`
+	UnknownSource         bool            `json:"unknownSource"`
+	UnchangedWarning      bool            `json:"unchangedWarning"`
+	CanCopy               bool            `json:"canCopy"`
+	CanCompare            bool            `json:"canCompare"`
+	CanSwap               bool            `json:"canSwap"`
+	DetectedSource        string          `json:"detectedSource"`
+	Status                string          `json:"status"`
+	Error                 string          `json:"error"`
+	SwapReason            string          `json:"swapReason"`
+	Actions               []action        `json:"actions"`
+	Comparison            comparisonState `json:"comparison"`
+	SelectedRecipients    []string        `json:"selectedRecipients"`
+	CodePoints            int             `json:"codePoints"`
+	Effect                string          `json:"effect"`
+	EffectSequence        string          `json:"effectSequence"`
+}
+
+type comparisonState struct {
+	Run   uint64             `json:"run"`
+	Items []comparisonResult `json:"items"`
+}
+
+type comparisonResult struct {
+	Provider string `json:"provider"`
+	State    string `json:"state"`
+	Text     string `json:"text"`
+	Source   string `json:"source"`
+	Target   string `json:"target"`
+	Error    string `json:"error"`
 }
 
 type command struct {
-	Action     string `json:"action"`
-	ContextKey string `json:"contextKey"`
-	Text       string `json:"text"`
-	Preedit    bool   `json:"preedit"`
-	Value      string `json:"value"`
+	Action     string   `json:"action"`
+	ContextKey string   `json:"contextKey"`
+	Text       string   `json:"text"`
+	Preedit    bool     `json:"preedit"`
+	Value      string   `json:"value"`
+	Recipients []string `json:"recipients"`
+	Run        uint64   `json:"run"`
+	Provider   string   `json:"provider"`
 }
 
 // Adapter owns one private Session and GUI-thread models. Stop before engine teardown.
 type Adapter struct {
-	session         *translation.Session
-	confirmations   *confirmation.Service
-	publisher       notifications.Publisher
-	model           *qt.QAbstractListModel
-	encoded         string
-	providers       *choiceview.Adapter
-	sources         *choiceview.Adapter
-	targets         *choiceview.Adapter
-	stopped         bool
-	workers         sync.WaitGroup
-	stopOnce        sync.Once
-	uiError         string
-	deliveryPending atomic.Bool
-	stopSignal      chan struct{}
-	savingDefaults  bool
-	effect          string
-	effectSequence  uint64
+	session             *translation.Session
+	confirmations       *confirmation.Service
+	publisher           notifications.Publisher
+	model               *qt.QAbstractListModel
+	encoded             string
+	providers           *choiceview.Adapter
+	sources             *choiceview.Adapter
+	targets             *choiceview.Adapter
+	comparisonChoices   *choiceview.Adapter
+	selectedRecipients  []string
+	comparisonChoiceKey string
+	stopped             bool
+	workers             sync.WaitGroup
+	stopOnce            sync.Once
+	uiError             string
+	deliveryPending     atomic.Bool
+	stopSignal          chan struct{}
+	savingDefaults      bool
+	effect              string
+	effectSequence      uint64
 }
 
 // Install exposes translationState and the three searchable choice catalogs.
@@ -170,6 +194,20 @@ func Install(engine *qml.QQmlApplicationEngine, service *translation.Service,
 		a.model.Delete()
 		return nil, err
 	}
+	a.comparisonChoices, err = choiceview.Install(engine, "translateComparisonChoices", nil, func(item choices.Item) {
+		a.toggleComparisonRecipient(item.ID)
+	})
+	if err != nil {
+		a.targets.Stop()
+		a.targets.Delete()
+		a.sources.Stop()
+		a.sources.Delete()
+		a.providers.Stop()
+		a.providers.Delete()
+		a.session.Close()
+		a.model.Delete()
+		return nil, err
+	}
 	a.publish()
 	a.workers.Add(1)
 	go a.watch()
@@ -234,7 +272,22 @@ func (a *Adapter) publish() {
 		ActualSource: v.Result.Source, ActualTarget: v.Result.Target, Reversed: v.Result.Reversed,
 		UnknownSource: v.Result.UnknownSource, UnchangedWarning: v.Result.UnchangedWarning, CanCopy: v.CanCopy,
 		CanSwap: v.CanSwap, DetectedSource: v.Result.Source, SwapReason: v.SwapReason,
-		Actions: a.actions(v), Effect: a.effect, EffectSequence: strconv.FormatUint(a.effectSequence, 10),
+		CanCompare:         v.CanCompare,
+		Comparison:         comparisonSnapshot(v.Comparison),
+		SelectedRecipients: append([]string(nil), a.selectedRecipients...),
+		Actions:            a.actions(v), Effect: a.effect, EffectSequence: strconv.FormatUint(a.effectSequence, 10),
+	}
+	if a.comparisonChoices != nil {
+		items := a.comparisonChoiceItems(v.Identity)
+		ids := make([]string, len(items))
+		for i := range items {
+			ids[i] = items[i].ID
+		}
+		key := strings.Join(ids, "\x00")
+		if key != a.comparisonChoiceKey {
+			a.comparisonChoices.Replace(items)
+			a.comparisonChoiceKey = key
+		}
 	}
 	if a.uiError != "" {
 		s.Error = a.uiError
@@ -249,6 +302,21 @@ func (a *Adapter) publish() {
 	runtime.SetFinalizer(index, nil)
 	defer index.Delete()
 	a.model.DataChanged(index, index)
+}
+
+func comparisonSnapshot(v translation.ComparisonView) comparisonState {
+	state := comparisonState{Run: v.Run, Items: make([]comparisonResult, 0, len(v.Items))}
+	for _, item := range v.Items {
+		result := comparisonResult{
+			Provider: item.Provider, State: string(item.State),
+			Text: item.Result.Text, Source: item.Result.Source, Target: item.Result.Target,
+		}
+		if item.Failure != nil {
+			result.Error = item.Failure.Error()
+		}
+		state.Items = append(state.Items, result)
+	}
+	return state
 }
 
 func (a *Adapter) actions(v translation.SessionView) []action {
@@ -273,6 +341,10 @@ func (a *Adapter) actions(v translation.SessionView) []action {
 			Enabled: ready && !a.savingDefaults, Busy: a.savingDefaults,
 		},
 		{ID: "open-settings", Label: "Open Translation Settings", Enabled: ready},
+		{
+			ID: "compare", Label: "Compare Providers",
+			Enabled: ready && v.CanCompare && len(a.session.ComparisonChoices(v.Identity)) > 0,
+		},
 	}
 }
 
@@ -339,7 +411,15 @@ func (a *Adapter) dispatch(c command) {
 	if !ok || identity != v.Identity || !v.Active {
 		return
 	}
-	if c.Action != "edit" && c.Action != "provider" && c.Action != "source" && c.Action != "target" {
+	if c.Action == "comparison-copy" || c.Action == "comparison-use" || c.Action == "comparison-retry" {
+		if v.Comparison.Run == 0 || c.Run != v.Comparison.Run || c.Provider == "" {
+			return
+		}
+	} else if c.Action == "comparison-remove" {
+		if !slices.Contains(a.selectedRecipients, c.Value) {
+			return
+		}
+	} else if c.Action != "edit" && c.Action != "provider" && c.Action != "source" && c.Action != "target" {
 		allowed := false
 		for _, candidate := range a.actions(v) {
 			if candidate.ID == c.Action && candidate.Enabled && !candidate.Busy {
@@ -391,8 +471,111 @@ func (a *Adapter) dispatch(c command) {
 		a.chooseLanguage(true, c.Value)
 	case "target":
 		a.chooseLanguage(false, c.Value)
+	case "compare":
+		a.beginComparison(identity, c.Recipients)
+	case "comparison-add":
+		a.toggleComparisonRecipient(c.Value)
+	case "comparison-remove":
+		a.removeComparisonRecipient(c.Value)
+	case "comparison-copy":
+		if text, err := a.session.CopyComparison(identity, c.Run, c.Provider); err == nil {
+			qt.QGuiApplication_Clipboard().SetText(text)
+			if a.publisher != nil {
+				a.publisher.Create(copiedTranslationNotice())
+			}
+		}
+	case "comparison-use":
+		_ = a.session.UseComparison(identity, c.Run, c.Provider)
+	case "comparison-retry":
+		_ = a.session.RetryComparison(identity, c.Run, c.Provider)
+
+	}
+	if a.session.View().Identity != identity {
+		a.selectedRecipients = nil
 	}
 	a.publish()
+}
+
+func (a *Adapter) comparisonChoiceItems(identity translation.SessionIdentity) []choices.Item {
+	providers := a.session.ComparisonChoices(identity)
+	items := make([]choices.Item, 0, len(providers))
+	for _, provider := range providers {
+		items = append(items, choices.Item{ID: provider.ID, Name: provider.Name, Code: provider.ID, Available: true})
+	}
+	return items
+}
+
+func (a *Adapter) toggleComparisonRecipient(id string) {
+	for i, selected := range a.selectedRecipients {
+		if selected == id {
+			a.selectedRecipients = append(a.selectedRecipients[:i], a.selectedRecipients[i+1:]...)
+			a.publish()
+			return
+		}
+	}
+	if len(a.selectedRecipients) < 2 {
+		for _, provider := range a.session.ComparisonChoices(a.session.View().Identity) {
+			if provider.ID == id {
+				a.selectedRecipients = append(a.selectedRecipients, id)
+				break
+			}
+		}
+	}
+	a.publish()
+}
+
+func (a *Adapter) removeComparisonRecipient(id string) {
+	for i, selected := range a.selectedRecipients {
+		if selected == id {
+			a.selectedRecipients = append(a.selectedRecipients[:i], a.selectedRecipients[i+1:]...)
+			break
+		}
+	}
+	a.publish()
+}
+
+func (a *Adapter) beginComparison(identity translation.SessionIdentity, recipients []string) {
+	if a.confirmations == nil || len(recipients) == 0 || len(recipients) > 2 {
+		return
+	}
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		reply := <-a.session.BeginComparison(identity, append([]string(nil), recipients...))
+		if reply.Err != nil || reply.Consent == nil {
+			return
+		}
+		mainthread.Start(func() {
+			if a.stopped || a.session.View().Identity != identity {
+				return
+			}
+			request := reply.Consent.Notice.Confirmation("Compare translations")
+			ticket, err := a.confirmations.Submit(reply.Consent.Notice.Context(), request)
+			if err != nil {
+				a.inlineError(err)
+				return
+			}
+			a.workers.Add(1)
+			go func() {
+				defer a.workers.Done()
+				outcome, ok := <-ticket.Result
+				if !ok {
+					outcome = confirmation.Dismissed
+				}
+				resolved := a.session.ResolveComparison(reply.Consent, outcome)
+				err := <-resolved
+				mainthread.Start(func() {
+					if !a.stopped && err != nil && !errors.Is(err, translation.ErrStaleIntent) &&
+						!errors.Is(err, translation.ErrConsent) {
+						a.inlineError(err)
+					}
+					if !a.stopped {
+						a.publish()
+					}
+				})
+			}()
+		})
+	}()
 }
 
 func (a *Adapter) saveDefaults(identity translation.SessionIdentity, provider bool) {
@@ -545,6 +728,7 @@ func (a *Adapter) Stop() {
 	a.providers.Stop()
 	a.sources.Stop()
 	a.targets.Stop()
+	a.comparisonChoices.Stop()
 }
 
 // Delete releases models after their QML consumers have been destroyed.
@@ -553,6 +737,7 @@ func (a *Adapter) Delete() {
 	a.targets.Delete()
 	a.sources.Delete()
 	a.providers.Delete()
+	a.comparisonChoices.Delete()
 	runtime.SetFinalizer(a.model, nil)
 	a.model.Delete()
 }

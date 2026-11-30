@@ -10,6 +10,7 @@ Item {
         property string accessibleLabel: ""
         property bool available: true
         property bool destructive: false
+        property var focusScroll: null
         signal activated()
         sourceComponent: runixButtonComponent
         onLoaded: {
@@ -20,13 +21,23 @@ Item {
             item.Accessible.name = Qt.binding(() => control.accessibleLabel || control.label)
             item.focusPolicy = Qt.TabFocus
             item.clicked.connect(control.activated)
+            item.activeFocusChanged.connect(function() {
+                if (item.activeFocus && control.focusScroll)
+                    root.reveal(item, item, control.focusScroll)
+            })
         }
     }
     property var owner: null
+    property bool comparisonMode: false
+    onComparisonModeChanged: Qt.callLater(function() {
+        if (page.contentItem) page.contentItem.contentY = 0
+        if (comparisonMode) comparisonScroll.forceActiveFocus(Qt.OtherFocusReason)
+    })
     property var snapshotInfo: ({active: false, contextKey: "", source: "", result: "", actions: []})
     readonly property var info: snapshotInfo
     readonly property bool popupOpen: !!providerPickerLoader.item && providerPickerLoader.item.opened
         || !!sourcePickerLoader.item && sourcePickerLoader.item.opened
+        || !!comparisonPickerLoader.item && comparisonPickerLoader.item.opened
         || !!targetPickerLoader.item && targetPickerLoader.item.opened
     readonly property var actions: {
         const values = info.actions || []
@@ -60,7 +71,12 @@ Item {
     function updateSnapshot(value) {
         const nextSource = String(value.source || "")
         const previousActive = !!info.active
+        const previousRun = Number(info.comparison && info.comparison.run || 0)
         const sourceChanged = nextSource !== observedSource
+        if (!value.active || !previousActive || Number(value.comparison && value.comparison.run || 0) === 0)
+            comparisonMode = false
+        if (Number(value.comparison && value.comparison.run || 0) > 0
+                && previousRun !== Number(value.comparison.run)) comparisonMode = true
         applyingSnapshot = true
         snapshotInfo = value
         if (sourceChanged && sourceEditor.item && sourceEditor.item.text !== nextSource) {
@@ -91,6 +107,12 @@ Item {
         }
     }
 
+    function backFromComparison() {
+        if (!comparisonMode) return false
+        comparisonMode = false
+        Qt.callLater(root.focusSource)
+        return true
+    }
     function applyEffect(effect) {
         if (effect === "paste-source" && sourceEditor.item) {
             focusSource()
@@ -107,12 +129,13 @@ Item {
         if (action === "open" || action === "end")
             return stateBridge.itemAt(0).send(action, values || {})
         if (!owner.contextualInputAllowed || !info.active) return false
-        if (action === "primary") {
+        if (action === "primary" || action === "compare") {
             if (!owner.prepareConfirmation) return false
             owner.prepareConfirmation(owner)
         }
-        return stateBridge.itemAt(0).send(action,
+        const sent = stateBridge.itemAt(0).send(action,
             Object.assign({}, values || {}, {contextKey: capturedKey === undefined ? root.contextKey : capturedKey}))
+        return sent
     }
     function sendEdit() {
         const editor = sourceEditor.item
@@ -124,10 +147,11 @@ Item {
         if (!info.active || popupOpen || !sourceEditor.item) return
         sourceEditor.item.forceActiveFocus(Qt.OtherFocusReason)
     }
-    function reveal(control, viewport) {
+    function reveal(control, viewport, scroller) {
+        scroller = scroller || page
         Qt.callLater(function() {
-            if (!control || !control.activeFocus || !page.contentItem) return
-            const view = page.contentItem
+            if (!control || !control.activeFocus || !scroller.contentItem) return
+            const view = scroller.contentItem
             const point = viewport.mapToItem(view.contentItem, 0, 0)
             let y = view.contentY
             if (point.y < y) y = point.y
@@ -141,10 +165,11 @@ Item {
             if (!editor || !editor.activeFocus || !scroll.contentItem) return
             const view = scroll.contentItem
             const cursor = editor.cursorRectangle
+            const point = editor.mapToItem(view.contentItem, cursor.x, cursor.y)
             let y = view.contentY
-            if (cursor.y < y) y = cursor.y
-            else if (cursor.y + cursor.height > y + view.height)
-                y = cursor.y + cursor.height - view.height
+            if (point.y < y) y = point.y
+            else if (point.y + cursor.height > y + view.height)
+                y = point.y + cursor.height - view.height
             view.contentY = Math.max(0, Math.min(y, view.contentHeight - view.height))
         })
     }
@@ -198,6 +223,7 @@ Item {
             spacing: runixControlStyle.spacing
 
             RowLayout {
+                visible: !root.comparisonMode
                 Layout.fillWidth: true
                 spacing: runixControlStyle.spacing
                 Label {
@@ -241,6 +267,7 @@ Item {
                 }
             }
             RowLayout {
+                visible: !root.comparisonMode
                 Layout.fillWidth: true
                 Label {
                     Layout.fillWidth: true
@@ -268,10 +295,11 @@ Item {
             }
             ScrollView {
                 id: sourceScroll
+                visible: !root.comparisonMode
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(48, (page.availableHeight - 148
+                Layout.preferredHeight: Math.max(runixControlStyle.textAreaHeight, (page.availableHeight - 148
                     - (root.info.unknownSource ? 36 : 0) - (root.info.unchangedWarning ? 36 : 0)) / 2)
-                Layout.minimumHeight: 48
+                Layout.minimumHeight: runixControlStyle.textAreaHeight
                 clip: true
                 contentWidth: availableWidth
                 contentHeight: sourceEditor.height
@@ -307,13 +335,24 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Label {
-                    text: "Result"
+                    text: root.comparisonMode ? "Compare Translations" : "Result"
                     font.bold: true
                     color: runixControlStyle.text
                     textFormat: Text.PlainText
                 }
+                TranslateButton {
+                    objectName: "translate-comparison-back"
+                    visible: root.comparisonMode
+                    label: "Back"
+                    accessibleLabel: "Back to translation"
+                    onActivated: root.backFromComparison()
+                }
                 Item { Layout.fillWidth: true }
                 Label {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignRight
                     visible: !!root.info.actualTarget
                     text: "Translation to "
                         + root.choiceName(root.choiceSnapshot(choiceTargetBridge), root.info.actualTarget, root.info.actualTarget)
@@ -322,9 +361,40 @@ Item {
                     textFormat: Text.PlainText
                 }
             }
+            Flow {
+                Layout.fillWidth: true
+                visible: !!root.info.canCompare && !root.comparisonMode
+                spacing: runixControlStyle.spacing
+                TranslateButton {
+                    objectName: "translate-compare-recipients"
+                    visible: !!root.info.canCompare && !root.comparisonMode
+                    label: "Add provider"
+                    accessibleLabel: "Choose comparison provider"
+                    onActivated: root.openChoice(comparisonPickerLoader.item)
+                }
+                Repeater {
+                    model: root.info.selectedRecipients || []
+                    delegate: TranslateButton {
+                        required property string modelData
+                        objectName: "translate-comparison-remove-" + modelData
+                        visible: !root.comparisonMode
+                        label: modelData + " ×"
+                        accessibleLabel: "Remove " + modelData + " from comparison"
+                        onActivated: root.request("comparison-remove", {value: modelData})
+                    }
+                }
+                TranslateButton {
+                    objectName: "translate-compare"
+                    visible: !!root.info.canCompare && !root.comparisonMode
+                    available: (root.info.selectedRecipients || []).length > 0
+                    label: "Compare"
+                    accessibleLabel: "Compare translations"
+                    onActivated: root.request("compare", {recipients: root.info.selectedRecipients || []})
+                }
+            }
             Label {
                 Layout.fillWidth: true
-                visible: root.statusCaption().length > 0
+                visible: !root.comparisonMode && root.statusCaption().length > 0
                 text: root.statusCaption()
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
@@ -333,15 +403,15 @@ Item {
             }
             Label {
                 Layout.fillWidth: true
-                visible: !!root.info.unknownSource
-                text: "Source language is unknown; Auto Detect was used."
+                visible: !root.comparisonMode && !!root.info.unknownSource
+                text: "Source language is unknown; Auto Detect was used. Choose a source language to compare providers."
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: runixControlStyle.hueText("yellow")
             }
             Label {
                 Layout.fillWidth: true
-                visible: !!root.info.unchangedWarning
+                visible: !root.comparisonMode && !!root.info.unchangedWarning
                 text: "The result matches the source; check the language choices."
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
@@ -349,9 +419,10 @@ Item {
             }
             ScrollView {
                 id: resultScroll
+				visible: !root.comparisonMode
                 Layout.fillWidth: true
                 Layout.preferredHeight: sourceScroll.Layout.preferredHeight
-                Layout.minimumHeight: 48
+                Layout.minimumHeight: runixControlStyle.textAreaHeight
                 clip: true
                 contentWidth: availableWidth
                 contentHeight: resultEditor.height
@@ -383,9 +454,119 @@ Item {
                     function onCursorRectangleChanged() { root.revealCursor(resultEditor.item, resultScroll) }
                 }
             }
+            ScrollView {
+                id: comparisonScroll
+                objectName: "translate-comparison-detail"
+                visible: root.comparisonMode
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.max(100, page.availableHeight - 56)
+                clip: true
+                contentWidth: availableWidth
+                contentHeight: comparisonContent.implicitHeight
+                ScrollBar.vertical: runixScrollBarComponent.createObject(null)
+                ColumnLayout {
+                    id: comparisonContent
+                    width: comparisonScroll.availableWidth
+                    spacing: runixControlStyle.sectionSpacing
+                    Repeater {
+                        model: root.info.comparison ? (root.info.comparison.items || []).length : 0
+                        delegate: ColumnLayout {
+                            required property int index
+                            readonly property var modelData: root.info.comparison && root.info.comparison.items[index] || ({})
+                            Layout.fillWidth: true
+                            spacing: runixControlStyle.spacing
+                            Label {
+                                Layout.fillWidth: true
+                                text: root.choiceName(root.choiceSnapshot(choiceProviderBridge), modelData.provider, modelData.provider)
+                                font.bold: true
+                                color: runixControlStyle.text
+                                textFormat: Text.PlainText
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: modelData.state === "loading"
+                                text: "Translating…"
+                                color: runixControlStyle.secondary
+                            }
+                            TextEdit {
+                                objectName: "translate-comparison-text-" + modelData.provider
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Math.max(32, contentHeight)
+                                readOnly: true
+                                selectByMouse: true
+                                persistentSelection: true
+                                wrapMode: TextEdit.Wrap
+                                textFormat: TextEdit.PlainText
+                                text: modelData.state === "ready" ? (modelData.text || "") : ""
+                                color: runixControlStyle.text
+                                selectionColor: activeAppearance.surfaces.selection
+                                selectedTextColor: runixControlStyle.selectedText
+                                Accessible.name: modelData.provider + " translation"
+                                onActiveFocusChanged: if (activeFocus) root.revealCursor(this, comparisonScroll)
+                                onCursorRectangleChanged: root.revealCursor(this, comparisonScroll)
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: modelData.state === "error"
+                                text: modelData.error || "Translation failed."
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: runixControlStyle.error
+                            }
+                            RowLayout {
+                                visible: modelData.state === "ready" || modelData.state === "error"
+                                TranslateButton {
+                                    objectName: "translate-comparison-" + modelData.provider + "-copy"
+                                    focusScroll: comparisonScroll
+                                    visible: modelData.state === "ready"
+                                    label: "Copy"
+                                    accessibleLabel: "Copy " + modelData.provider + " translation"
+                                    onActivated: root.request("comparison-copy", {run: root.info.comparison.run, provider: modelData.provider})
+                                }
+                                TranslateButton {
+                                    objectName: "translate-comparison-" + modelData.provider + "-use"
+                                    focusScroll: comparisonScroll
+                                    visible: modelData.state === "ready"
+                                    label: "Use This Translation"
+                                    accessibleLabel: "Use " + modelData.provider + " translation"
+                                    onActivated: root.request("comparison-use", {run: root.info.comparison.run, provider: modelData.provider})
+                                }
+                                TranslateButton {
+                                    objectName: "translate-comparison-" + modelData.provider + "-retry"
+                                    focusScroll: comparisonScroll
+                                    visible: modelData.state === "error"
+                                    label: "Retry"
+                                    accessibleLabel: "Retry " + modelData.provider + " translation"
+                                    onActivated: root.request("comparison-retry", {run: root.info.comparison.run, provider: modelData.provider})
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
+    Loader {
+        id: comparisonPickerLoader
+        anchors.fill: parent
+        sourceComponent: runixSearchableChoiceComponent
+        onLoaded: {
+            item.objectName = "translate-comparison-choice"
+            item.allowed = Qt.binding(() => root.pickerAllowed())
+            item.visible = Qt.binding(() => root.info.active && !root.comparisonMode)
+            item.snapshot = Qt.binding(() => root.choiceSnapshot(comparisonChoiceBridge))
+            item.currentId = ""
+            item.contextKey = Qt.binding(() => root.contextKey)
+            item.title = "Add comparison provider"
+            item.fallbackFocus = sourceEditor.item
+        }
+    }
+    Connections {
+        target: comparisonPickerLoader.item
+        function onFilterRequested(query) { root.sendChoice(comparisonChoiceBridge, "filter", {query: query}) }
+        function onChosen(id, generation) { root.sendChoice(comparisonChoiceBridge, "choose", {id: id, generation: generation}) }
+    }
     Loader {
         id: providerPickerLoader
         anchors.fill: parent
@@ -466,6 +647,14 @@ Item {
     Repeater {
         id: choiceTargetBridge
         model: translateTargetChoices
+        delegate: Item {
+            property var snapshot: JSON.parse(model.snapshot)
+            function send(action, values) { model.command = JSON.stringify(Object.assign({action: action}, values || ({}))) }
+        }
+    }
+    Repeater {
+        id: comparisonChoiceBridge
+        model: translateComparisonChoices
         delegate: Item {
             property var snapshot: JSON.parse(model.snapshot)
             function send(action, values) { model.command = JSON.stringify(Object.assign({action: action}, values || ({}))) }

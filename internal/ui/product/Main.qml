@@ -742,7 +742,11 @@ ApplicationWindow {
             if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return }
             if (notifications.item && notifications.item.closeFocusedDetails()) return
             if (window.aliasFormOpen) { aliasForm.item.cancel(); return }
-            if (window.translateOpen) { window.backFromTranslate(); return }
+            if (window.translateOpen) {
+                if (translatePanel.item && translatePanel.item.backFromComparison()) return
+                window.backFromTranslate()
+                return
+            }
             if (window.historyOpen) { window.backFromHistory(); return }
             if (window.shortcutFormOpen) { window.leaveShortcutForm(null); return }
             if (window.onboarding) return
@@ -845,9 +849,13 @@ ApplicationWindow {
                 enabled: (!window.shortcutFormOpen || !window.shortcutFormInfo.busy)
                     && (!window.aliasFormOpen || !window.aliasFormInfo.busy)
                     && (!window.translateOpen || window.actionInputAllowed)
-                onClicked: window.translateOpen ? window.backFromTranslate() : window.historyOpen ? window.backFromHistory()
-                    : window.aliasFormOpen ? aliasForm.item.cancel()
-                    : window.leaveShortcutForm(null)
+                onClicked: {
+                    if (window.translateOpen && translatePanel.item && translatePanel.item.backFromComparison()) return
+                    if (window.translateOpen) window.backFromTranslate()
+                    else if (window.historyOpen) window.backFromHistory()
+                    else if (window.aliasFormOpen) aliasForm.item.cancel()
+                    else window.leaveShortcutForm(null)
+                }
             }
         }
         Loader {

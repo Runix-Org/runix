@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"runix/internal/confirmation"
+	"runix/internal/networksettings"
 	"runix/internal/preferences"
 )
 
@@ -26,9 +27,15 @@ func (s *serviceSuite) fixture(replies ...adapterReply) (*Service, *recordingAda
 }
 
 func (s *serviceSuite) accept(service *Service, i *Intent, comparison bool) *ComparisonGrant {
-	c, err := service.RequireConsent(i, []string{"yandex"}, comparison)
+	var consent *Consent
+	var err error
+	if comparison {
+		consent, err = service.RequireComparisonConsent(i, []string{"yandex"}, request("en", "ru", "secret"))
+	} else {
+		consent, err = service.RequireConsent(i, []string{"yandex"}, false)
+	}
 	s.Require().NoError(err)
-	grant, err := service.Resolve(c, confirmation.Confirmed)
+	grant, err := service.Resolve(consent, confirmation.Confirmed)
 	s.Require().NoError(err)
 	return grant
 }
@@ -130,26 +137,54 @@ func (s *serviceSuite) TestCurrentNoticeAndRecipientEnforcedForOrdinaryAndCompar
 	}
 }
 
-func (s *serviceSuite) TestComparisonGrantIsOneRunAndDoesNotAuthorizeOrdinaryRequests() {
+func (s *serviceSuite) TestComparisonGrantIsSnapshotBoundAndDoesNotAuthorizeOrdinaryRequests() {
 	service, a, _ := s.fixture(adapterReply{result: exchange{Text: "result", Source: "en"}})
 	i := service.NewIntent(context.Background())
 	defer i.Cancel()
 	grant := s.accept(service, i, true)
 	s.Empty(service.Snapshot().Settings.AcceptedProviderNotices)
-	_, err := service.Translate(i, request("en", "ru", "secret"))
+	req := request("en", "ru", "secret")
+	_, err := service.Translate(i, req)
 	s.ErrorIs(err, ErrConsent)
-	_, err = service.TranslateComparison(i, &ComparisonGrant{}, request("en", "ru", "secret"))
+	_, err = service.TranslateComparison(i, &ComparisonGrant{}, req)
 	s.ErrorIs(err, ErrConsent)
 	other := service.NewIntent(context.Background())
 	defer other.Cancel()
-	_, err = service.TranslateComparison(other, grant, request("en", "ru", "secret"))
+	_, err = service.TranslateComparison(other, grant, req)
 	s.ErrorIs(err, ErrConsent)
-	result, err := service.TranslateComparison(i, grant, request("en", "ru", "secret"))
+	_, err = service.TranslateComparison(i, grant, request("ru", "en", "mutated"))
+	s.ErrorIs(err, ErrConsent)
+	result, err := service.TranslateComparison(i, grant, req)
 	s.Require().NoError(err)
 	s.Equal("result", result.Text)
-	_, err = service.TranslateComparison(i, grant, request("en", "ru", "secret"))
+	_, err = service.TranslateComparison(i, grant, req)
 	s.ErrorIs(err, ErrConsent)
 	s.Len(a.snapshot(), 1)
+}
+
+func (s *serviceSuite) TestComparisonConsentCapturesAndInvalidatesApplicationRouteMode() {
+	store := preferences.New(s.T().TempDir())
+	manager, err := networksettings.New(store)
+	s.Require().NoError(err)
+	s.Require().NoError(manager.Save(s.T().Context(), networksettings.Config{
+		Mode: "custom", URL: "http://127.0.0.1:8080",
+	}, "", false))
+	service, err := NewService(store, manager)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { service.Close(); manager.Close() })
+	snapshot := service.Snapshot()
+	s.Require().NoError(service.SetProviderEnabled(snapshot.Revision, "microsoft", true, ""))
+	intent := service.NewIntent(s.T().Context())
+	defer intent.Cancel()
+	consent, err := service.RequireComparisonConsent(intent, []string{"microsoft"}, request("en", "ru", "synthetic"))
+	s.Require().NoError(err)
+	s.Equal("custom", consent.Notices[0].NetworkMode)
+	s.Equal(RouteApplication, consent.Notices[0].EffectiveRoute)
+	s.Contains(consent.Confirmation("comparison-test").Message, "Currently uses the configured application proxy")
+	s.Require().NoError(manager.Save(s.T().Context(), networksettings.Config{Mode: "direct"}, "", false))
+	_, err = service.Resolve(consent, confirmation.Confirmed)
+	s.ErrorIs(err, ErrStaleIntent)
+	s.False(service.Snapshot().Settings.CloudEnabled)
 }
 
 func (s *serviceSuite) TestCloudOffCancelsActiveAndPendingWorkAndClosesSubscriptions() {

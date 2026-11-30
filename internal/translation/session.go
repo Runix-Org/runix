@@ -41,6 +41,27 @@ type SessionChoices struct {
 // A captured action must match all fields, including the operation that produced its result.
 type SessionIdentity struct{ Session, Revision, Operation uint64 }
 
+type ComparisonView struct {
+	Run   uint64
+	Items []ComparisonItem
+}
+
+type ComparisonItem struct {
+	Provider string
+	State    SessionState
+	Result   Result
+	Failure  *Error
+}
+
+type comparisonRun struct {
+	id      uint64
+	request Request
+	grant   *ComparisonGrant
+	intent  *Intent
+	cancel  context.CancelFunc
+	items   []ComparisonItem
+}
+
 type SessionView struct {
 	Identity                     SessionIdentity
 	Active                       bool
@@ -52,6 +73,7 @@ type SessionView struct {
 	Failure                      *Error
 	CanCopy, CanSwap, CanCompare bool
 	SwapReason                   string
+	Comparison                   ComparisonView
 }
 
 // SessionConsent retains the original recipient and content-free action identity.
@@ -70,21 +92,23 @@ type ConsentReply struct {
 // Changes are coalesced wake-ups for in-memory GUI delivery, not debug exports.
 // All methods except End and Close are nonblocking with respect to network and persistence IO.
 type Session struct {
-	mu          sync.Mutex
-	service     *Service
-	clock       operationClock
-	view        SessionView
-	policy      Snapshot
-	intent      *Intent
-	cancel      context.CancelFunc
-	tails       map[string]<-chan struct{}
-	workers     sync.WaitGroup
-	changes     chan struct{}
-	stop        chan struct{}
-	watchDone   chan struct{}
-	unsubscribe func()
-	closed      bool
-	resolving   bool
+	mu            sync.Mutex
+	service       *Service
+	clock         operationClock
+	view          SessionView
+	policy        Snapshot
+	intent        *Intent
+	cancel        context.CancelFunc
+	tails         map[string]<-chan struct{}
+	workers       sync.WaitGroup
+	changes       chan struct{}
+	stop          chan struct{}
+	watchDone     chan struct{}
+	unsubscribe   func()
+	closed        bool
+	resolving     bool
+	comparison    *comparisonRun
+	compareCancel context.CancelFunc
 }
 
 func NewSession(service *Service) *Session { return newSession(service, wallClock{}) }
@@ -140,6 +164,15 @@ func (s *Session) invalidateLocked() {
 		s.intent.Cancel()
 		s.intent = nil
 	}
+	if s.compareCancel != nil {
+		s.compareCancel()
+		s.compareCancel = nil
+	}
+	if s.comparison != nil && s.comparison.intent != nil {
+		s.comparison.intent.Cancel()
+	}
+	s.comparison = nil
+	s.view.Comparison = ComparisonView{}
 	s.view.Identity.Revision++
 	s.view.Identity.Operation++
 	s.view.Result = Result{}
@@ -220,6 +253,13 @@ func (s *Session) View() SessionView {
 	if view.Failure != nil {
 		failure := *view.Failure
 		view.Failure = &failure
+	}
+	view.Comparison.Items = slices.Clone(view.Comparison.Items)
+	for index := range view.Comparison.Items {
+		if view.Comparison.Items[index].Failure != nil {
+			failure := *view.Comparison.Items[index].Failure
+			view.Comparison.Items[index].Failure = &failure
+		}
 	}
 	return view
 }
@@ -599,4 +639,283 @@ func (s *Session) ComparisonSnapshot(identity SessionIdentity) (Request, Result,
 	request := s.requestLocked()
 	request.Source, request.Target, request.AutoReverse = s.view.Result.Source, s.view.Result.Target, false
 	return request, s.view.Result, nil
+}
+
+var nextComparison atomic.Uint64
+
+// ComparisonChoices returns eligible additional providers in registry order.
+func (s *Session) ComparisonChoices(identity SessionIdentity) []Provider {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refreshLocked()
+	if !s.currentLocked(identity) || !s.view.CanCompare || s.view.State != Ready {
+		return nil
+	}
+	source, target := s.view.Result.Source, s.view.Result.Target
+	choices := make([]Provider, 0, 2)
+	for _, provider := range Providers() {
+		if !provider.Admitted || provider.ID == s.view.Choices.Provider ||
+			!slices.Contains(s.policy.Settings.EnabledProviders, provider.ID) || !supports(provider, source, target) {
+			continue
+		}
+		choices = append(choices, provider)
+	}
+	return choices
+}
+
+// BeginComparison captures a known Ready result and prepares explicit recipient consent.
+func (s *Session) BeginComparison(identity SessionIdentity, recipients []string) <-chan ConsentReply {
+	reply := make(chan ConsentReply, 1)
+	s.mu.Lock()
+	s.refreshLocked()
+	if !s.currentLocked(identity) || !s.view.CanCompare || s.view.State != Ready || s.resolving {
+		s.mu.Unlock()
+		reply <- ConsentReply{Err: ErrStaleIntent}
+		return reply
+	}
+	eligible := s.comparisonChoicesLocked()
+	if len(recipients) == 0 || len(recipients) > 2 {
+		s.mu.Unlock()
+		reply <- ConsentReply{Err: &Error{Category: InvalidInput}}
+		return reply
+	}
+	ordered := make([]string, 0, len(recipients))
+	for _, provider := range eligible {
+		if slices.Contains(recipients, provider.ID) {
+			ordered = append(ordered, provider.ID)
+		}
+	}
+	if len(ordered) != len(recipients) || hasDuplicates(recipients) {
+		s.mu.Unlock()
+		reply <- ConsentReply{Err: &Error{Category: InvalidInput}}
+		return reply
+	}
+	request := s.requestLocked()
+	request.Source, request.Target, request.AutoReverse = s.view.Result.Source, s.view.Result.Target, false
+	if s.comparison != nil {
+		s.comparison.cancel()
+		s.comparison.intent.Cancel()
+		s.comparison = nil
+		s.compareCancel = nil
+		s.view.Comparison = ComparisonView{}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	intent := s.service.NewIntent(ctx)
+	s.comparison = &comparisonRun{id: nextComparison.Add(1), request: request, intent: intent, cancel: cancel}
+	s.compareCancel = cancel
+	run := s.comparison
+	s.workers.Add(1)
+	s.mu.Unlock()
+	go func() {
+		defer s.workers.Done()
+		consent, err := s.service.RequireComparisonConsent(intent, ordered, request)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !s.currentLocked(identity) || s.comparison != run || ctx.Err() != nil {
+			reply <- ConsentReply{Err: ErrStaleIntent}
+			return
+		}
+		if err != nil {
+			reply <- ConsentReply{Err: err}
+			return
+		}
+		reply <- ConsentReply{Consent: &SessionConsent{Notice: consent, identity: identity}}
+	}()
+	return reply
+}
+
+func hasDuplicates(values []string) bool {
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		if _, ok := seen[value]; ok {
+			return true
+		}
+		seen[value] = struct{}{}
+	}
+	return false
+}
+
+func (s *Session) comparisonChoicesLocked() []Provider {
+	if !s.view.CanCompare || s.view.State != Ready {
+		return nil
+	}
+	source, target := s.view.Result.Source, s.view.Result.Target
+	choices := make([]Provider, 0, 2)
+	for _, provider := range Providers() {
+		if provider.Admitted && provider.ID != s.view.Choices.Provider &&
+			slices.Contains(s.policy.Settings.EnabledProviders, provider.ID) && supports(provider, source, target) {
+			choices = append(choices, provider)
+		}
+	}
+	return choices
+}
+
+// ResolveComparison dispatches only after an explicit current confirmation.
+func (s *Session) ResolveComparison(consent *SessionConsent, outcome confirmation.Outcome) <-chan error {
+	reply := make(chan error, 1)
+	s.mu.Lock()
+	s.refreshLocked()
+	if consent == nil || !s.currentLocked(consent.identity) || consent.Notice == nil ||
+		!consent.Notice.comparison || s.comparison == nil ||
+		consent.Notice.intent != s.comparison.intent || s.resolving {
+		s.mu.Unlock()
+		reply <- ErrStaleIntent
+		return reply
+	}
+	s.resolving = true
+	run := s.comparison
+	s.workers.Add(1)
+	s.mu.Unlock()
+	go func() {
+		defer s.workers.Done()
+		grant, err := s.service.Resolve(consent.Notice, outcome)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !s.currentLocked(consent.identity) || s.comparison != run {
+			reply <- ErrStaleIntent
+			return
+		}
+		s.resolving = false
+		if err != nil {
+			if errors.Is(err, ErrConsent) {
+				run.cancel()
+				s.comparison = nil
+				s.compareCancel = nil
+				s.view.Comparison = ComparisonView{}
+			}
+			reply <- err
+			s.publishLocked()
+			return
+		}
+		s.policy = s.service.Snapshot()
+		recipients := make([]string, 0, len(consent.Notice.providers))
+		for _, provider := range consent.Notice.providers {
+			recipients = append(recipients, provider.ID)
+		}
+		run.grant = grant
+		run.items = []ComparisonItem{{Provider: run.request.Provider, State: Ready, Result: s.view.Result}}
+		for _, provider := range recipients {
+			run.items = append(run.items, ComparisonItem{Provider: provider, State: Pending})
+		}
+		s.view.Comparison = ComparisonView{Run: run.id, Items: slices.Clone(run.items)}
+		s.startComparisonItemsLocked(run, false, nil)
+		s.publishLocked()
+		reply <- nil
+	}()
+	return reply
+}
+
+func (s *Session) startComparisonItemsLocked(run *comparisonRun, retry bool, selected []int) {
+	if len(selected) == 0 && !retry {
+		for index := 1; index < len(run.items); index++ {
+			selected = append(selected, index)
+		}
+	}
+	identity, runID := s.view.Identity, run.id
+	workers := min(2, len(selected))
+	for worker := 0; worker < workers; worker++ {
+		indices := make([]int, 0, (len(selected)+workers-1)/workers)
+		for position := worker; position < len(selected); position += workers {
+			indices = append(indices, selected[position])
+		}
+		s.workers.Add(1)
+		go func(indices []int) {
+			defer s.workers.Done()
+			for _, index := range indices {
+				item := run.items[index]
+				request := run.request
+				request.Provider = item.Provider
+				var result Result
+				var err error
+				if retry {
+					result, err = s.service.RetryComparison(run.intent, run.grant, request)
+				} else {
+					result, err = s.service.TranslateComparison(run.intent, run.grant, request)
+				}
+				s.mu.Lock()
+				if s.currentLocked(identity) && s.comparison == run && s.view.Comparison.Run == runID {
+					if err != nil {
+						failure := normalizeError(err)
+						if failure.Category == Cancelled {
+							run.items[index].State = Failed
+						} else {
+							run.items[index].State, run.items[index].Failure = Failed, failure
+						}
+					} else {
+						run.items[index].State, run.items[index].Result, run.items[index].Failure = Ready, result, nil
+					}
+					s.view.Comparison.Items = slices.Clone(run.items)
+					s.publishLocked()
+				}
+				s.mu.Unlock()
+			}
+		}(indices)
+	}
+}
+
+func (s *Session) comparisonItemLocked(run uint64, provider string) (int, error) {
+	if s.comparison == nil || s.view.Comparison.Run != run {
+		return -1, ErrStaleIntent
+	}
+	for index := range s.comparison.items {
+		if s.comparison.items[index].Provider == provider {
+			return index, nil
+		}
+	}
+	return -1, ErrStaleIntent
+}
+
+func (s *Session) CopyComparison(identity SessionIdentity, run uint64, provider string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refreshLocked()
+	if !s.currentLocked(identity) {
+		return "", ErrStaleIntent
+	}
+	index, err := s.comparisonItemLocked(run, provider)
+	if err != nil || s.comparison.items[index].State != Ready || s.comparison.items[index].Result.Text == "" {
+		return "", ErrStaleIntent
+	}
+	return s.comparison.items[index].Result.Text, nil
+}
+
+func (s *Session) UseComparison(identity SessionIdentity, run uint64, provider string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refreshLocked()
+	if !s.currentLocked(identity) || s.comparison == nil || s.view.Comparison.Run != run {
+		return ErrStaleIntent
+	}
+	index, err := s.comparisonItemLocked(run, provider)
+	if err != nil || s.comparison.items[index].State != Ready {
+		return ErrStaleIntent
+	}
+	result := s.comparison.items[index].Result
+	s.view.Choices.Provider = provider
+	s.view.Result = result
+	s.view.State, s.view.Failure = Ready, nil
+	s.view.CanCopy, s.view.CanCompare = true, result.Source != "" && !result.UnknownSource
+	s.view.CanSwap = s.view.CanCompare
+	s.view.SwapReason = ""
+	s.publishLocked()
+	return nil
+}
+
+func (s *Session) RetryComparison(identity SessionIdentity, run uint64, provider string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refreshLocked()
+	if !s.currentLocked(identity) || s.comparison == nil || s.view.Comparison.Run != run || s.resolving {
+		return ErrStaleIntent
+	}
+	index, err := s.comparisonItemLocked(run, provider)
+	if err != nil || index == 0 || s.comparison.items[index].State != Failed ||
+		s.comparison.items[index].Failure == nil {
+		return ErrStaleIntent
+	}
+	s.comparison.items[index].State, s.comparison.items[index].Failure = Pending, nil
+	s.view.Comparison.Items = slices.Clone(s.comparison.items)
+	s.startComparisonItemsLocked(s.comparison, true, []int{index})
+	s.publishLocked()
+	return nil
 }

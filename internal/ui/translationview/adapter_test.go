@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"runix/internal/networksettings"
 	"runix/internal/notifications"
 	"runix/internal/preferences"
 	"runix/internal/translation"
@@ -21,6 +22,22 @@ func isolatedClient() *http.Client {
 	return &http.Client{Transport: isolatedRoundTripper(func(*http.Request) (*http.Response, error) {
 		panic("offline translation test attempted a network request")
 	})}
+}
+
+func offlineService(t *testing.T) (*translation.Service, func()) {
+	t.Helper()
+	store := preferences.New(t.TempDir())
+	manager, err := networksettings.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.Client().Transport = isolatedClient().Transport
+	service, err := translation.NewService(store, manager)
+	if err != nil {
+		manager.Close()
+		t.Fatal(err)
+	}
+	return service, func() { service.Close(); manager.Close() }
 }
 
 type AdapterSuite struct{ suite.Suite }
@@ -56,9 +73,8 @@ func (s *AdapterSuite) TestProviderChoicesReflectAvailability() {
 }
 
 func (s *AdapterSuite) TestCapturedIdentityRejectsStaleCommands() {
-	service, err := translation.NewService(preferences.New(s.T().TempDir()), isolatedClient())
-	s.Require().NoError(err)
-	defer service.Close()
+	service, closeService := offlineService(s.T())
+	defer closeService()
 	session := translation.NewSession(service)
 	defer session.Close()
 	session.Open("private source")
@@ -93,9 +109,8 @@ func (s *AdapterSuite) TestPrimaryActionTracksTranslationEligibility() {
 }
 
 func (s *AdapterSuite) TestDisabledAndStaleActionsNeverReachEditorOrDefaults() {
-	service, err := translation.NewService(preferences.New(s.T().TempDir()), isolatedClient())
-	s.Require().NoError(err)
-	defer service.Close()
+	service, closeService := offlineService(s.T())
+	defer closeService()
 	session := translation.NewSession(service)
 	defer session.Close()
 	session.Open("")

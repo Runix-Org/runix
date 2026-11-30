@@ -225,17 +225,34 @@ Item {
         register("shortcut-form-private", "checkbox", "Private", ["focus"])
     }
     function registerTranslateControls() {
+		for (const name of Object.keys(semanticDebug.controls))
+			if (name.indexOf("translate-comparison-") === 0) delete semanticDebug.controls[name]
         for (const id of ["translate-source", "translate-result"])
             semanticDebug.registerControl(id, control(id), "textbox", id === "translate-source" ? "Source" : "Result",
                 ["focus"], null, true, window)
         for (const [id, label] of [["translate-provider", "Provider"], ["translate-source-language", "Source language"],
                 ["translate-target-language", "Target language"], ["translate-swap", "Swap languages"],
-                ["translate-clear", "Clear Source"]])
-            if (control(id)) register(id, "button", label, ["focus"])
+                ["translate-clear", "Clear Source"], ["translate-compare-recipients", "Comparison providers"],
+                ["translate-compare", "Compare"], ["translate-comparison-back", "Back to translation"]])
+            if (control(id)) register(id, id === "translate-compare-recipients" ? "combobox" : "button", label, ["focus"])
+		for (const provider of window.translateInfo.selectedRecipients || []) {
+			const id = "translate-comparison-remove-" + provider
+			if (control(id)) register(id, "button", "Remove comparison provider", ["focus"])
+		}
+        const items = window.translateInfo.comparison && window.translateInfo.comparison.items || []
+        for (const item of items) {
+            const prefix = "translate-comparison-" + item.provider
+            for (const [suffix, label] of [["copy", "Copy comparison translation"], ["use", "Use comparison translation"], ["retry", "Retry comparison translation"]])
+                if (control(prefix + "-" + suffix)) register(prefix + "-" + suffix, "button", label, ["focus"])
+        }
     }
     Connections {
         target: debug.find("translate-panel", window.contentItem)
         function onLoaded() { Qt.callLater(debug.registerTranslateControls) }
+    }
+    Connections {
+        target: debug.find("translate-panel", window.contentItem).item
+        function onSnapshotInfoChanged() { Qt.callLater(debug.registerTranslateControls) }
     }
     function registerAliasFormControls() {
         register("alias-form-input", "textbox", "Alias", ["focus", "replace", "select"])
@@ -323,10 +340,13 @@ Item {
 					activate: network.inspection.activate}
 			}
             const browser = control("settings-browser-panel")
+            const translatePanel = control("translate-panel")
+            const comparisonOpen = translatePanel && translatePanel.comparisonMode
             return {screen: window.aliasFormOpen ? (window.aliasFormInfo.editing ? "edit-alias" : "assign-alias")
                         : window.shortcutFormOpen ? (window.shortcutFormInfo.editing ? "edit-shortcut" : "create-shortcut")
                         : window.onboarding ? "onboarding"
-                        : window.translateOpen ? "translate" : window.historyOpen ? "notifications-history" : "search",
+                        : window.translateOpen ? (comparisonOpen ? "translate-comparison" : "translate")
+                        : window.historyOpen ? "notifications-history" : "search",
                     ready: window.shortcutStartupResolved,
                     search: results ? results.inspect() : null,
                     ranking_reset: window.rankingResetInfo,
@@ -336,7 +356,11 @@ Item {
                         contextKey: window.translateInfo.contextKey, provider: window.translateInfo.provider,
                         sourceLanguage: window.translateInfo.sourceLanguage, targetLanguage: window.translateInfo.targetLanguage,
                         actualSource: window.translateInfo.actualSource, actualTarget: window.translateInfo.actualTarget,
-                        canCopy: !!window.translateInfo.canCopy, canSwap: !!window.translateInfo.canSwap},
+                        canCopy: !!window.translateInfo.canCopy, canSwap: !!window.translateInfo.canSwap,
+                        comparison: {run: Number(window.translateInfo.comparison && window.translateInfo.comparison.run || 0),
+                            items: (window.translateInfo.comparison && window.translateInfo.comparison.items || []).map(function(item) {
+                                return {provider: item.provider, state: item.state}
+                            })}},
                     selected_target: window.selectedTarget,
                     actions: control("context-actions-panel") ? control("context-actions-panel").inspect() : null,
                     confirmation: control("confirmation-dialog") ? control("confirmation-dialog").inspect() : null,

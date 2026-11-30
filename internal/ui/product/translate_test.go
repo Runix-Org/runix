@@ -65,6 +65,8 @@ const translateDriver = `
         property string selectedID: ""
         property bool dispatching: false
         property string beforePaste: ""
+        property var comparisonOriginal: null
+        property real comparisonScrollY: 0
         function fail(message) {
             running = false
             console.error("Translate regression at stage " + stage + ": " + message)
@@ -159,12 +161,15 @@ const translateDriver = `
                     fail("opening Actions changed the translation session"); return
                 }
                 const required = ["primary", "copy-source", "paste-source", "change-provider",
-                    "change-source", "change-target", "swap", "clear", "default-provider",
+                    "change-source", "change-target", "swap", "clear", "compare", "default-provider",
                     "default-languages", "open-settings"]
                 for (const id of required) {
                     if (!window.contextActions.some(action => action.id === id)) {
                         fail("missing Translate action " + id); return
                     }
+                }
+                if (window.contextActions.find(action => action.id === "compare").enabled) {
+                    fail("Compare was enabled without a current Ready result"); return
                 }
                 stage++
                 break
@@ -250,6 +255,45 @@ const translateDriver = `
                 if (!window.translateOpen || source().text !== beforePaste || source().selectedText !== "private") {
                     fail("Settings close lost native editor state"); return
                 }
+                comparisonOriginal = JSON.parse(JSON.stringify(window.translateInfo))
+                const comparisonFixture = JSON.parse(JSON.stringify(comparisonOriginal))
+                comparisonFixture.comparison = {run: 1, items: [
+                    {provider: "yandex", state: "ready", text: "stable translation line\n".repeat(30)},
+                    {provider: "microsoft", state: "loading", text: ""}
+                ]}
+                translatePanel.item.updateSnapshot(comparisonFixture)
+                stage = 26
+                break
+            case 26:
+                const comparisonText = findChoice(translatePanel.item, "translate-comparison-text-yandex")
+                const comparisonDetail = findChoice(translatePanel.item, "translate-comparison-detail")
+                if (!comparisonText || !comparisonDetail || !comparisonDetail.contentItem) return
+                comparisonText.forceActiveFocus(Qt.TabFocusReason)
+                comparisonText.select(0, 6)
+                stage = 27
+                break
+            case 27:
+                const scrolledComparison = findChoice(translatePanel.item, "translate-comparison-detail")
+                scrolledComparison.contentItem.contentY = 40
+                comparisonScrollY = scrolledComparison.contentItem.contentY
+                const neighborFailure = JSON.parse(JSON.stringify(window.translateInfo))
+                neighborFailure.comparison.items[1].state = "error"
+                neighborFailure.comparison.items[1].error = "Could not connect to the translation service."
+                translatePanel.item.updateSnapshot(neighborFailure)
+                stage = 28
+                break
+            case 28:
+                const retainedText = findChoice(translatePanel.item, "translate-comparison-text-yandex")
+                const retainedDetail = findChoice(translatePanel.item, "translate-comparison-detail")
+                if (!retainedText || !retainedText.activeFocus || retainedText.selectedText !== "stable"
+                        || retainedDetail.contentItem.contentY !== comparisonScrollY) {
+                    fail("a neighbor update reset comparison selection, focus or scroll"); return
+                }
+                if (!translatePanel.item.backFromComparison() || !window.translateOpen
+                        || source().text !== beforePaste || source().selectedText !== "private") {
+                    fail("comparison Back ended or changed the translation session"); return
+                }
+                translatePanel.item.updateSnapshot(comparisonOriginal)
                 events.keyClick(Qt.Key_Escape, Qt.NoModifier, 0)
                 stage = 8
                 break
