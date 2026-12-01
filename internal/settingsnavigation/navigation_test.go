@@ -40,6 +40,37 @@ func (s *HistorySuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonyms()
 	s.Empty(Search("secret-endpoint-value"))
 }
 
+func (s *HistorySuite) TestCommandHotkeySearchRoutesAreBoundedAndCanonical() {
+	cases := []struct {
+		query  string
+		anchor string
+	}{
+		{"command hotkey", "hotkey-assignments"},
+		{"settings command hotkey", "command-settings"},
+		{"create shortcut command hotkey", "command-create-shortcut"},
+		{"notification history command hotkey", "command-notifications-history"},
+		{"translate command hotkey", "command-translate"},
+	}
+	for _, test := range cases {
+		s.Run(test.anchor, func() {
+			results := Search(test.query)
+			want := Route{Page: Shortcut, Anchor: test.anchor}
+			found := false
+			for _, result := range results {
+				if result.Route == want {
+					found = true
+					break
+				}
+			}
+			s.True(found, "missing route %v", want)
+			resolved, err := Resolve(want)
+			s.Require().NoError(err)
+			s.Equal(want, resolved)
+		})
+	}
+	s.Empty(Search("arbitrary application catalog"))
+}
+
 func (s *HistorySuite) TestTranslatorSearchResolvesUnloadedPageWithoutValues() {
 	for _, query := range []string{"translation providers", "провайдеры", "proxy direct"} {
 		results := Search(query)

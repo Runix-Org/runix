@@ -317,8 +317,8 @@ func (s *controllerSuite) TestApplyTargetPreservesOtherIntent() {
 	c.refresh()
 	newBinding := &testBinding{id: 30, valid: true}
 	backend.results = []requestResult{{binding: newBinding}}
-	c.Run(context.Background(), UICommand{Action: "candidate", Combination: combo('b')})
 	target := Assignment{Action: "command", ProviderID: "runix", ItemID: "translate"}
+	c.Run(context.Background(), UICommand{Action: "candidate", Combination: combo('b'), Target: target})
 	result := c.Run(context.Background(), UICommand{Action: "apply", Target: target})
 	s.True(result.Completed)
 	s.Equal(1, newBinding.activated)

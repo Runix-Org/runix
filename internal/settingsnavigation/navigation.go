@@ -159,6 +159,37 @@ var settings = []Setting{
 		Route: Route{Page: Shortcut, Anchor: "toggle-shortcut"},
 	},
 	{
+		ID: "hotkey-assignments", Label: "Command hotkeys", Category: "Keyboard shortcut",
+		Description: "View and assign hotkeys for supported runix commands",
+		Keywords:    []string{"hotkey", "command", "assignment", "горячая клавиша", "команда"},
+		Route:       Route{Page: Shortcut, Anchor: "hotkey-assignments"},
+	},
+	{
+		ID: "command-settings", Label: "Settings command hotkey", Category: "Keyboard shortcut",
+		Description: "Assign a hotkey to open runix settings",
+		Keywords:    []string{"settings", "hotkey", "команда настроек"},
+		Route:       Route{Page: Shortcut, Anchor: "command-settings"},
+	},
+	{
+		ID: "command-create-shortcut", Label: "Create shortcut command hotkey", Category: "Keyboard shortcut",
+		Description: "Assign a hotkey to create a launcher shortcut",
+		Keywords:    []string{"create shortcut", "hotkey"},
+		Route:       Route{Page: Shortcut, Anchor: "command-create-shortcut"},
+	},
+	{
+		ID: "command-notifications-history", Label: "Notification history command hotkey",
+		Category:    "Keyboard shortcut",
+		Description: "Assign a hotkey to open notification history",
+		Keywords:    []string{"notifications", "history", "hotkey"},
+		Route:       Route{Page: Shortcut, Anchor: "command-notifications-history"},
+	},
+	{
+		ID: "command-translate", Label: "Translate command hotkey", Category: "Keyboard shortcut",
+		Description: "Assign a hotkey to open Translate",
+		Keywords:    []string{"translate", "translator", "hotkey", "перевод"},
+		Route:       Route{Page: Shortcut, Anchor: "command-translate"},
+	},
+	{
 		ID: "default-browser", Label: "Default browser", Description: "Choose the default browser", Category: "Browser",
 		Keywords: []string{"browser", "браузер"}, Route: Route{Page: Browser, Anchor: "default-browser"},
 	},

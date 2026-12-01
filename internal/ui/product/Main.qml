@@ -394,7 +394,8 @@ ApplicationWindow {
                 favoriteInfo.known, favoriteInfo.pending, favoriteInfo.operation,
                 rankingResetInfo.known, rankingResetInfo.pending, rankingResetInfo.operation,
                 aliasInfo.known, aliasInfo.pending, aliasInfo.operation,
-                (aliasInfo.aliases || {})[searchInfo.selected_id]])
+                (aliasInfo.aliases || {})[searchInfo.selected_id], shortcutInfo.selected_target,
+                shortcutInfo.choices, shortcutInfo.busy, shortcutInfo.recording])
         : actionSurface === "alias-editor" ? JSON.stringify([aliasFormInfo.instance,
             aliasFormInfo.revision, aliasFormInfo.busy, aliasFormInfo.submit_sequence])
         : actionSurface === "create-shortcut" ? JSON.stringify([shortcutFormInfo.instance,
@@ -402,7 +403,7 @@ ApplicationWindow {
         : actionSurface === "notifications-history" ? (historyPanel.item ? historyPanel.item.actionRevision : "")
         : actionSurface === "translate" ? (translatePanel.item ? translatePanel.item.contextKey : "")
         : actionSurface === "shortcut" ? JSON.stringify([onboarding, shortcutInfo.saved, shortcutInfo.candidate,
-                                                         shortcutInfo.can_save, shortcutInfo.recording]) : "")
+            shortcutInfo.can_save, shortcutInfo.recording]) : "")
     // Stable launchable.Identity encoding of the registered runix/settings command.
     function isSettingsCommand(info) {
         return info.selected_provider === "runix" && info.selected_id === "cnVuaXg.c2V0dGluZ3M"
@@ -496,6 +497,16 @@ ApplicationWindow {
                 values.push(action("delete-shortcut", "Delete shortcut…", ready && !aliasInfo.pending,
                     launchInfo.busy || shortcutDeletion.busy || aliasInfo.pending, true))
             }
+            if (searchInfo.selected_provider === "runix" && !shortcutInfo.busy && !shortcutInfo.recording) {
+                const choice = (shortcutInfo.choices || []).find(value => value.available
+                    && value.identity === searchInfo.selected_id)
+                if (choice) {
+                    const hotkey = action(choice.saved_label ? "edit-hotkey" : "assign-hotkey",
+                        choice.saved_label ? "Edit Hotkey" : "Assign Hotkey", ready, false)
+                    hotkey.commandChoice = choice
+                    values.push(hotkey)
+                }
+            }
             return values
         }
         if (actionSurface === "shortcut" && shortcutContext) {
@@ -558,6 +569,17 @@ ApplicationWindow {
                 prepareConfirmation(window)
                 shortcutForm.item.request(current.id === "edit-shortcut" ? "open-edit" : "open-delete",
                     {target_id: searchInfo.selected_id, generation: searchInfo.applied_generation})
+            } else if (current.id === "assign-hotkey" || current.id === "edit-hotkey") {
+                const capturedChoice = captured.commandChoice
+                const choice = (shortcutInfo.choices || []).find(value => value.available
+                    && value.identity === searchInfo.selected_id && capturedChoice
+                    && value.id === capturedChoice.id && value.identity === capturedChoice.identity
+                    && JSON.stringify(value.target) === JSON.stringify(capturedChoice.target))
+                if (!choice || shortcutInfo.busy || shortcutInfo.recording
+                        || !searchContext || searchInfo.loading || !searchInfo.activation_enabled
+                        || searchInfo.selected_provider !== "runix") return false
+                actionPanel.item.close(true)
+                return requestSettingsRoute("shortcut#command-" + choice.id, choice.target)
             } else return false
         } else if (actionSurface === "alias-editor" && aliasForm.item) {
             if (current.id === "submit-alias") aliasForm.item.submit()
@@ -626,9 +648,9 @@ ApplicationWindow {
             }
         }
     }
-    function shortcutRequest(action) {
+    function shortcutRequest(action, target) {
         const panel = shortcutPanel.itemAt(0)
-        if (panel) panel.request(action)
+        if (panel) panel.request(action, target)
     }
     function startShortcutSetup() {
         if (shortcutStarted) return
@@ -640,25 +662,29 @@ ApplicationWindow {
         return requestSettingsRoute("settings")
     }
     property string pendingSettingsRoute: ""
-    function requestSettingsRoute(section) {
+    property var pendingSettingsTarget: null
+    function requestSettingsRoute(section, target) {
         if (!section || aliasFormOpen || shortcutInfo.recording || confirmationActive || nativePopupActive
                 || translationPopupActive || settingsWindow && settingsWindow.nativePopupActive) return false
         if (shortcutStartupResolved && onboarding) return false
         if (shortcutFormOpen) return leaveShortcutForm(section)
         pendingSettingsRoute = section
+        pendingSettingsTarget = target === undefined ? null : target
         return applySettingsRoute() || !shortcutStartupResolved
     }
     function applySettingsRoute() {
         if (!pendingSettingsRoute || !shortcutStartupResolved || onboarding || confirmationActive) return false
         const section = pendingSettingsRoute
+        const target = pendingSettingsTarget
         pendingSettingsRoute = ""
+        pendingSettingsTarget = null
         if (section === "notifications-history") return requestNotificationsHistory()
         const destination = section.split("#")
         const route = section === "settings" && settingsWindow.navigation.current
             ? settingsWindow.navigation.current.route : {page: destination[0], anchor: destination[1] || ""}
         const accepted = settingsWindow.openRoute(route)
         if (accepted) {
-            shortcutRequest("refresh")
+            shortcutRequest("refresh", target)
             useFeedbackHost(settingsWindow)
             requestVisibility("focus-settings")
         }
@@ -814,7 +840,11 @@ ApplicationWindow {
         model: shortcutState
         delegate: Item {
             readonly property var info: JSON.parse(model.snapshot)
-            function request(action) { model.command = JSON.stringify({action: action}) }
+            function request(action, target) {
+                const request = {action: action}
+                if (target !== undefined && target !== null) request.target = target
+                model.command = JSON.stringify(request)
+            }
             onInfoChanged: {
                 window.shortcutInfo = info
                 if (window.shortcutStarted && !info.busy) window.shortcutStartupResolved = true

@@ -88,6 +88,54 @@ func (s *controllerSuite) TestSavedCandidateStaysUnselectedUntilRecordingEnds() 
 	s.Len(backend.requests, 3)
 }
 
+func (s *controllerSuite) TestSelectTargetClearsCandidateWithoutWritingOrRegistering() {
+	c, backend := newTestController(s.T())
+	saved := Assignment{Action: "toggle", Combination: combo('p')}
+	_, err := c.store.saveAll([]Assignment{saved})
+	s.Require().NoError(err)
+	c.observedFile = false
+	backend.results = []requestResult{{binding: &testBinding{id: 1, valid: true}}}
+	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+	c.Run(context.Background(), UICommand{Action: "candidate", Combination: combo('q')})
+	target := Assignment{Action: "command", ProviderID: "runix", ItemID: "translate"}
+	selected := c.Run(context.Background(), UICommand{Action: "select", Target: target})
+	s.Equal(target, selected.SelectedTarget)
+	s.Nil(selected.Candidate)
+	s.False(selected.CanSave)
+	s.Empty(selected.CandidateStatus)
+	s.Empty(selected.CandidateError)
+	s.Len(backend.requests, 1, "select must not request a native binding")
+	persisted, _, err := c.store.readAll()
+	s.Require().NoError(err)
+	s.Equal([]Assignment{saved}, persisted)
+	s.Equal([]Assignment{saved}, selected.Assignments)
+}
+
+func (s *controllerSuite) TestDuplicateCandidateNamesOwnerAndApplyDoesNotRequest() {
+	c, backend := newTestController(s.T())
+	owner := Assignment{Action: "command", ProviderID: "runix", ItemID: "translate", Combination: combo('t')}
+	_, err := c.store.saveAll([]Assignment{owner})
+	s.Require().NoError(err)
+	c.observedFile = false
+	backend.results = []requestResult{{binding: &testBinding{id: 1, valid: true}}}
+	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+	target := Assignment{Action: "toggle"}
+	conflict := c.Run(context.Background(), UICommand{Action: "candidate", Target: target, Combination: combo('t')})
+	s.False(conflict.CanSave)
+	s.Equal("invalid", conflict.CandidateStatus)
+	s.Contains(conflict.CandidateError, "This shortcut is assigned to Translate.")
+	s.Len(backend.requests, 1)
+	candidate := combo('t')
+	c.snapshot.Candidate = &candidate
+	applied := c.Run(context.Background(), UICommand{Action: "apply", Target: target})
+	s.False(applied.Completed)
+	s.Contains(applied.Error, "This shortcut is assigned to Translate.")
+	s.Len(backend.requests, 1, "authoritative conflict must be rejected before native request")
+	persisted, _, err := c.store.readAll()
+	s.Require().NoError(err)
+	s.Equal([]Assignment{owner}, persisted)
+}
+
 func (s *controllerSuite) TestRevocationAtCommitRetainsIntentWithoutClaimingActive() {
 	c, backend := newTestController(s.T())
 	candidate := &testBinding{id: 1, valid: true}

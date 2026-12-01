@@ -123,6 +123,14 @@ ApplicationWindow {
                 if (page.recorder.visible || window.cancellations !== 1) {
                     window.finish("owner-driven close repeated cancellation"); return
                 }
+                control.forceActiveFocus(Qt.TabFocusReason)
+                panel.height = 240
+                break
+            case 7:
+                const focused = control.mapToItem(view, 0, 0)
+                if (!control.activeFocus || focused.y < 8 || focused.y + control.height > view.height - 8) {
+                    window.finish("resizing hid the focused Record button or clipped its focus outline"); return
+                }
                 window.finish("ok")
                 break
             }

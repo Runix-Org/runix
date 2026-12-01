@@ -20,6 +20,7 @@ import (
 	"runix/internal/autostart"
 	"runix/internal/confirmation"
 	"runix/internal/hotkeysettings"
+	"runix/internal/launchable"
 	"runix/internal/notifications"
 	"runix/internal/waylandhotkey"
 
@@ -52,6 +53,7 @@ type shortcutAdapter struct {
 	captureActive    bool
 	recorderError    string
 	held             map[uint]bool
+	catalog          func() *launchable.Catalog
 	capture          unsafe.Pointer
 	captureWindow    unsafe.Pointer
 	handle           cgo.Handle
@@ -61,12 +63,12 @@ type shortcutAdapter struct {
 
 func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQmlApplicationEngine,
 	hidden bool, dispatch func(hotkeysettings.Assignment, uint32, func() bool),
-	publisher notifications.Publisher, decisions *confirmation.Service,
+	publisher notifications.Publisher, decisions *confirmation.Service, catalog func() *launchable.Catalog,
 ) *shortcutAdapter {
 	a := &shortcutAdapter{
 		model: qt.NewQAbstractListModel2(engine.QObject), filter: qt.NewQObject2(engine.QObject),
 		notifications: publisher, commands: make(chan hotkeysettings.UICommand, 1), done: make(chan struct{}),
-		held: make(map[uint]bool), hidden: hidden,
+		held: make(map[uint]bool), hidden: hidden, catalog: catalog,
 	}
 	a.handle = cgo.NewHandle(a)
 	a.capture = C.runix_capture_new(C.uintptr_t(a.handle))
@@ -117,12 +119,14 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 			a.cancelRecording("")
 			return true
 		case "record":
-			if a.busy || a.recording || !a.value.Available {
+			if a.busy || a.recording || a.draining || !a.value.Available ||
+				(command.Target.Action != "" && !sameHotkeyTarget(command.Target, a.value.SelectedTarget)) ||
+				!a.targetAvailable(a.value.SelectedTarget) {
 				return false
 			}
 			a.draft.reset(len(a.held) != 0)
 			a.captureWindow = C.runix_capture_focus_window()
-			if !a.submit(hotkeysettings.UICommand{Action: "suspend"}) {
+			if !a.submit(hotkeysettings.UICommand{Action: "suspend", Target: a.value.SelectedTarget}) {
 				return false
 			}
 			a.recording = true
@@ -130,7 +134,7 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 			return true
 		case "confirm":
 			return a.confirmRecording()
-		case "startup", "refresh", "check", "remove", "skip", "autostart-on", "autostart-off":
+		case "select", "startup", "refresh", "check", "remove", "skip", "autostart-on", "autostart-off":
 			if command.Action == "startup" {
 				command.Hidden = a.hidden
 			}
@@ -183,15 +187,18 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 					if startup != nil {
 						startupState, _ = startup.Set(command.Action == "autostart-on")
 					}
-					snapshot = controller.Run(ctx, hotkeysettings.UICommand{Action: "refresh"})
+					snapshot = controller.Run(ctx, hotkeysettings.UICommand{Action: "refresh", Target: command.Target})
+				case "suspend":
+					controller.Run(ctx, hotkeysettings.UICommand{Action: "select", Target: command.Target})
+					snapshot = controller.Run(ctx, command)
 				case "remove":
-					snapshot = removeShortcut(ctx, controller, decisions)
+					snapshot = removeShortcut(ctx, controller, decisions, command.Target)
 				default:
 					commandContext := ctx
 					if command.Action == "record-apply" {
 						commandContext = a.operationContext
 						controller.Run(commandContext, hotkeysettings.UICommand{
-							Action: "candidate", Combination: command.Combination,
+							Action: "candidate", Combination: command.Combination, Target: command.Target,
 						})
 						command.Action = "apply"
 					}
@@ -246,10 +253,26 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 }
 
 func (a *shortcutAdapter) submit(command hotkeysettings.UICommand) bool {
-	if a.busy || a.recording {
+	if a.busy || a.recording || a.draining {
 		if command.Action == "refresh" {
 			a.refreshPending = true
 		}
+		return false
+	}
+	if command.Target.Action == "" {
+		command.Target = a.value.SelectedTarget
+	}
+	if command.Target.Action == "" {
+		command.Target.Action = "toggle"
+	}
+	if command.Target.ValidateTarget() != nil {
+		return false
+	}
+	if (command.Action == "remove" || command.Action == "check") &&
+		!sameHotkeyTarget(command.Target, a.value.SelectedTarget) {
+		return false
+	}
+	if command.Action == "check" && !a.targetAvailable(command.Target) {
 		return false
 	}
 	a.busy = true
@@ -275,6 +298,7 @@ func (a *shortcutAdapter) publish() {
 	a.lastError = message
 	value := struct {
 		hotkeysettings.UISnapshot
+		Choices           []hotkeyChoice     `json:"choices"`
 		Autostart         autostart.Snapshot `json:"autostart"`
 		Busy              bool               `json:"busy"`
 		Recording         bool               `json:"recording"`
@@ -284,7 +308,7 @@ func (a *shortcutAdapter) publish() {
 		RecorderPhase     string             `json:"recorder_phase"`
 		RecorderCountdown int64              `json:"recorder_countdown_ms"`
 	}{
-		UISnapshot: a.value, Autostart: a.autostart, Busy: a.busy,
+		UISnapshot: a.value, Autostart: a.autostart, Busy: a.busy || a.draining, Choices: a.choices(),
 		Recording: a.recording, CaptureActive: a.captureActive, RecorderError: a.recorderError,
 	}
 	if a.draft.valid {
@@ -415,6 +439,14 @@ func (a *shortcutAdapter) keyEvent(event *qt.QEvent) bool {
 			a.publish()
 			return true
 		}
+		for _, assignment := range a.value.Assignments {
+			if assignment.Combination == combination && !sameHotkeyTarget(assignment, a.value.SelectedTarget) {
+				a.recorderError = "This shortcut is assigned to " + a.targetTitle(assignment) +
+					". Remove it there first."
+				a.publish()
+				return true
+			}
+		}
 		a.recorderError = ""
 		a.draft.candidate(combination)
 		a.publish()
@@ -427,24 +459,35 @@ func (a *shortcutAdapter) confirmRecording() bool {
 	if !a.recording || a.busy || !a.captureActive || !a.draft.ready(a.draft.token, len(a.held) != 0) {
 		return false
 	}
+	if !a.targetAvailable(a.value.SelectedTarget) {
+		a.cancelRecording("This command is unavailable. Cancel and select it again.")
+		return false
+	}
 	a.timer.Stop()
 	a.operationContext, a.operationCancel = context.WithCancel(context.Background())
 	a.busy = true
 	a.value.Completed = false
-	a.commands <- hotkeysettings.UICommand{Action: "record-apply", Combination: a.draft.combination}
+	a.commands <- hotkeysettings.UICommand{
+		Action: "record-apply", Combination: a.draft.combination, Target: a.value.SelectedTarget,
+	}
 	a.publish()
 	return true
 }
 
 func removeShortcut(ctx context.Context, controller *hotkeysettings.Controller,
-	decisions *confirmation.Service,
+	decisions *confirmation.Service, target hotkeysettings.Assignment,
 ) hotkeysettings.UISnapshot {
-	snapshot := controller.Run(ctx, hotkeysettings.UICommand{Action: "refresh"})
+	snapshot := controller.Run(ctx, hotkeysettings.UICommand{Action: "refresh", Target: target})
+	title := "Remove this command shortcut?"
+	message := "This shortcut will no longer open the command. Other shortcuts will stay unchanged."
+	if target.Action == "toggle" {
+		title = "Remove the runix shortcut?"
+		message = "This shortcut will no longer open runix. " +
+			"You can still open runix from a terminal or application menu."
+	}
 	ticket, err := decisions.Submit(ctx, confirmation.Request{
-		Kind: confirmation.Destructive, Title: "Remove the runix shortcut?",
-		Message: "This shortcut will no longer open runix. " +
-			"You can still open runix from a terminal or application menu.",
-		ConfirmLabel: "Remove", CancelLabel: "Cancel", Icon: confirmation.DeleteIcon, Source: "toggle-shortcut",
+		Kind: confirmation.Destructive, Title: title, Message: message,
+		ConfirmLabel: "Remove", CancelLabel: "Cancel", Icon: confirmation.DeleteIcon, Source: "hotkey-assignment",
 	})
 	if err != nil {
 		snapshot.Error, snapshot.ErrorEvent = "Could not confirm shortcut removal: "+err.Error(), true
@@ -453,7 +496,7 @@ func removeShortcut(ctx context.Context, controller *hotkeysettings.Controller,
 	select {
 	case outcome := <-ticket.Result:
 		if outcome == confirmation.Confirmed {
-			return controller.Run(ctx, hotkeysettings.UICommand{Action: "remove"})
+			return controller.Run(ctx, hotkeysettings.UICommand{Action: "remove", Target: target})
 		}
 	case <-ctx.Done():
 	}

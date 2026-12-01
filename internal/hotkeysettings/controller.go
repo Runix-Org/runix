@@ -28,6 +28,7 @@ type TargetStatus struct {
 }
 
 type UISnapshot struct {
+	SelectedTarget  Assignment                 `json:"selected_target"`
 	Saved           *Assignment                `json:"saved"`
 	Assignments     []Assignment               `json:"assignments"`
 	Targets         []TargetStatus             `json:"targets"`
@@ -142,7 +143,18 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 			c.fail(err.Error())
 			return c.view()
 		}
-		c.selectedTarget = target
+		if !sameTarget(c.selectedTarget, target) {
+			c.selectedTarget = target
+			c.snapshot.Candidate = nil
+			c.snapshot.CandidateLabel = ""
+			c.snapshot.CandidateStatus = ""
+			c.snapshot.CandidateError = ""
+			c.snapshot.CanSave = false
+			c.snapshot.Completed = false
+			if !c.invalid {
+				c.snapshot.Error, c.snapshot.ErrorEvent = "", false
+			}
+		}
 	}
 	switch command.Action {
 	case "startup":
@@ -181,6 +193,7 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 // view allocates only the immutable snapshot handed to the asynchronous GUI consumer.
 func (c *Controller) view() UISnapshot {
 	result := c.snapshot
+	result.SelectedTarget = c.selectedTarget
 	result.Assignments = append([]Assignment(nil), c.assignments...)
 	result.Targets = make([]TargetStatus, 0, len(c.assignments))
 	for _, a := range c.assignments {
@@ -345,7 +358,39 @@ func (c *Controller) record(combination waylandhotkey.Combination) {
 		c.snapshot.CandidateError, c.snapshot.CandidateStatus = err.Error(), "invalid"
 		return
 	}
+	if owner, found := c.combinationOwner(combination, c.selectedTarget); found {
+		message := "This shortcut is assigned to " + targetName(owner) + "."
+		c.snapshot.CandidateError, c.snapshot.CandidateStatus = message, "invalid"
+		c.snapshot.CanSave = false
+		return
+	}
 	c.snapshot.CanSave = true
+}
+
+func (c *Controller) combinationOwner(combination waylandhotkey.Combination, except Assignment) (Assignment, bool) {
+	for _, assignment := range c.assignments {
+		if !sameTarget(assignment, except) && assignment.Combination == combination {
+			return assignment, true
+		}
+	}
+	return Assignment{}, false
+}
+
+func targetName(target Assignment) string {
+	if target.Action == "toggle" {
+		return "Show or hide runix"
+	}
+	switch target.ItemID {
+	case "settings":
+		return "Settings"
+	case "create-shortcut":
+		return "Create shortcut"
+	case "notifications-history":
+		return "Notifications History"
+	case "translate":
+		return "Translate"
+	}
+	return "this command"
 }
 
 func (c *Controller) apply(ctx context.Context) {
@@ -358,6 +403,13 @@ func (c *Controller) apply(ctx context.Context) {
 	desired.Combination = *c.snapshot.Candidate
 	if err := desired.Validate(); err != nil {
 		c.fail(err.Error())
+		return
+	}
+	if owner, found := c.combinationOwner(desired.Combination, desired); found {
+		message := "This shortcut is assigned to " + targetName(owner) + "."
+		c.snapshot.CandidateError, c.snapshot.CandidateStatus = message, "invalid"
+		c.snapshot.CanSave = false
+		c.fail(message)
 		return
 	}
 	if !c.unchangedFile() {

@@ -526,7 +526,7 @@ func Run(args []string, options Options) error {
 				return
 			}
 			shortcutSetup.activate(serial)
-		}, notificationService, confirmationService)
+		}, notificationService, confirmationService, registry.Catalog)
 	browserPreferences = installBrowserSettings(engine, desktopProvider.Browsers(), notificationService)
 	calculatorUI.help = &calculatorHelp{
 		browsers: desktopProvider.Browsers(), preference: browserPreferences.preference, publisher: notificationService,
@@ -706,6 +706,9 @@ func Run(args []string, options Options) error {
 			captureSearch()
 			if aliases != nil {
 				aliases.catalogChanged()
+			}
+			if shortcutSetup != nil && catalogChanged {
+				shortcutSetup.publish()
 			}
 			if catalogChanged {
 				results.RefreshCatalog(iconsChanged)

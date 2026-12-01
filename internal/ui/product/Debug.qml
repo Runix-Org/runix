@@ -14,7 +14,7 @@ Item {
         if (name === "shortcut-record") return window.onboarding ? window : settingsWindow
         if (name.indexOf("settings-") === 0 || name.indexOf("network-") === 0
                 || name.indexOf("appearance-") === 0 || name.indexOf("translator-") === 0
-                || name === "shortcut-autostart")
+                || name === "shortcut-autostart" || name === "hotkey-assignments")
             return settingsWindow
         return window
     }
@@ -65,10 +65,14 @@ Item {
     }
     function registerShortcutControls() {
         delete semanticDebug.controls["shortcut-record"]
+        delete semanticDebug.controls["hotkey-assignments"]
         if (!control("shortcut-record")) return
         register("shortcut-record", "button", "Record shortcut", ["focus", "activate"], function() {
             control("shortcut-record").clicked()
         })
+        if (control("hotkey-assignments")) {
+            register("hotkey-assignments", "combobox", "Hotkey assignment", ["focus"])
+        }
     }
     function registerFooterControls() {
 		for (const id of ["search-primary-action", "settings-scale-restart", "appearance-import-cancel",

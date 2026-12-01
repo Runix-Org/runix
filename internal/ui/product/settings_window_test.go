@@ -25,6 +25,10 @@ func (s *settingsWindowSuite) TestConstrainedRankingResetRouteRevealsItsDescript
 	s.runSettingsWindow(rankingResetRevealDriver)
 }
 
+func (s *settingsWindowSuite) TestHotkeyRoutesPreserveAssignmentsAndRejectStaleActions() {
+	s.runSettingsWindow(hotkeyRoutesDriver)
+}
+
 func (s *settingsWindowSuite) runSettingsWindow(driver string) {
 	if runQtTestSubprocess(s.T()) {
 		return
@@ -48,6 +52,11 @@ func (s *settingsWindowSuite) runSettingsWindow(driver string) {
 	s.Require().NoError(os.MkdirAll(config, 0o700))
 	s.Require().NoError(os.WriteFile(filepath.Join(config, "config.json"),
 		[]byte(`{"shortcut_onboarding_dismissed":true}`), 0o600))
+	const assignments = `{"version":3,"assignments":[{"action":"toggle","keysym":106,"modifiers":14},` +
+		`{"action":"command","keysym":107,"modifiers":14,"provider_id":"runix","item_id":"translate"}]}`
+	if driver == hotkeyRoutesDriver {
+		s.Require().NoError(os.WriteFile(filepath.Join(config, "hotkeys.json"), []byte(assignments), 0o600))
+	}
 	original := document
 	defer func() { document = original }()
 	body := bytes.TrimSpace(original)
@@ -59,6 +68,15 @@ func (s *settingsWindowSuite) runSettingsWindow(driver string) {
 		committed, readErr := os.ReadFile(filepath.Join(config, "config.json"))
 		s.Require().NoError(readErr)
 		s.Equal(`{"shortcut_onboarding_dismissed":true}`, string(committed))
+	}
+	if driver == hotkeyRoutesDriver {
+		committed, readErr := os.ReadFile(filepath.Join(config, "hotkeys.json"))
+		s.Require().NoError(readErr)
+		s.Equal(assignments, string(committed), "route selection must preserve every saved assignment")
+	}
+	if driver == hotkeyActionsDriver {
+		_, statErr := os.Stat(filepath.Join(config, "hotkeys.json"))
+		s.ErrorIs(statErr, os.ErrNotExist, "Assign Hotkey navigation must not create assignment intent")
 	}
 }
 
@@ -401,6 +419,66 @@ const rankingResetRevealDriver = `
                 return
             }
             Qt.quit()
+        }
+    }
+}
+`
+
+const hotkeyRoutesDriver = `
+    Timer {
+        interval: 20; running: true; repeat: true
+        property int stage: 0
+        property int ticks: 0
+        property var captured: null
+        property string key: ""
+        function fail(message) { console.error("Hotkey routes stage " + stage + ": " + message); Qt.exit(80 + stage) }
+        onTriggered: {
+            if (++ticks > 300) { fail("timed out"); return }
+            const settings = window.settingsWindow
+            const panel = settings.currentPanel
+            const info = window.shortcutInfo
+            if (!window.shortcutStartupResolved || window.searchInfo.loading || info.busy) return
+            if (info.recording || window.translateOpen) { fail("navigation recorded or executed a command"); return }
+            switch (stage) {
+            case 0:
+                if (!window.requestSettingsRoute("shortcut#command-translate")) { fail("route rejected"); return }
+                stage++; break
+            case 1:
+                if (!settings.visible || !panel || panel.targetId !== "translate"
+                        || info.selected_target.item_id !== "translate") return
+                if (!info.saved || info.saved.item_id !== "translate" || panel.choices.length !== 5) {
+                    fail("wrong assignment projection"); return
+                }
+                captured = settings.contextActions.find(value => value.id === "remove")
+                key = settings.actionContextKey
+                panel.selectionRequested("toggle")
+                stage++; break
+            case 2:
+                if (!panel || panel.targetId !== "toggle" || info.selected_target.action !== "toggle") return
+                if (!info.saved || info.saved.action !== "toggle") { fail("toggle assignment was lost"); return }
+                if (settings.dispatchContextAction(captured, key)) { fail("stale removal accepted"); return }
+                panel.selectionRequested("settings")
+                stage++; break
+            case 3:
+                if (!panel || info.selected_target.item_id !== "settings") return
+                if (info.saved || panel.targetId !== "settings") {
+                    fail("unassigned command used another binding"); return
+                }
+                if (window.requestSettingsRoute("shortcut#command-missing")) { fail("unknown target accepted"); return }
+                if (!window.requestSettingsRoute("general")) { fail("could not leave collection"); return }
+                stage++; break
+            case 4:
+                if (settings.page !== "general") return
+                window.requestSettingsRoute("shortcut#command-translate")
+                stage++; break
+            case 5:
+                if (settings.page !== "shortcut" || !panel || panel.targetId !== "translate"
+                        || info.selected_target.item_id !== "translate") return
+                if (!info.saved || info.saved.item_id !== "translate" || info.assignments.length !== 2) {
+                    fail("reopening changed committed intent"); return
+                }
+                Qt.quit(); break
+            }
         }
     }
 }

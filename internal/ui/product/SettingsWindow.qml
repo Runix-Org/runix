@@ -57,10 +57,12 @@ ApplicationWindow {
         if (searching) return []
         const panel = currentPanel
         if (page === "shortcut") {
-            const info = owner.shortcutInfo, ready = !info.busy && !info.recording
+            const info = owner.shortcutInfo, ready = !info.busy && !info.recording && panel && !panel.selecting
+            const choice = panel ? panel.selectedChoice : null
             const values = []
             if (info.saved) values.push({id: "remove", label: "Remove", enabled: ready, busy: info.busy, destructive: true})
-            values.push({id: "check", label: "Check again", enabled: ready && info.check_again, busy: info.busy})
+            values.push({id: "check", label: "Check again", enabled: ready && info.check_again
+                && (!choice || choice.available), busy: info.busy})
             return values.map(value => Object.assign({}, value, {context: actionContextKey}))
         }
         return panel && panel.contextActions ? panel.contextActions.map(value => Object.assign({}, value,
@@ -304,6 +306,8 @@ ApplicationWindow {
             "formatting-locale": "settings-formatting-locale",
             "reset-search-ranking": "settings-ranking-reset",
             "interface-scale": "settings-interface-scale", "toggle-shortcut": "shortcut-record",
+            "command-settings": "shortcut-record", "command-create-shortcut": "shortcut-record",
+            "command-notifications-history": "shortcut-record", "command-translate": "shortcut-record",
             "default-browser": "settings-default-browser", "proxy-mode": "network-proxy-mode",
             "proxy-configure": "network-proxy-configure", "proxy-status": "network-proxy-status",
             "rate-updates": "settings-calculator-interval", "appearance-mode": "settings-appearance-mode",
@@ -334,7 +338,7 @@ ApplicationWindow {
         if (!inputAllowed || key !== actionContextKey || !captured || captured.context !== key) return false
         const current = baseContextActions.find(value => value.id === captured.id)
         if (!current || !current.enabled || current.busy) return false
-        if (page === "shortcut") owner.shortcutRequest(current.id)
+        if (page === "shortcut") owner.shortcutRequest(current.id, owner.shortcutInfo.selected_target)
         else if (currentPanel && currentPanel.dispatchAction) return currentPanel.dispatchAction(current.id)
         else return false
         return true
@@ -976,7 +980,17 @@ ApplicationWindow {
                     sourceComponent: settings.page === "shortcut" ? runixShortcutSettingsComponent : null
                     onLoaded: {
                         item.info = Qt.binding(function() { return owner.shortcutInfo })
+                        item.aliases = Qt.binding(function() { return owner.aliasInfo.aliases || ({}) })
+                        item.targetId = Qt.binding(function() {
+                            const route = settings.navigation.current ? settings.navigation.current.route : ({})
+                            return route.anchor && route.anchor.indexOf("command-") === 0 ? route.anchor.substring(8) : "toggle"
+                        })
                         item.requested.connect(owner.shortcutRequest)
+                        item.selectionRequested.connect(function(id) {
+                            settings.requestNavigation({action: "route", route: {page: "shortcut",
+                                anchor: id === "toggle" ? "toggle-shortcut" : "command-" + id}})
+                        })
+                        Qt.callLater(item.syncTarget)
                         Qt.callLater(settings.restoreView)
                     }
                 }
