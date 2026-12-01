@@ -183,7 +183,8 @@ FocusScope {
             height: root.rowHeight
             padding: root.rowPadding
             Accessible.name: title
-            Accessible.description: subtitle ? subtitle + ", " + type : type
+            Accessible.description: (subtitle ? subtitle + ", " : "") + type
+                + (pinned ? ", Pinned to Favorites" : "")
             highlighted: root.selectionVisible && index === root.info.selected_index
             enabled: !root.info.loading
             focusPolicy: Qt.NoFocus
@@ -215,7 +216,8 @@ FocusScope {
                     fillMode: Image.PreserveAspectFit
                 }
                 Item {
-                    width: Math.max(0, parent.width - root.iconSize - typeLabel.width - 2 * parent.spacing)
+                    width: Math.max(0, parent.width - root.iconSize - typeLabel.width
+                        - (row.pinned ? pinImage.width + parent.spacing : 0) - 2 * parent.spacing)
                     height: parent.height
                     Label {
                         id: titleLabel
@@ -239,6 +241,23 @@ FocusScope {
                         elide: Text.ElideRight
                         maximumLineCount: 1
                     }
+                }
+                Button {
+                    id: pinImage
+                    visible: row.pinned
+                    enabled: false
+                    focusPolicy: Qt.NoFocus
+                    width: 16
+                    height: 16
+                    padding: 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    display: AbstractButton.IconOnly
+                    icon.source: visible ? favoritePinIcon : ""
+                    icon.width: 16
+                    icon.height: 16
+                    icon.color: activeAppearance.foregrounds["secondary-icon"]
+                    background: null
+                    Accessible.ignored: true
                 }
                 Label {
                     id: typeLabel

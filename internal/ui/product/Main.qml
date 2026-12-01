@@ -151,6 +151,17 @@ ApplicationWindow {
     property var calculatorContext: null
     property var selectedTarget: ({kind: "launchable"})
     readonly property var searchInfo: searchContext ? searchContext.info : ({})
+    property var favoriteInfo: ({known: false, pending: false, operation: 0})
+    Repeater {
+        id: favoriteBridge
+        model: favoriteState
+        delegate: Item {
+            readonly property var info: JSON.parse(model.snapshot)
+            onInfoChanged: window.favoriteInfo = info
+            Component.onCompleted: window.favoriteInfo = info
+            function send(value) { model.command = JSON.stringify(value) }
+        }
+    }
     readonly property var calculatorInfo: calculatorContext && calculatorContext.state
         ? JSON.parse(calculatorContext.state.snapshot) : ({visible: false})
     readonly property var shortcutContext: shortcutPanel.count ? shortcutPanel.itemAt(0) : null
@@ -287,7 +298,8 @@ ApplicationWindow {
         ? JSON.stringify(selectedTarget.kind === "calculator"
             ? ["calculator", calculatorInfo.input_revision, calculatorInfo.result_revision]
             : ["launchable", searchInfo.selected_id, searchInfo.generation,
-                searchInfo.applied_generation, searchInfo.loading])
+                searchInfo.applied_generation, searchInfo.loading, searchInfo.selected_pinned,
+                favoriteInfo.known, favoriteInfo.pending, favoriteInfo.operation])
         : actionSurface === "create-shortcut" ? JSON.stringify([shortcutFormInfo.instance,
             shortcutFormInfo.revision, shortcutFormInfo.busy, shortcutFormInfo.private_supported])
         : actionSurface === "notifications-history" ? (historyPanel.item ? historyPanel.item.actionRevision : "")
@@ -351,6 +363,14 @@ ApplicationWindow {
             const ready = searchInfo.activation_enabled && !searchInfo.loading
             const values = [action("primary", searchInfo.primary_action || "Open item",
                 ready, launchInfo.busy, false, "↵")]
+            if (["desktop", "shortcut", "runix"].indexOf(searchInfo.selected_provider) >= 0) {
+                const pin = action(searchInfo.selected_pinned ? "unpin" : "pin",
+                    searchInfo.selected_pinned ? "Unpin from Favorites" : "Pin to Favorites",
+                    ready && favoriteInfo.known && !shortcutDeletion.busy,
+                    favoriteInfo.pending || launchInfo.busy)
+                pin.busyLabel = "Saving…"
+                values.push(pin)
+            }
             if (isSettingsCommand(searchInfo))
                 values.push(action("configure-settings", "Configure", ready, launchInfo.busy))
             if (searchInfo.selected_provider === "shortcut") {
@@ -397,6 +417,11 @@ ApplicationWindow {
             if (onboarding || !searchContext) return false
             if (current.id === "primary")
                 searchContext.activatePrimary({id: searchInfo.selected_id, generation: searchInfo.applied_generation})
+            else if (current.id === "pin" || current.id === "unpin") {
+                favoriteBridge.itemAt(0).send({id: searchInfo.selected_id,
+                    generation: searchInfo.applied_generation, operation: favoriteInfo.operation,
+                    pinned: current.id === "pin"})
+            }
             else if (shortcutForm.item && (current.id === "edit-shortcut" || current.id === "delete-shortcut")) {
                 prepareConfirmation(window)
                 shortcutForm.item.request(current.id === "edit-shortcut" ? "open-edit" : "open-delete",

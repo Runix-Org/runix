@@ -136,6 +136,53 @@ func (s *SessionSuite) TestFavoritesPublishCommittedOrderAndNotify() {
 	s.True(before.Contains(favorite))
 }
 
+func (s *SessionSuite) TestSetFavoriteRoutesAndPublishesOnlyCommittedChanges() {
+	favorite := launchable.Identity{ProviderID: "desktop", ItemID: "saved.desktop"}
+	other := launchable.Identity{ProviderID: "desktop", ItemID: "other.desktop"}
+	store := &preferenceSessionStore{
+		blockingStore: &blockingStore{
+			loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
+			loads: map[launchable.Identity]Statistics{},
+		},
+		gatedPreferenceStore: newGatedPreferenceStore(),
+	}
+	store.loadResult = []launchable.Identity{favorite}
+	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
+	<-store.gatedPreferenceStore.loadStarted
+	close(store.loadGate)
+	s.Eventually(func() bool { return session.Favorites().Known() }, time.Second, time.Millisecond)
+	close(store.loadRelease)
+	prior := session.Favorites()
+	op, err := session.SetFavorite(other, true)
+	s.Require().NoError(err)
+	s.Equal(uint64(1), op)
+	call := awaitPreference(s.T(), store.writeStart)
+	s.Equal(other, call.id)
+	s.Equal([]launchable.Identity{favorite}, snapshotOrder(session.Favorites()))
+	_, err = session.SetFavorite(favorite, false)
+	s.ErrorIs(err, ErrPreferencesBusy)
+	store.writeResult = []launchable.Identity{favorite, other}
+	close(store.writeGate)
+	s.Eventually(func() bool { return session.Favorites().Contains(other) }, time.Second, time.Millisecond)
+	s.Equal([]launchable.Identity{favorite, other}, snapshotOrder(session.Favorites()))
+	s.Equal([]launchable.Identity{favorite}, snapshotOrder(prior))
+	store.writeGate = make(chan struct{})
+	store.gatedPreferenceStore.writeErr = errors.New("favorite save failed")
+	op, err = session.SetFavorite(other, false)
+	s.Require().NoError(err)
+	s.Equal(uint64(2), op)
+	awaitPreference(s.T(), store.writeStart)
+	_, err = session.SetFavorite(favorite, false)
+	s.ErrorIs(err, ErrPreferencesBusy)
+	close(store.writeGate)
+	s.Eventually(func() bool {
+		return !session.Favorites().Operation().Pending && session.Favorites().Operation().Err != nil
+	}, time.Second, time.Millisecond)
+	s.Equal([]launchable.Identity{favorite, other}, snapshotOrder(session.Favorites()))
+	session.Close()
+	s.Contains(session.Snapshot().Warning, "Favorites could not be saved")
+}
+
 func (s *SessionSuite) TestStartupKeepsLatestLoadedTimeAndOmitsUnknown() {
 	later := launchable.Identity{ProviderID: "desktop", ItemID: "later.desktop"}
 	earlier := launchable.Identity{ProviderID: "desktop", ItemID: "earlier.desktop"}

@@ -46,6 +46,7 @@ type snapshot struct {
 	SelectedIndex     int          `json:"selected_index"`
 	SelectedID        string       `json:"selected_id"`
 	SelectedProvider  string       `json:"selected_provider"`
+	SelectedPinned    bool         `json:"selected_pinned"`
 	SelectedLabel     string       `json:"selected_label"`
 	PrimaryAction     string       `json:"primary_action"`
 	ActivatedID       string       `json:"activated_id"`
@@ -68,6 +69,7 @@ type Adapter struct {
 	activate   func(string, uint64)
 	selected   func(string)
 	stopped    bool
+	revealID   string
 	icons      *icons.Source
 }
 
@@ -75,6 +77,9 @@ type Adapter struct {
 func Install(
 	engine *qml.QQmlApplicationEngine, find search.Find, activate func(string, uint64), source *icons.Source,
 ) (*Adapter, error) {
+	pinIcon := qt.NewQVariant14(source.URL("runix-pin", ""))
+	engine.RootContext().SetContextProperty2("favoritePinIcon", pinIcon)
+	pinIcon.Delete()
 	component := qml.NewQQmlComponent2(engine.QQmlEngine)
 	component.SetParent(engine.QObject)
 	url := qt.NewQUrl3("qrc:/runix/searchview/ResultList.qml")
@@ -218,10 +223,12 @@ func (a *Adapter) selectRow(index int) {
 	a.value.SelectedLabel = ""
 	a.value.PrimaryAction = ""
 	a.value.SelectedProvider = ""
+	a.value.SelectedPinned = false
 	if index >= 0 {
 		a.value.SelectedID = a.records[index].ID
 		a.value.SelectedLabel = displayID(a.records[index])
 		a.value.PrimaryAction = a.records[index].PrimaryAction
+		a.value.SelectedPinned = a.records[index].Pinned
 		if identity, err := launchable.ParseIdentity(a.records[index].ID); err == nil {
 			a.value.SelectedProvider = identity.ProviderID
 		}
@@ -254,6 +261,7 @@ func (a *Adapter) changeQuery(text string) bool {
 	a.value.Query = text
 	a.value.QueryRevision++
 	a.value.Loading = true
+	a.revealID = ""
 	a.selectRow(-1)
 	return true
 }
@@ -271,6 +279,10 @@ func (a *Adapter) resetRows() {
 }
 
 func (a *Adapter) apply(update search.Update) {
+	previousSection := ""
+	if a.value.SelectedIndex >= 0 && a.value.SelectedIndex < len(a.records) {
+		previousSection = a.records[a.value.SelectedIndex].Section
+	}
 	if a.stopped || update.Generation != a.value.Generation {
 		return
 	}
@@ -295,6 +307,11 @@ func (a *Adapter) apply(update search.Update) {
 	a.value.ReceivedMS = update.Received.UnixMilli()
 	a.value.AppliedMS = time.Now().UnixMilli()
 	a.value.LatencyMS = float64(time.Since(update.Received)) / float64(time.Millisecond)
+	if a.revealID != "" && a.revealID == a.value.SelectedID &&
+		(previous != a.value.SelectedIndex || previousSection != a.records[a.value.SelectedIndex].Section) {
+		a.value.RevealRevision++
+	}
+	a.revealID = ""
 	a.publish()
 }
 
@@ -353,6 +370,7 @@ func (a *Adapter) Reset() {
 	a.selectRow(-1)
 	a.value.Query = ""
 	a.value.QueryRevision++
+	a.revealID = ""
 	a.value.Loading = true
 	a.value.Generation = a.controller.Submit("")
 	a.value.ReceivedMS = time.Now().UnixMilli()
@@ -373,6 +391,14 @@ func (a *Adapter) RefreshCatalog(invalidateIcons bool) {
 	a.value.Generation = a.controller.Submit(a.value.Query)
 	a.value.ReceivedMS = time.Now().UnixMilli()
 	a.publish()
+}
+
+// RefreshPreferences refreshes committed pins and reveals a selected item moved between home sections.
+func (a *Adapter) RefreshPreferences(id string) {
+	if id == a.value.SelectedID {
+		a.revealID = id
+	}
+	a.RefreshCatalog(false)
 }
 
 // RefreshIcons invalidates icon URLs and asks the row model to resolve them again.

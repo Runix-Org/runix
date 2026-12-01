@@ -37,6 +37,7 @@ type Session struct {
 	preferenceWarning string
 	view              atomic.Pointer[Snapshot]
 	preferencesView   atomic.Pointer[PreferenceSnapshot]
+	preferences       *Preferences
 	queue             chan SuccessEvent
 	stop              chan struct{}
 	done              chan struct{}
@@ -98,6 +99,18 @@ func (s *Session) Snapshot() *Snapshot { return s.view.Load() }
 // Favorites returns the latest immutable committed preference snapshot.
 func (s *Session) Favorites() *PreferenceSnapshot { return s.preferencesView.Load() }
 
+// SetFavorite accepts a captured full identity and returns its operation ID, not a durability claim.
+func (s *Session) SetFavorite(id launchable.Identity, pinned bool) (uint64, error) {
+	s.mu.Lock()
+	if s.closed || s.preferences == nil {
+		s.mu.Unlock()
+		return 0, ErrClosed
+	}
+	preferences := s.preferences
+	s.mu.Unlock()
+	return preferences.Set(id, pinned)
+}
+
 func (s *Session) publishLocked() {
 	warning := s.warning
 	if s.preferenceWarning != "" {
@@ -131,7 +144,10 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 			snapshot := preferences.Snapshot()
 			s.preferencesView.Store(snapshot)
 			s.mu.Lock()
-			if snapshot.Err() != nil {
+			if snapshot.Operation().Err != nil {
+				s.preferenceWarning = "Favorites could not be saved. Check the state database and try again. " +
+					snapshot.Operation().Err.Error()
+			} else if snapshot.Err() != nil {
 				s.preferenceWarning = "Favorites could not be loaded. Check the state database and restart runix. " +
 					snapshot.Err().Error()
 			} else {
@@ -144,6 +160,11 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 				cb()
 			}
 		})
+		s.mu.Lock()
+		if !s.closed {
+			s.preferences = preferences
+		}
+		s.mu.Unlock()
 		close(preferencesReady)
 	}
 	defer func() {

@@ -5,6 +5,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"maps"
 	"os"
 	"runtime"
 	"sync"
@@ -311,6 +312,8 @@ func Run(args []string, options Options) error {
 	var historyDeliveryMu sync.Mutex
 	historyDeliveryScheduled := false
 	var history *usage.Session
+	var favorites *favoriteAdapter
+	var previousUsage *usage.Snapshot
 	history = usage.NewSession(usage.Environment{
 		StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME"),
 	}, func() {
@@ -339,7 +342,12 @@ func Run(args []string, options Options) error {
 				}
 			}
 			notifyState()
-			if results != nil {
+			currentUsage := history.Snapshot()
+			usageChanged := previousUsage == nil || !maps.Equal(previousUsage.Counts, currentUsage.Counts) ||
+				!maps.Equal(previousUsage.LastSuccess, currentUsage.LastSuccess)
+			previousUsage = currentUsage
+			preferencesChanged := favorites != nil && favorites.refresh()
+			if results != nil && usageChanged && !preferencesChanged {
 				results.RefreshCatalog(false)
 			}
 		})
@@ -478,6 +486,7 @@ func Run(args []string, options Options) error {
 	calculatorUI = installCalculatorView(engine, calculatorRuntime, currencyService, notificationService)
 	networkUI = installNetworkSettings(engine, networkManager, notificationService)
 	launches = installLaunch(engine, results, lifecycle, registry, notificationService)
+	favorites = installFavorites(engine, history, results, registry.Catalog)
 	hiddenShortcutStartup := options.StartHidden && options.InitialOperation == ""
 	shortcutSetup = installShortcuts(ctx, app, engine, hiddenShortcutStartup, func(serial uint32) {
 		if stopped {
