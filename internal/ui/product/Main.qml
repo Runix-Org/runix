@@ -90,39 +90,169 @@ ApplicationWindow {
         updateConfirmationAvailability()
     }
     property bool onboarding: false
-    property bool historyOpen: false
+    property var screenStack: [{id: 1, type: "search", state: null}]
+    property int nextScreenInstance: 2
+    readonly property var currentScreen: screenStack.length
+        ? {id: screenStack[screenStack.length - 1].id, type: screenStack[screenStack.length - 1].type}
+        : {id: 0, type: "search"}
+    readonly property bool historyOpen: currentScreen.type === "notifications-history"
     property int historyRequestEpoch: -1
-    property bool translateOpen: false
+    readonly property bool translateOpen: currentScreen.type === "translate" || currentScreen.type === "translate-comparison"
     readonly property var translateInfo: translatePanel.item ? translatePanel.item.info : ({active: false})
     readonly property bool translationPopupActive: !!translatePanel.item && translatePanel.item.popupOpen
-    function closeActions() {
-        if (actionPanel.item && actionPanel.item.opened) actionPanel.item.close(true)
+    property var pendingScreenRestore: null
+    function screenEntryAllowed(type) {
+        return window.visible && !onboarding && !confirmationActive && !nativePopupActive
+            && !translationPopupActive && !notificationFocused && !shortcutInfo.recording
+            && !(settingsWindow && settingsWindow.nativePopupActive)
+            && !(currentScreen.type === "shortcut-form" && shortcutFormInfo.busy)
+            && !(currentScreen.type === "alias-editor" && aliasFormInfo.busy)
+            && !screenStack.some(entry => entry.type === type)
     }
-    function openTranslateFromCommand(initialText) {
-        if (!window.visible || translateOpen || historyOpen || shortcutFormOpen || aliasFormOpen || onboarding
-                || confirmationActive || nativePopupActive || notificationFocused || shortcutInfo.recording
-                || translationPopupActive
-                || !translatePanel.item) return false
-        useFeedbackHost(window)
-        translatePanel.item.request("open", {text: initialText || ""})
-        if (!translatePanel.item.info.active) return false
-        translateOpen = true
+    function currentFocusControl() {
+        return aliasFormOpen && aliasForm.item ? aliasForm.item.focusControl
+            : shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
+            : translateOpen && translatePanel.item ? translatePanel.item.focusControl
+            : historyOpen && historyPanel.item ? historyPanel.item.focusControl
+            : onboarding && onboardingShortcut.item ? onboardingShortcut.item.actionFocusControl
+            : searchContext ? searchContext.queryControl : null
+    }
+    function captureScreenState() {
+        closeActions()
+        const focus = usableFocus(window.activeFocusItem) ? window.activeFocusItem : currentFocusControl()
+        const scroll = []
+        for (let item = focus; item && item !== window.contentItem; item = item.parent)
+            if (item.contentY !== undefined && item.contentX !== undefined)
+                scroll.push({item: item, x: item.contentX, y: item.contentY})
+        const state = {focus: focus, scroll: scroll,
+            editor: focus && focus.cursorPosition !== undefined
+                ? {cursor: focus.cursorPosition, start: focus.selectionStart, end: focus.selectionEnd} : null}
+        if (currentScreen.type === "search" && resultsItem()) {
+            const list = resultsItem()
+            list.captureViewport()
+            state.search = {query: searchInfo.query, selected: searchInfo.selected_id,
+                index: searchInfo.selected_index, anchor: list.viewportAnchor, target: selectedTarget}
+        } else if (translateOpen && translatePanel.item) {
+            state.translation = translatePanel.item.captureViewState()
+        } else if (historyOpen && historyPanel.item) {
+            state.history = historyPanel.item.captureViewState()
+        }
+        return state
+    }
+    function resultsItem() {
+        if (!searchContext) return null
+        const loader = searchContext.children.find(child => child.objectName === "search-results")
+        return loader ? loader.item : null
+    }
+    function restoreScreenState(instanceID, state) {
+        if (!window.visible || currentScreen.id !== instanceID || confirmationActive || nativePopupActive
+                || notificationFocused || settingsWindow && settingsWindow.active) return
+        if (state && state.search && searchInfo.loading) {
+            pendingScreenRestore = {id: instanceID, state: state}
+            return
+        }
+        pendingScreenRestore = null
+        restoreFormOrSearchFocus()
+        if (!state) return
+        if (state.search && resultsItem() && state.search.query === searchInfo.query) {
+            const saved = state.search
+            const index = searchInfo.row_ids.indexOf(saved.selected)
+            const nearest = index >= 0 ? index : Math.min(Math.max(0, saved.index), searchInfo.row_ids.length - 1)
+            if (nearest >= 0) resultsItem().select(nearest)
+            selectedTarget = saved.target.kind === "calculator" && calculatorInfo.visible
+                ? saved.target : {kind: "launchable"}
+            resultsItem().viewportAnchor = saved.anchor
+            resultsItem().restoreViewport()
+        }
+        if (state.history && historyPanel.item) historyPanel.item.restoreViewState(state.history)
+        if (state.translation && translatePanel.item) translatePanel.item.restoreViewState(state.translation)
+        const focus = usableFocus(state.focus) ? state.focus : currentFocusControl()
+        if (focus && usableFocus(focus)) {
+            focus.forceActiveFocus(Qt.OtherFocusReason)
+            if (state.editor && focus === state.focus) {
+                const editor = state.editor
+                if (editor.start !== undefined && editor.start !== editor.end)
+                    focus.select(editor.cursor === editor.start ? editor.end : editor.start,
+                        editor.cursor === editor.start ? editor.start : editor.end)
+                else focus.cursorPosition = editor.cursor
+            }
+        }
+        for (const scroll of state.scroll)
+            if (scroll.item) { scroll.item.contentX = scroll.x; scroll.item.contentY = scroll.y }
+    }
+    function scheduleScreenRestore(state) {
+        const instance = currentScreen.id
+        Qt.callLater(function() { window.restoreScreenState(instance, state) })
+    }
+    onSearchInfoChanged: {
+        if (pendingScreenRestore && !searchInfo.loading) {
+            const pending = pendingScreenRestore
+            pendingScreenRestore = null
+            Qt.callLater(function() { window.restoreScreenState(pending.id, pending.state) })
+        }
+    }
+    function pushScreen(type, domainInstance) {
+        if (!["notifications-history", "shortcut-form", "alias-editor", "translate", "translate-comparison"].includes(type)
+                || !screenEntryAllowed(type)) return 0
+        const callerState = captureScreenState()
+        const entries = screenStack.slice()
+        entries[entries.length - 1] = Object.assign({}, entries[entries.length - 1], {state: callerState})
+        const instance = nextScreenInstance++
+        entries.push({id: instance, type: type, domainInstance: domainInstance, state: null})
+        pendingScreenRestore = null
+        screenStack = entries
+        actionEpoch++
+        scheduleScreenRestore(null)
+        return instance
+    }
+    function popScreen(instanceID) {
+        if (screenStack.length <= 1 || currentScreen.id !== instanceID) return false
+        const removed = currentScreen
+        screenStack = screenStack.slice(0, -1)
+        actionEpoch++
+        if (removed.type === "translate" && translatePanel.item) translatePanel.item.request("end")
+        scheduleScreenRestore(screenStack[screenStack.length - 1].state)
         return true
     }
-    function backFromTranslate() {
-        if (actionPanel.item && actionPanel.item.opened) actionPanel.item.close(true)
-        if (translatePanel.item) translatePanel.item.request("end")
-        translateOpen = false
+    function syncFormScreen(type, info) {
+        const entry = screenStack.find(screen => screen.type === type)
+        if (info.active) {
+            if (!entry) pushScreen(type, info.instance)
+            return
+        }
+        if (!entry || entry.domainInstance !== info.instance) return
+        if (currentScreen.id === entry.id) popScreen(entry.id)
+        else screenStack = screenStack.filter(screen => screen.id !== entry.id)
     }
-    onTranslateOpenChanged: {
-        actionEpoch++
-        Qt.callLater(window.restoreFormOrSearchFocus)
+    function requestScreenExit(instanceID) {
+        if (instanceID !== undefined && instanceID !== currentScreen.id || !window.visible
+                || onboarding || confirmationActive || nativePopupActive || translationPopupActive
+                || notificationFocused || shortcutInfo.recording) return false
+        if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return true }
+        if (currentScreen.type === "shortcut-form") return leaveShortcutForm()
+        if (currentScreen.type === "alias-editor") return aliasForm.item && aliasForm.item.cancel()
+        if (currentScreen.type === "search") { requestVisibility("hide"); return true }
+        return popScreen(currentScreen.id)
     }
-    property var pendingDesktopNotification: null
+    function openTranslationComparison(run) {
+        return currentScreen.type === "translate" && run > 0 && pushScreen("translate-comparison", run) !== 0
+    }
+    function closeActions() {
+        if (actionPanel.item && actionPanel.item.opened) actionPanel.item.close(window.visible)
+    }
+    function openTranslateFromCommand(initialText) {
+        if (!translatePanel.item || !screenEntryAllowed("translate")) return false
+        const instance = pushScreen("translate")
+        if (!instance) return false
+        useFeedbackHost(window)
+        translatePanel.item.request("open", {text: initialText || ""})
+        if (translatePanel.item.info.active) return true
+        popScreen(instance)
+        return false
+    }
     function canRequestDesktopNotification() {
         return !onboarding && !aliasFormOpen && !shortcutInfo.recording && !confirmationActive && !nativePopupActive
-            && !shortcutFormOpen && !launchInfo.busy && !notificationFocused
-            && !translationPopupActive
+            && !shortcutFormOpen && !launchInfo.busy && !notificationFocused && !translationPopupActive
             && !(actionPanel.item && actionPanel.item.opened)
             && !(settingsWindow && settingsWindow.nativePopupActive)
             && !(settingsWindow && settingsWindow.actionsPanel && settingsWindow.actionsPanel.opened)
@@ -131,49 +261,39 @@ ApplicationWindow {
         if (!canRequestDesktopNotification()) return false
         const request = {id: id, revision: revision, epoch: actionEpoch}
         useFeedbackHost(settingsOpen ? settingsWindow : window)
-        if (feedbackHost.visible) {
-            return notifications.item && notifications.item.openDesktopDetails(id, revision)
-        }
+        if (feedbackHost.visible) return notifications.item && notifications.item.openDesktopDetails(id, revision)
         pendingDesktopNotification = request
         return true
     }
     function completeDesktopNotification() {
         const request = pendingDesktopNotification
         pendingDesktopNotification = null
-        if (!request || request.epoch !== actionEpoch || !feedbackHost.visible
-                || !canRequestDesktopNotification()) return false
+        if (!request || request.epoch !== actionEpoch || !feedbackHost.visible || !canRequestDesktopNotification())
+            return false
         return notifications.item && notifications.item.openDesktopDetails(request.id, request.revision)
     }
 
+    property var pendingDesktopNotification: null
+    
+
     readonly property var historyInfo: historyPanel.item ? historyPanel.item.info : ({})
-    function canOpenHistory() {
-        return window.visible && !translateOpen && !historyOpen && !aliasFormOpen && !onboarding && !shortcutInfo.recording
-            && !confirmationActive && !nativePopupActive && !shortcutFormOpen && !notificationFocused
-    }
     function openNotificationsHistoryFromCommand() {
-        if (!canOpenHistory() || historyRequestEpoch >= 0 && historyRequestEpoch !== actionEpoch) return false
+        if (historyRequestEpoch >= 0 && historyRequestEpoch !== actionEpoch) return false
         historyRequestEpoch = -1
+        if (!screenEntryAllowed("notifications-history")) return false
         useFeedbackHost(window)
-        historyOpen = true
-        return true
+        return pushScreen("notifications-history") !== 0
     }
     function requestNotificationsHistory() {
-        if (!window.visible || historyOpen || aliasFormOpen || onboarding || shortcutInfo.recording
-                || confirmationActive || nativePopupActive || launchInfo.busy) return false
+        if (!window.visible || historyOpen || onboarding || shortcutInfo.recording || confirmationActive
+                || nativePopupActive || translationPopupActive || launchInfo.busy
+                || shortcutFormInfo.busy && shortcutFormOpen || aliasFormInfo.busy && aliasFormOpen) return false
         if (notifications.item && notifications.item.expanded) notifications.item.closeDetails()
-        if (shortcutFormOpen) return leaveShortcutForm("notifications-history")
-        if (translateOpen) backFromTranslate()
-        if (!canOpenHistory()) return false
+        if (!screenEntryAllowed("notifications-history")) return false
+        closeActions()
         historyRequestEpoch = actionEpoch
         launchRepeater.itemAt(0).send({action: "notifications-history"})
         return true
-    }
-    function backFromHistory() {
-        historyOpen = false
-    }
-    onHistoryOpenChanged: {
-        actionEpoch++
-        Qt.callLater(window.restoreFormOrSearchFocus)
     }
     property var shortcutInfo: ({busy: true, onboarding: false, available: false})
     property var searchContext: null
@@ -182,6 +302,7 @@ ApplicationWindow {
     property var calculatorPresentation: ({visible: false})
     property string presentedTargetKind: "launchable"
     property var searchFooterActions: []
+
     readonly property var searchInfo: searchContext ? searchContext.info : ({})
     property var favoriteInfo: ({known: false, pending: false, operation: 0})
     property var aliasInfo: ({known: false, pending: false, operation: 0})
@@ -244,8 +365,10 @@ ApplicationWindow {
     readonly property var shortcutContext: shortcutPanel.count ? shortcutPanel.itemAt(0) : null
     readonly property var shortcutFormInfo: shortcutForm.item ? shortcutForm.item.info : ({active: false})
     readonly property var aliasFormInfo: aliasForm.item ? aliasForm.item.info : ({active: false})
-    readonly property bool aliasFormOpen: !!aliasFormInfo.active
-    readonly property bool shortcutFormOpen: !!shortcutFormInfo.active
+    readonly property bool aliasFormOpen: currentScreen.type === "alias-editor"
+    readonly property bool shortcutFormOpen: currentScreen.type === "shortcut-form"
+    onAliasFormInfoChanged: syncFormScreen("alias-editor", aliasFormInfo)
+    onShortcutFormInfoChanged: syncFormScreen("shortcut-form", shortcutFormInfo)
     readonly property var shortcutDeletion: shortcutFormInfo.deletion || ({active: false, busy: false})
     readonly property string shortcutFormLabel: shortcutFormInfo.editing ? "Edit shortcut" : "Create shortcut"
     readonly property string aliasFormLabel: aliasFormInfo.editing ? "Edit Alias" : "Assign Alias"
@@ -321,45 +444,29 @@ ApplicationWindow {
         if (decisionHost === window) launcher.query = confirmationDialog.item.cancelControl
     }
     function openShortcutFormFromCommand() {
-        if (!window.visible || translateOpen || historyOpen || onboarding || shortcutFormOpen || aliasFormOpen || confirmationActive
-                || nativePopupActive || !shortcutForm.item || shortcutInfo.recording) return false
+        if (!shortcutForm.item || shortcutFormInfo.active || !screenEntryAllowed("shortcut-form")) return false
         shortcutForm.item.request("open")
         return shortcutFormOpen
     }
-    function leaveShortcutForm(route, reopenSettings) {
-        if (confirmationActive || confirmationBlocked) return false
-        if (actionPanel.item && actionPanel.item.opened) actionPanel.item.close(true)
+    function leaveShortcutForm() {
+        if (!shortcutFormOpen || shortcutFormInfo.busy || confirmationActive || confirmationBlocked) return false
+        closeActions()
         prepareConfirmation(window)
         updateConfirmationAvailability()
-        if (!shortcutFormOpen || shortcutFormInfo.busy) return false
-        pendingSettingsReopen = !!reopenSettings
-        return shortcutForm.item.request("leave", {navigation: route || "back"})
+        return shortcutForm.item.request("leave", {navigation: "back"})
     }
     function restoreFormOrSearchFocus() {
         launcher.query = confirmationActive && confirmationDialog.item ? confirmationDialog.item.cancelControl
-            : aliasFormOpen && aliasForm.item ? aliasForm.item.focusControl
-            : shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
-            : translateOpen && translatePanel.item ? translatePanel.item.focusControl
-            : historyOpen && historyPanel.item ? historyPanel.item.focusControl
-            : onboarding && onboardingShortcut.item ? onboardingShortcut.item.actionFocusControl
-            : searchContext ? searchContext.queryControl : null
+            : currentFocusControl()
         if (window.visible && !confirmationActive && !nativePopupActive && !notificationFocused
-                && !shortcutInfo.recording && !(settingsWindow && settingsWindow.nativePopupActive)
+                && !shortcutInfo.recording && !(settingsWindow && (settingsWindow.nativePopupActive || settingsWindow.active))
                 && usableFocus(launcher.query)) launcher.query.forceActiveFocus()
-    }
-    onAliasFormOpenChanged: {
-        actionEpoch++
-        Qt.callLater(window.restoreFormOrSearchFocus)
-    }
-    onShortcutFormOpenChanged: {
-        actionEpoch++
-        Qt.callLater(window.restoreFormOrSearchFocus)
     }
     property int actionEpoch: 0
     readonly property string actionSurface: notificationFocused ? "notification-details"
-        : aliasFormOpen ? "alias-editor" : shortcutFormOpen ? "create-shortcut" : translateOpen ? "translate"
-        : historyOpen ? "notifications-history"
-        : onboarding ? "shortcut" : "search"
+        : onboarding ? "shortcut"
+        : currentScreen.type === "shortcut-form" ? "create-shortcut"
+        : currentScreen.type === "translate-comparison" ? "translate" : currentScreen.type
     // Modal scrims opt into the guard; they remain above this nonmodal overlay.
     Overlay.modal: Rectangle {
         property bool runixModalGuard: true
@@ -659,7 +766,7 @@ ApplicationWindow {
         shortcutRequest("startup")
     }
     function openSettingsFromCommand() {
-        if (!window.visible || historyOpen || onboarding || shortcutInfo.recording) return false
+        if (!window.visible || onboarding || shortcutInfo.recording) return false
         return requestSettingsRoute()
     }
     property string pendingSettingsRoute: ""
@@ -668,10 +775,11 @@ ApplicationWindow {
     function requestSettingsRoute(section, target) {
         const reopen = section === undefined
         if (reopen) section = "general"
-        if (!section || aliasFormOpen || shortcutInfo.recording || confirmationActive || nativePopupActive
-                || translationPopupActive || settingsWindow && settingsWindow.nativePopupActive) return false
+        if (!section || shortcutInfo.recording || confirmationActive || nativePopupActive
+                || translationPopupActive || settingsWindow && settingsWindow.nativePopupActive
+                || shortcutFormOpen && shortcutFormInfo.busy || aliasFormOpen && aliasFormInfo.busy) return false
         if (shortcutStartupResolved && onboarding) return false
-        if (shortcutFormOpen) return leaveShortcutForm(section, reopen)
+        closeActions()
         pendingSettingsRoute = section
         pendingSettingsTarget = target === undefined ? null : target
         pendingSettingsReopen = reopen
@@ -685,7 +793,6 @@ ApplicationWindow {
         pendingSettingsRoute = ""
         pendingSettingsTarget = null
         pendingSettingsReopen = false
-        if (section === "notifications-history") return requestNotificationsHistory()
         const destination = section.split("#")
         const route = reopen && settingsWindow.navigation.current
             ? settingsWindow.navigation.current.route : {page: destination[0], anchor: destination[1] || ""}
@@ -704,11 +811,20 @@ ApplicationWindow {
         Qt.callLater(window.restoreConfirmationFocus)
     }
     onVisibleChanged: {
-        if (!visible && translateOpen) backFromTranslate()
-        if (visible && aliasFormOpen && aliasForm.item) Qt.callLater(aliasForm.item.ensureFocus)
+        if (!visible) {
+            const entries = screenStack.slice()
+            entries[entries.length - 1] = Object.assign({}, entries[entries.length - 1], {state: captureScreenState()})
+            screenStack = entries
+        }
+        if (!visible && screenStack.some(screen => screen.type === "translate")) {
+            screenStack = screenStack.filter(screen => screen.type !== "translate" && screen.type !== "translate-comparison")
+            actionEpoch++
+            pendingScreenRestore = null
+            if (translatePanel.item) translatePanel.item.request("end")
+        }
+        if (visible) scheduleScreenRestore(screenStack[screenStack.length - 1].state)
         if (visible) Qt.callLater(window.completeDesktopNotification)
         if (!visible && (!settingsWindow || !settingsWindow.active)) shortcutRequest("cancel")
-        if (!visible && pendingSettingsRoute === "notifications-history") pendingSettingsRoute = ""
         updateConfirmationAvailability()
         updateNotificationVisibility()
         if (!visible && decisionHost === window && confirmationDialog.item) {
@@ -774,16 +890,7 @@ ApplicationWindow {
             if (window.shortcutInfo.recording) return
             if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return }
             if (notifications.item && notifications.item.closeFocusedDetails()) return
-            if (window.aliasFormOpen) { aliasForm.item.cancel(); return }
-            if (window.translateOpen) {
-                if (translatePanel.item && translatePanel.item.backFromComparison()) return
-                window.backFromTranslate()
-                return
-            }
-            if (window.historyOpen) { window.backFromHistory(); return }
-            if (window.shortcutFormOpen) { window.leaveShortcutForm(null); return }
-            if (window.onboarding) return
-            window.requestVisibility("hide")
+            window.requestScreenExit(window.currentScreen.id)
         }
     }
     Shortcut {
@@ -886,13 +993,7 @@ ApplicationWindow {
                 enabled: (!window.shortcutFormOpen || !window.shortcutFormInfo.busy)
                     && (!window.aliasFormOpen || !window.aliasFormInfo.busy)
                     && (!window.translateOpen || window.actionInputAllowed)
-                onClicked: {
-                    if (window.translateOpen && translatePanel.item && translatePanel.item.backFromComparison()) return
-                    if (window.translateOpen) window.backFromTranslate()
-                    else if (window.historyOpen) window.backFromHistory()
-                    else if (window.aliasFormOpen) aliasForm.item.cancel()
-                    else window.leaveShortcutForm(null)
-                }
+                onClicked: window.requestScreenExit(window.currentScreen.id)
             }
         }
         Loader {
@@ -940,9 +1041,6 @@ ApplicationWindow {
                         && !(settingsWindow && settingsWindow.nativePopupActive)
                 })
             }
-            onVisibleChanged: {
-                if (visible && item) Qt.callLater(item.ensureFocus)
-            }
         }
         Loader {
             id: shortcutForm
@@ -959,18 +1057,9 @@ ApplicationWindow {
                     return window.visible && shortcutForm.visible && !window.confirmationActive && !window.nativePopupActive
                 })
                 item.navigationRequested.connect(function(route) {
-                    if (route === "back") return
-                    if (route === "notifications-history") {
-                        window.pendingSettingsRoute = route
-                        window.applySettingsRoute()
-                        return
-                    }
-                    window.pendingSettingsRoute = route
-                    window.applySettingsRoute()
+                    if (route !== "back") return
+                    window.syncFormScreen("shortcut-form", item.info)
                 })
-            }
-            onVisibleChanged: {
-                if (visible && item) Qt.callLater(window.restoreFormOrSearchFocus)
             }
         }
         Loader {
@@ -1219,22 +1308,10 @@ ApplicationWindow {
                                 })
                                 updateFocus()
                             }
-                            function updateFocus() {
-                                launcher.query = window.confirmationActive && confirmationDialog.item
-                                    ? confirmationDialog.item.cancelControl
-                                    : window.shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
-                                    : window.translateOpen && translatePanel.item ? translatePanel.item.focusControl
-                                    : window.historyOpen && historyPanel.item ? historyPanel.item.focusControl
-                                    : window.onboarding && onboardingShortcut.item
-                                        ? onboardingShortcut.item.actionFocusControl : item
-                                if (window.visible && !window.confirmationActive && !window.nativePopupActive
-                                        && window.usableFocus(launcher.query)) launcher.query.forceActiveFocus()
-                            }
+                            function updateFocus() { window.restoreFormOrSearchFocus() }
                             Connections {
                                 target: window
                                 function onSearchResetSignalChanged() { search.resetSearch() }
-                                function onHistoryOpenChanged() { query.updateFocus() }
-                                function onTranslateOpenChanged() { query.updateFocus() }
                                 function onOnboardingChanged() { query.updateFocus() }
                             }
                         }

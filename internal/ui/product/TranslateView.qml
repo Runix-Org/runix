@@ -28,11 +28,9 @@ Item {
         }
     }
     property var owner: null
-    property bool comparisonMode: false
-    onComparisonModeChanged: Qt.callLater(function() {
-        if (page.contentItem) page.contentItem.contentY = 0
-        if (comparisonMode) comparisonScroll.forceActiveFocus(Qt.OtherFocusReason)
-    })
+    readonly property bool comparisonMode: !!owner && !!owner.currentScreen
+        && owner.currentScreen.type === "translate-comparison"
+    property int comparisonRequestedRun: 0
     property var snapshotInfo: ({active: false, contextKey: "", source: "", result: "", actions: []})
     readonly property var info: snapshotInfo
     readonly property bool popupOpen: !!providerPickerLoader.item && providerPickerLoader.item.opened
@@ -48,7 +46,7 @@ Item {
         })
     }
     readonly property string contextKey: String(info.contextKey || "")
-    readonly property Item focusControl: sourceEditor.item
+    readonly property Item focusControl: comparisonMode ? comparisonScroll : sourceEditor.item
     property bool applyingSnapshot: false
     property string observedSource: ""
     property Item footerControl: null
@@ -68,15 +66,20 @@ Item {
         }
     }
 
+    function isCurrentTranslate(instanceID) {
+        return !!owner && owner.visible && owner.currentScreen
+            && owner.currentScreen.type === "translate" && !(owner.settingsWindow && owner.settingsWindow.active)
+            && (instanceID === undefined || owner.currentScreen.id === instanceID)
+    }
     function updateSnapshot(value) {
         const nextSource = String(value.source || "")
         const previousActive = !!info.active
         const previousRun = Number(info.comparison && info.comparison.run || 0)
         const sourceChanged = nextSource !== observedSource
-        if (!value.active || !previousActive || Number(value.comparison && value.comparison.run || 0) === 0)
-            comparisonMode = false
-        if (Number(value.comparison && value.comparison.run || 0) > 0
-                && previousRun !== Number(value.comparison.run)) comparisonMode = true
+        const run = Number(value.comparison && value.comparison.run || 0)
+        if (!value.active || !previousActive || run === 0) {
+            comparisonRequestedRun = 0
+        }
         applyingSnapshot = true
         snapshotInfo = value
         if (sourceChanged && sourceEditor.item && sourceEditor.item.text !== nextSource) {
@@ -92,26 +95,88 @@ Item {
         if (resultEditor.item && resultEditor.item.text !== String(value.result || ""))
             resultEditor.item.text = String(value.result || "")
         applyingSnapshot = false
-        if (value.active && !previousActive) Qt.callLater(root.focusSource)
+        if (run === 0 && previousRun > 0 && comparisonMode && owner.screenStack.length > 1) {
+            const screen = owner.screenStack[owner.screenStack.length - 1]
+            if (screen.domainInstance === previousRun) owner.popScreen(screen.id)
+        }
+        if (run > 0 && previousRun !== run && isCurrentTranslate()
+                && comparisonRequestedRun !== run && owner.openTranslationComparison) {
+            comparisonRequestedRun = run
+            owner.openTranslationComparison(run)
+        }
+        if (value.active && !previousActive) {
+            const instanceID = owner && owner.currentScreen ? owner.currentScreen.id : ""
+            Qt.callLater(function() {
+                if (root.isCurrentTranslate(instanceID)) root.focusSource()
+            })
+        }
         const sequence = String(value.effectSequence || "")
         if (sequence !== observedEffect) {
             observedEffect = sequence
             if (value.active && value.effect) {
                 const effect = value.effect
                 const key = String(value.contextKey)
+                const instanceID = owner && owner.currentScreen ? owner.currentScreen.id : ""
                 Qt.callLater(function() {
-                    if (root.info.active && root.contextKey === key && root.observedEffect === sequence)
+                    if (root.isCurrentTranslate(instanceID) && root.info.active && root.contextKey === key
+                            && root.observedEffect === sequence)
                         root.applyEffect(effect)
                 })
             }
         }
     }
-
     function backFromComparison() {
-        if (!comparisonMode) return false
-        comparisonMode = false
-        Qt.callLater(root.focusSource)
-        return true
+        return comparisonMode && owner && owner.requestScreenExit
+            ? owner.requestScreenExit(owner.currentScreen.id) : false
+    }
+    function captureViewState() {
+        const source = sourceEditor.item
+        return {sourceSelectionStart: source ? source.selectionStart : 0,
+            sourceSelectionEnd: source ? source.selectionEnd : 0,
+            sourceScrollY: sourceScroll.contentItem ? sourceScroll.contentItem.contentY : 0,
+            resultScrollY: resultScroll.contentItem ? resultScroll.contentItem.contentY : 0,
+            pageScrollY: page.contentItem ? page.contentItem.contentY : 0,
+            focus: source && source.activeFocus ? "source" : resultEditor.item && resultEditor.item.activeFocus ? "result" : "",
+            sourceCursor: source ? source.cursorPosition : 0,
+            resultCursor: resultEditor.item ? resultEditor.item.cursorPosition : 0,
+            resultSelectionStart: resultEditor.item ? resultEditor.item.selectionStart : 0,
+            resultSelectionEnd: resultEditor.item ? resultEditor.item.selectionEnd : 0}
+    }
+    function restoreViewState(state) {
+        if (!state || !sourceEditor.item) return
+        const instanceID = owner && owner.currentScreen ? owner.currentScreen.id : ""
+        Qt.callLater(function() {
+            if (!root.isCurrentTranslate(instanceID) || root.comparisonMode || !sourceEditor.item) return
+            const editor = sourceEditor.item
+            const length = editor.length
+            const start = Math.max(0, Math.min(Number(state.sourceSelectionStart) || 0, length))
+            const end = Math.max(0, Math.min(Number(state.sourceSelectionEnd) || 0, length))
+            const cursor = Math.max(0, Math.min(Number(state.sourceCursor) || 0, length))
+            if (start !== end) editor.select(cursor === start ? end : start, cursor === start ? start : end)
+            else editor.cursorPosition = cursor
+            if (sourceScroll.contentItem) sourceScroll.contentItem.contentY = state.sourceScrollY || 0
+            if (resultScroll.contentItem) resultScroll.contentItem.contentY = state.resultScrollY || 0
+            if (page.contentItem) page.contentItem.contentY = state.pageScrollY || 0
+            const result = resultEditor.item
+            if (result && state.focus === "result") {
+                const resultLength = result.length
+                const resultStart = Math.max(0, Math.min(Number(state.resultSelectionStart) || 0, resultLength))
+                const resultEnd = Math.max(0, Math.min(Number(state.resultSelectionEnd) || 0, resultLength))
+                const resultCursor = Math.max(0, Math.min(Number(state.resultCursor) || 0, resultLength))
+                if (resultStart !== resultEnd)
+                    result.select(resultCursor === resultStart ? resultEnd : resultStart,
+                        resultCursor === resultStart ? resultStart : resultEnd)
+                else result.cursorPosition = resultCursor
+            }
+            if (state.focus === "source") editor.forceActiveFocus(Qt.OtherFocusReason)
+            else if (result && state.focus === "result") result.forceActiveFocus(Qt.OtherFocusReason)
+        })
+    }
+    function inspectViewState() {
+        const state = captureViewState()
+        return {sourceCursor: state.sourceCursor, sourceSelectionStart: state.sourceSelectionStart,
+            sourceSelectionEnd: state.sourceSelectionEnd, sourceScrollY: state.sourceScrollY,
+            resultScrollY: state.resultScrollY, pageScrollY: state.pageScrollY}
     }
     function applyEffect(effect) {
         if (effect === "paste-source" && sourceEditor.item) {
@@ -144,7 +209,7 @@ Item {
         stateBridge.itemAt(0).send("edit", {text: editor.text, preedit: editor.inputMethodComposing})
     }
     function focusSource() {
-        if (!info.active || popupOpen || !sourceEditor.item) return
+        if (!isCurrentTranslate() || popupOpen || !sourceEditor.item) return
         sourceEditor.item.forceActiveFocus(Qt.OtherFocusReason)
     }
     function reveal(control, viewport, scroller) {

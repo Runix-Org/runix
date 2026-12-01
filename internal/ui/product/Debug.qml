@@ -352,6 +352,8 @@ Item {
                         : window.translateOpen ? (comparisonOpen ? "translate-comparison" : "translate")
                         : window.historyOpen ? "notifications-history" : "search",
                     ready: window.shortcutStartupResolved,
+                    navigation: {current_id: window.currentScreen.id, current_type: window.currentScreen.type,
+                        stack: window.screenStack.map(function(screen) { return {id: screen.id, type: screen.type} })},
                     search: results ? results.inspect() : null,
                     ranking_reset: window.rankingResetInfo,
                     calculator: window.calculatorInfo,
@@ -365,6 +367,8 @@ Item {
                             items: (window.translateInfo.comparison && window.translateInfo.comparison.items || []).map(function(item) {
                                 return {provider: item.provider, state: item.state}
                             })}},
+                    translation_view: translatePanel && translatePanel.inspectViewState
+                        ? translatePanel.inspectViewState() : null,
                     selected_target: window.selectedTarget,
                     actions: control("context-actions-panel") ? control("context-actions-panel").inspect() : null,
                     confirmation: control("confirmation-dialog") ? control("confirmation-dialog").inspect() : null,
@@ -461,7 +465,9 @@ Item {
         }
         registerFooterControls()
         registerAliasFormControls()
+        registerShortcutFormControls()
         registerTranslateControls()
+        registerHistoryControls()
         const confirmation = control("confirmation-dialog")
         semanticDebug.registerControl("confirmation-cancel", confirmation.cancelControl,
                                       "button", "Cancel confirmation", ["focus"], null, false)

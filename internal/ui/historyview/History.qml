@@ -38,6 +38,27 @@ FocusScope {
     property string warning: ""
     property var focusTarget: searchField
     readonly property var selectedEntry: entries.find(entry => entry.id === selectedID) || null
+    function captureViewState() {
+        const index = list.indexAt(0, list.contentY)
+        const row = index >= 0 ? list.itemAtIndex(index) : null
+        return {selected: selectedID, index: list.currentIndex,
+            anchor: index >= 0 && index < entries.length ? entries[index].id : 0,
+            anchorIndex: index, offset: row ? list.contentY - row.y : 0}
+    }
+    function restoreViewState(state) {
+        if (!state || !interactionActive) return
+        const selected = entries.findIndex(entry => entry.id === state.selected)
+        const nearest = selected >= 0 ? selected : Math.min(Math.max(0, state.index), entries.length - 1)
+        selectedID = nearest >= 0 ? entries[nearest].id : 0
+        const anchor = entries.findIndex(entry => entry.id === state.anchor)
+        const index = anchor >= 0 ? anchor : Math.min(Math.max(0, state.anchorIndex), entries.length - 1)
+        if (index < 0) return
+        list.positionViewAtIndex(index, ListView.Beginning)
+        list.forceLayout()
+        const row = list.itemAtIndex(index)
+        if (row) list.contentY = Math.max(list.originY, Math.min(row.y + state.offset,
+            list.originY + Math.max(0, list.contentHeight - list.height)))
+    }
 
     function send(op, entry, value) {
         const item = bridge.itemAt(0)

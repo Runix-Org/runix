@@ -181,7 +181,7 @@ func (a *aliasAdapter) command(c aliasCommand) bool {
 		if !a.validEditorCommand(c) || s.Operation().Pending {
 			return false
 		}
-		a.editor = aliasEditor{completed: a.editor.completed}
+		a.editor = aliasEditor{instance: a.editor.instance, completed: a.editor.completed}
 		a.publish()
 		return true
 	case "submit":
@@ -212,7 +212,7 @@ func (a *aliasAdapter) command(c aliasCommand) bool {
 			return false
 		}
 		if saved, exists := s.Get(a.editor.identity); exists && saved == requested {
-			a.editor = aliasEditor{completed: a.editor.completed + 1}
+			a.editor = aliasEditor{instance: a.editor.instance, completed: a.editor.completed + 1}
 			a.publish()
 			return true
 		}
@@ -311,7 +311,7 @@ func (a *aliasAdapter) refresh() bool {
 			a.publish()
 			return false
 		}
-		a.editor = aliasEditor{completed: a.editor.completed + 1}
+		a.editor = aliasEditor{instance: a.editor.instance, completed: a.editor.completed + 1}
 		a.publish()
 		if a.results != nil {
 			a.results.RefreshCatalog(false)

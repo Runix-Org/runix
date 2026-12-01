@@ -206,11 +206,11 @@ const searchSessionDriver = `
                 window.toggleActions()
                 if (!actionPanel.item.opened) { fail("Actions did not open"); return }
                 actionPanel.item.close()
-                window.historyOpen = true
+                if (!window.pushScreen("notifications-history")) { fail("History did not push"); return }
                 stage++
                 break
             case 3:
-                window.backFromHistory()
+                window.requestScreenExit(window.currentScreen.id)
                 stage++
                 break
             case 4:

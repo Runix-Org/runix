@@ -218,22 +218,18 @@ const actionsDriver = `
                 stage++
                 break
             case 8:
-                if (!confirmationDialog.item.active) return
-                if (!window.modalActive || !window.shortcutFormOpen || window.settingsOpen
-                        || !confirmationDialog.item.cancelControl.activeFocus
+                if (!window.settingsOpen) return
+                if (!window.shortcutFormOpen || window.confirmationActive
                         || window.shortcutFormInfo.name !== "Draft") {
-                    fail("dirty explicit navigation replaced the draft"); return
+                    fail("independent Settings replaced the shortcut draft"); return
                 }
-                confirmationDialog.item.cancelControl.clicked()
+                settings.requestNavigation({action: "close"})
                 stage++
                 break
             case 9:
-                if (window.nativePopupActive || window.confirmationActive) return
-                if (!window.shortcutFormOpen || !formField("shortcut-form-url").activeFocus) {
-                    fail("cancel did not restore draft focus"); return
-                }
+                if (window.settingsOpen || window.nativePopupActive || window.confirmationActive) return
                 formField("shortcut-form-name").text = ""
-                window.leaveShortcutForm(null)
+                window.requestScreenExit(window.currentScreen.id)
                 if (window.shortcutFormOpen || window.settingsOpen || window.nativePopupActive) {
                     fail("unchanged draft did not return directly to search"); return
                 }
@@ -268,7 +264,7 @@ const actionsDriver = `
                         || window.shortcutFormInfo.name.indexOf("Aaa Deletefixture") !== 0) {
                     fail("Edit did not open the exact saved unchanged record"); return
                 }
-                window.leaveShortcutForm(null)
+                window.leaveShortcutForm()
                 stage++
                 break
             case 13:
@@ -299,7 +295,7 @@ const actionsDriver = `
                 }
                 if (!window.openShortcutFormFromCommand()) { fail("could not open another draft"); return }
                 formField("shortcut-form-name").text = "Captured draft"
-                window.requestSettingsRoute("appearance")
+                window.requestScreenExit(window.currentScreen.id)
                 stage++
                 break
             case 16:
@@ -313,7 +309,7 @@ const actionsDriver = `
                 if (!window.shortcutFormOpen || window.settingsOpen || window.shortcutFormInfo.name !== "Newer draft") {
                     fail("a stale navigation discarded a newer draft"); return
                 }
-                window.requestSettingsRoute("appearance")
+                window.requestScreenExit(window.currentScreen.id)
                 stage++
                 break
             case 18:
@@ -322,14 +318,13 @@ const actionsDriver = `
                 stage++
                 break
             case 19:
-                if (window.confirmationActive || !window.settingsOpen) return
-                if (window.shortcutFormOpen || window.settingsWindow.page !== "appearance") {
-                    fail("confirmed discard did not perform the captured navigation"); return
+                if (window.confirmationActive || window.shortcutFormOpen) return
+                if (window.currentScreen.type !== "search") {
+                    fail("confirmed discard did not return to the captured caller"); return
                 }
-                settings.requestNavigation({action: "close"})
                 if (!window.openShortcutFormFromCommand()) { fail("could not open hide draft"); return }
                 formField("shortcut-form-name").text = "Retained hidden draft"
-                window.leaveShortcutForm(null)
+                window.leaveShortcutForm()
                 stage++
                 break
             case 20:
@@ -416,7 +411,7 @@ const actionsDriver = `
                         || window.searchInfo.selected_id !== previousInfo.selected_id) {
                     fail("history navigation repeated or changed the invoking search"); return
                 }
-                window.backFromHistory()
+                window.requestScreenExit(window.currentScreen.id)
                 stage++
                 break
             case 32:
@@ -432,38 +427,29 @@ const actionsDriver = `
                 break
             case 33:
                 if (!window.historyOpen || window.launchInfo.busy) return
-                window.backFromHistory()
+                window.requestScreenExit(window.currentScreen.id)
                 if (!window.openShortcutFormFromCommand()) { fail("history blocked a later form"); return }
                 formField("shortcut-form-name").text = "History route draft"
                 window.requestNotificationsHistory()
                 stage++
                 break
             case 34:
-                if (!confirmationDialog.item.active) return
-                confirmationDialog.item.cancelControl.clicked()
-                stage++
-                break
-            case 35:
-                if (window.confirmationActive) return
-                if (!window.shortcutFormOpen || window.historyOpen
-                        || window.shortcutFormInfo.name !== "History route draft") {
-                    fail("cancelled history navigation discarded the draft"); return
+                if (!window.historyOpen || window.launchInfo.busy) return
+                if (window.confirmationActive || window.shortcutFormInfo.name !== "History route draft"
+                        || !window.shortcutFormInfo.active) {
+                    fail("History entry discarded the form caller"); return
                 }
-                window.requestNotificationsHistory()
-                stage++
-                break
-            case 36:
-                if (!confirmationDialog.item.active) return
-                confirmationDialog.item.confirmControl.clicked()
-                stage++
+                window.requestScreenExit(window.currentScreen.id)
+                stage = 37
                 break
             case 37:
-                if (!window.historyOpen || window.confirmationActive) return
-                if (window.shortcutFormOpen || window.searchInfo.query !== previousInfo.query
+                if (!window.shortcutFormOpen || window.confirmationActive) return
+                if (window.shortcutFormInfo.name !== "History route draft"
+                        || window.searchInfo.query !== previousInfo.query
                         || window.searchInfo.selected_id !== previousInfo.selected_id) {
-                    fail("confirmed history navigation lost the invoking search"); return
+                    fail("History return lost the retained form/search context"); return
                 }
-                window.backFromHistory()
+                shortcutForm.item.request("discard")
                 activeAppearance.importFile("MISSING_THEME_FIXTURE")
                 stage++
                 break

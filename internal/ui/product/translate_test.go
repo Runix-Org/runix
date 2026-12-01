@@ -67,6 +67,8 @@ const translateDriver = `
         property string beforePaste: ""
         property var comparisonOriginal: null
         property real comparisonScrollY: 0
+        property var sourceViewState: null
+        property var removedComparisonID: null
         function fail(message) {
             running = false
             console.error("Translate regression at stage " + stage + ": " + message)
@@ -255,6 +257,7 @@ const translateDriver = `
                 if (!window.translateOpen || source().text !== beforePaste || source().selectedText !== "private") {
                     fail("Settings close lost native editor state"); return
                 }
+                sourceViewState = translatePanel.item.inspectViewState()
                 comparisonOriginal = JSON.parse(JSON.stringify(window.translateInfo))
                 const comparisonFixture = JSON.parse(JSON.stringify(comparisonOriginal))
                 comparisonFixture.comparison = {run: 1, items: [
@@ -289,10 +292,24 @@ const translateDriver = `
                         || retainedDetail.contentItem.contentY !== comparisonScrollY) {
                     fail("a neighbor update reset comparison selection, focus or scroll"); return
                 }
-                if (!translatePanel.item.backFromComparison() || !window.translateOpen
-                        || source().text !== beforePaste || source().selectedText !== "private") {
-                    fail("comparison Back ended or changed the translation session"); return
+                removedComparisonID = window.currentScreen.id
+                if (!translatePanel.item.backFromComparison()) {
+                    fail("comparison Back was rejected"); return
                 }
+                stage = 29
+                break
+            case 29:
+                const restoredSourceState = translatePanel.item.inspectViewState()
+                if (!window.translateOpen || source().text !== beforePaste || source().selectedText !== "private"
+                        || JSON.stringify(restoredSourceState) !== JSON.stringify(sourceViewState)) {
+                    fail("comparison Back ended the session or failed to restore source selection and scroll"); return
+                }
+                const replacement = window.pushScreen("notifications-history")
+                if (!replacement || window.popScreen(removedComparisonID)
+                        || window.currentScreen.id !== replacement) {
+                    fail("a stale comparison completion popped a replacement screen"); return
+                }
+                window.popScreen(replacement)
                 translatePanel.item.updateSnapshot(comparisonOriginal)
                 events.keyClick(Qt.Key_Escape, Qt.NoModifier, 0)
                 stage = 8
