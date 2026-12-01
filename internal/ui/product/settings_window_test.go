@@ -92,6 +92,7 @@ const settingsWindowDriver = `
         property string retainedQuery: ""
         property string retainedSelection: ""
         property real savedScale: 0
+        property bool appearanceCallerRestored: false
         property string activeTheme: ""
         property int themeCount: 0
         readonly property string importJSON: JSON.stringify({version: 1, name: "Settings Import Fixture",
@@ -128,7 +129,7 @@ const settingsWindowDriver = `
                 stage++
                 break
             case 3:
-                if (settings.page !== "appearance" || !settings.navigation.canBack) return
+                if (settings.page !== "appearance" || settings.screenStack.length !== 1) return
                 scaleControl = find("settings-interface-scale", settings.contentItem)
                 if (!scaleControl || !settings.currentPanel) return
                 savedScale = settings.currentPanel.scaleInfo.percent
@@ -144,43 +145,32 @@ const settingsWindowDriver = `
                 stage++
                 break
             case 5:
-                if (settings.page !== "browser" || !settings.navigation.canBack) return
-                const entryCount = settings.navigation.entries.length
-                const historyIndex = settings.navigation.currentIndex
+                if (settings.page !== "browser" || settings.screenStack.length !== 1) return
+                const initialScreens = settings.screenStack.length
                 if (!settings.requestNavigation({action: "route", route: {page: "browser"}})
-                        || settings.navigation.entries.length !== entryCount
-                        || settings.navigation.currentIndex !== historyIndex) {
-                    fail("same-page navigation created duplicate history"); return
+                        || settings.screenStack.length !== initialScreens) {
+                    fail("category navigation created a screen"); return
                 }
-                if (!settings.requestNavigation({action: "back"})) { fail("Back was rejected"); return }
-                stage++
-                break
-            case 6:
-                if (settings.page !== "appearance") return
-                if (settings.stableFocus() !== "settings-interface-scale"
-                        || settings.currentPanel.contentItem.contentY <= 0) {
-                    fail("Back did not restore Appearance focus and scroll"); return
-                }
-                if (!settings.requestNavigation({action: "forward"})) { fail("Forward was rejected"); return }
-                stage++
-                break
-            case 7:
-                if (settings.page !== "browser") return
                 if (!settings.requestNavigation({action: "route", route: {
                     page: "appearance", anchor: "interface-scale"}})) {
                     fail("anchor route was rejected"); return
                 }
                 stage++
                 break
-            case 8:
+            case 6:
                 if (settings.page !== "appearance" || settings.highlightedAnchor !== "interface-scale") return
                 if (settings.currentPanel.scaleInfo.percent !== savedScale) {
                     fail("anchor navigation mutated the scale setting"); return
                 }
-                settings.requestNavigation({action: "close"})
+                if (settings.requestScreenExit("stale-settings-instance")) {
+                    fail("stale Settings screen exit was accepted"); return
+                }
+                if (!settings.requestScreenExit(settings.currentScreen.id)) {
+                    fail("root Settings exit was rejected"); return
+                }
                 stage++
                 break
-            case 9:
+            case 7:
                 if (settings.visible) return
                 if (window.searchInfo.query !== retainedQuery || window.searchInfo.selected_id !== retainedSelection
                         || !window.visible) {
@@ -189,7 +179,7 @@ const settingsWindowDriver = `
                 if (!window.requestSettingsRoute("general") || window.settingsWindow !== settings) {
                     fail("reopening created a second Settings window"); return
                 }
-                stage++
+                stage = 10
                 break
             case 10:
                 if (!settings.visible) return
@@ -199,6 +189,15 @@ const settingsWindowDriver = `
             case 11:
                 if (settings.page !== "network" || !settings.currentPanel.info
                         || settings.currentPanel.info.busy) return
+                settings.currentPanel.openEditor(false)
+                if (settings.screenStack.length !== 2 || settings.currentScreen.type !== "network-profile") {
+                    fail("Network editor did not push a profile screen"); return
+                }
+                const childID = settings.currentScreen.id
+                if (!settings.requestScreenExit(childID) || settings.screenStack.length !== 1
+                        || settings.page !== "network") {
+                    fail("Back did not restore the Network caller"); return
+                }
                 settings.currentPanel.openEditor(false)
                 find("network-proxy-host", settings.contentItem).text = "127.0.0.1"
                 find("network-proxy-port", settings.contentItem).text = "1080"
@@ -241,6 +240,19 @@ const settingsWindowDriver = `
             case 16:
                 if (settings.page !== "appearance") return
                 if (!settings.currentPanel.editorOpen) {
+                    settings.requestNavigation({action: "route", route: {page: "appearance", object: "import"}})
+                    return
+                }
+                if (!appearanceCallerRestored) {
+                    if (settings.screenStack.length !== 2 || settings.currentScreen.type !== "appearance-import") {
+                        fail("Appearance import did not push a child screen"); return
+                    }
+                    const importID = settings.currentScreen.id
+                    if (!settings.requestScreenExit(importID) || settings.screenStack.length !== 1
+                            || settings.page !== "appearance") {
+                        fail("Back did not restore the Appearance caller"); return
+                    }
+                    appearanceCallerRestored = true
                     settings.requestNavigation({action: "route", route: {page: "appearance", object: "import"}})
                     return
                 }

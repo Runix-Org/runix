@@ -53,6 +53,7 @@ Item {
                 (info.providers || []).map(provider => "translator-provider-" + provider.id),
                 (info.providers || []).map(provider => "translator-provider-notice-" + provider.id))})
     signal cancelRequested()
+    signal editorOpening()
     signal consentRequested(string target)
 
     function languageDraft(value) {
@@ -105,7 +106,8 @@ Item {
         }
     }
     function openEditor() {
-        if (info.busy || !interactionActive) return false
+        if (info.busy || !interactionActive || editorOpen) return false
+        editorOpening()
         draft = languageDraft(info.languages || ({}))
         draftBase = Object.assign({}, draft)
         draftBaseRevision = Number(info.revision || 0)
@@ -129,8 +131,7 @@ Item {
     function dispatchAction(id) {
         if (!interactionActive || info.busy) return false
         if (id === "cancel" && editorOpen) {
-            if (dirty) cancelRequested()
-            else closeEditor()
+            cancelRequested()
             return true
         }
         if (id === "save" && editorOpen && canSubmitLanguages) {

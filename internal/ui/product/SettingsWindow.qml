@@ -23,6 +23,65 @@ ApplicationWindow {
     property string searchQuery: ""
     property string selectedSearchID: ""
     readonly property int selectedSearchIndex: searchResults.findIndex(value => value.id === selectedSearchID)
+    property var screenStack: [{id: 1, type: "settings", state: null}]
+    property int nextScreenInstance: 2
+    readonly property var currentScreen: screenStack[screenStack.length - 1]
+    property bool applyingNavigation: false
+    function captureScreenState() {
+        if (actionPanel.item && actionPanel.item.opened) actionPanel.item.close()
+        if (!searching) saveView()
+        const focus = activeFocusItem
+        return {route: Object.assign({}, navigation.current.route), view: navigation.current.view,
+            query: searchQuery, selected: selectedSearchID, searchScroll: searchList.contentY,
+            focus: focus, editor: focus && focus.cursorPosition !== undefined
+                ? {cursor: focus.cursorPosition, start: focus.selectionStart, end: focus.selectionEnd} : null}
+    }
+    function pushScreen(type) {
+        if (screenStack.length !== 1) return 0
+        const entries = screenStack.slice()
+        entries[0] = Object.assign({}, entries[0], {state: captureScreenState()})
+        const instance = nextScreenInstance++
+        entries.push({id: instance, type: type, state: null})
+        screenStack = entries
+        return instance
+    }
+    function popScreen(instanceID) {
+        if (screenStack.length <= 1 || currentScreen.id !== instanceID) return false
+        screenStack = screenStack.slice(0, -1)
+        const state = currentScreen.state
+        const callerID = currentScreen.id
+        routeBridge.itemAt(0).send({action: "route", route: state.route})
+        routeBridge.itemAt(0).send({action: "saveView", view: state.view})
+        searchQuery = state.query
+        routeBridge.itemAt(0).search(state.query)
+        selectedSearchID = state.selected
+        Qt.callLater(function() {
+            if (!settings.visible || settings.currentScreen.id !== callerID || owner.confirmationActive) return
+            settings.restoreView()
+            searchList.contentY = state.searchScroll
+            const focus = owner.usableFocus(state.focus, settings) ? state.focus : settings.actionFocusControl
+            if (!focus) return
+            focus.forceActiveFocus(Qt.OtherFocusReason)
+            if (state.editor && focus === state.focus) {
+                const editor = state.editor
+                if (editor.start !== editor.end)
+                    focus.select(editor.cursor === editor.start ? editor.end : editor.start,
+                        editor.cursor === editor.start ? editor.start : editor.end)
+                else focus.cursorPosition = editor.cursor
+            }
+        })
+        return true
+    }
+    function syncEditorScreen(type, panel) {
+        if (applyingNavigation || panel.editorOpen || currentScreen.type !== type) return
+        popScreen(currentScreen.id)
+    }
+    function requestScreenExit(instanceID) {
+        if (instanceID !== currentScreen.id || !visible || !contextualInputAllowed) return false
+        if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return true }
+        if (owner.feedbackHost === settings && owner.closeNotificationDetails()) return true
+        return requestNavigation({action: screenStack.length > 1 ? "pop" : "close", instance: instanceID})
+    }
     onSearchResultsChanged: {
         if (selectedSearchIndex < 0) selectedSearchID = searchResults.length ? searchResults[0].id : ""
     }
@@ -195,17 +254,19 @@ ApplicationWindow {
             if (!event.isAutoRepeat) activateSearch(searchResults[selectedSearchIndex], searchQuery)
             event.accepted = true
         } else if (event.key === Qt.Key_Escape) {
-            clearSearch(true)
+            if (!event.isAutoRepeat) requestScreenExit(currentScreen.id)
             event.accepted = true
         }
     }
     function requestNavigation(command) {
         if (!visible || !inputAllowed || owner.onboarding) return false
+        if (command.instance !== undefined && command.instance !== currentScreen.id) return false
+        if (!["route", "close", "pop"].includes(command.action)) return false
         if (currentPanel && currentPanel.info && currentPanel.info.busy) return false
         if (command.action === "route") {
             const route = routeBridge.itemAt(0).resolveRoute(command.route)
             if (!route) return false
-            command = {action: "route", route: route}
+            command = {action: "route", route: route, instance: currentScreen.id}
         }
         if (command.action === "route" && navigation.current
                 && sameRoute(navigation.current.route, command.route)
@@ -216,16 +277,12 @@ ApplicationWindow {
         }
         if (dirty) {
             if (pendingNavigation) return false
-            pendingNavigation = {command: command, revision: draftRevision, token: ++leaveToken}
+            pendingNavigation = {command: command, revision: draftRevision, token: ++leaveToken,
+                instance: currentScreen.id}
             owner.prepareConfirmation(settings)
             owner.confirmationCommand({action: "discard-settings", token: leaveToken})
             if (!owner.confirmationActive) pendingNavigation = null
             return !!pendingNavigation
-        }
-        if (command.action === "cancel-network-editor" || command.action === "cancel-translator-editor") {
-            if (currentPanel && currentPanel.editorOpen && currentPanel.closeEditor) currentPanel.closeEditor()
-            if (actionFocusControl) actionFocusControl.forceActiveFocus(Qt.TabFocusReason)
-            return true
         }
         return applyNavigation(command)
     }
@@ -233,9 +290,11 @@ ApplicationWindow {
         const pending = pendingNavigation
         if (!pending || pending.token !== token) return
         pendingNavigation = null
-        if (pending.revision !== draftRevision || !confirmed) return
+        if (pending.revision !== draftRevision || pending.instance !== currentScreen.id || !confirmed) return
+        applyingNavigation = true
         if (currentPanel && currentPanel.discardDraft) currentPanel.discardDraft()
         applyNavigation(pending.command)
+        applyingNavigation = false
     }
     onDraftRevisionChanged: {
         if (pendingNavigation) {
@@ -244,16 +303,19 @@ ApplicationWindow {
         }
     }
     function applyNavigation(command) {
-        if (!searching) saveView()
+        applyingNavigation = true
+        if (!searching && screenStack.length === 1) saveView()
         if ((page === "network" || page === "translator") && currentPanel && currentPanel.editorOpen && currentPanel.closeEditor)
             currentPanel.closeEditor()
-        if (command.action === "cancel-network-editor" || command.action === "cancel-translator-editor") {
-            if (currentPanel && currentPanel.editorOpen && currentPanel.closeEditor) currentPanel.closeEditor()
-            if (actionFocusControl) actionFocusControl.forceActiveFocus(Qt.TabFocusReason)
-            return true
+        if (command.action === "pop") {
+            const accepted = popScreen(command.instance)
+            applyingNavigation = false
+            return accepted
         }
         if (command.action === "close") {
             clearSearch(false)
+            if (screenStack.length > 1) popScreen(currentScreen.id)
+            applyingNavigation = false
             hide()
             if (owner.visible) {
                 owner.requestActivate()
@@ -261,11 +323,17 @@ ApplicationWindow {
             }
             return true
         }
+        const revealImport = command.route.object === "import" && currentScreen.type === "appearance-import"
+        if (screenStack.length > 1 && !revealImport) screenStack = screenStack.slice(0, 1)
+        if (command.route.object === "import" && !revealImport) {
+            pushScreen("appearance-import")
+        }
         const accepted = routeBridge.itemAt(0).send(command)
         if (accepted) {
             clearSearch(false)
             Qt.callLater(restoreView)
         }
+        applyingNavigation = false
         return accepted
     }
     function openRoute(route) {
@@ -273,7 +341,7 @@ ApplicationWindow {
         route = routeBridge.itemAt(0).resolveRoute(route)
         if (!route) return false
         if (visible) return requestNavigation({action: "route", route: route})
-        const accepted = routeBridge.itemAt(0).send({action: "route", route: route})
+        const accepted = applyNavigation({action: "route", route: route})
         if (!accepted) return false
         show()
         owner.requestVisibility("focus-settings")
@@ -348,11 +416,7 @@ ApplicationWindow {
     }
     onClosing: function(event) {
         event.accepted = false
-        if (owner.notificationFocused && owner.feedbackHost === settings) {
-            owner.closeNotificationDetails()
-            return
-        }
-        requestNavigation({action: "close"})
+        requestScreenExit(currentScreen.id)
     }
     onActiveChanged: {
         if (active) owner.useFeedbackHost(settings)
@@ -430,30 +494,8 @@ ApplicationWindow {
         sequence: "Escape"
         autoRepeat: false
         enabled: settings.contextualInputAllowed
-        onActivated: {
-            if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return }
-            if (owner.feedbackHost === settings && owner.closeNotificationDetails()) return
-            if (settings.searching) { settings.clearSearch(true); return }
-            if (settings.page === "appearance" && settings.currentPanel && settings.currentPanel.editorOpen) {
-                settings.requestNavigation({action: "route", route: {page: "appearance", anchor: "import-theme"}})
-                return
-            }
-            if (settings.page === "network" && settings.currentPanel && settings.currentPanel.editorOpen) {
-                settings.requestNavigation({action: "cancel-network-editor"})
-                return
-            }
-            if (settings.page === "translator" && settings.currentPanel && settings.currentPanel.editorOpen) {
-                settings.requestNavigation({action: "cancel-translator-editor"})
-                return
-            }
-            if (settings.navigation.canBack) settings.requestNavigation({action: "back"})
-            else settings.requestNavigation({action: "close"})
-        }
+        onActivated: settings.requestScreenExit(settings.currentScreen.id)
     }
-    Shortcut { sequence: "Alt+Left"; autoRepeat: false; enabled: settings.inputAllowed && !!navigation.canBack
-        onActivated: settings.requestNavigation({action: "back"}) }
-    Shortcut { sequence: "Alt+Right"; autoRepeat: false; enabled: settings.inputAllowed && !!navigation.canForward
-        onActivated: settings.requestNavigation({action: "forward"}) }
     Shortcut { sequence: "Alt+A"; autoRepeat: false; enabled: settings.contextualInputAllowed && contextActions.length > 0
         onActivated: settings.toggleActions() }
     Shortcut { sequence: "Ctrl+,"; autoRepeat: false; enabled: settings.inputAllowed
@@ -487,14 +529,8 @@ ApplicationWindow {
             Action {
                 objectName: "settings-back"
                 text: "Back"
-                enabled: settings.inputAllowed && !!navigation.canBack
-                onClicked: settings.requestNavigation({action: "back"})
-            }
-            Action {
-                objectName: "settings-forward"
-                text: "Forward"
-                enabled: settings.inputAllowed && !!navigation.canForward
-                onClicked: settings.requestNavigation({action: "forward"})
+                enabled: settings.inputAllowed
+                onClicked: settings.requestScreenExit(settings.currentScreen.id)
             }
             Label {
                 Layout.fillWidth: true
@@ -504,7 +540,7 @@ ApplicationWindow {
                 color: runixControlStyle.text
                 elide: Text.ElideRight
             }
-            Action { objectName: "settings-close"; text: "Close"; onClicked: settings.requestNavigation({action: "close"}) }
+            Action { objectName: "settings-close"; text: "Close"; onClicked: settings.requestScreenExit(settings.currentScreen.id) }
         }
         Loader {
             id: settingsSearch
@@ -520,7 +556,7 @@ ApplicationWindow {
                 item.Keys.pressed.connect(settings.searchKey)
                 item.Keys.shortcutOverride.connect(function(event) {
                     if (settings.searching && event.modifiers === Qt.NoModifier
-                            && [Qt.Key_Escape, Qt.Key_Up, Qt.Key_Down, Qt.Key_Return, Qt.Key_Enter].includes(event.key))
+                            && [Qt.Key_Up, Qt.Key_Down, Qt.Key_Return, Qt.Key_Enter].includes(event.key))
                         event.accepted = true
                 })
                 item.KeyNavigation.tab = Qt.binding(function() { return settings.searching ? searchList : null })
@@ -970,7 +1006,11 @@ ApplicationWindow {
                         item.editorOpen = Qt.binding(function() {
                             return settings.navigation.current && settings.navigation.current.route.object === "import"
                         })
-                        item.navigate.connect(function(route) { settings.requestNavigation({action: "route", route: route}) })
+                        item.navigate.connect(function(route) {
+                            if (settings.currentScreen.type === "appearance-import" && !route.object)
+                                settings.requestScreenExit(settings.currentScreen.id)
+                            else settings.requestNavigation({action: "route", route: route})
+                        })
                         Qt.callLater(settings.restoreView)
                     }
                 }
@@ -1006,9 +1046,9 @@ ApplicationWindow {
                     sourceComponent: settings.page === "network" ? runixNetworkSettingsComponent : null
                     onLoaded: {
                         item.interactionActive = Qt.binding(function() { return settings.visible && settings.page === "network" })
-                        item.cancelRequested.connect(function() {
-                            settings.requestNavigation({action: "cancel-network-editor"})
-                        })
+                        item.editorOpening.connect(function() { settings.pushScreen("network-profile") })
+                        item.editorOpenChanged.connect(function() { settings.syncEditorScreen("network-profile", item) })
+                        item.cancelRequested.connect(function() { settings.requestScreenExit(settings.currentScreen.id) })
                         Qt.callLater(settings.restoreView)
                     }
                 }
@@ -1037,9 +1077,9 @@ ApplicationWindow {
                         item.interactionActive = Qt.binding(function() {
                             return settings.visible && settings.page === "translator" && !settings.searching
                         })
-                        item.cancelRequested.connect(function() {
-                            settings.requestNavigation({action: "cancel-translator-editor"})
-                        })
+                        item.editorOpening.connect(function() { settings.pushScreen("translator-languages") })
+                        item.editorOpenChanged.connect(function() { settings.syncEditorScreen("translator-languages", item) })
+                        item.cancelRequested.connect(function() { settings.requestScreenExit(settings.currentScreen.id) })
                         item.consentRequested.connect(function() { owner.prepareConfirmation(settings) })
                         Qt.callLater(settings.restoreView)
                     }

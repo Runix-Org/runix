@@ -38,6 +38,7 @@ ScrollView {
             ? "Proxy profile saved. Server connection checked; forwarding and login were not tested."
             : "Proxy profile saved." : ""
     signal cancelRequested()
+    signal editorOpening()
     readonly property var inspection: ({editor_open: editorOpen, dirty: dirty,
         activate: activateOnSave, field_errors: info.field_errors || ({})})
     readonly property var contextActions: editorOpen ? [
@@ -97,7 +98,8 @@ ScrollView {
         applyingSnapshot = false
     }
     function openEditor(activate) {
-        if (info.busy || !interactionActive) return false
+        if (info.busy || !interactionActive || editorOpen) return false
+        editorOpening()
         activateOnSave = !!activate
         openedFromConfigure = !activateOnSave
         editorOpen = true
@@ -160,8 +162,7 @@ ScrollView {
         if (!interactionActive || info.busy) return false
         if (id === "check" && !editorOpen) { send({action: "check", revision: info.revision}); return true }
         if (id === "cancel" && editorOpen) {
-            if (dirty) cancelRequested()
-            else closeEditor()
+            cancelRequested()
             return true
         }
         if (id !== "save" || !editorOpen) return false

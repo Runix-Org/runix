@@ -473,7 +473,7 @@ func (a *Adapter) navigate(ctx context.Context, section string) error {
 
 func navigationDestination(operation string) string {
 	if operation == "settings" {
-		return "settings"
+		return "general"
 	}
 	return strings.TrimPrefix(operation, "settings:")
 }

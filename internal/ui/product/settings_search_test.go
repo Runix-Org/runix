@@ -8,7 +8,6 @@ const settingsSearchDriver = `
         property int stage: 0
         property int ticks: 0
         property var settings: window.settingsWindow
-        property int historyCount: 0
         property real savedScale: 0
         property var staleResult: null
         property var pendingClick: null
@@ -46,15 +45,14 @@ const settingsSearchDriver = `
                 break
             case 1:
                 if (!settings.visible) return
-                historyCount = settings.navigation.entries.length
                 settings.focusSearch()
                 settings.updateSearch("масштаб")
                 stage++
                 break
             case 2:
                 if (!settings.searchResults.length) { fail("unloaded Appearance was not indexed"); return }
-                if (settings.navigation.entries.length !== historyCount || settings.page !== "general") {
-                    fail("query changed page history"); return
+                if (settings.screenStack.length !== 1 || settings.page !== "general") {
+                    fail("query changed the Settings screen stack"); return
                 }
                 staleResult = settings.searchResults[0]
                 settings.updateSearch("default browser")
@@ -80,24 +78,28 @@ const settingsSearchDriver = `
                 settings.focusSearch()
                 settings.updateSearch("no-such-setting-xyz")
                 if (settings.searchResults.length || !settings.searching) { fail("No Results state missing"); return }
-                if (!key(Qt.Key_Escape) || settings.page !== "browser" || settings.searching) {
-                    fail("Escape did not restore preceding page"); return
+                if (!key(Qt.Key_Escape) || settings.visible) {
+                    fail("search Escape did not request Settings exit"); return
                 }
-                settings.requestNavigation({action: "back"})
                 stage++
                 break
             case 4:
-                if (settings.page !== "general") return
-                settings.requestNavigation({action: "forward"})
+                if (settings.visible) return
+                if (!window.requestSettingsRoute("general")) { fail("Settings refused reopen"); return }
                 stage++
                 break
             case 5:
-                if (settings.page !== "browser") return
-                settings.updateSearch("interface scale")
-                settings.activateSearch(settings.searchResults[0], settings.searchQuery)
+                if (!settings.visible || settings.page !== "general") return
                 stage++
                 break
             case 6:
+                if (settings.page !== "general") return
+                settings.updateSearch("interface scale")
+                if (!settings.searchResults.length) return
+                settings.activateSearch(settings.searchResults[0], settings.searchQuery)
+                stage++
+                break
+            case 7:
                 if (settings.page !== "appearance" || settings.highlightedAnchor !== "interface-scale") return
                 savedScale = settings.currentPanel.scaleInfo.percent
                 settings.updateSearch("interface scale")
@@ -108,7 +110,7 @@ const settingsSearchDriver = `
                 settings.requestNavigation({action: "route", route: {page: "network", anchor: "proxy-configure"}})
                 stage++
                 break
-            case 7:
+            case 8:
                 if (settings.page !== "network" || !settings.currentPanel.info
                         || settings.currentPanel.info.busy) return
                 settings.currentPanel.openEditor(false)
@@ -122,7 +124,7 @@ const settingsSearchDriver = `
                 pendingClick = confirmationDialog.item.cancelControl
                 stage++
                 break
-            case 8:
+            case 9:
                 if (window.confirmationActive || settings.nativePopupActive) return
                 if (!settings.searching || !settings.dirty
                         || settings.find("network-proxy-host", settings.contentItem).text !== "private-draft.invalid") {
@@ -134,7 +136,7 @@ const settingsSearchDriver = `
                 pendingClick = confirmationDialog.item.confirmControl
                 stage++
                 break
-            case 9:
+            case 10:
                 if (window.confirmationActive || settings.page !== "browser") return
                 if (settings.searching || settings.dirty) { fail("Discard did not complete search route"); return }
                 if (settings.nativePopupActive || settings.highlightedAnchor !== "default-browser"

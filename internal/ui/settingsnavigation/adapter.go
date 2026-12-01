@@ -1,4 +1,4 @@
-// Package settingsnavigation adapts settings route history to Qt.
+// Package settingsnavigation adapts settings view state to Qt.
 package settingsnavigation
 
 import (
@@ -15,26 +15,24 @@ const (
 	commandRole  = snapshotRole + 1
 )
 
-// Adapter owns the GUI-thread model and route history.
+// Adapter owns the GUI-thread model and current settings view state.
 type Adapter struct {
 	model       *qt.QAbstractListModel
-	history     *settingsnavigation.History
+	viewState   *settingsnavigation.State
 	revision    uint64
 	resolved    *settingsnavigation.Route
 	searchQuery string
 }
+
 type snapshot struct {
-	Pages         []settingsnavigation.PageInfo     `json:"pages"`
-	Entries       []settingsnavigation.Entry        `json:"entries"`
 	Current       settingsnavigation.Entry          `json:"current"`
-	CurrentIndex  int                               `json:"currentIndex"`
-	CanBack       bool                              `json:"canBack"`
-	CanForward    bool                              `json:"canForward"`
+	Pages         []settingsnavigation.PageInfo     `json:"pages"`
 	Revision      uint64                            `json:"revision"`
 	Resolved      *settingsnavigation.Route         `json:"resolved"`
 	SearchQuery   string                            `json:"searchQuery"`
 	SearchResults []settingsnavigation.SearchResult `json:"searchResults"`
 }
+
 type command struct {
 	Action string                   `json:"action"`
 	Route  settingsnavigation.Route `json:"route"`
@@ -44,8 +42,8 @@ type command struct {
 
 // Install exposes settingsNavigation. Commands are assigned through OnSetData.
 func Install(engine *qml.QQmlApplicationEngine) *Adapter {
-	h, _ := settingsnavigation.NewHistory(settingsnavigation.Route{Page: settingsnavigation.General})
-	a := &Adapter{history: h}
+	state, _ := settingsnavigation.NewState(settingsnavigation.Route{Page: settingsnavigation.General})
+	a := &Adapter{viewState: state}
 	model := qt.NewQAbstractListModel2(engine.QObject)
 	a.model = model
 	model.OnRowCount(func(parent *qt.QModelIndex) int {
@@ -97,17 +95,8 @@ func Install(engine *qml.QQmlApplicationEngine) *Adapter {
 }
 
 func (a *Adapter) state() snapshot {
-	entries := a.history.Entries()
-	current := 0
-	for i := range entries {
-		if entries[i] == a.history.Current() {
-			current = i
-			break
-		}
-	}
 	return snapshot{
-		Pages: settingsnavigation.Pages(), Entries: entries, Current: a.history.Current(), CurrentIndex: current,
-		CanBack: a.history.CanBack(), CanForward: a.history.CanForward(), Revision: a.revision, Resolved: a.resolved,
+		Current: a.viewState.Current(), Pages: settingsnavigation.Pages(), Revision: a.revision, Resolved: a.resolved,
 		SearchQuery: a.searchQuery, SearchResults: settingsnavigation.Search(a.searchQuery),
 	}
 }
@@ -125,17 +114,10 @@ func (a *Adapter) dispatch(c command) bool {
 		a.resolved = &route
 		return true
 	case "route":
-		if _, err := settingsnavigation.Resolve(c.Route); err != nil {
-			return false
-		}
-		_, err := a.history.Navigate(c.Route)
+		_, err := a.viewState.Navigate(c.Route)
 		return err == nil
-	case "back":
-		return a.history.Back()
-	case "forward":
-		return a.history.Forward()
 	case "saveView":
-		a.history.SaveView(c.View)
+		a.viewState.SaveView(c.View)
 		return true
 	default:
 		return false

@@ -1,4 +1,4 @@
-// Package settingsnavigation owns Qt-free settings route metadata and navigation history.
+// Package settingsnavigation owns Qt-free settings route metadata and view state.
 package settingsnavigation
 
 import (
@@ -406,57 +406,49 @@ func ParseDestination(destination string) (Route, error) {
 	return Resolve(Route{Page: Page(page), Anchor: anchor})
 }
 
-type View struct {
-	Scroll  float64 `json:"scroll"`
-	FocusID string  `json:"focusId,omitempty"`
-}
 type Entry struct {
 	Route Route `json:"route"`
 	View  View  `json:"view"`
 }
-
-// History stores distinct route entries and per-entry view state.
-type History struct {
-	entries []Entry
-	index   int
+type View struct {
+	Scroll  float64 `json:"scroll"`
+	FocusID string  `json:"focusId,omitempty"`
 }
 
-func NewHistory(initial Route) (*History, error) {
-	r, err := Resolve(initial)
+// State stores the current route and bounded view state for each category and object.
+type State struct {
+	route Route
+	views map[Route]View
+}
+
+func NewState(initial Route) (*State, error) {
+	route, err := Resolve(initial)
 	if err != nil {
 		return nil, err
 	}
-	return &History{entries: []Entry{{Route: r}}, index: 0}, nil
+	return &State{route: route, views: make(map[Route]View)}, nil
 }
-func (h *History) Entries() []Entry { return append([]Entry(nil), h.entries...) }
-func (h *History) Current() Entry   { return h.entries[h.index] }
-func (h *History) CanBack() bool    { return h.index > 0 }
-func (h *History) CanForward() bool { return h.index+1 < len(h.entries) }
-func (h *History) Navigate(route Route) (bool, error) {
-	r, err := Resolve(route)
+
+func (s *State) Current() Entry { return Entry{Route: s.route, View: s.views[viewKey(s.route)]} }
+
+func (s *State) Navigate(route Route) (bool, error) {
+	resolved, err := Resolve(route)
 	if err != nil {
 		return false, err
 	}
-	if h.entries[h.index].Route == r {
+	if s.route == resolved {
 		return false, nil
 	}
-	h.entries = append(h.entries[:h.index+1], Entry{Route: r})
-	h.index = len(h.entries) - 1
+	s.route = resolved
 	return true, nil
 }
-func (h *History) SaveView(view View) { h.entries[h.index].View = view }
-func (h *History) Back() bool {
-	if !h.CanBack() {
-		return false
+
+func viewKey(route Route) Route {
+	if route.Object == "" {
+		return Route{Page: route.Page}
 	}
-	h.index--
-	return true
+	return Route{Page: route.Page, Object: route.Object}
 }
 
-func (h *History) Forward() bool {
-	if !h.CanForward() {
-		return false
-	}
-	h.index++
-	return true
-}
+func (s *State) SaveView(view View)    { s.views[viewKey(s.route)] = view }
+func (s *State) View(route Route) View { return s.views[viewKey(route)] }

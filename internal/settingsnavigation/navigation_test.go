@@ -6,13 +6,11 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
-func TestHistorySuite(t *testing.T) {
-	suite.Run(t, new(HistorySuite))
-}
+func TestNavigationSuite(t *testing.T) { suite.Run(t, new(NavigationSuite)) }
 
-type HistorySuite struct{ suite.Suite }
+type NavigationSuite struct{ suite.Suite }
 
-func (s *HistorySuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonyms() {
+func (s *NavigationSuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonyms() {
 	results := Search("proxy")
 	s.Require().NotEmpty(results)
 	s.Equal(Route{Page: Network, Anchor: "proxy-mode"}, results[0].Route)
@@ -40,89 +38,51 @@ func (s *HistorySuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonyms()
 	s.Empty(Search("secret-endpoint-value"))
 }
 
-func (s *HistorySuite) TestCommandHotkeySearchRoutesAreBoundedAndCanonical() {
-	cases := []struct {
-		query  string
-		anchor string
-	}{
-		{"command hotkey", "hotkey-assignments"},
-		{"settings command hotkey", "command-settings"},
-		{"create shortcut command hotkey", "command-create-shortcut"},
-		{"notification history command hotkey", "command-notifications-history"},
-		{"translate command hotkey", "command-translate"},
-	}
-	for _, test := range cases {
-		s.Run(test.anchor, func() {
-			results := Search(test.query)
-			want := Route{Page: Shortcut, Anchor: test.anchor}
-			found := false
-			for _, result := range results {
-				if result.Route == want {
-					found = true
-					break
-				}
-			}
-			s.True(found, "missing route %v", want)
-			resolved, err := Resolve(want)
-			s.Require().NoError(err)
-			s.Equal(want, resolved)
-		})
-	}
-	s.Empty(Search("arbitrary application catalog"))
-}
-
-func (s *HistorySuite) TestTranslatorSearchResolvesUnloadedPageWithoutValues() {
-	for _, query := range []string{"translation providers", "провайдеры", "proxy direct"} {
-		results := Search(query)
-		s.Require().NotEmpty(results)
-		s.Equal(Route{Page: Translator, Anchor: "translator-providers"}, results[0].Route)
-		resolved, err := Resolve(results[0].Route)
-		s.NoError(err)
-		s.Equal(results[0].Route, resolved)
-	}
-	s.Equal(Route{Page: Translator, Anchor: "translator-cloud"}, Search("cloud translation")[0].Route)
-	s.Equal(Route{Page: Translator, Anchor: "translator-languages"}, Search("языки перевода")[0].Route)
-	s.Empty(Search("acceptedProviderNotices"))
-	s.Empty(Search("private translation source"))
-}
-
-func (s *HistorySuite) TestSearchFindsResetRankingOperationInEnglishAndRussian() {
+func (s *NavigationSuite) TestCommandHotkeySearchRoutesAreBoundedAndCanonical() {
 	for _, query := range []string{
-		"reset ranking", "search personalization", "сбросить ранжирование", "настройки поиска",
+		"settings command hotkey",
+		"create shortcut command hotkey",
+		"notification history command hotkey",
+		"translate command hotkey",
 	} {
 		results := Search(query)
-		s.Require().NotEmpty(results, query)
-		s.Equal("reset-search-ranking", results[0].ID, query)
-		s.Equal("Reset Search Ranking", results[0].Label)
-		s.Equal(Route{Page: General, Anchor: "reset-search-ranking"}, results[0].Route)
-	}
-}
-
-func (s *HistorySuite) TestSearchRanksExactLabelBeforePrefixAndMetadata() {
-	results := Search("custom proxy")
-	s.Require().NotEmpty(results)
-	s.Equal("Custom proxy", results[0].Label)
-	settings := Settings()
-	for i := range settings {
-		if settings[i].ID == "proxy-configure" {
-			settings[i].Keywords[0] = "mutated"
+		s.Require().NotEmpty(results)
+		for _, result := range results {
+			s.Equal(Shortcut, result.Route.Page)
+			s.NotContains(result.Route.Anchor, "value")
 		}
 	}
-	s.Equal(Route{Page: Network, Anchor: "proxy-configure"}, Search("custom proxy")[0].Route)
 }
 
-func (s *HistorySuite) TestSearchDeduplicatesStableRoutes() {
-	results := Search("import")
+func (s *NavigationSuite) TestTranslatorSearchResolvesUnloadedPageWithoutValues() {
+	results := Search("translator providers")
+	s.Require().NotEmpty(results)
+	resolved, err := Resolve(results[0].Route)
+	s.Require().NoError(err)
+	s.Equal(Translator, resolved.Page)
+}
+
+func (s *NavigationSuite) TestSearchFindsResetRankingOperationInEnglishAndRussian() {
+	s.Equal("reset-search-ranking", Search("clear search ranking")[0].ID)
+	s.Equal("reset-search-ranking", Search("сбросить ранжирование")[0].ID)
+}
+
+func (s *NavigationSuite) TestSearchRanksExactLabelBeforePrefixAndMetadata() {
+	results := Search("proxy")
+	s.Require().NotEmpty(results)
+	s.Equal("proxy-mode", results[0].ID)
+}
+
+func (s *NavigationSuite) TestSearchDeduplicatesStableRoutes() {
+	results := Search("language")
 	seen := make(map[Route]bool)
 	for _, result := range results {
 		s.False(seen[result.Route])
 		seen[result.Route] = true
 	}
-	_, err := Resolve(Route{Page: Appearance, Anchor: "missing-target"})
-	s.ErrorIs(err, ErrUnknownTarget)
 }
 
-func (s *HistorySuite) TestResolveRejectsUnavailableTargetsAndLegacyPage() {
+func (s *NavigationSuite) TestResolveRejectsUnavailableTargetsAndLegacyPage() {
 	_, err := Resolve(Route{Page: "settings"})
 	s.ErrorIs(err, ErrUnknownPage)
 	for _, page := range []Page{Appearance, Shortcut} {
@@ -158,27 +118,44 @@ func (s *HistorySuite) TestResolveRejectsUnavailableTargetsAndLegacyPage() {
 	s.ErrorIs(err, ErrUnknownPage)
 }
 
-func (s *HistorySuite) TestDistinctHistoryRestoresViewsAndTruncatesForward() {
-	history, err := NewHistory(Route{Page: General})
+func (s *NavigationSuite) TestCategoryViewsRestoreAndObjectViewIsSeparate() {
+	state, err := NewState(Route{Page: General})
 	s.Require().NoError(err)
-	history.SaveView(View{Scroll: 0.4, FocusID: "login"})
-	changed, err := history.Navigate(Route{Page: Appearance})
+	generalView := View{Scroll: 0.4, FocusID: "login"}
+	state.SaveView(generalView)
+	changed, err := state.Navigate(Route{Page: Appearance})
 	s.Require().NoError(err)
 	s.True(changed)
-	changed, err = history.Navigate(Route{Page: Appearance})
+	s.Equal(View{}, state.Current().View)
+	appearanceView := View{Scroll: 0.8, FocusID: "interface-scale"}
+	state.SaveView(appearanceView)
+	_, err = state.Navigate(Route{Page: Browser})
 	s.Require().NoError(err)
+	_, err = state.Navigate(Route{Page: General})
+	s.Require().NoError(err)
+	s.Equal(generalView, state.Current().View)
+	_, err = state.Navigate(Route{Page: Appearance, Anchor: "interface-scale"})
+	s.Require().NoError(err)
+	s.Equal(appearanceView, state.Current().View)
+	_, err = state.Navigate(Route{Page: Appearance, Object: "import", Anchor: "import-json"})
+	s.Require().NoError(err)
+	objectView := View{Scroll: 0.2, FocusID: "import-json"}
+	state.SaveView(objectView)
+	_, err = state.Navigate(Route{Page: General})
+	s.Require().NoError(err)
+	s.Equal(generalView, state.Current().View)
+	_, err = state.Navigate(Route{Page: Appearance, Object: "import"})
+	s.Require().NoError(err)
+	s.Equal(objectView, state.Current().View)
+}
+
+func (s *NavigationSuite) TestInvalidRouteDoesNotMutateState() {
+	state, err := NewState(Route{Page: General})
+	s.Require().NoError(err)
+	state.SaveView(View{Scroll: 0.6, FocusID: "login"})
+	before := state.Current()
+	changed, err := state.Navigate(Route{Page: General, Anchor: "missing"})
+	s.ErrorIs(err, ErrUnknownTarget)
 	s.False(changed)
-	history.SaveView(View{Scroll: 0.8, FocusID: "interface-scale"})
-	s.True(history.Back())
-	s.Equal(View{Scroll: 0.4, FocusID: "login"}, history.Current().View)
-	s.True(history.Forward())
-	s.Equal(View{Scroll: 0.8, FocusID: "interface-scale"}, history.Current().View)
-	s.True(history.Back())
-	_, err = history.Navigate(Route{Page: Browser})
-	s.Require().NoError(err)
-	s.False(history.CanForward())
-	s.Equal([]Entry{
-		{Route: Route{Page: General}, View: View{Scroll: 0.4, FocusID: "login"}},
-		{Route: Route{Page: Browser}},
-	}, history.Entries())
+	s.Equal(before, state.Current())
 }

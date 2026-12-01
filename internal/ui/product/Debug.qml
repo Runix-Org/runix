@@ -407,6 +407,9 @@ Item {
                         visible: settingsWindow.visible, active: settingsWindow.active,
                         width: settingsWindow.width, height: settingsWindow.height,
                         page: settingsWindow.page, navigation: settingsWindow.navigation,
+                        screens: {current_id: settingsWindow.currentScreen.id,
+                            current_type: settingsWindow.currentScreen.type,
+                            stack: settingsWindow.screenStack.map(screen => ({id: screen.id, type: screen.type}))},
                         highlighted_anchor: settingsWindow.highlightedAnchor,
                         search: settingsWindow.inspectSearch(),
                         translator: translator && translator.inspect ? translator.inspect() : null,
@@ -494,9 +497,6 @@ Item {
         }
         register("settings-back", "button", "Back", ["focus", "activate"], function() {
             control("settings-back").clicked()
-        })
-        register("settings-forward", "button", "Forward", ["focus", "activate"], function() {
-            control("settings-forward").clicked()
         })
         register("settings-close", "button", "Close settings", ["focus", "activate"], function() {
             control("settings-close").clicked()
