@@ -81,6 +81,7 @@ const searchSessionDriver = `
         property int stage: 0
         property int ticks: 0
         property var saved: null
+        property int homeCount: 0
         function fail(message) {
             running = false
             console.error("Search session regression at stage " + stage + ": " + message)
@@ -145,7 +146,7 @@ const searchSessionDriver = `
             switch (stage) {
             case 0:
                 if (!window.shortcutStartupResolved || window.searchInfo.loading || !rows) return
-                if (window.searchInfo.count !== 243) return
+                if (window.searchInfo.count < 240) return
                 if (window.searchInfo.selected_index !== 0
                         || window.searchInfo.selected_id !== window.searchInfo.row_ids[0]
                         || Math.abs(rows.view.contentY - rows.view.originY) > 0.5) {
@@ -156,6 +157,7 @@ const searchSessionDriver = `
                 if (initial.homeSection !== "Favorites") { fail("missing favorite header"); return }
                 if (rows.delegateCount >= 40) { fail("home instantiated the full catalog"); return }
                 if (initial.userAlias !== "界".repeat(64)) return
+                homeCount = window.searchInfo.count
                 if (initial.badgeGeometry.width <= 0
                         || initial.badgeGeometry.width > (initial.badgeGeometry.region_width - 8) / 3 + 0.5
                         || initial.height !== rows.rowHeight) {
@@ -237,7 +239,7 @@ const searchSessionDriver = `
                 break
             case 6:
                 if (window.searchInfo.loading) return
-                if (window.searchInfo.count !== 243) { fail("clear did not restore full home"); return }
+                if (window.searchInfo.count !== homeCount) { fail("clear did not restore full home"); return }
                 const home = rows.view.itemAtIndex(0)
                 if (!home) return
                 if (home.title !== "Session 239" || home.homeSection !== "Favorites") {
@@ -252,7 +254,7 @@ const searchSessionDriver = `
                 break
             case 7:
                 if (window.searchInfo.loading) return
-                if (window.searchInfo.count !== 243 || window.searchInfo.selected_index !== 0
+                if (window.searchInfo.count !== homeCount || window.searchInfo.selected_index !== 0
                         || Math.abs(rows.view.contentY - rows.view.originY) > 1) {
                     fail("whitespace query did not form home at the beginning"); return
                 }

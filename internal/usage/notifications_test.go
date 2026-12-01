@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/suite"
-	"runix/internal/launchable"
 	"runix/internal/notifications"
 )
 
@@ -50,32 +49,6 @@ func (s *NotificationStoreSuite) load(store *Store, retention notifications.Rete
 	entries, err := store.LoadNotifications(context.Background(), retention)
 	s.Require().NoError(err)
 	return entries
-}
-
-func (s *NotificationStoreSuite) TestPopulatedVersionThreeMigrationPreservesAllState() {
-	ctx := context.Background()
-	env := Environment{StateHome: s.T().TempDir()}
-	path, err := env.Path()
-	s.Require().NoError(err)
-	s.Require().NoError(prepareFile(path))
-	db, err := sql.Open("sqlite", path)
-	s.Require().NoError(err)
-	_, err = db.ExecContext(ctx, createUsage+`; INSERT INTO launch_usage VALUES('desktop','kept',7);`+
-		createWindowGeometry+`; INSERT INTO window_geometry VALUES(1,10,20,640,420,1);`+
-		createBrowserPreference+`; INSERT INTO browser_preference VALUES(1,'browser.desktop'); PRAGMA user_version=3`)
-	s.Require().NoError(err)
-	s.Require().NoError(db.Close())
-	store := s.open(env)
-	counts, err := store.Load(ctx)
-	s.Require().NoError(err)
-	s.Equal(int64(7), counts[launchable.Identity{ProviderID: "desktop", ItemID: "kept"}].Count)
-	geometry, err := store.LoadWindowGeometry(ctx)
-	s.Require().NoError(err)
-	s.Equal(&WindowGeometry{X: 10, Y: 20, Width: 640, Height: 420, Positioned: true}, geometry)
-	browser, err := store.LoadDefaultBrowser(ctx)
-	s.Require().NoError(err)
-	s.Equal("browser.desktop", browser)
-	s.Empty(s.load(store, notifications.Retention{}))
 }
 
 func (s *NotificationStoreSuite) TestLiveOwnersAndAbandonedProgressRecovery() {

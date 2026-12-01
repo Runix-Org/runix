@@ -374,11 +374,8 @@ var (
 	ErrUnknownTarget = errors.New("unknown settings target")
 )
 
-// Resolve accepts canonical routes and the public legacy settings alias.
+// Resolve accepts only canonical settings routes.
 func Resolve(route Route) (Route, error) {
-	if route.Page == "settings" {
-		route.Page = General
-	}
 	known := false
 	for _, p := range pages {
 		if p.ID == route.Page {

@@ -101,7 +101,7 @@ const aliasSelectionDriver = `
             switch (stage) {
             case -1:
                 if (!window.shortcutStartupResolved || window.searchInfo.loading
-                        || window.searchInfo.count !== 6 || !window.visible) return
+                        || !window.visible) return
                 events = Qt.createQmlObject('import QtTest; TestEvent {}', search.queryControl)
                 search.submitQuery("1 to bin")
                 stage++

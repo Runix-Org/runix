@@ -80,12 +80,13 @@ func (s *QueryPreferenceSuite) TestRetentionAndScopedDeletionPreserveOtherState(
 	s.Require().True(ok)
 	old := launchable.Identity{ProviderID: "desktop", ItemID: "old"}
 	keep := launchable.Identity{ProviderID: "desktop", ItemID: "keep"}
-	start := time.Now().Add(-time.Duration(queryRetentionMS) * time.Millisecond).UnixMilli()
+	start := int64(1_700_000_000_000)
+	now := start + queryRetentionMS + 1
 	_, err := store.SelectQueryPreference(ctx, QuerySelection{Key: key, Identity: old, TimeMS: start})
 	s.Require().NoError(err)
-	_, err = store.SelectQueryPreference(ctx, QuerySelection{Key: key, Identity: keep, TimeMS: time.Now().UnixMilli()})
+	_, err = store.SelectQueryPreference(ctx, QuerySelection{Key: key, Identity: keep, TimeMS: now})
 	s.Require().NoError(err)
-	loaded, err := store.LoadQueryPreferences(ctx, time.Now().UnixMilli())
+	loaded, err := store.LoadQueryPreferences(ctx, now)
 	s.Require().NoError(err)
 	s.Equal(1, loaded.Len())
 	s.False(loadedContains(loaded, key, old))
@@ -99,14 +100,14 @@ func (s *QueryPreferenceSuite) TestRetentionAndScopedDeletionPreserveOtherState(
 	otherKey, ok := querykey.Prepare("unrelated")
 	s.Require().True(ok)
 	_, err = store.SelectQueryPreference(ctx, QuerySelection{
-		Key: otherKey, Identity: keep, TimeMS: time.Now().UnixMilli(),
+		Key: otherKey, Identity: keep, TimeMS: now,
 	})
 	s.Require().NoError(err)
-	err = store.Increment(ctx, SuccessEvent{Identity: keep, UnixMS: time.Now().UnixMilli()})
+	err = store.Increment(ctx, SuccessEvent{Identity: keep, UnixMS: now})
 	s.Require().NoError(err)
 	_, err = store.ClearQueryPreferences(ctx)
 	s.Require().NoError(err)
-	cleared, err := store.LoadQueryPreferences(ctx, time.Now().UnixMilli())
+	cleared, err := store.LoadQueryPreferences(ctx, now)
 	s.Require().NoError(err)
 	s.Zero(cleared.Len())
 	favorites, err = store.LoadFavorites(ctx)
@@ -253,42 +254,6 @@ func (s *QueryPreferenceSuite) TestGlobalBoundAndIndependentStoreContention() {
 	s.Require().NoError(err)
 	s.InDelta(left.Strength+1, mustQueryPreference(s.T(), view, key, ids[0]).Strength, 1e-12)
 	s.InDelta(right.Strength*.65, mustQueryPreference(s.T(), view, key, ids[1]).Strength, 1e-12)
-}
-
-func (s *QueryPreferenceSuite) TestVersionNineMigrationPreservesOtherState() {
-	ctx := context.Background()
-	env := s.env()
-	store, err := Open(ctx, env)
-	s.Require().NoError(err)
-	id := launchable.Identity{ProviderID: "desktop", ItemID: "kept"}
-	s.Require().NoError(store.Increment(ctx, SuccessEvent{Identity: id, UnixMS: 100}))
-	_, err = store.SetFavorite(ctx, id, true)
-	s.Require().NoError(err)
-	s.Require().NoError(store.Close(ctx))
-	path, err := env.Path()
-	s.Require().NoError(err)
-	db, err := sql.Open("sqlite", path)
-	s.Require().NoError(err)
-	_, err = db.ExecContext(ctx, "DROP TABLE query_preferences; PRAGMA user_version=9")
-	s.Require().NoError(err)
-	s.Require().NoError(db.Close())
-	migrated, err := Open(ctx, env)
-	s.Require().NoError(err)
-	defer func() { s.NoError(migrated.Close(ctx)) }()
-	stats, err := migrated.Load(ctx)
-	s.Require().NoError(err)
-	s.Equal(int64(1), stats[id].Count)
-	favorites, err := migrated.LoadFavorites(ctx)
-	s.Require().NoError(err)
-	s.Equal([]launchable.Identity{id}, favorites)
-	var version int
-	s.Require().NoError(migrated.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-	s.Equal(11, version)
-	var tables int
-	s.Require().NoError(migrated.db.QueryRowContext(ctx,
-		"SELECT count(*) FROM sqlite_schema WHERE name='query_preferences' AND type='table'",
-	).Scan(&tables))
-	s.Equal(1, tables)
 }
 
 func (s *QueryPreferenceSuite) TestInvalidSavedValuesAreRejected() {

@@ -52,6 +52,7 @@ func (s *SessionSuite) TestSnapshotOwnsAllMaps() {
 }
 
 type blockingStore struct {
+	*Store
 	loadStarted chan struct{}
 	loadRelease chan struct{}
 	loads       map[launchable.Identity]Statistics
@@ -69,22 +70,43 @@ func (b *blockingStore) Load(ctx context.Context) (map[launchable.Identity]Stati
 	}
 }
 
-func (b *blockingStore) Increment(_ context.Context, event SuccessEvent) error {
+func (b *blockingStore) Increment(ctx context.Context, event SuccessEvent) error {
 	b.writes = append(b.writes, event)
-	return b.writeErr
+	if b.writeErr != nil {
+		return b.writeErr
+	}
+	return b.Store.Increment(ctx, event)
 }
 
-func (b *blockingStore) Close(context.Context) error { return nil }
-
 type preferenceSessionStore struct {
-	*blockingStore
+	blockingStore *blockingStore
 	*gatedPreferenceStore
+}
+
+func newPreferenceSessionStore(t *testing.T, loaded map[launchable.Identity]Statistics) *preferenceSessionStore {
+	t.Helper()
+	favorites := newGatedPreferenceStore(t)
+	return &preferenceSessionStore{
+		blockingStore: &blockingStore{
+			Store: favorites.Store, loadStarted: make(chan struct{}), loadRelease: make(chan struct{}), loads: loaded,
+		},
+		gatedPreferenceStore: favorites,
+	}
+}
+
+func (s *preferenceSessionStore) Load(ctx context.Context) (map[launchable.Identity]Statistics, error) {
+	return s.blockingStore.Load(ctx)
+}
+
+func (s *preferenceSessionStore) Increment(ctx context.Context, event SuccessEvent) error {
+	return s.blockingStore.Increment(ctx, event)
 }
 
 func (s *SessionSuite) TestStartupLoadMergesSuccessOnceAndNotifies() {
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
 	const eventMS int64 = 14 * 24 * 60 * 60 * 1000
 	store := &blockingStore{
+		Store:       openTestStore(s.T()),
 		loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
 		loads: map[launchable.Identity]Statistics{id: {
 			Count: 7, LastSuccess: sql.NullInt64{Int64: 500, Valid: true},
@@ -92,7 +114,12 @@ func (s *SessionSuite) TestStartupLoadMergesSuccessOnceAndNotifies() {
 		}},
 	}
 	changed := make(chan struct{}, 8)
-	session := newSessionAt(func() { changed <- struct{}{} },
+	session := newSessionAt(func() {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	},
 		func(context.Context) (sessionStore, error) { return store, nil },
 		func() time.Time { return time.UnixMilli(eventMS) })
 	<-store.loadStarted
@@ -120,21 +147,20 @@ func (s *SessionSuite) TestStartupLoadMergesSuccessOnceAndNotifies() {
 
 func (s *SessionSuite) TestFavoritesPublishCommittedOrderAndNotify() {
 	favorite := launchable.Identity{ProviderID: "desktop", ItemID: "saved.desktop"}
-	store := &preferenceSessionStore{
-		blockingStore: &blockingStore{
-			loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
-			loads: map[launchable.Identity]Statistics{},
-		},
-		gatedPreferenceStore: newGatedPreferenceStore(),
-	}
+	store := newPreferenceSessionStore(s.T(), map[launchable.Identity]Statistics{})
 	store.loadResult = []launchable.Identity{favorite}
 	changed := make(chan struct{}, 4)
-	session := newSession(func() { changed <- struct{}{} },
+	session := newSession(func() {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	},
 		func(context.Context) (sessionStore, error) { return store, nil })
 	s.NotNil(session.Favorites())
 	s.False(session.Favorites().Known())
 	s.True(session.Snapshot().Loading)
-	<-store.gatedPreferenceStore.loadStarted
+	<-store.loadStarted
 	<-store.blockingStore.loadStarted
 	close(store.loadGate)
 	s.Eventually(func() bool {
@@ -148,7 +174,7 @@ func (s *SessionSuite) TestFavoritesPublishCommittedOrderAndNotify() {
 	}
 	before := session.Favorites()
 	s.True(session.Snapshot().Loading, "favorites alone do not complete initial home data")
-	close(store.loadRelease)
+	close(store.blockingStore.loadRelease)
 	session.Close()
 	s.False(session.Snapshot().Loading)
 	s.Equal(favorite, before.At(0))
@@ -157,18 +183,12 @@ func (s *SessionSuite) TestFavoritesPublishCommittedOrderAndNotify() {
 
 func (s *SessionSuite) TestStatisticsWaitForInitialFavorites() {
 	favorite := launchable.Identity{ProviderID: "desktop", ItemID: "saved.desktop"}
-	store := &preferenceSessionStore{
-		blockingStore: &blockingStore{
-			loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
-			loads: map[launchable.Identity]Statistics{favorite: {Count: 7}},
-		},
-		gatedPreferenceStore: newGatedPreferenceStore(),
-	}
+	store := newPreferenceSessionStore(s.T(), map[launchable.Identity]Statistics{favorite: {Count: 7}})
 	store.loadResult = []launchable.Identity{favorite}
 	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
-	<-store.gatedPreferenceStore.loadStarted
+	<-store.loadStarted
 	<-store.blockingStore.loadStarted
-	close(store.loadRelease)
+	close(store.blockingStore.loadRelease)
 	s.Eventually(func() bool { return session.Snapshot().Counts[favorite.String()] == 7 },
 		time.Second, time.Millisecond)
 	s.True(session.Snapshot().Loading, "statistics alone do not complete initial home data")
@@ -181,19 +201,13 @@ func (s *SessionSuite) TestStatisticsWaitForInitialFavorites() {
 func (s *SessionSuite) TestSetFavoriteRoutesAndPublishesOnlyCommittedChanges() {
 	favorite := launchable.Identity{ProviderID: "desktop", ItemID: "saved.desktop"}
 	other := launchable.Identity{ProviderID: "desktop", ItemID: "other.desktop"}
-	store := &preferenceSessionStore{
-		blockingStore: &blockingStore{
-			loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
-			loads: map[launchable.Identity]Statistics{},
-		},
-		gatedPreferenceStore: newGatedPreferenceStore(),
-	}
+	store := newPreferenceSessionStore(s.T(), map[launchable.Identity]Statistics{})
 	store.loadResult = []launchable.Identity{favorite}
 	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
-	<-store.gatedPreferenceStore.loadStarted
+	<-store.loadStarted
 	close(store.loadGate)
 	s.Eventually(func() bool { return session.Favorites().Known() }, time.Second, time.Millisecond)
-	close(store.loadRelease)
+	close(store.blockingStore.loadRelease)
 	prior := session.Favorites()
 	op, err := session.SetFavorite(other, true)
 	s.Require().NoError(err)
@@ -209,7 +223,7 @@ func (s *SessionSuite) TestSetFavoriteRoutesAndPublishesOnlyCommittedChanges() {
 	s.Equal([]launchable.Identity{favorite, other}, snapshotOrder(session.Favorites()))
 	s.Equal([]launchable.Identity{favorite}, snapshotOrder(prior))
 	store.writeGate = make(chan struct{})
-	store.gatedPreferenceStore.writeErr = errors.New("favorite save failed")
+	store.writeErr = errors.New("favorite save failed")
 	op, err = session.SetFavorite(other, false)
 	s.Require().NoError(err)
 	s.Equal(uint64(2), op)
@@ -230,6 +244,7 @@ func (s *SessionSuite) TestStartupKeepsLatestLoadedTimeAndOmitsUnknown() {
 	earlier := launchable.Identity{ProviderID: "desktop", ItemID: "earlier.desktop"}
 	unknown := launchable.Identity{ProviderID: "desktop", ItemID: "unknown.desktop"}
 	store := &blockingStore{
+		Store:       openTestStore(s.T()),
 		loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
 		loads: map[launchable.Identity]Statistics{
 			later:   {Count: 3, LastSuccess: sql.NullInt64{Int64: math.MaxInt64, Valid: true}},
@@ -256,6 +271,7 @@ func (s *SessionSuite) TestStartupKeepsLatestLoadedTimeAndOmitsUnknown() {
 func (s *SessionSuite) TestSuccessEventTimeIsCapturedBeforeDelayedWrite() {
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "delayed.desktop"}
 	store := &blockingStore{
+		Store:       openTestStore(s.T()),
 		loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
 		loads: make(map[launchable.Identity]Statistics),
 	}
@@ -277,6 +293,7 @@ func (s *SessionSuite) TestSuccessEventTimeIsCapturedBeforeDelayedWrite() {
 func (s *SessionSuite) TestSuccessClockRollbackKeepsFrecencyReferenceMonotonic() {
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "rollback.desktop"}
 	store := &blockingStore{
+		Store:       openTestStore(s.T()),
 		loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
 		loads: map[launchable.Identity]Statistics{
 			id: {
@@ -312,6 +329,7 @@ func (s *SessionSuite) TestSuccessClockRollbackKeepsFrecencyReferenceMonotonic()
 func (s *SessionSuite) TestSuccessFrecencyUsesCapturedClockAndSnapshot() {
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "fixed.desktop"}
 	store := &blockingStore{
+		Store:       openTestStore(s.T()),
 		loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
 		loads: make(map[launchable.Identity]Statistics),
 	}
@@ -332,7 +350,7 @@ func (s *SessionSuite) TestSuccessFrecencyUsesCapturedClockAndSnapshot() {
 
 func (s *SessionSuite) TestLoadFailureRetainsAndWritesSuccess() {
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
-	store := &failingLoadStore{loadStarted: make(chan struct{})}
+	store := &failingLoadStore{Store: openTestStore(s.T()), loadStarted: make(chan struct{})}
 	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
 	session.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	session.Close()
@@ -343,6 +361,7 @@ func (s *SessionSuite) TestLoadFailureRetainsAndWritesSuccess() {
 }
 
 type failingLoadStore struct {
+	*Store
 	loadStarted chan struct{}
 	writes      int
 }
@@ -352,11 +371,10 @@ func (f *failingLoadStore) Load(context.Context) (map[launchable.Identity]Statis
 	return nil, errors.New("load failed")
 }
 
-func (f *failingLoadStore) Increment(context.Context, SuccessEvent) error {
+func (f *failingLoadStore) Increment(ctx context.Context, event SuccessEvent) error {
 	f.writes++
-	return nil
+	return f.Store.Increment(ctx, event)
 }
-func (f *failingLoadStore) Close(context.Context) error { return nil }
 
 type failingPreferenceSessionStore struct{ *failingLoadStore }
 
@@ -371,7 +389,9 @@ func (f *failingPreferenceSessionStore) SetFavorite(
 }
 
 func (s *SessionSuite) TestPreferenceLoadFailureKeepsUsageWarning() {
-	store := &failingPreferenceSessionStore{failingLoadStore: &failingLoadStore{loadStarted: make(chan struct{})}}
+	store := &failingPreferenceSessionStore{
+		failingLoadStore: &failingLoadStore{Store: openTestStore(s.T()), loadStarted: make(chan struct{})},
+	}
 	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
 	session.Success(launchable.Activation{Target: launchable.Target{
 		Identity: launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"},
@@ -381,19 +401,6 @@ func (s *SessionSuite) TestPreferenceLoadFailureKeepsUsageWarning() {
 	s.Contains(session.Snapshot().Warning, "Launch statistics could not be loaded")
 	s.Contains(session.Snapshot().Warning, "Favorites could not be loaded")
 	s.False(session.Snapshot().Loading, "favorite load failure must not block home")
-}
-
-func (s *SessionSuite) TestLegacySessionStoreKeepsFavoritesUnknown() {
-	store := &blockingStore{
-		loadStarted: make(chan struct{}), loadRelease: make(chan struct{}), loads: map[launchable.Identity]Statistics{},
-	}
-	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
-	s.False(session.Favorites().Known())
-	<-store.loadStarted
-	close(store.loadRelease)
-	s.Eventually(func() bool { return session.Snapshot() != nil }, time.Second, time.Millisecond)
-	session.Close()
-	s.False(session.Favorites().Known())
 }
 
 func (s *SessionSuite) TestOpenFailureCompletesStartup() {

@@ -115,7 +115,7 @@ const settingsWindowDriver = `
                 if (window.searchInfo.loading || !window.searchInfo.selected_id) return
                 retainedQuery = window.searchInfo.query
                 retainedSelection = window.searchInfo.selected_id
-                if (!window.requestSettingsRoute("settings")) { fail("General route was rejected"); return }
+                if (!window.requestSettingsRoute("general")) { fail("General route was rejected"); return }
                 settings = window.settingsWindow
                 stage++
                 break
@@ -186,7 +186,7 @@ const settingsWindowDriver = `
                         || !window.visible) {
                     fail("closing Settings changed launcher visibility, query or selection"); return
                 }
-                if (!window.requestSettingsRoute("settings") || window.settingsWindow !== settings) {
+                if (!window.requestSettingsRoute("general") || window.settingsWindow !== settings) {
                     fail("reopening created a second Settings window"); return
                 }
                 stage++
@@ -270,7 +270,7 @@ const settingsWindowDriver = `
                 if (window.searchInfo.query !== retainedQuery || window.searchInfo.selected_id !== retainedSelection) {
                     fail("dirty Settings close changed launcher selection"); return
                 }
-                window.requestSettingsRoute("appearance")
+                window.requestSettingsRoute()
                 stage++
                 break
             case 19:

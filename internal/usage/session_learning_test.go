@@ -22,6 +22,7 @@ type SessionLearningSuite struct{ suite.Suite }
 func TestSessionLearningSuite(t *testing.T) { suite.Run(t, new(SessionLearningSuite)) }
 
 type sessionLearningFake struct {
+	*Store
 	loadErr      error
 	loaded       map[launchable.Identity]Statistics
 	deleteCalled chan launchable.Identity
@@ -32,32 +33,26 @@ func (f *sessionLearningFake) Load(context.Context) (map[launchable.Identity]Sta
 	return f.loaded, nil
 }
 
-func (*sessionLearningFake) Increment(context.Context, SuccessEvent) error { return nil }
-
-func (f *sessionLearningFake) Close(context.Context) error {
+func (f *sessionLearningFake) Close(ctx context.Context) error {
+	err := f.Store.Close(ctx)
 	close(f.closed)
-	return nil
+	return err
 }
 
-func (f *sessionLearningFake) LoadQueryPreferences(context.Context, int64) (*QueryPreferences, error) {
-	return &QueryPreferences{}, f.loadErr
-}
-
-func (f *sessionLearningFake) SelectQueryPreference(context.Context, QuerySelection) (*QueryPreferences, error) {
-	return &QueryPreferences{}, nil
+func (f *sessionLearningFake) LoadQueryPreferences(ctx context.Context, nowMS int64) (*QueryPreferences, error) {
+	if f.loadErr != nil {
+		return nil, f.loadErr
+	}
+	return f.Store.LoadQueryPreferences(ctx, nowMS)
 }
 
 func (f *sessionLearningFake) DeleteQueryPreferences(
-	_ context.Context, id launchable.Identity,
+	ctx context.Context, id launchable.Identity,
 ) (*QueryPreferences, error) {
 	if f.deleteCalled != nil {
 		f.deleteCalled <- id
 	}
-	return &QueryPreferences{}, nil
-}
-
-func (f *sessionLearningFake) ClearQueryPreferences(context.Context) (*QueryPreferences, error) {
-	return &QueryPreferences{}, nil
+	return f.Store.DeleteQueryPreferences(ctx, id)
 }
 
 type queuedSessionLearningFake struct {
@@ -97,6 +92,7 @@ func (s *SessionLearningSuite) TestEarlyPermanentDeletesQueueInAdmissionOrder() 
 		{ProviderID: "shortcut", ItemID: "removed-b"},
 	}
 	store := &sessionLearningFake{
+		Store:        openTestStore(s.T()),
 		deleteCalled: make(chan launchable.Identity, len(identities)), closed: make(chan struct{}),
 	}
 	openStarted, openRelease := make(chan struct{}), make(chan struct{})
@@ -144,7 +140,7 @@ func (s *SessionLearningSuite) TestEarlyPermanentDeletesQueueInAdmissionOrder() 
 
 func (s *SessionLearningSuite) TestDeleteAdmissionFailureKeepsActionableWarning() {
 	openStarted, openRelease := make(chan struct{}), make(chan struct{})
-	store := &sessionLearningFake{closed: make(chan struct{})}
+	store := &sessionLearningFake{Store: openTestStore(s.T()), closed: make(chan struct{})}
 	session := newSession(nil, func(context.Context) (sessionStore, error) {
 		close(openStarted)
 		<-openRelease
@@ -175,6 +171,7 @@ func (s *SessionLearningSuite) TestDeleteAdmissionFailureKeepsActionableWarning(
 func (s *SessionLearningSuite) TestLearningLoadFailureKeepsHistoryAvailable() {
 	identity := launchable.Identity{ProviderID: "desktop", ItemID: "kept"}
 	store := &sessionLearningFake{
+		Store:   openTestStore(s.T()),
 		loadErr: errors.New("learning unavailable"),
 		loaded: map[launchable.Identity]Statistics{
 			identity: {
@@ -202,7 +199,7 @@ func (s *SessionLearningSuite) TestLearningLoadFailureKeepsHistoryAvailable() {
 
 func (s *SessionLearningSuite) TestEarlierWriteFailureWarnsWhileLaterWriteIsPending() {
 	store := &queuedSessionLearningFake{
-		sessionLearningFake: &sessionLearningFake{closed: make(chan struct{})},
+		sessionLearningFake: &sessionLearningFake{Store: openTestStore(s.T()), closed: make(chan struct{})},
 		firstStarted:        make(chan struct{}), firstRelease: make(chan struct{}),
 		secondStarted: make(chan struct{}), secondRelease: make(chan struct{}),
 	}

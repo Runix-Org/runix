@@ -68,42 +68,6 @@ func (s *RankingResetSuite) TestItemResetMissingRowPersistsZeroAndPreservesOther
 	s.Equal("saved alias", aliases[id].Text)
 }
 
-func (s *RankingResetSuite) TestVersionTenMigrationAllowsPersistentZeroRows() {
-	store, env := s.openStore()
-	ctx := context.Background()
-	historical := launchable.Identity{ProviderID: "desktop", ItemID: "history"}
-	if err := store.Increment(ctx, SuccessEvent{Identity: historical, UnixMS: 123}); err != nil {
-		s.FailNow("record historical launch: %v", err)
-	}
-	s.Require().NoError(store.Close(ctx))
-	path, err := env.Path()
-	s.Require().NoError(err)
-	db, err := sql.Open("sqlite", path)
-	s.Require().NoError(err)
-	s.T().Cleanup(func() { s.NoError(db.Close()) })
-	_, err = db.ExecContext(ctx, `ALTER TABLE launch_usage RENAME TO launch_usage_v11;
-		CREATE TABLE launch_usage (
-			provider_id TEXT NOT NULL CHECK(length(provider_id) > 0),
-			item_id TEXT NOT NULL CHECK(length(item_id) > 0),
-			launch_count INTEGER NOT NULL CHECK(launch_count > 0),
-			last_success_ms INTEGER,
-			frecency_score REAL NOT NULL CHECK(frecency_score >= 0 AND frecency_score <= 1.7976931348623157e308),
-			frecency_reference_ms INTEGER NOT NULL,
-			PRIMARY KEY(provider_id, item_id)
-		) STRICT;
-		INSERT INTO launch_usage SELECT * FROM launch_usage_v11;
-		DROP TABLE launch_usage_v11;
-		PRAGMA user_version=10`)
-	s.Require().NoError(err)
-	reopened, err := Open(ctx, env)
-	s.Require().NoError(err)
-	s.T().Cleanup(func() { s.NoError(reopened.Close(context.Background())) })
-	result, err := reopened.ResetRanking(ctx, launchable.Identity{ProviderID: "desktop", ItemID: "new"}, 456)
-	s.Require().NoError(err)
-	s.Equal(int64(0), result.Statistics[launchable.Identity{ProviderID: "desktop", ItemID: "new"}].Count)
-	s.Equal(int64(1), result.Statistics[historical].Count)
-}
-
 func (s *RankingResetSuite) TestGlobalResetIncludesUnavailableIdentities() {
 	store, _ := s.openStore()
 	ctx := context.Background()
@@ -171,26 +135,4 @@ func (s *RankingResetSuite) TestGlobalResetPreservesCountsDatesAndDoesNotTouchOt
 	favorites, err := store.LoadFavorites(ctx)
 	s.Require().NoError(err)
 	s.Contains(favorites, id)
-}
-
-func (s *RankingResetSuite) TestVersionTenUpgradeRejectsUnknownUsageColumnsWithoutRepair() {
-	store, env := s.openStore()
-	ctx := context.Background()
-	s.Require().NoError(store.Close(ctx))
-	path, err := env.Path()
-	s.Require().NoError(err)
-	db, err := sql.Open("sqlite", path)
-	s.Require().NoError(err)
-	defer func() { s.NoError(db.Close()) }()
-	_, err = db.ExecContext(ctx, `ALTER TABLE launch_usage ADD COLUMN foreign_data TEXT;
-		PRAGMA user_version=10`)
-	s.Require().NoError(err)
-	_, err = Open(ctx, env)
-	s.ErrorContains(err, "incompatible launch_usage")
-	var version, retained int
-	s.Require().NoError(db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-	s.Equal(10, version)
-	s.Require().NoError(db.QueryRowContext(ctx,
-		`SELECT count(*) FROM pragma_table_info('launch_usage') WHERE name='foreign_data'`).Scan(&retained))
-	s.Equal(1, retained)
 }

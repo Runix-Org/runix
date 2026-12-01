@@ -52,6 +52,7 @@ type learningStore interface {
 	SelectQueryPreference(context.Context, QuerySelection) (*QueryPreferences, error)
 	DeleteQueryPreferences(context.Context, launchable.Identity) (*QueryPreferences, error)
 	ClearQueryPreferences(context.Context) (*QueryPreferences, error)
+	rankingResetStore
 }
 
 type learningRequest struct {

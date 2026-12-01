@@ -58,15 +58,6 @@ type document struct {
 	Assignments []Assignment `json:"assignments"`
 }
 
-// Version 2 did not allow command identity fields, even when they were empty.
-type legacyDocument struct {
-	Version     int `json:"version"`
-	Assignments []struct {
-		Action string `json:"action"`
-		waylandhotkey.Combination
-	} `json:"assignments"`
-}
-
 func validateAssignments(assignments []Assignment) error {
 	if len(assignments) > 32 {
 		return errors.New("too many hotkey assignments")
@@ -139,22 +130,7 @@ func (s store) readAll() ([]Assignment, string, error) {
 	if err = decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return nil, token, errors.New("hotkey assignments must contain one JSON object")
 	}
-	if saved.Assignments == nil {
-		return nil, token, errors.New("unsupported hotkey assignments schema")
-	}
-	if saved.Version == 2 {
-		legacyDecoder := json.NewDecoder(bytes.NewReader(data))
-		legacyDecoder.DisallowUnknownFields()
-		if err = legacyDecoder.Decode(new(legacyDocument)); err != nil {
-			return nil, token, fmt.Errorf("read version 2 hotkey assignments: %w", err)
-		}
-		if len(saved.Assignments) > 1 {
-			return nil, token, errors.New("unsupported hotkey assignments schema")
-		}
-		if len(saved.Assignments) == 1 && saved.Assignments[0].Action != "toggle" {
-			return nil, token, errors.New("unsupported hotkey action")
-		}
-	} else if saved.Version != 3 {
+	if saved.Version != 3 || saved.Assignments == nil {
 		return nil, token, errors.New("unsupported hotkey assignments schema")
 	}
 	if err = validateAssignments(saved.Assignments); err != nil {

@@ -10,6 +10,7 @@ import (
 )
 
 type stalledSessionStore struct {
+	*Store
 	started  chan struct{}
 	release  chan struct{}
 	writes   atomic.Int32
@@ -21,13 +22,16 @@ func (f *stalledSessionStore) Load(context.Context) (map[launchable.Identity]Sta
 	return nil, nil
 }
 
-func (f *stalledSessionStore) Increment(ctx context.Context, _ SuccessEvent) error {
+func (f *stalledSessionStore) Increment(ctx context.Context, event SuccessEvent) error {
 	if f.writes.Add(1) == 1 {
 		close(f.started)
 	}
 	select {
 	case <-f.release:
-		return f.writeErr
+		if f.writeErr != nil {
+			return f.writeErr
+		}
+		return f.Store.Increment(ctx, event)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -38,11 +42,13 @@ func (f *stalledSessionStore) Close(ctx context.Context) error {
 		return err
 	}
 	f.closed.Store(true)
-	return nil
+	return f.Store.Close(ctx)
 }
 
 func (s *SessionSuite) TestQueueSaturationRetainsSessionCountsWithoutReplay() {
-	store := &stalledSessionStore{started: make(chan struct{}), release: make(chan struct{})}
+	store := &stalledSessionStore{
+		Store: openTestStore(s.T()), started: make(chan struct{}), release: make(chan struct{}),
+	}
 	session := newSessionAt(nil, func(context.Context) (sessionStore, error) { return store, nil },
 		func() time.Time { return time.UnixMilli(1000) })
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
@@ -63,6 +69,7 @@ func (s *SessionSuite) TestQueueSaturationRetainsSessionCountsWithoutReplay() {
 
 func (s *SessionSuite) TestWriteFailureIsNotReplayed() {
 	store := &stalledSessionStore{
+		Store:   openTestStore(s.T()),
 		started: make(chan struct{}), release: make(chan struct{}),
 		writeErr: errors.New("uncertain commit"),
 	}
@@ -90,7 +97,9 @@ func (s *SessionSuite) TestOpenFailureKeepsSessionLaunches() {
 }
 
 func (s *SessionSuite) TestShutdownCancelsActiveWriteAndClosesAfterJoin() {
-	store := &stalledSessionStore{started: make(chan struct{}), release: make(chan struct{})}
+	store := &stalledSessionStore{
+		Store: openTestStore(s.T()), started: make(chan struct{}), release: make(chan struct{}),
+	}
 	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })
 	session.Success(launchable.Activation{Target: launchable.Target{
 		Identity: launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"},

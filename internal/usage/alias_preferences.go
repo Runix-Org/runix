@@ -141,13 +141,9 @@ func (p *Preferences) changeAlias(id launchable.Identity, alias Alias, remove bo
 	return op.ID, nil
 }
 
-func (p *Preferences) loadAliases(root context.Context, store preferenceStore) {
-	aliases, ok := store.(aliasStore)
-	if !ok {
-		return
-	}
+func (p *Preferences) loadAliases(root context.Context, store aliasStore) {
 	ctx, cancel := context.WithTimeout(root, operationTimeout)
-	records, err := aliases.LoadAliases(ctx)
+	records, err := store.LoadAliases(ctx)
 	cancel()
 	loaded := &AliasSnapshot{known: err == nil, err: err}
 	if err == nil {
@@ -169,17 +165,12 @@ func (p *Preferences) apply(root context.Context, store preferenceStore, request
 		p.finish(request.favorite, order, err)
 		return
 	}
-	aliases, ok := store.(aliasStore)
-	if !ok {
-		p.finishAlias(request.alias, nil, ErrAliasesUnknown)
-		return
-	}
 	var records map[launchable.Identity]Alias
 	var err error
 	if request.alias.Remove {
-		records, err = aliases.RemoveAlias(ctx, request.alias.Identity)
+		records, err = store.RemoveAlias(ctx, request.alias.Identity)
 	} else {
-		records, err = aliases.SetAlias(ctx, request.alias.Identity, request.alias.Alias.Text)
+		records, err = store.SetAlias(ctx, request.alias.Identity, request.alias.Alias.Text)
 	}
 	p.finishAlias(request.alias, records, err)
 }

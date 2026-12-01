@@ -63,17 +63,25 @@ func (s *AliasSessionSuite) TestCommittedAliasesRestartWithoutChangingCountsOrFa
 }
 
 type aliasFailureSessionStore struct {
-	*failingLoadStore
+	failingLoadStore *failingLoadStore
 	*gatedAliasPreferenceStore
+}
+
+func (s *aliasFailureSessionStore) Load(ctx context.Context) (map[launchable.Identity]Statistics, error) {
+	return s.failingLoadStore.Load(ctx)
+}
+
+func (s *aliasFailureSessionStore) Increment(ctx context.Context, event SuccessEvent) error {
+	return s.failingLoadStore.Increment(ctx, event)
 }
 
 func (s *AliasSessionSuite) TestAliasLoadFailureKeepsFavoritesAndExistingHistoryWarning() {
 	owner := launchable.Identity{ProviderID: "runix", ItemID: "settings"}
-	g := newGatedAliasPreferenceStore()
+	g := newGatedAliasPreferenceStore(s.T())
 	g.loadResult = []launchable.Identity{owner}
 	g.aliasLoadErr = errors.New("alias read unavailable")
 	store := &aliasFailureSessionStore{
-		failingLoadStore:          &failingLoadStore{loadStarted: make(chan struct{})},
+		failingLoadStore:          &failingLoadStore{Store: g.Store, loadStarted: make(chan struct{})},
 		gatedAliasPreferenceStore: g,
 	}
 	session := newSession(nil, func(context.Context) (sessionStore, error) { return store, nil })

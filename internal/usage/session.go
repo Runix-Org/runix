@@ -31,6 +31,8 @@ type sessionStore interface {
 	Load(context.Context) (map[launchable.Identity]Statistics, error)
 	Increment(context.Context, SuccessEvent) error
 	Close(context.Context) error
+	preferenceStore
+	learningStore
 }
 
 type Session struct {
@@ -56,7 +58,6 @@ type Session struct {
 	learningAdmission        sync.Mutex
 	rankingWrites            sync.Mutex
 	rankingKnown             bool
-	rankingSupported         bool
 	rankingView              atomic.Pointer[RankingResetSnapshot]
 	rankingBarrier           uint64
 	rankingItemBarriers      map[launchable.Identity]uint64
@@ -215,74 +216,53 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 		}
 		return
 	}
-	var learning *Learning
-	if storeWithLearning, ok := store.(learningStore); ok {
-		s.attachLearning(storeWithLearning)
-		s.mu.Lock()
-		learning = s.learning
-		s.mu.Unlock()
-	} else {
-		s.mu.Lock()
-		pendingDeletes := len(s.learningDeletes)
-		s.learningDeletes = nil
-		s.learningUnavailable = true
-		s.mu.Unlock()
-		if pendingDeletes > 0 {
-			s.setLearningWarning(
-				"Query preferences could not be cleared because storage does not support learning.", nil)
-		}
-	}
+	s.attachLearning(store)
+	s.mu.Lock()
+	learning := s.learning
+	s.preferencesLoading = true
+	s.mu.Unlock()
+	preferencesReady := make(chan struct{})
 	var preferences *Preferences
-	if storeWithPreferences, ok := store.(preferenceStore); ok {
+	preferences = newPreferences(store, func() {
+		<-preferencesReady
+		snapshot := preferences.Snapshot()
+		s.preferencesView.Store(snapshot)
 		s.mu.Lock()
-		s.preferencesLoading = true
-		s.mu.Unlock()
-		preferencesReady := make(chan struct{})
-		preferences = newPreferences(storeWithPreferences, func() {
-			<-preferencesReady
-			snapshot := preferences.Snapshot()
-			s.preferencesView.Store(snapshot)
-			s.mu.Lock()
-			if snapshot.Known() || snapshot.Err() != nil {
-				s.preferencesLoading = false
-			}
-			if snapshot.Operation().Err != nil {
-				s.preferenceWarning = "Favorites could not be saved. Check the state database and try again. " +
-					snapshot.Operation().Err.Error()
-			} else if snapshot.Err() != nil {
-				s.preferenceWarning = "Favorites could not be loaded. Check the state database and restart runix. " +
-					snapshot.Err().Error()
-			} else {
-				s.preferenceWarning = ""
-			}
-			if aliasWarning := aliasPreferenceWarning(snapshot.Aliases()); aliasWarning != "" {
-				if s.preferenceWarning != "" {
-					s.preferenceWarning += " "
-				}
-				s.preferenceWarning += aliasWarning
-			}
-			s.publishLocked()
-			cb := s.changed
-			s.mu.Unlock()
-			if cb != nil {
-				cb()
-			}
-		})
-		s.mu.Lock()
-		if !s.closed {
-			s.preferences = preferences
+		if snapshot.Known() || snapshot.Err() != nil {
+			s.preferencesLoading = false
 		}
+		if snapshot.Operation().Err != nil {
+			s.preferenceWarning = "Favorites could not be saved. Check the state database and try again. " +
+				snapshot.Operation().Err.Error()
+		} else if snapshot.Err() != nil {
+			s.preferenceWarning = "Favorites could not be loaded. Check the state database and restart runix. " +
+				snapshot.Err().Error()
+		} else {
+			s.preferenceWarning = ""
+		}
+		if aliasWarning := aliasPreferenceWarning(snapshot.Aliases()); aliasWarning != "" {
+			if s.preferenceWarning != "" {
+				s.preferenceWarning += " "
+			}
+			s.preferenceWarning += aliasWarning
+		}
+		s.publishLocked()
+		cb := s.changed
 		s.mu.Unlock()
-		close(preferencesReady)
+		if cb != nil {
+			cb()
+		}
+	})
+	s.mu.Lock()
+	if !s.closed {
+		s.preferences = preferences
 	}
+	s.mu.Unlock()
+	close(preferencesReady)
 	defer func() {
-		if learning != nil {
-			closeLearning(learning)
-		}
-		if preferences != nil {
-			if closeErr := preferences.Close(context.Background()); closeErr != nil {
-				<-preferences.done
-			}
+		closeLearning(learning)
+		if closeErr := preferences.Close(context.Background()); closeErr != nil {
+			<-preferences.done
 		}
 		if closeErr := store.Close(context.Background()); closeErr != nil {
 			s.setWarning("Launch statistics could not be closed. Some statistics may remain unsaved.", closeErr)
@@ -301,7 +281,6 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 		s.mu.Lock()
 		s.loading = false
 		s.rankingKnown = true
-		_, s.rankingSupported = store.(rankingResetStore)
 		s.publishRankingKnownLocked()
 		for id, statistics := range loaded {
 			key := id.String()
@@ -322,6 +301,7 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 				s.frecencyValues[key] = statistics.Frecency
 			}
 		}
+
 		s.publishLocked()
 		cb := s.changed
 		s.mu.Unlock()

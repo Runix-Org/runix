@@ -15,7 +15,9 @@ func (s *AdapterSuite) TestResolveDoesNotMutateHistoryAndAcceptsCurrentRoute() {
 	history, err := settingsnavigation.NewHistory(settingsnavigation.Route{Page: settingsnavigation.General})
 	s.Require().NoError(err)
 	adapter := &Adapter{history: history}
-	s.True(adapter.dispatch(command{Action: "resolve", Route: settingsnavigation.Route{Page: "settings"}}))
+	s.True(adapter.dispatch(command{
+		Action: "resolve", Route: settingsnavigation.Route{Page: settingsnavigation.General},
+	}))
 	s.Equal(&settingsnavigation.Route{Page: settingsnavigation.General}, adapter.resolved)
 	s.Len(history.Entries(), 1)
 	s.False(adapter.dispatch(command{

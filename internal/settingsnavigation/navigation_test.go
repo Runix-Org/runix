@@ -122,10 +122,9 @@ func (s *HistorySuite) TestSearchDeduplicatesStableRoutes() {
 	s.ErrorIs(err, ErrUnknownTarget)
 }
 
-func (s *HistorySuite) TestResolveAliasesAndRejectsUnavailableTargets() {
-	route, err := Resolve(Route{Page: "settings"})
-	s.Require().NoError(err)
-	s.Equal(Route{Page: General}, route)
+func (s *HistorySuite) TestResolveRejectsUnavailableTargetsAndLegacyPage() {
+	_, err := Resolve(Route{Page: "settings"})
+	s.ErrorIs(err, ErrUnknownPage)
 	for _, page := range []Page{Appearance, Shortcut} {
 		resolved, resolveErr := Resolve(Route{Page: page})
 		s.Require().NoError(resolveErr)

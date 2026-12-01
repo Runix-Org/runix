@@ -16,6 +16,7 @@ type preferenceCall struct {
 }
 
 type gatedPreferenceStore struct {
+	*Store
 	loadStarted chan struct{}
 	loadGate    chan struct{}
 	loadResult  []launchable.Identity
@@ -26,9 +27,9 @@ type gatedPreferenceStore struct {
 	writeErr    error
 }
 
-func newGatedPreferenceStore() *gatedPreferenceStore {
+func newGatedPreferenceStore(t *testing.T) *gatedPreferenceStore {
 	return &gatedPreferenceStore{
-		loadStarted: make(chan struct{}), loadGate: make(chan struct{}),
+		Store: openTestStore(t), loadStarted: make(chan struct{}), loadGate: make(chan struct{}),
 		writeStart: make(chan preferenceCall, 1), writeGate: make(chan struct{}),
 	}
 }
@@ -83,7 +84,12 @@ func (s *PreferencesSuite) changed() chan struct{} {
 }
 
 func (s *PreferencesSuite) newPreferences(store *gatedPreferenceStore, changed chan struct{}) *Preferences {
-	p := newPreferences(store, func() { changed <- struct{}{} })
+	p := newPreferences(store, func() {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})
 	s.T().Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -103,13 +109,13 @@ func (s *PreferencesSuite) startKnown(
 	p := s.newPreferences(store, changed)
 	awaitPreference(s.T(), store.loadStarted)
 	close(store.loadGate)
-	awaitPreference(s.T(), changed)
-	s.True(p.Snapshot().Known())
+	s.Require().Eventually(func() bool { return p.Snapshot().Known() && p.Aliases().Known() },
+		time.Second, time.Millisecond)
 	return p, changed
 }
 
 func (s *PreferencesSuite) TestInitialUnknownRejectsMutationWithoutOverwritingSavedPins() {
-	store := newGatedPreferenceStore()
+	store := newGatedPreferenceStore(s.T())
 	changed := s.changed()
 	p := s.newPreferences(store, changed)
 	awaitPreference(s.T(), store.loadStarted)
@@ -130,7 +136,7 @@ func (s *PreferencesSuite) TestInitialUnknownRejectsMutationWithoutOverwritingSa
 }
 
 func (s *PreferencesSuite) TestLoadFailureStaysExplicitlyUnknownAndNeverWrites() {
-	store := newGatedPreferenceStore()
+	store := newGatedPreferenceStore(s.T())
 	store.loadErr = errors.New("load failed")
 	changed := s.changed()
 	p := s.newPreferences(store, changed)
@@ -152,7 +158,7 @@ func (s *PreferencesSuite) TestLoadFailureStaysExplicitlyUnknownAndNeverWrites()
 func (s *PreferencesSuite) TestPendingOperationKeepsCommittedSequenceAndRejectsOtherWrites() {
 	first := launchable.Identity{ProviderID: "desktop", ItemID: "first"}
 	second := launchable.Identity{ProviderID: "links", ItemID: "second"}
-	store := newGatedPreferenceStore()
+	store := newGatedPreferenceStore(s.T())
 	p, changed := s.startKnown(store, []launchable.Identity{first})
 	id, err := p.Set(second, true)
 	s.Require().NoError(err)
@@ -170,14 +176,14 @@ func (s *PreferencesSuite) TestPendingOperationKeepsCommittedSequenceAndRejectsO
 	s.Equal([]launchable.Identity{first}, snapshotOrder(p.Snapshot()))
 	store.writeResult = []launchable.Identity{first, second}
 	close(store.writeGate)
-	awaitPreference(s.T(), changed)
+	s.Require().Eventually(func() bool { return !p.Snapshot().Operation().Pending }, time.Second, time.Millisecond)
 	s.close(p)
 }
 
 func (s *PreferencesSuite) TestFailedMutationRetainsOrderAndOperationIdentity() {
 	first := launchable.Identity{ProviderID: "desktop", ItemID: "saved"}
 	requested := launchable.Identity{ProviderID: "links", ItemID: "requested"}
-	store := newGatedPreferenceStore()
+	store := newGatedPreferenceStore(s.T())
 	p, changed := s.startKnown(store, []launchable.Identity{first})
 	old := p.Snapshot()
 	store.writeErr = errors.New("commit failed")
@@ -185,7 +191,7 @@ func (s *PreferencesSuite) TestFailedMutationRetainsOrderAndOperationIdentity() 
 	s.Require().NoError(err)
 	awaitPreference(s.T(), changed)
 	close(store.writeGate)
-	awaitPreference(s.T(), changed)
+	s.Require().Eventually(func() bool { return !p.Snapshot().Operation().Pending }, time.Second, time.Millisecond)
 	now := p.Snapshot()
 	s.False(now.Operation().Pending)
 	s.Equal(op, now.Operation().ID)
@@ -200,7 +206,7 @@ func (s *PreferencesSuite) TestFailedMutationRetainsOrderAndOperationIdentity() 
 func (s *PreferencesSuite) TestSuccessfulCommitPublishesOrderWithoutMutatingPriorSnapshot() {
 	first := launchable.Identity{ProviderID: "desktop", ItemID: "one"}
 	second := launchable.Identity{ProviderID: "desktop", ItemID: "two"}
-	store := newGatedPreferenceStore()
+	store := newGatedPreferenceStore(s.T())
 	p, changed := s.startKnown(store, []launchable.Identity{first})
 	old := p.Snapshot()
 	store.writeResult = []launchable.Identity{first, second}
@@ -208,7 +214,7 @@ func (s *PreferencesSuite) TestSuccessfulCommitPublishesOrderWithoutMutatingPrio
 	s.Require().NoError(err)
 	awaitPreference(s.T(), changed)
 	close(store.writeGate)
-	awaitPreference(s.T(), changed)
+	s.Require().Eventually(func() bool { return !p.Snapshot().Operation().Pending }, time.Second, time.Millisecond)
 	committed := p.Snapshot()
 	s.True(committed.Known())
 	s.Equal([]launchable.Identity{first, second}, snapshotOrder(committed))
@@ -222,7 +228,7 @@ func (s *PreferencesSuite) TestSuccessfulCommitPublishesOrderWithoutMutatingPrio
 func (s *PreferencesSuite) TestShutdownCancelsAcceptedOperationAndRejectsLaterWrites() {
 	first := launchable.Identity{ProviderID: "desktop", ItemID: "saved"}
 	requested := launchable.Identity{ProviderID: "desktop", ItemID: "pending"}
-	store := newGatedPreferenceStore()
+	store := newGatedPreferenceStore(s.T())
 	p, changed := s.startKnown(store, []launchable.Identity{first})
 	op, err := p.Set(requested, true)
 	s.Require().NoError(err)

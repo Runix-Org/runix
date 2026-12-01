@@ -34,9 +34,9 @@ type gatedAliasPreferenceStore struct {
 	committed        map[launchable.Identity]Alias
 }
 
-func newGatedAliasPreferenceStore() *gatedAliasPreferenceStore {
+func newGatedAliasPreferenceStore(t *testing.T) *gatedAliasPreferenceStore {
 	return &gatedAliasPreferenceStore{
-		gatedPreferenceStore: newGatedPreferenceStore(),
+		gatedPreferenceStore: newGatedPreferenceStore(t),
 		aliasLoadStarted:     make(chan struct{}), aliasLoadGate: make(chan struct{}),
 		aliasCalls: make(chan aliasCall, 1), aliasResults: make(chan aliasResult, 1),
 	}
@@ -112,7 +112,7 @@ func (s *AliasPreferencesSuite) terminal(p *Preferences, id uint64) *AliasSnapsh
 func (s *AliasPreferencesSuite) TestUnknownAndFailedAliasLoadKeepFavoritesUsable() {
 	favorite := launchable.Identity{ProviderID: "desktop", ItemID: "saved"}
 	other := launchable.Identity{ProviderID: "runix", ItemID: "settings"}
-	g := newGatedAliasPreferenceStore()
+	g := newGatedAliasPreferenceStore(s.T())
 	g.loadResult = []launchable.Identity{favorite}
 	g.aliasLoadErr = errors.New("alias read failed")
 	p := s.start(g)
@@ -142,7 +142,7 @@ func (s *AliasPreferencesSuite) TestUnknownAndFailedAliasLoadKeepFavoritesUsable
 func (s *AliasPreferencesSuite) TestPendingFailureAndCommitPreserveImmutablePriorAliases() {
 	owner := launchable.Identity{ProviderID: "desktop", ItemID: "same"}
 	other := launchable.Identity{ProviderID: "shortcut", ItemID: "same"}
-	g := newGatedAliasPreferenceStore()
+	g := newGatedAliasPreferenceStore(s.T())
 	g.aliasInitial = map[launchable.Identity]Alias{owner: {Text: "old", Key: "old"}}
 	g.loadResult = []launchable.Identity{owner}
 	p := s.known(g)
@@ -198,7 +198,7 @@ func (s *AliasPreferencesSuite) TestPendingFailureAndCommitPreserveImmutablePrio
 
 func (s *AliasPreferencesSuite) TestFavoriteLoadFailureDoesNotDisableAliases() {
 	owner := launchable.Identity{ProviderID: "runix", ItemID: "settings"}
-	g := newGatedAliasPreferenceStore()
+	g := newGatedAliasPreferenceStore(s.T())
 	g.loadErr = errors.New("favorites read failed")
 	p := s.known(g)
 	id, err := p.SetAlias(owner, "settings")
@@ -213,7 +213,7 @@ func (s *AliasPreferencesSuite) TestFavoriteLoadFailureDoesNotDisableAliases() {
 
 func (s *AliasPreferencesSuite) TestRemovePublishesOnlyAfterCommitAndKeepsPriorSnapshot() {
 	owner := launchable.Identity{ProviderID: "gone", ItemID: "retained"}
-	g := newGatedAliasPreferenceStore()
+	g := newGatedAliasPreferenceStore(s.T())
 	g.aliasInitial = map[launchable.Identity]Alias{owner: {Text: "reserved", Key: "reserved"}}
 	p := s.known(g)
 	before := p.Aliases()
@@ -231,7 +231,7 @@ func (s *AliasPreferencesSuite) TestShutdownRetainsCanceledOperationOrPublishesW
 	for _, committed := range []bool{false, true} {
 		s.Run(map[bool]string{false: "canceled", true: "committed"}[committed], func() {
 			owner := launchable.Identity{ProviderID: "desktop", ItemID: "saved"}
-			g := newGatedAliasPreferenceStore()
+			g := newGatedAliasPreferenceStore(s.T())
 			g.aliasInitial = map[launchable.Identity]Alias{owner: {Text: "old", Key: "old"}}
 			g.commitOnCancel = committed
 			g.committed = map[launchable.Identity]Alias{owner: {Text: "new", Key: "new"}}
@@ -260,7 +260,7 @@ func (s *AliasPreferencesSuite) TestShutdownRetainsCanceledOperationOrPublishesW
 
 func (s *AliasPreferencesSuite) TestQueuedAliasKeepsItsTerminalIdentityWhenCloseTimesOut() {
 	owner := launchable.Identity{ProviderID: "desktop", ItemID: "saved"}
-	g := newGatedAliasPreferenceStore()
+	g := newGatedAliasPreferenceStore(s.T())
 	g.aliasInitial = map[launchable.Identity]Alias{owner: {Text: "old", Key: "old"}}
 	ready := make(chan struct{})
 	loaded := make(chan struct{})

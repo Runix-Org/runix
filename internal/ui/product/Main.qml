@@ -326,12 +326,13 @@ ApplicationWindow {
         shortcutForm.item.request("open")
         return shortcutFormOpen
     }
-    function leaveShortcutForm(route) {
+    function leaveShortcutForm(route, reopenSettings) {
         if (confirmationActive || confirmationBlocked) return false
         if (actionPanel.item && actionPanel.item.opened) actionPanel.item.close(true)
         prepareConfirmation(window)
         updateConfirmationAvailability()
         if (!shortcutFormOpen || shortcutFormInfo.busy) return false
+        pendingSettingsReopen = !!reopenSettings
         return shortcutForm.item.request("leave", {navigation: route || "back"})
     }
     function restoreFormOrSearchFocus() {
@@ -659,28 +660,34 @@ ApplicationWindow {
     }
     function openSettingsFromCommand() {
         if (!window.visible || historyOpen || onboarding || shortcutInfo.recording) return false
-        return requestSettingsRoute("settings")
+        return requestSettingsRoute()
     }
     property string pendingSettingsRoute: ""
     property var pendingSettingsTarget: null
+    property bool pendingSettingsReopen: false
     function requestSettingsRoute(section, target) {
+        const reopen = section === undefined
+        if (reopen) section = "general"
         if (!section || aliasFormOpen || shortcutInfo.recording || confirmationActive || nativePopupActive
                 || translationPopupActive || settingsWindow && settingsWindow.nativePopupActive) return false
         if (shortcutStartupResolved && onboarding) return false
-        if (shortcutFormOpen) return leaveShortcutForm(section)
+        if (shortcutFormOpen) return leaveShortcutForm(section, reopen)
         pendingSettingsRoute = section
         pendingSettingsTarget = target === undefined ? null : target
+        pendingSettingsReopen = reopen
         return applySettingsRoute() || !shortcutStartupResolved
     }
     function applySettingsRoute() {
         if (!pendingSettingsRoute || !shortcutStartupResolved || onboarding || confirmationActive) return false
         const section = pendingSettingsRoute
         const target = pendingSettingsTarget
+        const reopen = pendingSettingsReopen
         pendingSettingsRoute = ""
         pendingSettingsTarget = null
+        pendingSettingsReopen = false
         if (section === "notifications-history") return requestNotificationsHistory()
         const destination = section.split("#")
-        const route = section === "settings" && settingsWindow.navigation.current
+        const route = reopen && settingsWindow.navigation.current
             ? settingsWindow.navigation.current.route : {page: destination[0], anchor: destination[1] || ""}
         const accepted = settingsWindow.openRoute(route)
         if (accepted) {
@@ -785,7 +792,7 @@ ApplicationWindow {
         autoRepeat: false
         enabled: window.visible && !window.onboarding && !window.shortcutInfo.recording
             && !window.confirmationActive && !window.nativePopupActive && !window.notificationFocused
-        onActivated: window.requestSettingsRoute("settings")
+        onActivated: window.requestSettingsRoute()
     }
     Repeater {
         id: geometryCommands
@@ -958,7 +965,7 @@ ApplicationWindow {
                         window.applySettingsRoute()
                         return
                     }
-                    window.pendingSettingsRoute = route === "settings" ? "general" : route
+                    window.pendingSettingsRoute = route
                     window.applySettingsRoute()
                 })
             }

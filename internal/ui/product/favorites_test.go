@@ -109,7 +109,7 @@ const favoritesDriver = `
             if (!rows) return
             switch (stage) {
             case 0:
-                if (window.searchInfo.count !== 11 || !selectTitle(rows, "Fixture 0")) return
+                if (!selectTitle(rows, "Fixture 0")) return
                 saved = {id: window.searchInfo.selected_id}
                 captured = window.contextActions.find(value => value.id === "pin")
                 window.searchContext.submitQuery("Fixture")

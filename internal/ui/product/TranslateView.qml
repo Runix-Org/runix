@@ -302,20 +302,19 @@ Item {
                 Layout.minimumHeight: runixControlStyle.textAreaHeight
                 clip: true
                 contentWidth: availableWidth
-                contentHeight: sourceEditor.height
                 ScrollBar.vertical: runixScrollBarComponent.createObject(null)
-                Loader {
+                QtObject {
                     id: sourceEditor
-                    width: sourceScroll.availableWidth
-                    height: Math.max(sourceScroll.availableHeight,
-                        item ? item.contentHeight + item.topPadding + item.bottomPadding : sourceScroll.availableHeight)
-                    sourceComponent: runixTextAreaComponent
-                    onLoaded: {
-                        item.objectName = "translate-source"
-                        item.wrapMode = TextEdit.Wrap
-                        item.persistentSelection = true
-                        item.textFormat = TextEdit.PlainText
-                        item.placeholderText = "Type or paste text"
+                    // A direct child lets TextArea attach to ScrollView and own its scroll geometry.
+                    readonly property Item item: runixTextAreaComponent.createObject(
+                        sourceScroll.contentItem.contentItem, {
+                            objectName: "translate-source",
+                            wrapMode: TextEdit.Wrap,
+                            persistentSelection: true,
+                            textFormat: TextEdit.PlainText,
+                            placeholderText: "Type or paste text"
+                        })
+                    Component.onCompleted: {
                         item.Accessible.name = "Source text"
                         item.KeyNavigation.priority = KeyNavigation.BeforeItem
                         item.KeyNavigation.tab = Qt.binding(() => resultEditor.item)
@@ -425,21 +424,19 @@ Item {
                 Layout.minimumHeight: runixControlStyle.textAreaHeight
                 clip: true
                 contentWidth: availableWidth
-                contentHeight: resultEditor.height
                 ScrollBar.vertical: runixScrollBarComponent.createObject(null)
-                Loader {
+                QtObject {
                     id: resultEditor
-                    width: resultScroll.availableWidth
-                    height: Math.max(resultScroll.availableHeight,
-                        item ? item.contentHeight + item.topPadding + item.bottomPadding : resultScroll.availableHeight)
-                    sourceComponent: runixTextAreaComponent
-                    onLoaded: {
-                        item.objectName = "translate-result"
-                        item.readOnly = true
-                        item.selectByMouse = true
-                        item.persistentSelection = true
-                        item.wrapMode = TextEdit.Wrap
-                        item.textFormat = TextEdit.PlainText
+                    readonly property Item item: runixTextAreaComponent.createObject(
+                        resultScroll.contentItem.contentItem, {
+                            objectName: "translate-result",
+                            readOnly: true,
+                            selectByMouse: true,
+                            persistentSelection: true,
+                            wrapMode: TextEdit.Wrap,
+                            textFormat: TextEdit.PlainText
+                        })
+                    Component.onCompleted: {
                         item.Accessible.name = "Translation result"
                         item.KeyNavigation.priority = KeyNavigation.BeforeItem
                         item.KeyNavigation.tab = Qt.binding(() => root.footerControl)

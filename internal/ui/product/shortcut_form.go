@@ -184,9 +184,9 @@ func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
 }
 
 func (a *shortcutFormAdapter) leave(instance, revision uint64, navigation string) {
-	if navigation != "back" && navigation != "settings" && navigation != "notifications-history" &&
-		navigation != "general" && navigation != "appearance" && navigation != "shortcut" &&
-		navigation != "browser" && navigation != "network" && navigation != "calculator" {
+	if navigation != "back" && navigation != "notifications-history" && navigation != "general" &&
+		navigation != "appearance" && navigation != "shortcut" && navigation != "browser" &&
+		navigation != "network" && navigation != "calculator" {
 		return
 	}
 	snapshot := a.state.Snapshot()

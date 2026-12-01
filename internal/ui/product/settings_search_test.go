@@ -41,7 +41,7 @@ const settingsSearchDriver = `
             switch (stage) {
             case 0:
                 if (!window.shortcutStartupResolved || window.onboarding || !window.visible) return
-                if (!window.requestSettingsRoute("settings")) { fail("Settings refused"); return }
+                if (!window.requestSettingsRoute("general")) { fail("Settings refused"); return }
                 stage++
                 break
             case 1:

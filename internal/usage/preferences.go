@@ -56,6 +56,7 @@ func (s *PreferenceSnapshot) setOrder(order []launchable.Identity) {
 type preferenceStore interface {
 	LoadFavorites(context.Context) ([]launchable.Identity, error)
 	SetFavorite(context.Context, launchable.Identity, bool) ([]launchable.Identity, error)
+	aliasStore
 }
 
 type preferenceRequest struct {

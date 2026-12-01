@@ -1,7 +1,6 @@
 package frecency
 
 import (
-	"database/sql"
 	"math"
 	"testing"
 	"time"
@@ -32,16 +31,11 @@ func (s *FrecencySuite) TestOutOfOrderAndEpochEvents() {
 	s.InDelta(math.Exp2(-70/float64(HalfLife.Milliseconds())), reset.Score, 1e-12)
 }
 
-func (s *FrecencySuite) TestMergeAndOneTimeSeed() {
+func (s *FrecencySuite) TestMerge() {
 	a := Value{Score: 2, ReferenceMS: 0}
 	b := Value{Score: 3, ReferenceMS: HalfLife.Milliseconds()}
 	merged := Merge(a, b)
 	s.Equal(b.ReferenceMS, merged.ReferenceMS)
 	s.InDelta(4, merged.Score, 1e-12)
-	seed := Seed(15, sql.NullInt64{Int64: 0, Valid: true}, HalfLife.Milliseconds())
-	s.InDelta(2, seed.Score, 1e-12)
-	s.Equal(HalfLife.Milliseconds(), seed.ReferenceMS)
-	unknown := Seed(15, sql.NullInt64{}, 99)
-	s.Equal(Value{ReferenceMS: 99}, unknown)
 	s.True(HalfLife > 24*time.Hour)
 }

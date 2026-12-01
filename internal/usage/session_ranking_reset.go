@@ -50,7 +50,7 @@ func (s *Session) RankingReset() *RankingResetSnapshot { return s.rankingView.Lo
 
 func (s *Session) publishRankingKnownLocked() {
 	next := *s.rankingView.Load()
-	next.known = s.rankingKnown && s.rankingSupported && s.learningView.Load().Known()
+	next.known = s.rankingKnown && s.learningView.Load().Known()
 	s.rankingView.Store(&next)
 }
 
@@ -102,11 +102,7 @@ func (s *Session) commitRankingReset(ctx context.Context, store learningStore,
 ) (*QueryPreferences, error) {
 	s.rankingWrites.Lock()
 	defer s.rankingWrites.Unlock()
-	resetStore, ok := store.(rankingResetStore)
-	if !ok {
-		return nil, ErrRankingUnknown
-	}
-	result, err := resetStore.ResetRanking(ctx, pending.operation.Identity, pending.nowMS)
+	result, err := store.ResetRanking(ctx, pending.operation.Identity, pending.nowMS)
 	if err != nil {
 		return nil, err
 	}

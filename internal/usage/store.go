@@ -108,47 +108,6 @@ type queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func load(ctx context.Context, q queryer) (map[launchable.Identity]Statistics, error) {
-	return loadUsage(ctx, q, true)
-}
-
-func loadLegacy(ctx context.Context, q queryer) (map[launchable.Identity]Statistics, error) {
-	return loadUsage(ctx, q, false)
-}
-
-func loadUsage(ctx context.Context, q queryer, dated bool) (statistics map[launchable.Identity]Statistics, err error) {
-	stampColumn := "NULL"
-	if dated {
-		stampColumn = "last_success_ms"
-	}
-	rows, err := q.QueryContext(ctx, `SELECT provider_id, item_id, launch_count, `+stampColumn+`,
-		typeof(provider_id), typeof(item_id), typeof(launch_count), typeof(`+stampColumn+`) FROM launch_usage`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, rows.Close()) }()
-	statistics = make(map[launchable.Identity]Statistics)
-	for rows.Next() {
-		var id launchable.Identity
-		var value Statistics
-		var providerType, itemType, countType, stampType string
-		if err = rows.Scan(&id.ProviderID, &id.ItemID, &value.Count, &value.LastSuccess,
-			&providerType, &itemType, &countType, &stampType); err != nil {
-			return nil, err
-		}
-		if providerType != "text" || itemType != "text" || countType != "integer" ||
-			value.Count <= 0 || !validIdentity(id) ||
-			(stampType != "integer" && stampType != "null") {
-			return nil, errors.New("history contains an invalid identity, launch count, or last-success timestamp")
-		}
-		if _, exists := statistics[id]; exists {
-			return nil, errors.New("history contains duplicate identities")
-		}
-		statistics[id] = value
-	}
-	return statistics, rows.Err()
-}
-
 func loadV9(ctx context.Context, q queryer) (statistics map[launchable.Identity]Statistics, err error) {
 	rows, err := q.QueryContext(ctx, `SELECT provider_id,item_id,launch_count,last_success_ms,
 		frecency_score,frecency_reference_ms,typeof(provider_id),typeof(item_id),typeof(launch_count),

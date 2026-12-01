@@ -5,35 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
-
-	"runix/internal/frecency"
 )
-
-const createUsage = `CREATE TABLE launch_usage (
-	provider_id TEXT NOT NULL CHECK(length(provider_id) > 0),
-	item_id TEXT NOT NULL CHECK(length(item_id) > 0),
-	launch_count INTEGER NOT NULL CHECK(launch_count > 0),
-	PRIMARY KEY(provider_id, item_id)
-) STRICT`
-
-const createUsageCurrent = `CREATE TABLE launch_usage (
-	provider_id TEXT NOT NULL CHECK(length(provider_id) > 0),
-	item_id TEXT NOT NULL CHECK(length(item_id) > 0),
-	launch_count INTEGER NOT NULL CHECK(launch_count > 0),
-	last_success_ms INTEGER,
-	PRIMARY KEY(provider_id, item_id)
-) STRICT`
-
-const createUsageV9 = `CREATE TABLE launch_usage (
-	provider_id TEXT NOT NULL CHECK(length(provider_id) > 0),
-	item_id TEXT NOT NULL CHECK(length(item_id) > 0),
-	launch_count INTEGER NOT NULL CHECK(launch_count > 0),
-	last_success_ms INTEGER,
-	frecency_score REAL NOT NULL CHECK(frecency_score >= 0 AND frecency_score <= 1.7976931348623157e308),
-	frecency_reference_ms INTEGER NOT NULL,
-	PRIMARY KEY(provider_id, item_id)
-) STRICT`
 
 const createUsageV11 = `CREATE TABLE launch_usage (
 	provider_id TEXT NOT NULL CHECK(length(provider_id) > 0),
@@ -63,12 +35,8 @@ const createSettingsWindowGeometry = `CREATE TABLE settings_window_geometry (
  	positioned INTEGER NOT NULL CHECK(positioned IN (0, 1))
  ) STRICT`
 
-// Version 0 may contain an unversioned counter table; later upgrades are transactional.
-func initialize(ctx context.Context, db *sql.DB) error {
-	return initializeAt(ctx, db, time.Now().UnixMilli())
-}
-
-func initializeAt(ctx context.Context, db *sql.DB, nowMS int64) (err error) {
+// initialize creates the current schema in an empty database or validates an existing version 11.
+func initialize(ctx context.Context, db *sql.DB) (err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -85,7 +53,7 @@ func initializeAt(ctx context.Context, db *sql.DB, nowMS int64) (err error) {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version < 0 || version > 11 {
+	if version != 0 && version != 11 {
 		return fmt.Errorf("unsupported history schema version %d; this build supports version 11", version)
 	}
 	var unexpected, tables int
@@ -101,183 +69,32 @@ func initializeAt(ctx context.Context, db *sql.DB, nowMS int64) (err error) {
 	if unexpected != 0 {
 		return errors.New("history database contains unsupported schema objects")
 	}
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema
- 		WHERE name = 'launch_usage' AND type = 'table'`).Scan(&tables); err != nil {
-		return err
-	}
-	if version > 0 && version < 6 {
-		if err = validateUsageColumns(ctx, tx, 3, true); err != nil {
-			return err
-		}
-		if _, err = loadLegacy(ctx, tx); err != nil {
-			return err
-		}
-	}
-	if version >= 6 && version <= 8 {
-		if err = validateUsageColumns(ctx, tx, 4, true); err != nil {
-			return err
-		}
-		if _, err = load(ctx, tx); err != nil {
-			return err
-		}
-	}
-	if version >= 9 && version < 11 {
-		if err = validateSchema(ctx, tx, true); err != nil {
-			return err
-		}
-		prior, loadErr := loadV9(ctx, tx)
-		if loadErr != nil {
-			return loadErr
-		}
-		for _, statistics := range prior {
-			if statistics.Count == 0 {
-				return errors.New("history contains an invalid launch count")
-			}
-		}
-	}
 	if version == 0 {
-		if tables != 0 {
-			if err = validateLegacySchema(ctx, tx); err != nil {
-				return err
-			}
-			if _, err = loadLegacy(ctx, tx); err != nil {
-				return err
-			}
-			if _, err = tx.ExecContext(ctx, "ALTER TABLE launch_usage RENAME TO launch_usage_old"); err != nil {
-				return err
-			}
-		}
-		if _, err = tx.ExecContext(ctx, createUsage); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema
+			WHERE name NOT LIKE 'sqlite_%'`).Scan(&tables); err != nil {
 			return err
 		}
 		if tables != 0 {
-			if _, err = tx.ExecContext(ctx, `INSERT INTO launch_usage SELECT provider_id, item_id, launch_count
- 			FROM launch_usage_old; DROP TABLE launch_usage_old`); err != nil {
+			return errors.New("unversioned history schema is not supported")
+		}
+		for _, definition := range []string{
+			createUsageV11,
+			createWindowGeometry,
+			createSettingsWindowGeometry,
+			createBrowserPreference,
+			createNotificationOwners,
+			createNotificationMeta,
+			createNotificationHistory,
+			createNotificationTombstones,
+			createFavoritePreferences,
+			createAliasPreferences,
+			createQueryPreferences,
+		} {
+			if _, err = tx.ExecContext(ctx, definition); err != nil {
 				return err
 			}
 		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 1"); err != nil {
-			return err
-		}
-	}
-	if version < 2 {
-		if _, err = tx.ExecContext(ctx, createWindowGeometry); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 2"); err != nil {
-			return err
-		}
-	}
-	if version < 3 {
-		if _, err = tx.ExecContext(ctx, createBrowserPreference); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 3"); err != nil {
-			return err
-		}
-	}
-	if version < 4 {
-		if _, err = tx.ExecContext(ctx, createNotificationOwners); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, createNotificationMeta); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, createNotificationHistory); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, createNotificationTombstones); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 4"); err != nil {
-			return err
-		}
-	}
-	if version < 5 {
-		if _, err = tx.ExecContext(ctx, createSettingsWindowGeometry); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 5"); err != nil {
-			return err
-		}
-	}
-	if version < 6 {
-		if _, err = tx.ExecContext(ctx, "ALTER TABLE launch_usage RENAME TO launch_usage_old"); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, createUsageCurrent); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(
-			ctx,
-			`INSERT INTO launch_usage(provider_id,item_id,launch_count,last_success_ms)
-			SELECT provider_id,item_id,launch_count,NULL FROM launch_usage_old; DROP TABLE launch_usage_old`,
-		); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 6"); err != nil {
-			return err
-		}
-	}
-	if version < 7 {
-		if _, err = tx.ExecContext(ctx, createFavoritePreferences); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 7"); err != nil {
-			return err
-		}
-	}
-	if version < 8 {
-		if _, err = tx.ExecContext(ctx, createAliasPreferences); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 8"); err != nil {
-			return err
-		}
-	}
-	if version < 9 {
-		loaded, loadErr := load(ctx, tx)
-		if loadErr != nil {
-			return loadErr
-		}
-		if _, err = tx.ExecContext(ctx, "ALTER TABLE launch_usage RENAME TO launch_usage_old"); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, createUsageV9); err != nil {
-			return err
-		}
-		for id, statistics := range loaded {
-			value := frecency.Seed(statistics.Count, statistics.LastSuccess, nowMS)
-			if _, err = tx.ExecContext(ctx, `INSERT INTO launch_usage
-				(provider_id,item_id,launch_count,last_success_ms,frecency_score,frecency_reference_ms)
-				VALUES(?,?,?,?,?,?)`, id.ProviderID, id.ItemID, statistics.Count, statistics.LastSuccess,
-				value.Score, value.ReferenceMS); err != nil {
-				return err
-			}
-		}
-		if _, err = tx.ExecContext(ctx, "DROP TABLE launch_usage_old; PRAGMA user_version = 9"); err != nil {
-			return err
-		}
-	}
-	if version < 10 {
-		if _, err = tx.ExecContext(ctx, createQueryPreferences); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 10"); err != nil {
-			return err
-		}
-	}
-	if version < 11 {
-		if _, err = tx.ExecContext(ctx, "ALTER TABLE launch_usage RENAME TO launch_usage_old"); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, createUsageV11); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO launch_usage
-			(provider_id,item_id,launch_count,last_success_ms,frecency_score,frecency_reference_ms)
-			SELECT provider_id,item_id,launch_count,last_success_ms,frecency_score,frecency_reference_ms
-			FROM launch_usage_old; DROP TABLE launch_usage_old; PRAGMA user_version=11`); err != nil {
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 11"); err != nil {
 			return err
 		}
 	}
@@ -291,7 +108,7 @@ func initializeAt(ctx context.Context, db *sql.DB, nowMS int64) (err error) {
 	if err = validateQuerySchema(ctx, tx); err != nil {
 		return err
 	}
-	if err = validateSchema(ctx, tx, true); err != nil {
+	if err = validateSchema(ctx, tx); err != nil {
 		return err
 	}
 	if _, err = loadV9(ctx, tx); err != nil {
@@ -380,24 +197,16 @@ func validateNotificationSchema(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-func validateLegacySchema(ctx context.Context, tx *sql.Tx) error {
-	return validateUsageColumns(ctx, tx, 3, false)
-}
-
-func validateSchema(ctx context.Context, tx *sql.Tx, requireStrict bool) error {
-	return validateUsageColumns(ctx, tx, 6, requireStrict)
-}
-
-func validateUsageColumns(ctx context.Context, tx *sql.Tx, expected int, requireStrict bool) error {
+func validateSchema(ctx context.Context, tx *sql.Tx) error {
 	var columns, matching, strict int
 	err := tx.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(
 		(name = 'provider_id' AND type = 'TEXT' AND "notnull" = 1 AND pk = 1) OR
 		(name = 'item_id' AND type = 'TEXT' AND "notnull" = 1 AND pk = 2) OR
 		(name = 'launch_count' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0) OR
-		(name = 'last_success_ms' AND type = 'INTEGER' AND "notnull" = 0 AND pk = 0 AND ? >= 4) OR
-		(name = 'frecency_score' AND type = 'REAL' AND "notnull" = 1 AND pk = 0 AND ? = 6) OR
-		(name = 'frecency_reference_ms' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0 AND ? = 6)), 0)
-		FROM pragma_table_info('launch_usage')`, expected, expected, expected).Scan(&columns, &matching)
+		(name = 'last_success_ms' AND type = 'INTEGER' AND "notnull" = 0 AND pk = 0) OR
+		(name = 'frecency_score' AND type = 'REAL' AND "notnull" = 1 AND pk = 0) OR
+		(name = 'frecency_reference_ms' AND type = 'INTEGER' AND "notnull" = 1 AND pk = 0)), 0)
+		FROM pragma_table_info('launch_usage')`).Scan(&columns, &matching)
 	if err != nil {
 		return err
 	}
@@ -406,7 +215,7 @@ func validateUsageColumns(ctx context.Context, tx *sql.Tx, expected int, require
 	if err != nil {
 		return err
 	}
-	if columns != expected || matching != expected || (requireStrict && strict != 1) {
+	if columns != 6 || matching != 6 || strict != 1 {
 		return errors.New("history database has an incompatible launch_usage table")
 	}
 	return nil

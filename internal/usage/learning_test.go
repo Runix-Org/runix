@@ -16,6 +16,7 @@ type LearningSuite struct{ suite.Suite }
 func TestLearningSuite(t *testing.T) { suite.Run(t, new(LearningSuite)) }
 
 type gatedLearningStore struct {
+	*Store
 	loadStarted       chan struct{}
 	loadRelease       chan struct{}
 	loadView          *QueryPreferences
@@ -31,9 +32,9 @@ type gatedLearningStore struct {
 	commitAfterCancel bool
 }
 
-func newGatedLearningStore() *gatedLearningStore {
+func newGatedLearningStore(t *testing.T) *gatedLearningStore {
 	return &gatedLearningStore{
-		loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
+		Store: openTestStore(t), loadStarted: make(chan struct{}), loadRelease: make(chan struct{}),
 		selectStart: make(chan struct{}), selectGate: make(chan struct{}),
 		deleteStart: make(chan struct{}), deleteGate: make(chan struct{}),
 	}
@@ -85,7 +86,7 @@ func (s *LearningSuite) TestFailureKeepsCommittedViewAndSnapshotsAreImmutable() 
 	committed := &QueryPreferences{count: 1, values: map[querykey.Key]map[launchable.Identity]QueryPreference{
 		key: {identity: {Strength: 1, ReferenceMS: 100, LastSelectionMS: 100}},
 	}}
-	store := newGatedLearningStore()
+	store := newGatedLearningStore(s.T())
 	store.loadView = committed
 	close(store.loadRelease)
 	store.selectView = &QueryPreferences{}
@@ -114,7 +115,7 @@ func (s *LearningSuite) TestFailureKeepsCommittedViewAndSnapshotsAreImmutable() 
 
 func (s *LearningSuite) TestInitialLoadFailureDoesNotBlockQueuedDeletion() {
 	identity := launchable.Identity{ProviderID: "desktop", ItemID: "gone"}
-	store := newGatedLearningStore()
+	store := newGatedLearningStore(s.T())
 	store.loadErr = errors.New("read failed")
 	store.deleteView = &QueryPreferences{}
 	learning := newLearning(store, nil)
@@ -138,7 +139,7 @@ func (s *LearningSuite) TestCloseCancelsActiveOperationAndJoins() {
 	identity := launchable.Identity{ProviderID: "desktop", ItemID: "one"}
 	key, ok := querykey.Prepare("editor")
 	s.Require().True(ok)
-	store := newGatedLearningStore()
+	store := newGatedLearningStore(s.T())
 	store.loadView = &QueryPreferences{}
 	close(store.loadRelease)
 	learning := newLearning(store, nil)
@@ -158,7 +159,7 @@ func (s *LearningSuite) TestCommitWinningCancellationRacePublishesCommit() {
 	committed := &QueryPreferences{count: 1, values: map[querykey.Key]map[launchable.Identity]QueryPreference{
 		key: {identity: {Strength: 2, ReferenceMS: 1, LastSelectionMS: 1}},
 	}}
-	store := newGatedLearningStore()
+	store := newGatedLearningStore(s.T())
 	store.commitAfterCancel = true
 	store.loadView = &QueryPreferences{}
 	close(store.loadRelease)

@@ -2,7 +2,6 @@
 package frecency
 
 import (
-	"database/sql"
 	"math"
 	"time"
 )
@@ -40,13 +39,4 @@ func Merge(a, b Value) Value {
 		ref = b.ReferenceMS
 	}
 	return Value{Score: Effective(a, ref) + Effective(b, ref), ReferenceMS: ref}
-}
-
-// Seed returns a conservative one-time estimate from a count and known latest success.
-func Seed(count int64, last sql.NullInt64, nowMS int64) Value {
-	if count <= 0 || !last.Valid {
-		return Value{ReferenceMS: nowMS}
-	}
-	base := math.Min(4, math.Log2(1+float64(count)))
-	return Value{Score: Effective(Value{Score: base, ReferenceMS: last.Int64}, nowMS), ReferenceMS: nowMS}
 }
