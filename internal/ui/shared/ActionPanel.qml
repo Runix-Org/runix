@@ -5,6 +5,7 @@ Item {
     id: root
     anchors.fill: parent
     property var actions: []
+    property var host: null
     property string contextKey: ""
     property bool allowed: true
     property Item fallbackFocus: null
@@ -27,9 +28,9 @@ Item {
             && (captured.actionRevision === undefined || captured.actionRevision === current.actionRevision)
             && (captured.contextKey === undefined || captured.contextKey === current.contextKey)
     }
-    function eligible(action) { return action && action.enabled && !action.busy }
+    function eligible(action) { return action && action.visible !== false && action.enabled && !action.busy }
     function matches(action) { return String(action.label || "").toLocaleLowerCase().indexOf(searchText.toLocaleLowerCase()) >= 0 }
-    readonly property var visibleActions: actions.filter(a => matches(a))
+    readonly property var visibleActions: actions.filter(a => a.visible !== false && matches(a))
     function selectFirst() {
         const found = visibleActions.find(a => eligible(a))
         selectedActionId = found ? found.id : ""
@@ -48,7 +49,7 @@ Item {
                 scroll.push({item: parent, x: parent.contentX, y: parent.contentY})
         }
         capturedScroll = scroll
-        openingIds = actions.map(a => a.id)
+        openingIds = actions.filter(a => a.visible !== false).map(a => a.id)
         if (searchField.item) searchField.item.text = ""
         selectFirst()
         opened = true
@@ -71,13 +72,9 @@ Item {
                         else target.select(capturedEditor.start, capturedEditor.end)
                     } else target.cursorPosition = capturedEditor.cursor
                 }
-                if (invoking) {
-                    for (const scroll of capturedScroll) {
-                        if (scroll.item) {
-                            scroll.item.contentX = scroll.x
-                            scroll.item.contentY = scroll.y
-                        }
-                    }
+                if (invoking) for (const scroll of capturedScroll) if (scroll.item) {
+                    scroll.item.contentX = scroll.x
+                    scroll.item.contentY = scroll.y
                 }
             }
             if (!invoking && target) Qt.callLater(function() {
@@ -105,6 +102,7 @@ Item {
         if (!current || !eligible(current) || !revisionsMatch(action, current)) return false
         const context = capturedContext
         close(true)
+        if (host) return host.dispatch(action, context)
         triggered(action, context)
         return true
     }
@@ -117,9 +115,7 @@ Item {
     }
     onContextKeyChanged: if (opened && contextKey !== capturedContext) close(allowed)
     onAllowedChanged: if (opened && !allowed) close(false)
-    onVisibleActionsChanged: {
-        if (selectedIndex < 0 || !eligible(visibleActions[selectedIndex])) selectFirst()
-    }
+    onVisibleActionsChanged: if (selectedIndex < 0 || !eligible(visibleActions[selectedIndex])) selectFirst()
     property var activeWindow: root.Window.window
 
     MouseArea {
@@ -182,7 +178,8 @@ Item {
                             event.accepted = true
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             const action = root.visibleActions.find(a => a.id === root.selectedActionId)
-                            if (root.eligible(action)) root.invoke(action)
+                            if ((event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier && root.eligible(action))
+                                root.invoke(action)
                             event.accepted = true
                         }
                     })
@@ -217,7 +214,8 @@ Item {
                         event.accepted = true
                     } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                         const action = root.visibleActions.find(a => a.id === root.selectedActionId)
-                        if (root.eligible(action)) root.invoke(action)
+                        if ((event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier && root.eligible(action))
+                            root.invoke(action)
                         event.accepted = true
                     }
                 }
@@ -236,9 +234,7 @@ Item {
                     Accessible.onPressAction: root.invoke(modelData)
                     Accessible.name: String(modelData.label || "") + (modelData.shortcut ? ", " + modelData.shortcut : "")
                     Text {
-                        x: 10
-                        y: 0
-                        height: 24
+                        x: 10; y: 0; height: 24
                         visible: row.startsGroup
                         text: row.group
                         color: runixControlStyle.secondary
@@ -246,28 +242,21 @@ Item {
                         textFormat: Text.PlainText
                     }
                     Rectangle {
-                        x: 0
-                        y: row.startsGroup ? 24 : 0
-                        width: parent.width
-                        height: 36
+                        x: 0; y: row.startsGroup ? 24 : 0
+                        width: parent.width; height: 36
                         color: row.modelData.id === root.selectedActionId ? runixControlStyle.selectedRow
                             : root.eligible(row.modelData) && mouse.containsMouse ? runixControlStyle.hover : "transparent"
                     }
                     Row {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
+                        anchors.left: parent.left; anchors.right: parent.right
+                        anchors.top: parent.top; anchors.bottom: parent.bottom
                         anchors.topMargin: row.startsGroup ? 24 : 0
-                        anchors.leftMargin: 10; anchors.rightMargin: 8
-                        spacing: 8
+                        anchors.leftMargin: 10; anchors.rightMargin: 8; spacing: 8
                         Image {
                             id: actionIcon
                             anchors.verticalCenter: parent.verticalCenter
                             visible: !!row.modelData.icon
-                            width: 18
-                            height: 18
-                            source: row.modelData.icon || ""
+                            width: 18; height: 18; source: row.modelData.icon || ""
                             fillMode: Image.PreserveAspectFit
                             Accessible.ignored: true
                         }
@@ -276,8 +265,7 @@ Item {
                                 - (keycap.visible ? keycap.width + parent.spacing : 0))
                             anchors.verticalCenter: parent.verticalCenter
                             text: String(row.modelData.label || "")
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
+                            textFormat: Text.PlainText; elide: Text.ElideRight
                             color: !root.eligible(row.modelData) ? runixControlStyle.disabled
                                 : row.modelData.destructive ? runixControlStyle.error : runixControlStyle.text
                             Accessible.ignored: true
@@ -296,29 +284,13 @@ Item {
                     }
                     MouseArea {
                         id: mouse
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        height: 36
+                        anchors.fill: parent
+                        enabled: root.eligible(row.modelData)
                         hoverEnabled: true
-                        onPressed: mouse => { mouse.accepted = true; row.pending = row.modelData; row.pendingId = row.modelData.id; row.pendingContext = root.capturedContext }
-                        onReleased: {
-                            if (containsMouse && row.pending && row.pendingId === row.modelData.id
-                                    && row.pendingContext === root.capturedContext && root.eligible(row.pending))
-                                root.invoke(row.pending)
-                            row.pending = null
-                        }
-                        onDoubleClicked: mouse => { mouse.accepted = true }
+                        onClicked: root.invoke(row.modelData)
+                        onPressed: root.selectedActionId = row.modelData.id
+                        onDoubleClicked: function(event) { event.accepted = true }
                     }
-                    property var pending: null
-                    property string pendingId: ""
-                    property string pendingContext: ""
-                }
-                Text {
-                    anchors.centerIn: parent
-                    visible: listView.count === 0
-                    text: "No actions found"
-                    color: runixControlStyle.secondary
                 }
             }
         }

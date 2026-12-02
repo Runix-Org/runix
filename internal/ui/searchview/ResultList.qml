@@ -25,6 +25,7 @@ FocusScope {
 
     property var onMoveBoundary: null
     property var onPointerSelection: null
+    property var activationHost: null
     property int queryRevision: -1
     property int rowsRevision: -1
     property int revealRevision: -1
@@ -145,9 +146,19 @@ FocusScope {
         return {id: info.selected_id || "", generation: info.applied_generation}
     }
     function activate(target) {
+        if (activationHost) return activationHost.searchContext.activatePrimary(target || activationTarget())
+        return activateCaptured(target)
+    }
+    function activateCaptured(target) {
         if (!info.activation_enabled || info.loading || !state) return
         const captured = target || activationTarget()
         state.command = JSON.stringify({op: "activate", id: captured.id, generation: captured.generation})
+    }
+    function handleEnter(event) {
+        if (activationHost) { activationHost.actionHost.handleKey(event); return }
+        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return }
+        if (!event.isAutoRepeat) activate()
+        event.accepted = true
     }
     function inspect() {
         command("icons-stats")
@@ -217,8 +228,8 @@ FocusScope {
     }
     Keys.onUpPressed: move(-1)
     Keys.onDownPressed: move(1)
-    Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) activate() }
-    Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) activate() }
+    Keys.onReturnPressed: event => handleEnter(event)
+    Keys.onEnterPressed: event => handleEnter(event)
 
     ListView {
         id: list

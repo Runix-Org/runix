@@ -134,6 +134,9 @@ const actionsDriver = `
             case 1:
                 if (!settings.currentPanel) return
                 captured = settings.contextActions.find(value => value.id === "settings-scale-restart")
+                if (settings.actionFooter.primaryAction || settings.actionHost.invokeRole("primary")) {
+                    fail("ordinary autosaving Settings invented a primary action"); return
+                }
                 if (captured.enabled || settings.dispatchContextAction(captured, captured.context)) {
                     fail("disabled restart action executed"); return
                 }

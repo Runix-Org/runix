@@ -42,7 +42,7 @@ ScrollView {
     readonly property var inspection: ({editor_open: editorOpen, dirty: dirty,
         activate: activateOnSave, field_errors: info.field_errors || ({})})
     readonly property var contextActions: editorOpen ? [
-        {id: "save", label: "Submit", enabled: canSubmit, busy: info.busy},
+        {id: "save", label: "Submit", role: "primary", enabled: canSubmit, busy: info.busy},
         {id: "cancel", label: "Cancel", enabled: !info.busy, busy: false}
     ] : [{id: "check", label: "Check secret storage", enabled: !info.busy, busy: false}]
 

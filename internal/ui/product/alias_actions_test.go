@@ -105,6 +105,11 @@ const aliasActionsDriver = `
                     fail("stale submit changed or saved the current draft"); return
                 }
                 events.keyClick(Qt.Key_Return, Qt.NoModifier, 0)
+                events.keyClick(Qt.Key_Enter, Qt.ShiftModifier, 0)
+                if (!window.aliasFormOpen || window.aliasFormInfo.submit_sequence !== 0 || window.aliasFormInfo.busy) {
+                    fail("ordinary Enter or Shift+Enter submitted the alias form"); return
+                }
+                events.keyClick(Qt.Key_Return, Qt.ControlModifier, 0)
                 stage++
                 break
             case 3:
@@ -140,7 +145,7 @@ const aliasActionsDriver = `
                 break
             case 6:
                 if (!window.aliasFormOpen || !field() || !field().activeFocus) return
-                events.keyClick(Qt.Key_Return, Qt.NoModifier, 0)
+                events.keyClick(Qt.Key_Enter, Qt.ControlModifier, 0)
                 stage = 11
                 break
             case 11:
@@ -154,7 +159,7 @@ const aliasActionsDriver = `
             case 12:
                 if (!window.aliasFormOpen || !field() || !field().activeFocus) return
                 field().text = "renamed alias"
-                events.keyClick(Qt.Key_Return, Qt.NoModifier, 0)
+                events.keyClick(Qt.Key_Return, Qt.ControlModifier, 0)
                 stage = 7
                 break
             case 7:

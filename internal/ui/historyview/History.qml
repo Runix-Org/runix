@@ -6,6 +6,7 @@ FocusScope {
     id: root
     property bool interactionActive: false
     property bool inputAllowed: false
+    property var actionHost: null
     property int serviceRevision: 0
     property int surfaceRevision: 0
     readonly property string actionRevision: serviceRevision + ":" + surfaceRevision
@@ -17,7 +18,7 @@ FocusScope {
     readonly property var searchField: searchLoader.item
     readonly property var severityFilter: filterLoader.item
     readonly property var contextActions: [
-        {id:"details", label:"Show Details", shortcut:"↵", enabled:!!selectedEntry && actionsAllowed, context:selectedID, revision:actionRevision},
+        {id:"details", role:"primary", label:"Show Details", enabled:!!selectedEntry && actionsAllowed, context:selectedID, revision:actionRevision},
         {id:"copy-message", label:"Copy Message", enabled:!!selectedEntry && actionsAllowed, context:selectedID, revision:actionRevision},
         {id:"copy-details", label:"Copy Details", enabled:!!selectedEntry && actionsAllowed, context:selectedID, revision:actionRevision},
         {id:"read", label:"Mark as Read", enabled:!!selectedEntry && !selectedEntry.read && actionsAllowed, context:selectedID, revision:actionRevision},
@@ -89,7 +90,13 @@ FocusScope {
             list_control:bounds(list), selected_control:bounds(list.currentItem),
             empty_state:emptyStateLoader.visible && emptyStateLoader.item ? emptyStateLoader.item.inspect() : null})
     }
-    function openSelected() { return dispatchAction("details") }
+    function openSelected() { return actionHost ? actionHost.invokeRole("primary") : dispatchAction("details") }
+    function handleEnter(event) {
+        if (actionHost) { actionHost.handleKey(event); return }
+        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return }
+        if (!event.isAutoRepeat) openSelected()
+        event.accepted = true
+    }
     function moveSelection(offset) {
         if (!actionsAllowed || !entries.length) return
         const current = entries.findIndex(entry => entry.id === selectedID)
@@ -154,7 +161,8 @@ FocusScope {
                         root.send("query", null, item.text)
                     })
                     item.activeFocusChanged.connect(function() { if (item.activeFocus) root.focusTarget = item })
-                    item.accepted.connect(function() { root.openSelected() })
+                    item.Keys.returnPressed.connect(handleEnter)
+                    item.Keys.enterPressed.connect(handleEnter)
                 }
             }
             Loader {
@@ -269,8 +277,8 @@ FocusScope {
                         }
                     }
                 }
-                Keys.onReturnPressed: root.openSelected()
-                Keys.onEnterPressed: root.openSelected()
+                Keys.onReturnPressed: event => root.handleEnter(event)
+                Keys.onEnterPressed: event => root.handleEnter(event)
                 Keys.onUpPressed: root.moveSelection(-1)
                 Keys.onDownPressed: root.moveSelection(1)
             }

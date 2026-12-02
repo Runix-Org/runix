@@ -35,7 +35,7 @@ ScrollView {
     readonly property Item actionFocusControl: editorOpen ? sourceBox.item : returningFromImport ? importControl : scaleControl
     readonly property var scaleChoices: Array.from({length: 26}, (_, index) => 75 + index * 5)
     readonly property var contextActions: editorOpen ? [
-        {id: "appearance-import-submit", label: "Submit", enabled: importValid && !submitting && !appearance.mutationBusy,
+        {id: "appearance-import-submit", label: "Submit", role: "primary", enabled: importValid && !submitting && !appearance.mutationBusy,
             busy: submitting},
         {id: "appearance-import-cancel", label: "Cancel", enabled: !submitting, busy: false}
     ] : [
@@ -130,7 +130,6 @@ ScrollView {
         if (id === "settings-scale-restart") scaleCommands.itemAt(0).send({action: "restart"})
         else if (id === "appearance-import-open") navigate({page: "appearance", object: "import"})
         else if (id === "appearance-import-submit") submitImport()
-        else if (id === "appearance-import-cancel") navigate({page: "appearance", anchor: "import-theme"})
         else return false
         return true
     }

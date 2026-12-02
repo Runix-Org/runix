@@ -94,7 +94,10 @@ ApplicationWindow {
         id: form
         anchors.fill: parent
         sourceComponent: proxyFormComponent
-        onLoaded: item.interactionActive = true
+        onLoaded: {
+            item.interactionActive = true
+            item.cancelRequested.connect(item.discardDraft)
+        }
     }
     Timer {
         interval: 20; running: true; repeat: true

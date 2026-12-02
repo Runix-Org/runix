@@ -42,6 +42,7 @@ Item {
         return values.map(function(value) {
             return {id: value.id, label: value.label, enabled: !!value.enabled, busy: !!value.busy,
                 destructive: value.id === "clear", shortcut: value.shortcut || "", context: root.contextKey,
+                role: !comparisonMode && (value.id === "primary" || value.id === "copy") ? "primary" : "",
                 contextKey: root.contextKey}
         })
     }

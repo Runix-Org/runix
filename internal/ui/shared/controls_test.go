@@ -340,3 +340,98 @@ ApplicationWindow {
 	s.Equal(0, qt.QApplication_Exec())
 	s.Equal("ok", engine.RootObjects()[0].Property("outcome").ToString())
 }
+
+func (s *ControlsSuite) TestExplicitRolesNeverPromoteDestructiveActions() {
+	if runQtTestSubprocess(s.T()) {
+		return
+	}
+	s.T().Setenv("XDG_CONFIG_HOME", s.T().TempDir())
+	s.T().Setenv("QT_QUICK_BACKEND", "software")
+	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	app := qt.NewQApplication([]string{"action-host-test", "-platform", "offscreen"})
+	defer app.Delete()
+	engine := qml.NewQQmlApplicationEngine()
+	appearance, err := appearanceview.Install(engine)
+	s.Require().NoError(err)
+	defer appearance.Delete()
+	defer engine.Delete()
+	s.Require().NoError(shared.Install(engine))
+	engine.LoadData([]byte(`import QtQuick
+import QtQuick.Window
+Window {
+    id: window
+    visible: true
+    width: 640; height: 480
+    property string outcome: "pending"
+    property string actionInteraction: "list"
+    property string actionContextKey: "one"
+    property bool contextualInputAllowed: true
+    property var rawContextActions: [
+        {id: "delete", enabled: true, destructive: true},
+        {id: "preview", role: "secondary", enabled: true},
+        {id: "open", role: "primary", enabled: false, actionRevision: 1}
+    ]
+    property var actionsPanel: panel
+    property var actionHost: runixActionHostComponent.createObject(contentItem, {host: window})
+    property var footer: runixActionFooterComponent.createObject(contentItem, {
+        actionHost: actionHost, actions: Qt.binding(function() { return actionHost.actions })})
+    property var performed: []
+    Item { id: panel; property bool opened: false }
+    function executeContextAction(current, captured) { performed.push(current.id); return true }
+    function fail(message) { outcome = message; Qt.quit() }
+    Timer {
+        interval: 60; running: true
+        onTriggered: {
+            if (window.footer.primaryAction.id !== "open" || window.actionHost.invokeRole("primary")
+                    || window.performed.length) { window.fail("disabled Primary promoted Delete"); return }
+            if (window.actionHost.actions[2].shortcut !== "Enter"
+                    || window.actionHost.actions[1].shortcut !== "Ctrl+Enter") {
+                window.fail("list hints differ from role bindings"); return
+            }
+            if (!window.actionHost.invokeRole("secondary") || window.performed.join() !== "preview") {
+                window.fail("explicit Secondary invoked wrong action"); return
+            }
+            window.actionInteraction = "form"
+            if (window.footer.primaryShortcut !== "Ctrl+Enter"
+                    || window.actionHost.actions[1].shortcut !== "Ctrl+Shift+Enter") {
+                window.fail("form hints differ from role bindings"); return
+            }
+            const stale = window.actionHost.actions[2]
+            window.rawContextActions = [
+                {id: "delete", enabled: true, destructive: true},
+                {id: "open", role: "primary", enabled: true, actionRevision: 2}
+            ]
+            if (window.actionHost.dispatch(stale, "one")
+                    || window.actionHost.dispatch(window.actionHost.actions[1], "old-screen")) {
+                window.fail("stale captured operation executed"); return
+            }
+            panel.opened = true
+            if (window.actionHost.invokeRole("primary")) { window.fail("popup leaked Primary"); return }
+            panel.opened = false
+            if (!window.actionHost.invokeRole("primary") || window.performed.join() !== "preview,open") {
+                window.fail("current explicit Primary did not execute exactly once"); return
+            }
+            window.rawContextActions = [
+                {id: "delete", enabled: true, destructive: true},
+                {id: "open", role: "primary", visible: false, enabled: true}
+            ]
+            if (window.footer.primaryAction || window.actionHost.invokeRole("primary")) {
+                window.fail("hidden Primary promoted Delete"); return
+            }
+            window.rawContextActions = [{id: "delete", enabled: true, destructive: true}]
+            if (window.footer.primaryAction || window.actionHost.invokeRole("primary")
+                    || window.performed.join() !== "preview,open") {
+                window.fail("absent Primary promoted Delete"); return
+            }
+            window.outcome = "ok"
+            Qt.quit()
+        }
+    }
+    Timer { interval: 3000; running: true; onTriggered: window.fail("timeout") }
+}`))
+	s.Require().Len(engine.RootObjects(), 1)
+	s.Equal(0, qt.QApplication_Exec())
+	s.Equal("ok", engine.RootObjects()[0].Property("outcome").ToString())
+}

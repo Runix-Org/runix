@@ -68,11 +68,6 @@ ScrollView {
             focusAlias(!!info.editing)
         } else if (!aliasField.item.activeFocus) aliasField.item.forceActiveFocus()
     }
-    function activateSave() {
-        if (!info.active || info.busy || submitIssued || !footerControl) return false
-        footerControl.clicked()
-        return true
-    }
     function submit() {
         if (!info.active || info.busy || submitIssued) return false
         submitIssued = true
@@ -162,12 +157,6 @@ ScrollView {
                         item.text = root.info.text || ""
                         item.errorText = root.info.error || ""
                         item.textChanged.connect(function() { root.editDraft() })
-                        item.accepted.connect(function() { root.activateSave() })
-                        item.Keys.pressed.connect(function(event) {
-                            if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return
-                            if (!event.isAutoRepeat) root.activateSave()
-                            event.accepted = true
-                        })
                         item.KeyNavigation.priority = KeyNavigation.BeforeItem
                         item.KeyNavigation.tab = Qt.binding(function() { return root.footerControl })
                         Qt.callLater(root.ensureFocus)

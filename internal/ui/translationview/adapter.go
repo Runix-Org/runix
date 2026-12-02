@@ -321,7 +321,6 @@ func comparisonSnapshot(v translation.ComparisonView) comparisonState {
 
 func (a *Adapter) actions(v translation.SessionView) []action {
 	primary := primaryAction(v)
-	primary.Shortcut = "Ctrl+Enter"
 	ready := v.Active && !v.Preedit
 	return []action{
 		primary,

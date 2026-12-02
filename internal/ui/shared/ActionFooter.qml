@@ -7,10 +7,11 @@ Item {
     implicitHeight: Math.max(40, primaryButton.implicitHeight + 1,
         secondaryButton.implicitHeight + 1, actionsButton.implicitHeight + 1)
     property var actions: []
+    property var actionHost: null
     property bool allowed: true
     property bool toggleAllowed: true
     property bool presentationPending: false
-    property bool actionsAvailable: actions.length > 0
+    property bool actionsAvailable: actions.some(action => action.visible !== false)
     property string primaryObjectName: "context-primary-action"
     property string contextLabel: ""
     property string contextIcon: ""
@@ -25,10 +26,11 @@ Item {
     signal notificationOpened()
     signal notificationTriggered(var action)
     signal notificationReadingChanged(bool reading)
-    readonly property var primaryAction: actions.length ? actions[0] : null
+    readonly property var primaryAction: actions.find(action => action.visible !== false && action.role === "primary") || null
     property string secondaryActionID: ""
-    readonly property var secondaryAction: actions.find(action => action.id === secondaryActionID) || null
-    property string primaryShortcut: primaryAction ? primaryAction.shortcut || "" : ""
+    readonly property var secondaryAction: actions.find(action => action.visible !== false && action.id === secondaryActionID) || null
+    readonly property var primaryBinding: actionHost ? actionHost.binding("primary") : ({hint: primaryAction ? primaryAction.shortcut || "" : ""})
+    property string primaryShortcut: primaryBinding.hint || ""
     readonly property alias primaryControl: primaryButton
     readonly property alias secondaryControl: secondaryButton
     readonly property alias actionsControl: actionsButton
@@ -37,8 +39,9 @@ Item {
 
     function invoke(captured) {
         if (!captured || !allowed || presentationPending) return
+        if (actionHost) { actionHost.dispatch(captured, actionHost.actionContextKey); return }
         const current = actions.find(function(action) { return action.id === captured.id })
-        if (current && current.enabled && !current.busy) triggered(captured)
+        if (current && current.visible !== false && current.enabled && !current.busy) triggered(captured)
     }
     component Target: Button {
         id: control

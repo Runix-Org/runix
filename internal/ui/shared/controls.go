@@ -45,6 +45,7 @@ func Install(engine *qml.QQmlApplicationEngine) error {
 		{"Supporting", "runixSupportingComponent"},
 		{"TextBadge", "runixTextBadgeComponent"},
 		{"ScrollBar", "runixScrollBarComponent"},
+		{"ActionHost", "runixActionHostComponent"},
 		{"ActionPanel", "runixActionPanelComponent"},
 		{"SearchableChoice", "runixSearchableChoiceComponent"},
 		{"ActionFooter", "runixActionFooterComponent"},

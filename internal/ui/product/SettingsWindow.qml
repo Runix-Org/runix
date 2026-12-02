@@ -99,10 +99,11 @@ ApplicationWindow {
             if (child.visible && !(child.children || []).some(item => item.runixTooltipContent)) return true
         return false
     }
-    readonly property bool inputComposing: !!activeFocusItem && !!activeFocusItem.inputMethodComposing
+    readonly property bool inputComposing: !!activeFocusItem && activeFocusItem.inputMethodComposing === true
     readonly property bool contextualInputAllowed: visible && !inputComposing && !nativePopupActive
         && !owner.confirmationActive && !owner.shortcutInfo.recording
-    readonly property bool inputAllowed: contextualInputAllowed && !owner.notificationFocused
+    readonly property bool actionInputAllowed: contextualInputAllowed && !owner.notificationFocused
+    readonly property bool inputAllowed: actionInputAllowed
     readonly property Item transientFallbackFocus: actionFocusControl
     onNativePopupActiveChanged: if (!nativePopupActive) Qt.callLater(owner.restoreConfirmationFocus)
     readonly property var currentPanel: page === "appearance" ? appearanceSettings.item
@@ -112,9 +113,12 @@ ApplicationWindow {
     readonly property var actionFocusControl: searching ? settingsSearch.item
         : currentPanel && currentPanel.actionFocusControl ? currentPanel.actionFocusControl : categoryPicker.item
     readonly property string actionContextKey: owner.notificationFocused && owner.feedbackHost === settings
-        ? owner.actionContextKey : searchQuery + ":" + page + ":" + (navigation.revision || 0) + ":"
+        ? owner.actionContextKey : currentScreen.id + ":" + currentScreen.type + ":" + searchQuery + ":" + page
+        + ":" + (navigation.revision || 0) + ":"
         + (currentPanel && currentPanel.actionRevision !== undefined ? currentPanel.actionRevision : "")
         + ":" + JSON.stringify([owner.shortcutInfo.busy, owner.shortcutInfo.recording, owner.shortcutInfo.candidate])
+    readonly property string actionInteraction: owner.notificationFocused && owner.feedbackHost === settings
+        ? owner.actionInteraction : currentScreen.type === "settings" ? "settings" : "form"
     readonly property var baseContextActions: {
         if (searching) return []
         const panel = currentPanel
@@ -125,15 +129,16 @@ ApplicationWindow {
             if (info.saved) values.push({id: "remove", label: "Remove", enabled: ready, busy: info.busy, destructive: true})
             values.push({id: "check", label: "Check again", enabled: ready && info.check_again
                 && (!choice || choice.available), busy: info.busy})
-            return values.map(value => Object.assign({}, value, {context: actionContextKey}))
+            return values
         }
-        return panel && panel.contextActions ? panel.contextActions.map(value => Object.assign({}, value,
-            {context: actionContextKey})) : []
+        return panel && panel.contextActions ? panel.contextActions : []
     }
-    readonly property var contextActions: owner.notificationFocused && owner.feedbackHost === settings
-        ? owner.contextActions : baseContextActions
+    readonly property var rawContextActions: owner.notificationFocused && owner.feedbackHost === settings
+        ? owner.rawContextActions : baseContextActions
+    readonly property var contextActions: actionHost ? actionHost.actions : []
     readonly property var actionFooter: contextFooter.item
     readonly property var actionsPanel: actionPanel.item
+    property var actionHost: runixActionHostComponent.createObject(contentItem, {host: settings})
     property var trackedEditState: null
     readonly property var focusedEditState: activeFocusItem && activeFocusItem.editLifecycle
         ? activeFocusItem.editLifecycle : trackedEditState
@@ -436,20 +441,17 @@ ApplicationWindow {
         if (target.enabled) target.forceActiveFocus(Qt.TabFocusReason)
         highlightTimer.restart()
     }
-    function dispatchContextAction(captured, key) {
+    function executeContextAction(current, captured) {
         if (owner.notificationFocused && owner.feedbackHost === settings)
-            return owner.dispatchContextAction(captured, key)
-        if (!inputAllowed || key !== actionContextKey || !captured || captured.context !== key) return false
-        const current = baseContextActions.find(value => value.id === captured.id)
-        if (!current || !current.enabled || current.busy) return false
+            return owner.executeContextAction(current, captured)
+        if (current.id === "appearance-import-cancel") return requestScreenExit(currentScreen.id)
         if (page === "shortcut") owner.shortcutRequest(current.id, owner.shortcutInfo.selected_target)
         else if (currentPanel && currentPanel.dispatchAction) return currentPanel.dispatchAction(current.id)
         else return false
         return true
     }
-    function toggleActions() {
-        if (contextualInputAllowed && actionPanel.item && contextActions.length) actionPanel.item.toggle()
-    }
+    function dispatchContextAction(captured, key) { return actionHost && actionHost.dispatch(captured, key) }
+    function toggleActions() { if (actionHost) actionHost.toggleActions() }
     onClosing: function(event) {
         event.accepted = false
         requestScreenExit(currentScreen.id)
@@ -491,7 +493,10 @@ ApplicationWindow {
             if (event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier
                     && settings.contextualInputAllowed) event.accepted = true
         })
-        keys.pressed.connect(settings.handleEscape)
+        keys.pressed.connect(function(event) {
+            if (settings.actionHost && settings.actionHost.handleKey(event)) return
+            settings.handleEscape(event)
+        })
     }
     Repeater {
         id: geometryCommands
@@ -533,8 +538,6 @@ ApplicationWindow {
             }
         }
     }
-    Shortcut { sequence: "Alt+A"; autoRepeat: false; enabled: settings.contextualInputAllowed && contextActions.length > 0
-        onActivated: settings.toggleActions() }
     Shortcut { sequence: "Ctrl+,"; autoRepeat: false; enabled: settings.inputAllowed
         onActivated: { if (settings.actionFocusControl) settings.actionFocusControl.forceActiveFocus() } }
     Shortcut { sequence: "Ctrl+F"; autoRepeat: false; enabled: settings.inputAllowed
@@ -1236,11 +1239,11 @@ ApplicationWindow {
                     return (settings.page === "network" || settings.page === "translator")
                         && settings.currentPanel && settings.currentPanel.editorOpen ? "cancel" : ""
                 })
-                item.actions = Qt.binding(function() { return owner.notificationFocused ? [] : settings.baseContextActions })
+                item.actions = Qt.binding(function() { return settings.contextActions })
                 item.actionsAvailable = Qt.binding(function() { return settings.contextActions.length > 0 })
-                item.allowed = Qt.binding(function() { return settings.inputAllowed })
+                item.allowed = Qt.binding(function() { return settings.actionInputAllowed })
                 item.toggleAllowed = Qt.binding(function() { return settings.contextualInputAllowed })
-                item.triggered.connect(function(action) { settings.dispatchContextAction(action, action.context) })
+                item.actionHost = settings.actionHost
                 item.toggleRequested.connect(settings.toggleActions)
                 owner.bindNotificationFooter(item, settings)
             }
@@ -1258,7 +1261,7 @@ ApplicationWindow {
             item.allowed = Qt.binding(function() { return settings.contextualInputAllowed })
             item.fallbackFocus = Qt.binding(function() { return settings.actionFocusControl })
             item.bottomInset = contextFooter.height + 16
-            item.triggered.connect(settings.dispatchContextAction)
+            item.host = settings.actionHost
         }
     }
     Rectangle {

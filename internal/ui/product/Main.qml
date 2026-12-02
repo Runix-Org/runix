@@ -488,6 +488,12 @@ ApplicationWindow {
                 && usableFocus(launcher.query)) launcher.query.forceActiveFocus()
     }
     property int actionEpoch: 0
+    property var actionHost: runixActionHostComponent.createObject(contentItem, {host: window})
+    readonly property var actionsPanel: actionPanel.item
+    readonly property string actionInteraction: notificationFocused ? "detail"
+        : aliasFormOpen || shortcutFormOpen || currentScreen.type === "translate" ? "form" : "list"
+    readonly property var contextActions: actionHost ? actionHost.actions : []
+    readonly property var baseContextActions: actionHost ? actionHost.compose(rawBaseContextActions) : []
     readonly property string actionSurface: notificationFocused ? "notification-details"
         : onboarding ? "shortcut"
         : currentScreen.type === "shortcut-form" ? "create-shortcut"
@@ -517,7 +523,7 @@ ApplicationWindow {
         && !nativePopupActive && !(settingsWindow && settingsWindow.nativePopupActive)
         && !translationPopupActive
         && !confirmationActive && !shortcutInfo.recording && !inputComposing
-    readonly property string actionContextKey: actionSurface + ":" + actionEpoch + ":" + (actionSurface === "notification-details"
+    readonly property string actionContextKey: currentScreen.id + ":" + actionSurface + ":" + actionEpoch + ":" + (actionSurface === "notification-details"
         ? JSON.stringify([notifications.item.expanded.id, notifications.item.expanded.action_revision])
         : actionSurface === "search"
         ? JSON.stringify(selectedTarget.kind === "calculator"
@@ -542,9 +548,9 @@ ApplicationWindow {
     function isSettingsCommand(info) {
         return info.selected_provider === "runix" && info.selected_id === "cnVuaXg.c2V0dGluZ3M"
     }
-    function action(id, label, enabled, busy, destructive, shortcut) {
+    function action(id, label, enabled, busy, destructive, role) {
         return {id: id, label: label, enabled: !!enabled, busy: !!busy, destructive: !!destructive,
-                shortcut: shortcut || "", context: actionContextKey,
+                role: role || "", context: actionContextKey,
                 busyLabel: actionSurface !== "search" ? "Working…"
                     : selectedTarget.kind === "calculator" ? "Updating…" : "Opening…"}
     }
@@ -554,11 +560,12 @@ ApplicationWindow {
             return !sourcesOnly || !!value.sourceActionID
         }).map(function(value) {
             return Object.assign({}, value, {id: "notification:" + entry.id + ":" + value.id,
+                role: details && value.id === "copy-message" ? "primary" : "",
                 group: "Notifications", context: actionContextKey, notificationRevision: value.revision,
                 notificationAction: value})
         })
     }
-    readonly property var contextActions: {
+    readonly property var rawContextActions: {
         if (notificationFocused) return notificationActions(notifications.item.expanded, true, false)
         const values = baseContextActions
         if (historyOpen && historyPanel.item)
@@ -572,7 +579,7 @@ ApplicationWindow {
         const values = notificationActions(notifications.item.currentEntry, false, true)
         return values.find(value => value.enabled && !value.busy) || null
     }
-    readonly property var baseContextActions: {
+    readonly property var rawBaseContextActions: {
         if (actionSurface === "translate" && translatePanel.item)
             return translatePanel.item.actions.map(function(value) {
                 return Object.assign({}, value, {context: actionContextKey})
@@ -582,17 +589,17 @@ ApplicationWindow {
                 return Object.assign({}, value, {context: actionContextKey, historyAction: value})
             })
         if (actionSurface === "alias-editor")
-            return [action("submit-alias", "Save", !aliasFormInfo.busy, aliasFormInfo.busy, false, "↵"),
+            return [action("submit-alias", "Save", !aliasFormInfo.busy, aliasFormInfo.busy, false, "primary"),
                 action("cancel-alias", "Cancel", !aliasFormInfo.busy, aliasFormInfo.busy)]
         if (actionSurface === "create-shortcut")
             return [action("submit", "Submit", !shortcutFormInfo.busy
                 && (!shortcutFormInfo.private || shortcutFormInfo.private_supported),
-                shortcutFormInfo.busy, false, "Shift+Enter")]
+                shortcutFormInfo.busy, false, "primary")]
         if (actionSurface === "search") {
             if (selectedTarget.kind === "calculator" && calculatorInfo.visible) {
                 const eligible = calculatorInfo.copyable && calculatorContext && !searchInfo.loading
                     && calculatorInfo.input_revision === searchContext.calculatorInputRevision
-                const values = calculatorInfo.copyable ? [action("copy", "Copy answer", eligible, false, false, "↵"),
+                const values = calculatorInfo.copyable ? [action("copy", "Copy answer", eligible, false, false, "primary"),
                     action("copy-expression", "Copy expression and answer", eligible),
                     action("put-answer", "Put answer in search", eligible)] : []
                 if (calculatorInfo.currency) values.push(action("refresh-rates", "Update exchange rates",
@@ -603,7 +610,7 @@ ApplicationWindow {
             if (!searchInfo.selected_id) return []
             const ready = searchInfo.activation_enabled && !searchInfo.loading
             const values = [action("primary", searchInfo.primary_action || "Open item",
-                ready, launchInfo.busy, false, "↵")]
+                ready, launchInfo.busy, false, "primary")]
             if (["desktop", "shortcut", "runix"].indexOf(searchInfo.selected_provider) >= 0) {
                 const pin = action(searchInfo.selected_pinned ? "unpin" : "pin",
                     searchInfo.selected_pinned ? "Unpin from Favorites" : "Pin to Favorites",
@@ -654,9 +661,9 @@ ApplicationWindow {
         return [] // Browser settings commit immediately; there is no Submit transaction.
     }
     function dispatchContextAction(captured, key) {
-        if (!captured || !contextualInputAllowed || key !== actionContextKey || captured.context !== key) return false
-        const current = contextActions.find(function(value) { return value.id === captured.id })
-        if (!current || !current.enabled || current.busy) return false
+        return actionHost && actionHost.dispatch(captured, key)
+    }
+    function executeContextAction(current, captured) {
         if (captured.notificationAction) {
             if (!notifications.item || !current.notificationAction) return false
             const entry = notificationFocused ? notifications.item.expanded
@@ -679,9 +686,11 @@ ApplicationWindow {
                 input_revision: calculatorInfo.input_revision, result_revision: calculatorInfo.result_revision})
         } else if (actionSurface === "search") {
             if (onboarding || !searchContext) return false
-            if (current.id === "primary")
-                searchContext.activatePrimary({id: searchInfo.selected_id, generation: searchInfo.applied_generation})
-            else if (current.id === "pin" || current.id === "unpin") {
+            if (current.id === "primary") {
+                const list = resultsItem()
+                if (!list) return false
+                list.activateCaptured({id: searchInfo.selected_id, generation: searchInfo.applied_generation})
+            } else if (current.id === "pin" || current.id === "unpin") {
                 favoriteBridge.itemAt(0).send({id: searchInfo.selected_id,
                     generation: searchInfo.applied_generation, operation: favoriteInfo.operation,
                     pinned: current.id === "pin"})
@@ -692,7 +701,6 @@ ApplicationWindow {
                     operation: rankingResetInfo.operation})
             } else if (current.id === "edit-alias" || current.id === "assign-alias" || current.id === "remove-alias") {
                 if (!aliasForm.item || !aliasBridge.itemAt(0)) return false
-                actionPanel.item.close(true)
                 const operation = aliasInfo.operation
                 if (current.id === "remove-alias")
                     aliasBridge.itemAt(0).send({action: "remove", id: searchInfo.selected_id,
@@ -712,7 +720,6 @@ ApplicationWindow {
                 if (!choice || shortcutInfo.busy || shortcutInfo.recording
                         || !searchContext || searchInfo.loading || !searchInfo.activation_enabled
                         || searchInfo.selected_provider !== "runix") return false
-                actionPanel.item.close(true)
                 return requestSettingsRoute("shortcut#command-" + choice.id, choice.target)
             } else return false
         } else if (actionSurface === "alias-editor" && aliasForm.item) {
@@ -736,32 +743,8 @@ ApplicationWindow {
         return true
     }
     function toggleActions() {
-        if (actionSurface === "search" && searchPresentationPending) return
-        if (actionPanel.item && contextualInputAllowed && !onboarding && contextActions.length)
-            actionPanel.item.toggle()
-    }
-    Shortcut {
-        sequence: "Alt+A"
-        context: Qt.WindowShortcut
-        autoRepeat: false
-        enabled: window.contextualInputAllowed && !window.onboarding && window.contextActions.length > 0
-        onActivated: window.toggleActions()
-    }
-    Shortcut {
-        sequences: ["Shift+Return", "Shift+Enter"]
-        context: Qt.WindowShortcut
-        autoRepeat: false
-        enabled: window.shortcutFormOpen && window.actionInputAllowed
-            && !(actionPanel.item && actionPanel.item.opened)
-        onActivated: window.dispatchContextAction(window.contextActions[0], window.actionContextKey)
-    }
-    Shortcut {
-        sequences: ["Ctrl+Return", "Ctrl+Enter"]
-        context: Qt.WindowShortcut
-        autoRepeat: false
-        enabled: window.translateOpen && window.actionInputAllowed
-            && !(actionPanel.item && actionPanel.item.opened)
-        onActivated: window.dispatchContextAction(window.contextActions[0], window.actionContextKey)
+        if (actionSurface === "search" && searchPresentationPending || onboarding) return
+        if (actionHost) actionHost.toggleActions()
     }
     Instantiator {
         model: [
@@ -900,6 +883,7 @@ ApplicationWindow {
                 event.accepted = true
         })
         contentItem.Keys.pressed.connect(function(event) {
+            if (window.actionHost && window.actionHost.handleKey(event)) return
             if (event.key !== Qt.Key_Escape || event.modifiers !== Qt.NoModifier || window.inputComposing) return
             event.accepted = true
             if (!event.isAutoRepeat) window.requestScreenExit(window.currentScreen.id)
@@ -1041,6 +1025,7 @@ ApplicationWindow {
             visible: window.historyOpen
             sourceComponent: runixHistoryComponent
             onLoaded: {
+                item.actionHost = window.actionHost
                 item.interactionActive = Qt.binding(function() { return window.visible && window.historyOpen })
                 item.inputAllowed = Qt.binding(function() { return window.actionInputAllowed })
                 item.detailsRequested.connect(function(entry, control) {
@@ -1208,17 +1193,13 @@ ApplicationWindow {
                             function onOnboardingChanged() { search.updateCalculatorActive() }
                         }
                         function activatePrimary(target) {
-                            if (window.searchPresentationPending) return
-                            if (selectedTarget.kind === "calculator") {
-                                if (actionInputAllowed && calculatorContext && calculatorInfo.copyable
-                                        && calculatorInfo.input_revision === calculatorInputRevision)
-                                    calculatorContext.state.command = JSON.stringify({action: "copy",
-                                        input_revision: calculatorInfo.input_revision,
-                                        result_revision: calculatorInfo.result_revision})
-                                else if (actionInputAllowed && calculatorInfo.visible && !calculatorInfo.copyable
-                                        && contextActions.length)
-                                    window.dispatchContextAction(contextActions[0], actionContextKey)
-                            } else if (actionInputAllowed && results.item) results.item.activate(target)
+                            if (window.actionSurface !== "search" || window.searchPresentationPending) return false
+                            if (target) {
+                                if (target.generation !== searchInfo.applied_generation) return false
+                                const index = searchInfo.row_ids.indexOf(target.id)
+                                if (index < 0 || !results.item || !results.item.select(index)) return false
+                            }
+                            return window.actionHost.invokeRole("primary")
                         }
                         function activateCalculator(captured) {
                             if (!captured || !actionInputAllowed || selectedTarget.kind !== "calculator" || !calculatorContext
@@ -1226,8 +1207,7 @@ ApplicationWindow {
                                     || captured.input_revision !== calculatorInfo.input_revision
                                     || captured.input_revision !== calculatorInputRevision
                                     || captured.result_revision !== calculatorInfo.result_revision) return
-                            calculatorContext.state.command = JSON.stringify({action: "copy",
-                                input_revision: captured.input_revision, result_revision: captured.result_revision})
+                            window.actionHost.invokeRole("primary")
                         }
                         readonly property Item queryControl: query.item
                         function resetSearch() {
@@ -1322,8 +1302,7 @@ ApplicationWindow {
                                 })
                                 function activate(event) {
                                     if (item.inputMethodComposing) { event.accepted = false; return }
-                                    if (!event.isAutoRepeat) search.activatePrimary()
-                                    event.accepted = true
+                                    window.actionHost.handleKey(event)
                                 }
                                 item.Keys.returnPressed.connect(activate)
                                 item.Keys.enterPressed.connect(activate)
@@ -1390,6 +1369,7 @@ ApplicationWindow {
                             Layout.rightMargin: -runixControlStyle.contentInset
                             sourceComponent: resultListComponent
                             onLoaded: {
+                                item.activationHost = window
                                 item.state = model
                                 item.additionalResultsPending = Qt.binding(function() {
                                     return window.calculatorPending
@@ -1431,6 +1411,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             sourceComponent: runixActionFooterComponent
             onLoaded: {
+                item.actionHost = window.actionHost
                 window.bindNotificationFooter(item, window)
                 item.contextLabel = Qt.binding(function() {
                     return window.translateOpen ? "Translate" : window.aliasFormOpen ? window.aliasFormLabel
@@ -1463,8 +1444,6 @@ ApplicationWindow {
                 item.primaryObjectName = Qt.binding(function() {
                     return window.actionSurface === "search" ? "search-primary-action" : "context-primary-action"
                 })
-                item.triggered.connect(function(action) { window.dispatchContextAction(action, action.context) })
-                item.toggleRequested.connect(window.toggleActions)
             }
         }
     }
@@ -1482,7 +1461,7 @@ ApplicationWindow {
                 return window.translateOpen && translatePanel.item ? translatePanel.item.focusControl : launcher.query
             })
             item.bottomInset = Qt.binding(function() { return contextFooter.height + 16 })
-            item.triggered.connect(window.dispatchContextAction)
+            item.host = window.actionHost
         }
     }
     Repeater {

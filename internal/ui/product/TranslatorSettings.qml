@@ -41,7 +41,7 @@ Item {
     readonly property bool canSubmitLanguages: dirty && !info.busy && !languageError
     readonly property string actionRevision: JSON.stringify([info.revision, info.busy, editorOpen, draftRevision])
     readonly property var contextActions: editorOpen ? [
-        {id: "save", label: "Submit", enabled: canSubmitLanguages, busy: info.busy},
+        {id: "save", label: "Submit", role: "primary", enabled: canSubmitLanguages, busy: info.busy},
         {id: "cancel", label: "Cancel", enabled: !info.busy, busy: false}
     ] : []
     readonly property var inspection: ({editor_open: editorOpen, dirty: dirty,
