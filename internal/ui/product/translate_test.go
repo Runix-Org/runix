@@ -293,7 +293,7 @@ const translateDriver = `
                     fail("a neighbor update reset comparison selection, focus or scroll"); return
                 }
                 removedComparisonID = window.currentScreen.id
-                if (!translatePanel.item.backFromComparison()) {
+                if (!window.requestScreenExit(window.currentScreen.id)) {
                     fail("comparison Back was rejected"); return
                 }
                 stage = 29

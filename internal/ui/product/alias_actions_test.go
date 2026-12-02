@@ -92,9 +92,8 @@ const aliasActionsDriver = `
                 if (!window.aliasFormOpen || !field() || !field().activeFocus) return
                 if (window.aliasFormLabel !== "Assign Alias") { fail("wrong assignment heading"); return }
                 if (!window.baseContextActions.some(value => value.id === "submit-alias")
-                        || !window.baseContextActions.some(value => value.id === "cancel-alias")
-                        || contextFooter.item.secondaryActionID !== "cancel-alias") {
-                    fail("Save/Cancel were not routed through the fixed footer"); return
+                        || !window.baseContextActions.some(value => value.id === "cancel-alias")) {
+                    fail("Save/Cancel were not offered"); return
                 }
                 const stale = {action: "submit", instance: window.aliasFormInfo.instance,
                     revision: window.aliasFormInfo.revision, text: "stale draft"}

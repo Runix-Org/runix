@@ -7,7 +7,6 @@ ScrollView {
     property var info: ({active: false, instance: 0, revision: 0, busy: false,
         editing: false, title: "", icon: "", text: "", error: "", submit_sequence: 0})
     property Item focusControl: aliasField.item
-    property Item footerControl: null
     property bool interactionActive: false
     property int observedInstance: -1
     property int observedSubmit: 0
@@ -158,7 +157,8 @@ ScrollView {
                         item.errorText = root.info.error || ""
                         item.textChanged.connect(function() { root.editDraft() })
                         item.KeyNavigation.priority = KeyNavigation.BeforeItem
-                        item.KeyNavigation.tab = Qt.binding(function() { return root.footerControl })
+                        item.KeyNavigation.tab = item
+                        item.KeyNavigation.backtab = item
                         Qt.callLater(root.ensureFocus)
                     }
                     Connections {

@@ -122,7 +122,7 @@ const translatorSettingsDriver = `
                         || panel.info.languages.sourceLanguage !== "en") {
                     fail("stale Submit overwrote the committed tuple or discarded the retryable draft"); return
                 }
-                settings.actionFooter.secondaryControl.clicked()
+                settings.actionFooter.backControl.clicked()
                 stage++
                 break
             case 6:
@@ -135,7 +135,7 @@ const translatorSettingsDriver = `
                 if (!panel.editorOpen || !panel.dirty || panel.draft.source !== "auto") {
                     fail("Keep editing discarded the language draft"); return
                 }
-                settings.actionFooter.secondaryControl.clicked()
+                settings.actionFooter.backControl.clicked()
                 stage++
                 break
             case 8:

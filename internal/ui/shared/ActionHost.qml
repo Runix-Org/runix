@@ -21,6 +21,7 @@ Item {
     }
 
     function binding(role) {
+        if (role === "actions") return {sequences: ["Alt+A", "Alt+Ф"], hint: "Alt+A"}
         if (role !== "primary" && role !== "secondary" || actionInteraction === "settings")
             return {sequences: [], hint: ""}
         if (actionInteraction === "form") return role === "primary"
@@ -97,7 +98,7 @@ Item {
         onActivated: root.invokeRole("secondary")
     }
     Shortcut {
-        sequences: ["Alt+A", "Alt+Ф"]
+        sequences: root.binding("actions").sequences
         context: Qt.WindowShortcut
         enabled: root.keyboardHost()
         autoRepeat: false

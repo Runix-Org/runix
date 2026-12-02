@@ -26,6 +26,9 @@ ApplicationWindow {
     property var screenStack: [{id: 1, type: "settings", state: null}]
     property int nextScreenInstance: 2
     readonly property var currentScreen: screenStack[screenStack.length - 1]
+    readonly property string screenTitle: currentScreen.type === "appearance-import" ? "Import theme"
+        : currentScreen.type === "network-profile" ? "Proxy profile"
+        : currentScreen.type === "translator-languages" ? "Default languages" : "Settings"
     property bool applyingNavigation: false
     function captureScreenState() {
         if (actionPanel.item && actionPanel.item.opened) actionPanel.item.close()
@@ -84,12 +87,6 @@ ApplicationWindow {
     }
     onSearchResultsChanged: {
         if (selectedSearchIndex < 0) selectedSearchID = searchResults.length ? searchResults[0].id : ""
-    }
-    readonly property string pageTitle: {
-        if (page === "appearance" && navigation.current && navigation.current.route.object === "import")
-            return "Import theme"
-        const value = pages.find(value => value.id === page)
-        return value ? value.label : "Settings"
     }
     readonly property bool narrow: width < 800
     readonly property bool nativePopupActive: {
@@ -564,24 +561,6 @@ ApplicationWindow {
         anchors.margins: runixControlStyle.contentInset
         anchors.bottomMargin: 0
         spacing: runixControlStyle.formRowSpacing
-        RowLayout {
-            Layout.fillWidth: true
-            Action {
-                objectName: "settings-back"
-                text: "Back"
-                enabled: settings.inputAllowed
-                onClicked: settings.requestScreenExit(settings.currentScreen.id)
-            }
-            Label {
-                Layout.fillWidth: true
-                text: settings.pageTitle
-                font.pixelSize: runixControlStyle.titleSize
-                font.bold: true
-                color: runixControlStyle.text
-                elide: Text.ElideRight
-            }
-            Action { objectName: "settings-close"; text: "Close"; onClicked: settings.requestScreenExit(settings.currentScreen.id) }
-        }
         Loader {
             id: settingsSearch
             objectName: "settings-search"
@@ -1042,7 +1021,6 @@ ApplicationWindow {
                     objectName: "settings-appearance-panel"
                     sourceComponent: settings.page === "appearance" ? runixAppearanceSettingsComponent : null
                     onLoaded: {
-                        item.footerControl = Qt.binding(function() { return contextFooter.item ? contextFooter.item.primaryControl : null })
                         item.editorOpen = Qt.binding(function() {
                             return settings.navigation.current && settings.navigation.current.route.object === "import"
                         })
@@ -1233,12 +1211,16 @@ ApplicationWindow {
             Layout.fillWidth: true
             sourceComponent: runixActionFooterComponent
             onLoaded: {
-                item.secondaryActionID = Qt.binding(function() {
-                    if (settings.page === "appearance" && settings.currentPanel && settings.currentPanel.editorOpen)
-                        return "appearance-import-cancel"
-                    return (settings.page === "network" || settings.page === "translator")
-                        && settings.currentPanel && settings.currentPanel.editorOpen ? "cancel" : ""
+                item.contextLabel = Qt.binding(function() { return settings.screenTitle })
+                item.contextIcon = settingsScreenIcon
+                item.screenIdentity = Qt.binding(function() { return settings.currentScreen.id })
+                item.backAvailable = true
+                item.cancelExit = Qt.binding(function() { return settings.currentScreen.type !== "settings" })
+                item.backAllowed = Qt.binding(function() {
+                    return settings.actionInputAllowed && !(settings.currentPanel && settings.currentPanel.info
+                        && settings.currentPanel.info.busy)
                 })
+                item.backRequested.connect(function(instance) { settings.requestScreenExit(instance) })
                 item.actions = Qt.binding(function() { return settings.contextActions })
                 item.actionsAvailable = Qt.binding(function() { return settings.contextActions.length > 0 })
                 item.allowed = Qt.binding(function() { return settings.actionInputAllowed })

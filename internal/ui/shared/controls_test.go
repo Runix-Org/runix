@@ -435,3 +435,102 @@ Window {
 	s.Equal(0, qt.QApplication_Exec())
 	s.Equal("ok", engine.RootObjects()[0].Property("outcome").ToString())
 }
+
+func (s *ControlsSuite) TestFooterPointerPreservesEditorAndSkipsTab() {
+	if runQtTestSubprocess(s.T()) {
+		return
+	}
+	s.T().Setenv("XDG_CONFIG_HOME", s.T().TempDir())
+	s.T().Setenv("QT_QUICK_BACKEND", "software")
+	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	app := qt.NewQApplication([]string{"footer-test", "-platform", "offscreen"})
+	defer app.Delete()
+	engine := qml.NewQQmlApplicationEngine()
+	appearance, err := appearanceview.Install(engine)
+	s.Require().NoError(err)
+	defer appearance.Delete()
+	defer engine.Delete()
+	s.Require().NoError(shared.Install(engine))
+	engine.LoadData([]byte(`import QtQuick
+import QtQuick.Controls
+ApplicationWindow {
+    id: window
+    visible: true; width: 520; height: 360
+    property string outcome: "pending"
+    property int stage: 0
+    property int calls: 0
+    property int toggles: 0
+    property var exits: []
+    property var events: null
+    Loader { id: first; width: 200; sourceComponent: runixTextFieldComponent }
+    Loader { id: next; y: 50; width: 200; sourceComponent: runixTextFieldComponent }
+    Loader {
+        id: footer
+        anchors.bottom: parent.bottom; width: parent.width
+        sourceComponent: runixActionFooterComponent
+        onLoaded: {
+            item.contextLabel = "A long screen identity that must yield to the action hints"
+            item.backAvailable = true
+            item.screenIdentity = 17
+            item.actions = [{id: "save", role: "primary", label: "Save", shortcut: "Ctrl+Enter", enabled: true}]
+            item.triggered.connect(function() {
+                if (!first.item.activeFocus || first.item.selectedText !== "draft")
+                    fail("Primary lost editor selection")
+                calls++
+            })
+            item.toggleRequested.connect(function() {
+                if (!first.item.activeFocus || first.item.selectedText !== "draft")
+                    fail("Actions lost editor selection")
+                toggles++
+            })
+            item.backRequested.connect(function(screen) { exits.push(screen) })
+        }
+    }
+    function fail(message) { outcome = message; Qt.quit() }
+    function click(target, right) {
+        events.mouseClick(target, right ? target.width - 6 : 12, target.height / 2,
+            Qt.LeftButton, Qt.NoModifier, 0)
+    }
+    Timer {
+        interval: 60; running: true; repeat: true
+        onTriggered: {
+            switch (window.stage++) {
+            case 0:
+                window.events = Qt.createQmlObject('import QtTest; TestEvent {}', window.contentItem)
+                first.item.text = "draft value"
+                first.item.forceActiveFocus()
+                first.item.select(5, 0)
+                click(footer.item.primaryControl, false)
+                click(footer.item.primaryControl, true)
+                click(footer.item.actionsControl, false)
+                click(footer.item.actionsControl, true)
+                if (window.calls !== 2 || window.toggles !== 2) { fail("Incomplete action click targets"); return }
+                events.keyClick(Qt.Key_Tab, Qt.NoModifier, 0)
+                break
+            case 1:
+                if (!next.item.activeFocus) { fail("Tab did not reach next working field"); return }
+                events.keyClick(Qt.Key_Tab, Qt.NoModifier, 0)
+                break
+            case 2:
+                if (!first.item.activeFocus) { fail("Footer entered Tab order"); return }
+                events.keyClick(Qt.Key_Tab, Qt.ShiftModifier, 0)
+                break
+            case 3:
+                if (!next.item.activeFocus) { fail("Footer entered Shift+Tab order"); return }
+                click(footer.item.backControl, false)
+                footer.item.backAllowed = false
+                click(footer.item.backControl, false)
+                if (window.exits.join() !== "17") { fail("Back lost screen identity or bypassed guard"); return }
+                window.outcome = "ok"
+                Qt.quit()
+            }
+        }
+    }
+    Timer { interval: 3000; running: true; onTriggered: window.fail("timeout") }
+}`))
+	s.Require().Len(engine.RootObjects(), 1)
+	s.Equal(0, qt.QApplication_Exec())
+	s.Equal("ok", engine.RootObjects()[0].Property("outcome").ToString())
+}

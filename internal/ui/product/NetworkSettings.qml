@@ -249,7 +249,6 @@ ScrollView {
             visible: root.editorOpen
             Layout.fillWidth: true; Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth; Layout.minimumWidth: 0
             spacing: runixControlStyle.formRowSpacing
-            Label { text: "Configure custom proxy"; font.pixelSize: runixControlStyle.headingSize; font.bold: true }
             Label {
                 Layout.fillWidth: true
                 text: "Save checks the proxy server connection for up to 3 seconds. HTTPS checks its certificate. Forwarding and login are not tested."

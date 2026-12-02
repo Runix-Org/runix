@@ -75,15 +75,16 @@ Item {
         }
     }
     function registerFooterControls() {
-		for (const id of ["search-primary-action", "settings-scale-restart", "appearance-import-cancel",
-                          "network-proxy-cancel", "shortcut-submit", "settings-formatting-locale",
-                          "settings-ranking-reset", "translator-cancel"])
-			delete semanticDebug.controls[id]
+        for (const id of ["search-primary-action", "settings-scale-restart", "shortcut-submit",
+                          "settings-formatting-locale", "settings-ranking-reset"])
+            delete semanticDebug.controls[id]
         const footer = control("context-footer")
         if (!footer) return
         const host = controlWindow("context-footer")
         semanticDebug.registerControl("context-primary-action", footer.primaryControl,
             "button", "Primary settings action", ["focus"], null, false, host)
+        semanticDebug.registerControl("screen-back", footer.backControl,
+            "button", "Back", [], null, false, host)
         if (host === settingsWindow) {
             if (settingsWindow.contextActions.some(value => value.id === "settings-scale-restart"))
                 semanticDebug.registerControl("settings-scale-restart", footer.primaryControl,
@@ -94,15 +95,6 @@ Item {
             if (settingsWindow.page === "general" && control("settings-ranking-reset"))
                 semanticDebug.registerControl("settings-ranking-reset", control("settings-ranking-reset"),
                     "button", "Reset Search Ranking", ["focus"], null, false, settingsWindow)
-            if (footer.secondaryActionID === "appearance-import-cancel")
-                semanticDebug.registerControl("appearance-import-cancel", footer.secondaryControl,
-                    "button", "Cancel import", ["focus"], null, false, settingsWindow)
-			if (footer.secondaryActionID === "cancel" && settingsWindow.page === "network")
-				semanticDebug.registerControl("network-proxy-cancel", footer.secondaryControl,
-					"button", "Cancel proxy profile", ["focus"], null, false, settingsWindow)
-            if (footer.secondaryActionID === "cancel" && settingsWindow.page === "translator")
-                semanticDebug.registerControl("translator-cancel", footer.secondaryControl,
-                    "button", "Cancel language defaults", ["focus"], null, false, settingsWindow)
         } else if (window.actionSurface === "search") {
             semanticDebug.registerControl("search-primary-action", footer.primaryControl,
                 "button", "Primary action", [], null, false, host)
@@ -237,7 +229,7 @@ Item {
         for (const [id, label] of [["translate-provider", "Provider"], ["translate-source-language", "Source language"],
                 ["translate-target-language", "Target language"], ["translate-swap", "Swap languages"],
                 ["translate-clear", "Clear Source"], ["translate-compare-recipients", "Comparison providers"],
-                ["translate-compare", "Compare"], ["translate-comparison-back", "Back to translation"]])
+                ["translate-compare", "Compare"]])
             if (control(id)) register(id, id === "translate-compare-recipients" ? "combobox" : "button", label, ["focus"])
 		for (const provider of window.translateInfo.selectedRecipients || []) {
 			const id = "translate-comparison-remove-" + provider
@@ -381,7 +373,8 @@ Item {
                         expanded: control("notifications").expanded,
                         details: control("notifications").inspectDetails(),
                         allowed: control("notifications").toastAllowed,
-                        footer_height: control("context-footer").height
+                        footer_height: control("context-footer").footerHeight,
+                        status_height: control("context-footer").statusHeight
                     } : null,
                     alias_form: window.aliasFormInfo,
                     shortcut_form: window.shortcutFormInfo,
@@ -495,12 +488,10 @@ Item {
         settingsResults.select = function(text) {
             return /^[0-9]+$/.test(text) && settingsWindow.selectSearch(Number(text))
         }
-        register("settings-back", "button", "Back", ["focus", "activate"], function() {
-            control("settings-back").clicked()
-        })
-        register("settings-close", "button", "Close settings", ["focus", "activate"], function() {
-            control("settings-close").clicked()
-        })
+        semanticDebug.registerControl("settings-back", settingsWindow.actionFooter.backControl,
+            "button", "Back", ["activate"], function() {
+                settingsWindow.requestScreenExit(settingsWindow.currentScreen.id)
+            }, false, settingsWindow)
         register("settings-general", "button", "General", ["focus", "activate"], function() {
             control("settings-general").clicked()
         })

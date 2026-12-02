@@ -374,7 +374,6 @@ Item {
             ColumnLayout {
                 visible: root.editorOpen
                 Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
-                Label { text: "Configure languages"; font.bold: true }
                 Label {
                     Layout.fillWidth: true
                     text: "Submit saves all language defaults together. Cancel keeps the saved values."

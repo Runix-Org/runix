@@ -100,6 +100,12 @@ const actionsDriver = `
                     return
                 }
                 if (window.searchInfo.loading || !window.contextActions.length) return
+                const pointer = Qt.createQmlObject('import QtTest; TestEvent {}', window.contentItem)
+                const target = contextFooter.item.actionsControl
+                pointer.mouseClick(target, 12, target.height / 2, Qt.LeftButton, Qt.NoModifier, 0)
+                pointer.destroy()
+                if (!actionPanel.item.opened) { fail("footer pointer did not open launcher Actions"); return }
+                window.closeActions()
                 previousInfo = window.shortcutInfo
                 window.shortcutInfo = Object.assign({}, previousInfo, {recording: true})
                 if (window.requestDesktopNotification(1, 1)) {

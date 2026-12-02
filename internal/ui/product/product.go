@@ -362,6 +362,16 @@ func Run(args []string, options Options) error {
 	formIcon := qt.NewQVariant14(iconSource.URL("runix-shortcut", ""))
 	engine.RootContext().SetContextProperty2("shortcutFormIcon", formIcon)
 	formIcon.Delete()
+	for _, icon := range []struct{ property, name string }{
+		{"searchScreenIcon", "system-search"},
+		{"settingsScreenIcon", "runix-settings"},
+		{"historyScreenIcon", "runix-notifications"},
+		{"translateScreenIcon", "runix-translate"},
+	} {
+		value := qt.NewQVariant14(iconSource.URL(icon.name, ""))
+		engine.RootContext().SetContextProperty2(icon.property, value)
+		value.Delete()
+	}
 	results, err := searchview.Install(engine, find, func(captured searchview.Activation) {
 		deliveryMu.Lock()
 		defer deliveryMu.Unlock()

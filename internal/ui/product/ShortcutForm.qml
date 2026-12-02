@@ -8,7 +8,6 @@ ScrollView {
         name: "", url: "", description: "", browser_id: "", private: false, choices: [],
         private_supported: false, private_hint: "", errors: ({}), first_invalid: "", completed: 0})
     property Item focusControl: nameField.item
-    property Item footerControl: null
     property bool interactionActive: false
     property int navigationSequence: 0
     signal navigationRequested(string route)
@@ -111,9 +110,8 @@ ScrollView {
             if (!control) continue
             prepare(control, control === browserBox.item)
             control.KeyNavigation.priority = KeyNavigation.BeforeItem
-            control.KeyNavigation.tab = i + 1 < order.length ? order[i + 1]
-                : Qt.binding(function() { return root.footerControl })
-            if (i > 0) control.KeyNavigation.backtab = order[i - 1]
+            control.KeyNavigation.tab = order[(i + 1) % order.length]
+            control.KeyNavigation.backtab = order[(i + order.length - 1) % order.length]
         }
     })
     ScrollBar.vertical: runixScrollBarComponent.createObject(null)

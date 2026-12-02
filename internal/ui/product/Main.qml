@@ -95,6 +95,13 @@ ApplicationWindow {
     readonly property var currentScreen: screenStack.length
         ? {id: screenStack[screenStack.length - 1].id, type: screenStack[screenStack.length - 1].type}
         : {id: 0, type: "search"}
+    readonly property string screenTitle: currentScreen.type === "translate-comparison" ? "Compare Translations"
+        : currentScreen.type === "translate" ? "Translate"
+        : currentScreen.type === "notifications-history" ? "Notifications History"
+        : currentScreen.type === "shortcut-form" ? shortcutFormLabel
+        : currentScreen.type === "alias-editor" ? aliasFormLabel : onboarding ? "Shortcut setup" : "Search"
+    readonly property string screenIcon: translateOpen ? translateScreenIcon : historyOpen ? historyScreenIcon
+        : shortcutFormOpen ? shortcutFormIcon : aliasFormOpen ? aliasFormInfo.icon : searchScreenIcon
     readonly property bool historyOpen: currentScreen.type === "notifications-history"
     property int historyRequestEpoch: -1
     readonly property bool translateOpen: currentScreen.type === "translate" || currentScreen.type === "translate-comparison"
@@ -982,29 +989,6 @@ ApplicationWindow {
         anchors.topMargin: window.actionSurface === "search" ? 0 : runixControlStyle.contentInset
         anchors.bottomMargin: 0
         spacing: 8
-        RowLayout {
-            visible: window.translateOpen || window.historyOpen || window.shortcutFormOpen || window.aliasFormOpen || window.onboarding
-            // These surfaces preserve the invoking launcher search.
-            Label {
-                text: window.translateOpen ? "Translate" : window.historyOpen ? "Notifications History"
-                    : window.aliasFormOpen ? window.aliasFormLabel
-                    : window.shortcutFormOpen ? window.shortcutFormLabel
-                    : window.onboarding ? "Shortcut setup" : "Settings"
-                font.pixelSize: 20
-                Layout.fillWidth: true
-                MouseArea { anchors.fill: parent; onPressed: windowPolicy.startMove() }
-            }
-            Action {
-                text: "Back"
-                id: backButton
-                objectName: "settings-back"
-                visible: window.translateOpen || window.historyOpen || window.shortcutFormOpen || window.aliasFormOpen
-                enabled: (!window.shortcutFormOpen || !window.shortcutFormInfo.busy)
-                    && (!window.aliasFormOpen || !window.aliasFormInfo.busy)
-                    && (!window.translateOpen || window.actionInputAllowed)
-                onClicked: window.requestScreenExit(window.currentScreen.id)
-            }
-        }
         Loader {
             id: translatePanel
             objectName: "translate-panel"
@@ -1014,7 +998,6 @@ ApplicationWindow {
             sourceComponent: runixTranslateComponent
             onLoaded: {
                 item.owner = window
-                item.footerControl = Qt.binding(function() { return contextFooter.item ? contextFooter.item.primaryControl : null })
             }
         }
         Loader {
@@ -1042,9 +1025,6 @@ ApplicationWindow {
             visible: window.aliasFormOpen
             sourceComponent: runixAliasFormComponent
             onLoaded: {
-                item.footerControl = Qt.binding(function() {
-                    return contextFooter.item ? contextFooter.item.primaryControl : null
-                })
                 item.interactionActive = Qt.binding(function() {
                     return window.visible && aliasForm.visible && !window.confirmationActive && !window.nativePopupActive
                         && !window.notificationFocused && !window.shortcutInfo.recording
@@ -1060,9 +1040,6 @@ ApplicationWindow {
             visible: window.shortcutFormOpen
             sourceComponent: runixShortcutFormComponent
             onLoaded: {
-                item.footerControl = Qt.binding(function() {
-                    return contextFooter.item ? contextFooter.item.primaryControl : null
-                })
                 item.interactionActive = Qt.binding(function() {
                     return window.visible && shortcutForm.visible && !window.confirmationActive && !window.nativePopupActive
                 })
@@ -1412,24 +1389,25 @@ ApplicationWindow {
             sourceComponent: runixActionFooterComponent
             onLoaded: {
                 item.actionHost = window.actionHost
+                item.toggleRequested.connect(window.toggleActions)
                 window.bindNotificationFooter(item, window)
-                item.contextLabel = Qt.binding(function() {
-                    return window.translateOpen ? "Translate" : window.aliasFormOpen ? window.aliasFormLabel
-                        : window.shortcutFormOpen ? window.shortcutFormLabel : ""
+                item.contextLabel = Qt.binding(function() { return window.screenTitle })
+                item.contextIcon = Qt.binding(function() { return window.screenIcon })
+                item.screenIdentity = Qt.binding(function() { return window.currentScreen.id })
+                item.backAvailable = Qt.binding(function() { return window.currentScreen.type !== "search" })
+                item.cancelExit = Qt.binding(function() { return window.shortcutFormOpen || window.aliasFormOpen })
+                item.backAllowed = Qt.binding(function() {
+                    return window.actionInputAllowed && !window.onboarding
+                        && !(window.shortcutFormOpen && window.shortcutFormInfo.busy)
+                        && !(window.aliasFormOpen && window.aliasFormInfo.busy)
                 })
-                item.contextIcon = Qt.binding(function() {
-                    return window.aliasFormOpen ? window.aliasFormInfo.icon
-                        : window.shortcutFormOpen ? shortcutFormIcon : ""
-                })
+                item.backRequested.connect(function(instance) { window.requestScreenExit(instance) })
                 item.actions = Qt.binding(function() {
                     return window.notificationFocused ? [] : window.actionSurface === "search"
                         ? window.searchFooterActions : window.baseContextActions
                 })
                 item.presentationPending = Qt.binding(function() {
                     return window.actionSurface === "search" && window.searchPresentationPending
-                })
-                item.secondaryActionID = Qt.binding(function() {
-                    return window.aliasFormOpen ? "cancel-alias" : ""
                 })
                 item.actionsAvailable = Qt.binding(function() {
                     return window.actionSurface === "search" && window.searchPresentationPending

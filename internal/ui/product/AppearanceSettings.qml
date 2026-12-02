@@ -22,7 +22,6 @@ ScrollView {
     property bool returningFromImport: false
     property int actionRevision: 0
     property int draftRevision: 0
-    property Item footerControl: null
     property Item scaleControl: null
     property Item modeControl: null
     property Item lightControl: null
@@ -332,7 +331,6 @@ ScrollView {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             spacing: runixControlStyle.formRowSpacing
-            Label { text: "Import theme"; font.pixelSize: runixControlStyle.headingSize; font.bold: true }
             Label {
                 Layout.fillWidth: true
                 text: "Import original theme JSON or a local file. Import does not select the theme."
@@ -369,7 +367,7 @@ ScrollView {
                     item.errorText = Qt.binding(() => root.jsonError)
                     item.textChanged.connect(() => { if (item.text !== root.jsonDraft) root.editImport("json", item.text) })
                     item.KeyNavigation.priority = KeyNavigation.BeforeItem
-                    item.KeyNavigation.tab = Qt.binding(() => root.footerControl)
+                    item.KeyNavigation.tab = sourceBox.item
                     item.KeyNavigation.backtab = sourceBox.item
                     item.activeFocusChanged.connect(() => { if (item.activeFocus) root.reveal(item) })
                 }
@@ -396,7 +394,7 @@ ScrollView {
                     item.text = Qt.binding(() => root.pathDraft)
                     item.errorText = Qt.binding(() => root.pathError)
                     item.textChanged.connect(() => { if (item.text !== root.pathDraft) root.editImport("path", item.text) })
-                    item.KeyNavigation.tab = Qt.binding(() => root.footerControl)
+                    item.KeyNavigation.tab = sourceBox.item
                     item.KeyNavigation.backtab = sourceBox.item
                     item.activeFocusChanged.connect(() => { if (item.activeFocus) root.reveal(item) })
                 }

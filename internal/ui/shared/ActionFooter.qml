@@ -4,8 +4,10 @@ import QtQuick.Layouts
 
 Item {
     id: root
-    implicitHeight: Math.max(40, primaryButton.implicitHeight + 1,
-        secondaryButton.implicitHeight + 1, actionsButton.implicitHeight + 1)
+    readonly property real footerHeight: Math.max(40, primaryButton.implicitHeight + 1,
+        backButton.implicitHeight + 1, actionsButton.implicitHeight + 1)
+    readonly property real statusHeight: Math.max(28, notificationButton.implicitHeight)
+    implicitHeight: footerHeight + statusHeight
     property var actions: []
     property var actionHost: null
     property bool allowed: true
@@ -15,6 +17,13 @@ Item {
     property string primaryObjectName: "context-primary-action"
     property string contextLabel: ""
     property string contextIcon: ""
+    property bool backAvailable: false
+    property bool backAllowed: true
+    property bool cancelExit: false
+    property var screenIdentity: null
+    readonly property alias backControl: backButton
+    readonly property alias statusControl: leading
+    signal backRequested(var screen)
     property var notificationEntry: null
     property real notificationProgress: -1
     property bool notificationAllowed: true
@@ -27,12 +36,9 @@ Item {
     signal notificationTriggered(var action)
     signal notificationReadingChanged(bool reading)
     readonly property var primaryAction: actions.find(action => action.visible !== false && action.role === "primary") || null
-    property string secondaryActionID: ""
-    readonly property var secondaryAction: actions.find(action => action.visible !== false && action.id === secondaryActionID) || null
     readonly property var primaryBinding: actionHost ? actionHost.binding("primary") : ({hint: primaryAction ? primaryAction.shortcut || "" : ""})
     property string primaryShortcut: primaryBinding.hint || ""
     readonly property alias primaryControl: primaryButton
-    readonly property alias secondaryControl: secondaryButton
     readonly property alias actionsControl: actionsButton
     signal triggered(var action)
     signal toggleRequested()
@@ -61,7 +67,7 @@ Item {
         bottomPadding: 0
         leftPadding: runixControlStyle.spacing
         rightPadding: runixControlStyle.spacing
-        focusPolicy: Qt.StrongFocus
+        focusPolicy: Qt.NoFocus
         autoRepeat: false
         Accessible.name: text
         Accessible.description: shortcut
@@ -120,7 +126,7 @@ Item {
             acceptedButtons: Qt.LeftButton
             hoverEnabled: true
             onPressed: {
-                control.forceActiveFocus(Qt.MouseFocusReason)
+                // Keep the native editor and its selection until dispatch captures them.
                 control.capture = control.captureTarget()
             }
             onClicked: {
@@ -135,44 +141,18 @@ Item {
     Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: parent.top
+        y: root.statusHeight
         height: 1
         color: runixControlStyle.separator
     }
-    RowLayout {
-        anchors.fill: parent
-        spacing: runixControlStyle.spacing
+    Item {
+        id: leading
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: root.statusHeight
+        clip: true
         Item {
-            id: leading
-            Layout.fillWidth: true
-            Layout.minimumWidth: root.shownNotification ? 16 : 0
-            Layout.preferredHeight: 28
-            Layout.alignment: Qt.AlignVCenter
-            clip: true
-            RowLayout {
-                anchors.fill: parent
-                spacing: runixControlStyle.spacing
-                visible: !toast.visible
-                Image {
-                    visible: root.contextIcon.length > 0
-                    source: root.contextIcon
-                    sourceSize: Qt.size(20, 20)
-                    Layout.preferredWidth: 20
-                    Layout.preferredHeight: 20
-                    Layout.alignment: Qt.AlignVCenter
-                }
-                Label {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    Layout.alignment: Qt.AlignVCenter
-                    verticalAlignment: Text.AlignVCenter
-                    text: root.contextLabel
-                    textFormat: Text.PlainText
-                    color: runixControlStyle.secondary
-                    elide: Text.ElideRight
-                }
-            }
-            Item {
                 id: toast
                 objectName: "footer-notification"
                 anchors.left: parent.left
@@ -333,28 +313,102 @@ Item {
                 captureTarget: function() { return root.notificationAction }
                 onInvoked: function(captured) { if (captured) root.notificationTriggered(captured) }
             }
-        }
+    }
+    RowLayout {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: root.footerHeight
+        spacing: runixControlStyle.spacing
         Target {
-            id: secondaryButton
-            visible: !!root.secondaryAction
-            Layout.minimumWidth: visible ? Math.min(implicitWidth, 80) : 0
-            Layout.maximumWidth: Math.max(0, root.width / 3)
-            text: root.secondaryAction ? root.secondaryAction.label : ""
-            busy: !!root.secondaryAction && !!root.secondaryAction.busy
-            destructive: !!root.secondaryAction && !!root.secondaryAction.destructive
-            available: root.allowed && !!root.secondaryAction && root.secondaryAction.enabled && !busy
-            pending: root.presentationPending
-            captureTarget: function() { return root.secondaryAction }
-            onInvoked: function(captured) { root.invoke(captured) }
+            id: backButton
+            objectName: "screen-back"
+            visible: root.backAvailable
+            text: root.cancelExit ? "Cancel" : "Back"
+            implicitWidth: Math.max(28, implicitHeight)
+            available: root.backAllowed
+            Accessible.description: text + " (Esc)"
+            Loader {
+                active: backButton.hovered
+                sourceComponent: runixToolTipComponent
+                onLoaded: { item.text = backButton.text + " (Esc)"; item.open() }
+            }
+            contentItem: Canvas {
+                implicitWidth: 16
+                implicitHeight: 16
+                readonly property color ink: backButton.available ? runixControlStyle.icon : runixControlStyle.disabled
+                onInkChanged: requestPaint()
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.reset()
+                    ctx.strokeStyle = ink
+                    ctx.lineWidth = 1.5
+                    ctx.lineCap = "round"
+                    ctx.lineJoin = "round"
+                    ctx.beginPath()
+                    ctx.moveTo(width / 2 + 3, height / 2 - 5)
+                    ctx.lineTo(width / 2 - 2, height / 2)
+                    ctx.lineTo(width / 2 + 3, height / 2 + 5)
+                    ctx.stroke()
+                }
+            }
+            captureTarget: function() { return root.screenIdentity }
+            onInvoked: function(screen) { if (root.backAllowed) root.backRequested(screen) }
+        }
+        Rectangle {
+            visible: backButton.visible
+            Layout.preferredWidth: 1
+            Layout.preferredHeight: 16
+            Layout.alignment: Qt.AlignVCenter
+            color: runixControlStyle.separator
+        }
+        RowLayout {
+            id: identity
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            spacing: runixControlStyle.spacing
+            Accessible.role: Accessible.StaticText
+            Accessible.name: root.contextLabel
+            Accessible.description: root.contextLabel
+            Image {
+                visible: root.contextIcon.length > 0
+                source: root.contextIcon
+                sourceSize: Qt.size(20, 20)
+                Layout.preferredWidth: 20
+                Layout.preferredHeight: 20
+                Layout.alignment: Qt.AlignVCenter
+                Accessible.ignored: true
+            }
+            Label {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: root.contextLabel
+                textFormat: Text.PlainText
+                color: runixControlStyle.secondary
+                elide: Text.ElideRight
+                Accessible.ignored: true
+            }
+            HoverHandler { id: identityHover }
+            Loader {
+                active: identityHover.hovered
+                sourceComponent: runixToolTipComponent
+                onLoaded: {
+                    const tooltip = item
+                    tooltip.parent = identity
+                    tooltip.text = root.contextLabel
+                    tooltip.x = 0
+                    tooltip.y = Qt.binding(function() { return -tooltip.height - runixControlStyle.spacing })
+                    tooltip.width = Qt.binding(function() { return Math.min(tooltip.implicitWidth, root.width) })
+                    tooltip.open()
+                }
+            }
         }
         Target {
             id: primaryButton
             visible: !!root.primaryAction
             objectName: root.primaryObjectName
             Layout.minimumWidth: visible ? Math.min(implicitWidth, 100) : 0
-            Layout.maximumWidth: Math.max(0, root.width - actionsButton.implicitWidth
-                - (secondaryButton.visible ? secondaryButton.width + parent.spacing : 0)
-                - (root.shownNotification ? 16 : 0) - 2 * parent.spacing)
+            Layout.maximumWidth: Math.max(0, root.width / 2)
             text: !root.primaryAction ? "" : root.primaryAction.busy
                 ? root.primaryAction.busyLabel || "Working…" : root.primaryAction.label
             shortcut: root.primaryShortcut
@@ -369,7 +423,7 @@ Item {
             id: actionsButton
             visible: root.actionsAvailable
             text: "Actions"
-            shortcut: "Alt+A"
+            shortcut: root.actionHost ? root.actionHost.binding("actions").hint : "Alt+A"
             available: root.toggleAllowed && root.actionsAvailable
             pending: root.presentationPending
             onInvoked: root.toggleRequested()

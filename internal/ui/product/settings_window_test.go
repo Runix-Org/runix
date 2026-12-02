@@ -298,9 +298,9 @@ const settingsWindowDriver = `
                 if (!settings.currentPanel.editorOpen) return
                 const field = find("appearance-import-json", settings.contentItem)
                 field.text = importJSON
-                settings.actionFooter.secondaryControl.clicked()
+                settings.actionFooter.backControl.clicked()
                 if (!window.confirmationActive) {
-                    fail("persistent Cancel did not request the dirty import decision"); return
+                    fail("Back did not request the dirty import decision"); return
                 }
                 confirmationDialog.item.cancelControl.clicked()
                 stage = 120
@@ -309,7 +309,7 @@ const settingsWindowDriver = `
                 if (window.confirmationActive) return
                 const preservedField = find("appearance-import-json", settings.contentItem)
                 if (preservedField.text !== importJSON || !settings.dirty) {
-                    fail("persistent Cancel lost the retained import draft"); return
+                    fail("Back lost the retained import draft"); return
                 }
                 preservedField.forceActiveFocus()
                 const scroll = settings.currentPanel.contentItem.contentY
@@ -353,7 +353,7 @@ const settingsWindowDriver = `
             case 24:
                 if (!settings.currentPanel.editorOpen) return
                 find("appearance-import-json", settings.contentItem).text = "{}"
-                settings.actionFooter.secondaryControl.clicked()
+                settings.actionFooter.backControl.clicked()
                 if (!window.confirmationActive) { fail("discard decision did not open"); return }
                 confirmationDialog.item.confirmControl.clicked()
                 stage++

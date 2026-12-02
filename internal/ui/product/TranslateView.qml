@@ -50,7 +50,6 @@ Item {
     readonly property Item focusControl: comparisonMode ? comparisonScroll : sourceEditor.item
     property bool applyingSnapshot: false
     property string observedSource: ""
-    property Item footerControl: null
     property string observedEffect: ""
 
     Repeater {
@@ -125,10 +124,6 @@ Item {
                 })
             }
         }
-    }
-    function backFromComparison() {
-        return comparisonMode && owner && owner.requestScreenExit
-            ? owner.requestScreenExit(owner.currentScreen.id) : false
     }
     function captureViewState() {
         const source = sourceEditor.item
@@ -299,6 +294,7 @@ Item {
                     color: runixControlStyle.secondary
                 }
                 TranslateButton {
+                    id: providerButton
                     objectName: "translate-provider"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
@@ -400,17 +396,11 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Label {
-                    text: root.comparisonMode ? "Compare Translations" : "Result"
+                    visible: !root.comparisonMode
+                    text: "Result"
                     font.bold: true
                     color: runixControlStyle.text
                     textFormat: Text.PlainText
-                }
-                TranslateButton {
-                    objectName: "translate-comparison-back"
-                    visible: root.comparisonMode
-                    label: "Back"
-                    accessibleLabel: "Back to translation"
-                    onActivated: root.backFromComparison()
                 }
                 Item { Layout.fillWidth: true }
                 Label {
@@ -505,7 +495,7 @@ Item {
                     Component.onCompleted: {
                         item.Accessible.name = "Translation result"
                         item.KeyNavigation.priority = KeyNavigation.BeforeItem
-                        item.KeyNavigation.tab = Qt.binding(() => root.footerControl)
+                        item.KeyNavigation.tab = providerButton.item
                         item.text = root.info.result || ""
                     }
                 }
