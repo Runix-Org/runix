@@ -105,8 +105,11 @@ ApplicationWindow {
                 if (!window.require(window.writes === 1 && state.pending && state.localValue === "candidate",
                                     "completion duplicated a write or snapshot erased pending input")) return
                 state.complete(window.token, "external", "Could not save.")
-                if (!window.require(state.localValue === "external" && state.visibleError === "Could not save.",
-                                    "failed write changed the confirmed value")) return
+                if (!window.require(state.localValue === "candidate" && state.visibleError === "Could not save.",
+                                    "failed write changed the draft or lost its error")) return
+                state.finish()
+                if (!window.require(window.writes === 1 && state.localValue === "candidate"
+                        && state.visibleError === "Could not save.", "focusOut retried a failed edit")) return
                 state.activate("next")
                 const stale = window.token
                 state.reset("new owner")
@@ -127,27 +130,21 @@ ApplicationWindow {
                 break
             case 1:
                 if (window.sendEscape) return
-                if (!window.require(editor.item.field.text === "kept" && window.writes === 0,
-                                    "native Escape did not roll back without writing")) return
+                if (!window.require(editor.item.field.text === "discard" && window.writes === 0,
+                                    "Escape rolled back ordinary text or wrote a value")) return
                 other.item.forceActiveFocus()
                 window.stage++
                 break
             case 2:
-                if (!window.require(window.writes === 0 && state.committedValue === "kept",
-                                    "focusOut saved after Escape")) return
-                editor.item.field.forceActiveFocus()
-                editor.item.field.remove(0, editor.item.field.length)
-                editor.item.field.insert(0, "finished")
-                editor.item.field.editingFinished()
-                if (!window.require(window.writes === 1 && state.pending,
-                                    "native field edit finish did not submit once")) return
-                state.complete(window.token, "finished", "")
+                if (!window.require(window.writes === 1 && state.pending && state.localValue === "discard",
+                                    "focusOut did not finish the preserved draft exactly once")) return
+                state.complete(window.token, "discard", "")
                 other.item.forceActiveFocus()
                 window.stage++
                 break
             case 3:
-                if (!window.require(window.writes === 1 && state.committedValue === "finished",
-                                    "Enter then focusOut submitted twice")) return
+                if (!window.require(window.writes === 1 && state.committedValue === "discard",
+                                    "focusOut completion submitted twice")) return
                 window.outcome = "ok"
                 Qt.quit()
             }

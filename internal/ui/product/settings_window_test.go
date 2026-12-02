@@ -21,6 +21,10 @@ func (s *settingsWindowSuite) TestGlobalSearchPreservesDraftsAndNavigatesWithout
 	s.runSettingsWindow(settingsSearchDriver)
 }
 
+func (s *settingsWindowSuite) TestInvalidOrdinaryEditKeepsDraftAcrossFocusOutAndExit() {
+	s.runSettingsWindow(settingsOrdinaryEditDriver)
+}
+
 func (s *settingsWindowSuite) TestConstrainedRankingResetRouteRevealsItsDescription() {
 	s.runSettingsWindow(rankingResetRevealDriver)
 }
@@ -495,3 +499,81 @@ const hotkeyRoutesDriver = `
     }
 }
 `
+
+const settingsOrdinaryEditDriver = `
+    Timer {
+        interval: 20
+        running: true
+        repeat: true
+        property int stage: 0
+        property int ticks: 0
+        property var settings: window.settingsWindow
+        property var editState: null
+        property var editor: null
+        function fail(message) {
+            console.error("Settings ordinary edit regression at stage " + stage + ": " + message)
+            Qt.exit(90 + stage)
+        }
+        onTriggered: {
+            if (++ticks > 400) { fail("timed out"); return }
+            switch (stage) {
+            case 0:
+                if (!window.shortcutStartupResolved || window.onboarding || !window.visible) return
+                if (!window.requestSettingsRoute("general")) { fail("Settings refused"); return }
+                stage++
+                break
+            case 1:
+                if (!settings.visible) return
+                editState = runixSettingsEditComponent.createObject(settings)
+                editor = runixSettingsTextEditorComponent.createObject(settings.contentItem,
+                    {editState: editState, label: "Ephemeral invalid edit"})
+                stage++
+                break
+            case 2:
+                if (!editor || editor.status !== Loader.Ready) return
+                editState.valid = false
+                editState.validationError = "Enter a complete value."
+                editState.edit("exact invalid draft")
+                editor.field.forceActiveFocus()
+                settings.focusSearch()
+                if (!settings.dirty || settings.focusedEditState !== editState) {
+                    fail("focusOut lost the retained edit state"); return
+                }
+                if (!settings.requestScreenExit(settings.currentScreen.id) || !window.confirmationActive) {
+                    fail("exit did not guard the invalid draft"); return
+                }
+                if (editState.localValue !== "exact invalid draft"
+                        || editState.visibleError !== "Enter a complete value.") {
+                    fail("opening the decision changed the draft or error"); return
+                }
+                confirmationDialog.item.cancelControl.clicked()
+                stage++
+                break
+            case 3:
+                if (window.confirmationActive) return
+                if (editState.localValue !== "exact invalid draft"
+                        || editState.visibleError !== "Enter a complete value.") {
+                    fail("Keep editing changed the draft or error"); return
+                }
+                if (!settings.requestScreenExit(settings.currentScreen.id) || !window.confirmationActive) {
+                    fail("retry did not guard the retained draft"); return
+                }
+                if (editState.localValue !== "exact invalid draft"
+                        || editState.visibleError !== "Enter a complete value.") {
+                    fail("retry changed the draft or error"); return
+                }
+                confirmationDialog.item.confirmControl.clicked()
+                stage++
+                break
+            case 4:
+                if (settings.visible || window.confirmationActive) return
+                if (editState.committedValue !== "" || editState.localValue !== ""
+                        || editState.visibleError !== "") {
+                    fail("Discard changed committed data or retained a local draft"); return
+                }
+                Qt.quit()
+                break
+            }
+        }
+    }
+}`

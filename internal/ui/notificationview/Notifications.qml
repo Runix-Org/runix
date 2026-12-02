@@ -274,6 +274,13 @@ Item {
                         persistentSelection: true
                         wrapMode: TextEdit.WrapAnywhere
                         activeFocusOnTab: true
+                        Keys.priority: Keys.AfterItem
+                        Keys.onPressed: event => {
+                            if (event.key === Qt.Key_Escape && !inputMethodComposing) {
+                                root.closeDetails()
+                                event.accepted = true
+                            }
+                        }
                         onActiveFocusChanged: if (activeFocus) root.revealDetail(y + cursorRectangle.y, cursorRectangle.height)
                         onCursorRectangleChanged: if (activeFocus)
                             root.revealDetail(y + cursorRectangle.y, cursorRectangle.height)

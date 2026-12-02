@@ -4,6 +4,7 @@ import QtQuick.Controls
 TextArea {
     id: control
     property string errorText: ""
+    Keys.onShortcutOverride: event => { if (inputMethodComposing) event.accepted = true }
     color: runixControlStyle.foreground(control)
     Accessible.description: errorText
     placeholderTextColor: enabled ? runixControlStyle.placeholder : runixControlStyle.disabled

@@ -59,9 +59,10 @@ Item {
             event.accepted = true
             return
         }
+        if (target && target.inputMethodComposing) return
         if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
-            const next = target === cancelControl ? confirmControl : cancelControl
-            if (next && next.enabled) next.forceActiveFocus(Qt.TabFocusReason)
+            event.accepted = false
+            return
         } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Right
                    || event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
             const next = event.key === Qt.Key_Left || event.key === Qt.Key_Up ? cancelControl : confirmControl
@@ -118,6 +119,12 @@ Item {
             item.height = Qt.binding(function() { return item.contentItem.implicitHeight + item.topPadding + item.bottomPadding })
             item.enter = enterTransition.createObject(item)
             item.exit = exitTransition.createObject(item)
+            item.opened.connect(function() {
+                if (!root.logicalOpen || !root.hostWindow || !root.hostWindow.visible) return
+                const target = root.hostWindow.activeFocusItem
+                if (target === root.cancelControl || target === root.confirmControl)
+                    target.forceActiveFocus(Qt.TabFocusReason)
+            })
             item.closed.connect(function() { if (!root.logicalOpen) root.closed() })
         }
     }

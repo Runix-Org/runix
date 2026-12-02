@@ -191,6 +191,7 @@ ComboBox {
                     item.placeholderText = "Search"
                     item.Accessible.name = control.Accessible.name
                     item.Keys.pressed.connect(function(event) {
+                        if (filterField.item.inputMethodComposing) return
                         if (event.key === Qt.Key_Down) { control.moveSearchHighlight(1); event.accepted = true }
                         else if (event.key === Qt.Key_Up) { control.moveSearchHighlight(-1); event.accepted = true }
                         else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
@@ -267,7 +268,7 @@ ComboBox {
         }
     }
     Keys.onPressed: event => {
-        if (!searchable) return
+        if (!searchable || filterField.item && filterField.item.inputMethodComposing) return
         if (event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
             if (!popup.visible) popup.open()
             else moveSearchHighlight(event.key === Qt.Key_Down ? 1 : -1)

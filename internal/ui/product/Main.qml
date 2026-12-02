@@ -117,6 +117,7 @@ ApplicationWindow {
             : onboarding && onboardingShortcut.item ? onboardingShortcut.item.actionFocusControl
             : searchContext ? searchContext.queryControl : null
     }
+    readonly property Item transientFallbackFocus: currentFocusControl()
     function captureScreenState() {
         closeActions()
         const focus = usableFocus(window.activeFocusItem) ? window.activeFocusItem : currentFocusControl()
@@ -379,6 +380,8 @@ ApplicationWindow {
         || translationPopupActive
         || (nativePopupActive || settingsWindow && settingsWindow.nativePopupActive) && !confirmationActive
     property Item confirmationInvokingFocus: null
+    property var confirmationEditor: null
+    property var confirmationScroll: []
     property bool confirmationRestorePending: false
     property string confirmationSettingsRoute: ""
     property int confirmationFocusEpoch: 0
@@ -397,6 +400,7 @@ ApplicationWindow {
             allowed: !confirmationBlocked})
     }
     function usableFocus(item, host) {
+        if (host && !host.visible) return false
         if (!item || item.Window.window !== (host || window)) return false
         for (let owner = item; owner; owner = owner.parent)
             if (!owner.visible || !owner.enabled) return false
@@ -419,10 +423,23 @@ ApplicationWindow {
             ? confirmationInvokingFocus : null
         confirmationRestorePending = false
         confirmationInvokingFocus = null
-        if (target) target.forceActiveFocus(Qt.TabFocusReason)
+        if (target) {
+            target.forceActiveFocus(Qt.TabFocusReason)
+            if (confirmationEditor) {
+                const editor = confirmationEditor
+                if (editor.start !== editor.end)
+                    target.select(editor.cursor === editor.start ? editor.end : editor.start,
+                        editor.cursor === editor.start ? editor.start : editor.end)
+                else target.cursorPosition = editor.cursor
+            }
+            for (const scroll of confirmationScroll)
+                if (scroll.item) { scroll.item.contentX = scroll.x; scroll.item.contentY = scroll.y }
+        }
         else if (host === settingsWindow)
             settingsWindow.restoreView()
         else restoreFormOrSearchFocus()
+        confirmationEditor = null
+        confirmationScroll = []
         decisionHost = null
     }
     function presentConfirmation() {
@@ -435,6 +452,14 @@ ApplicationWindow {
         if (settingsWindow && settingsWindow.actionsPanel && settingsWindow.actionsPanel.opened)
             settingsWindow.actionsPanel.close(true)
         confirmationInvokingFocus = decisionHost.activeFocusItem
+        const editor = confirmationInvokingFocus
+        confirmationEditor = editor && editor.cursorPosition !== undefined
+            ? {cursor: editor.cursorPosition, start: editor.selectionStart, end: editor.selectionEnd} : null
+        const scroll = []
+        for (let item = editor; item; item = item.parent)
+            if (item.contentY !== undefined && item.contentX !== undefined)
+                scroll.push({item: item, x: item.contentX, y: item.contentY})
+        confirmationScroll = scroll
         confirmationSettingsRoute = decisionHost === settingsWindow && settingsWindow.navigation.current
             ? JSON.stringify(settingsWindow.navigation.current.route) : ""
         confirmationRestorePending = true
@@ -485,12 +510,13 @@ ApplicationWindow {
     }
     readonly property bool notificationFocused: !!notifications.item
         && !!notifications.item.expanded
+    readonly property bool inputComposing: !!activeFocusItem && activeFocusItem.inputMethodComposing === true
     readonly property bool actionInputAllowed: window.visible && !nativePopupActive && !translationPopupActive && !notificationFocused
-        && !confirmationActive && !shortcutInfo.recording
+        && !confirmationActive && !shortcutInfo.recording && !inputComposing
     readonly property bool contextualInputAllowed: (window.visible || notificationFocused && feedbackHost === settingsWindow && settingsOpen)
         && !nativePopupActive && !(settingsWindow && settingsWindow.nativePopupActive)
         && !translationPopupActive
-        && !confirmationActive && !shortcutInfo.recording
+        && !confirmationActive && !shortcutInfo.recording && !inputComposing
     readonly property string actionContextKey: actionSurface + ":" + actionEpoch + ":" + (actionSurface === "notification-details"
         ? JSON.stringify([notifications.item.expanded.id, notifications.item.expanded.action_revision])
         : actionSurface === "search"
@@ -868,6 +894,16 @@ ApplicationWindow {
         }
     }
     Component.onCompleted: {
+        contentItem.Keys.priority = Keys.AfterItem
+        contentItem.Keys.shortcutOverride.connect(function(event) {
+            if (event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier)
+                event.accepted = true
+        })
+        contentItem.Keys.pressed.connect(function(event) {
+            if (event.key !== Qt.Key_Escape || event.modifiers !== Qt.NoModifier || window.inputComposing) return
+            event.accepted = true
+            if (!event.isAutoRepeat) window.requestScreenExit(window.currentScreen.id)
+        })
         const geometry = geometryCommands.itemAt(0).info
         windowPolicy.compositorPlacement = geometry.compositor_placement
         windowPolicy.savedSize = Qt.size(geometry.width, geometry.height)
@@ -883,22 +919,11 @@ ApplicationWindow {
         delegate: Item { function request(command) { model.command = command } }
     }
     Shortcut {
-        sequence: "Escape"
-        autoRepeat: false
-        enabled: !window.shortcutInfo.recording && !window.nativePopupActive && !window.translationPopupActive && !window.confirmationActive
-        onActivated: {
-            if (window.shortcutInfo.recording) return
-            if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return }
-            if (notifications.item && notifications.item.closeFocusedDetails()) return
-            window.requestScreenExit(window.currentScreen.id)
-        }
-    }
-    Shortcut {
         sequence: "Ctrl+,"
         context: Qt.WindowShortcut
         autoRepeat: false
         enabled: window.visible && !window.onboarding && !window.shortcutInfo.recording
-            && !window.confirmationActive && !window.nativePopupActive && !window.notificationFocused
+            && !window.confirmationActive && !window.nativePopupActive && !window.notificationFocused && !window.inputComposing
         onActivated: window.requestSettingsRoute()
     }
     Repeater {
@@ -1286,21 +1311,24 @@ ApplicationWindow {
                                 item.text = Qt.binding(function() { return search.info.query || "" })
                                 item.textEdited.connect(function() { search.submitQuery(item.text) })
                                 item.Keys.upPressed.connect(function(event) {
+                                    if (item.inputMethodComposing) { event.accepted = false; return }
                                     search.moveSelection(-1)
                                     event.accepted = true
                                 })
                                 item.Keys.downPressed.connect(function(event) {
+                                    if (item.inputMethodComposing) { event.accepted = false; return }
                                     search.moveSelection(1)
                                     event.accepted = true
                                 })
                                 function activate(event) {
+                                    if (item.inputMethodComposing) { event.accepted = false; return }
                                     if (!event.isAutoRepeat) search.activatePrimary()
                                     event.accepted = true
                                 }
                                 item.Keys.returnPressed.connect(activate)
                                 item.Keys.enterPressed.connect(activate)
                                 item.Keys.pressed.connect(function(event) {
-                                    if (!results.item) return
+                                    if (!results.item || item.inputMethodComposing) return
                                     if (event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp) {
                                         search.moveSelection(event.key === Qt.Key_PageDown ? 6 : -6)
                                         event.accepted = true

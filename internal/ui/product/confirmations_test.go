@@ -47,6 +47,9 @@ ApplicationWindow {
     readonly property bool cancelFocused: dialog.item && dialog.item.cancelControl.activeFocus
     readonly property bool confirmFocused: dialog.item && dialog.item.confirmControl.activeFocus
     readonly property bool dialogActive: dialog.item && dialog.item.active
+    readonly property bool popupOpened: dialog.item && dialog.item.popup.opened
+    readonly property bool cancelFocusVisible: dialog.item && dialog.item.cancelControl.visualFocus
+    readonly property bool confirmFocusVisible: dialog.item && dialog.item.confirmControl.visualFocus
     readonly property bool decisionControlsVisible: dialog.item
         && (dialog.item.cancelControl.visible || dialog.item.confirmControl.visible)
     readonly property bool decisionHitAreas: dialog.item && dialog.item.cancelControl
@@ -80,7 +83,7 @@ ApplicationWindow {
         id: dialog; sourceComponent: runixConfirmationDialogComponent
         onLoaded: {
             item.hostWindow = window
-            item.reducedMotion = true
+            item.reducedMotion = false
             item.decided.connect(function(id, outcome) { bridge.itemAt(0).decide(id, outcome) })
         }
     }
@@ -130,9 +133,11 @@ ApplicationWindow {
 				"decisions must be hidden before any request")
 			submit()
 		case 1:
-			if !root.Property("cancelFocused").ToBool() {
+			if !root.Property("popupOpened").ToBool() || !root.Property("cancelFocused").ToBool() {
 				return
 			}
+			s.True(root.Property("cancelFocusVisible").ToBool(),
+				"safe initial focus remains visible after the enter transition")
 			s.True(root.Property("decisionControlsVisible").ToBool(), "an open dialog must show its decisions")
 			s.True(root.Property("decisionHitAreas").ToBool(), "both decisions need nonzero pointer hit areas")
 			s.True(root.Property("bodyFits").ToBool(), "short confirmation must not scroll")
@@ -153,9 +158,11 @@ ApplicationWindow {
 			request.Kind = confirmation.Default
 			submit()
 		case 4:
-			if !root.Property("confirmFocused").ToBool() {
+			if !root.Property("popupOpened").ToBool() || !root.Property("confirmFocused").ToBool() {
 				return
 			}
+			s.True(root.Property("confirmFocusVisible").ToBool(),
+				"default action focus remains visible after the enter transition")
 			key(qt.Key_Space, qt.NoModifier)
 			outcome(confirmation.Confirmed)
 		case 5:

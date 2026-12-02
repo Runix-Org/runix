@@ -477,6 +477,8 @@ func Run(args []string, options Options) error {
 	if err != nil {
 		return err
 	}
+	stopInputGuard := installInputGuard(app)
+	defer stopInputGuard()
 	confirmationUI, err = installConfirmations(app, engine, confirmationService)
 	if err != nil {
 		return err

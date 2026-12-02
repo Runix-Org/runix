@@ -121,6 +121,28 @@ ApplicationWindow {
             item.triggered.connect(() => window.actionCount++)
         }
     }
+    Loader {
+        id: popupProbe
+        sourceComponent: runixPopupComponent
+        onLoaded: item.parent = window.Overlay.overlay
+    }
+    Item {
+        id: popupLayer
+        parent: window.Overlay.overlay
+        visible: false
+        Item { id: popupTarget }
+    }
+    Rectangle {
+        id: modalLayer
+        parent: window.Overlay.overlay
+        visible: false
+        property bool runixModalGuard: true
+    }
+    Item {
+        id: siblingPopupLayer
+        parent: window.Overlay.overlay
+        visible: false
+    }
     function finish(result) { outcome = result; Qt.quit() }
     function searchField() {
         const loader = choice.item.popup.contentItem.children.find(item => item.objectName === "comboSearchFieldLoader")
@@ -180,6 +202,8 @@ ApplicationWindow {
                 }
                 break
             case 4:
+                field.item.text = "restore selection"
+                field.item.select(8, 2)
                 actionPanel.item.open()
                 actionPanel.item.contextKey = "replacement"
                 if (actionPanel.item.opened || !field.item.activeFocus) {
@@ -202,8 +226,15 @@ ApplicationWindow {
                 }
                 break
             case 5:
-                if (window.actionCount !== 1 || !field.item.activeFocus) {
-                    window.finish("action dispatch or focus restore failed"); return
+                if (window.actionCount !== 1 || !field.item.activeFocus || field.item.selectionStart !== 2
+                        || field.item.selectionEnd !== 8 || field.item.cursorPosition !== 2) {
+                    window.finish("action dispatch or directional selection restore failed"); return
+                }
+                actionPanel.item.open()
+                const escape = {key: Qt.Key_Escape, accepted: false}
+                if (!actionPanel.item.handleEscape(escape) || actionPanel.item.opened || !escape.accepted
+                        || !field.item.activeFocus) {
+                    window.finish("Escape did not close Actions and restore its invoker"); return
                 }
                 actionPanel.item.open()
                 modalField.item.forceActiveFocus()
@@ -281,6 +312,19 @@ ApplicationWindow {
                 if (window.activations !== 4 || window.activatedIndex !== 0 || choice.item.currentIndex !== 0
                         || choice.item.popup.visible) {
                     window.finish("pointer did not select System in the ordinary popup"); return
+                }
+                popupLayer.visible = true
+                modalLayer.visible = true
+                if (popupProbe.item.overlayFocusBlocked(popupTarget)) {
+                    window.finish("modal scrim blocked restoration into its popup owner"); return
+                }
+                siblingPopupLayer.visible = true
+                if (!popupProbe.item.overlayFocusBlocked(popupTarget)) {
+                    window.finish("sibling popup did not block background restoration"); return
+                }
+                siblingPopupLayer.visible = false
+                if (!popupProbe.item.overlayFocusBlocked(field.item)) {
+                    window.finish("modal popup did not block restoration to background focus"); return
                 }
                 window.finish("ok")
             }

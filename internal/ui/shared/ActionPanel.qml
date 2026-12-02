@@ -92,6 +92,13 @@ Item {
         openingIds = []
     }
     function toggle() { if (opened) close(); else open() }
+    function handleEscape(event) {
+        if (event.key !== Qt.Key_Escape || !opened) return false
+        if (searchField.item && searchField.item.inputMethodComposing) return false
+        close(true)
+        event.accepted = true
+        return true
+    }
     function invoke(action) {
         if (!opened || capturedContext !== contextKey || !allowed || !action || openingIds.indexOf(action.id) < 0) return false
         const current = actions.find(a => a.id === action.id)
@@ -159,6 +166,8 @@ Item {
                     item.KeyNavigation.tab = listView
                     item.KeyNavigation.backtab = listView
                     item.Keys.pressed.connect(event => {
+                        if (searchField.item && searchField.item.inputMethodComposing) return
+                        if (root.handleEscape(event)) return
                         if (event.isAutoRepeat && [Qt.Key_Down, Qt.Key_Up, Qt.Key_Return, Qt.Key_Enter].includes(event.key)) {
                             event.accepted = true; return
                         }
@@ -192,6 +201,8 @@ Item {
                 KeyNavigation.tab: searchField.item
                 KeyNavigation.backtab: searchField.item
                 Keys.onPressed: event => {
+                    if (searchField.item && searchField.item.inputMethodComposing) return
+                    if (root.handleEscape(event)) return
                     if (event.isAutoRepeat && [Qt.Key_Down, Qt.Key_Up, Qt.Key_Return, Qt.Key_Enter].includes(event.key)) {
                         event.accepted = true; return
                     }

@@ -16,6 +16,7 @@ QtObject {
     property int serial: 0
     property int activeToken: 0
     property bool suppressFinish: false
+    property bool preserveFailureDraft: false
     signal commitRequested(var value, int token)
 
     // Snapshot delivery never expresses user intent or emits a write.
@@ -32,11 +33,12 @@ QtObject {
         touched = false
         submitted = false
         errorText = ""
-        suppressFinish = false
+        preserveFailureDraft = false
     }
     function edit(value) {
         if (pending) return false
         suppressFinish = false
+        preserveFailureDraft = true
         touched = true
         errorText = ""
         localValue = value
@@ -51,6 +53,7 @@ QtObject {
     }
     function activate(value) {
         if (pending) return false
+        preserveFailureDraft = false
         touched = true
         localValue = value
         return request(value)
@@ -60,8 +63,10 @@ QtObject {
             suppressFinish = false
             return false
         }
+        if (errorText.length > 0) return false
         submitted = true
         if (!valid) return false
+        preserveFailureDraft = true
         return request(localValue)
     }
     function cancel() {
@@ -70,13 +75,19 @@ QtObject {
         touched = false
         submitted = false
         errorText = ""
+        preserveFailureDraft = false
         suppressFinish = true
         return true
     }
     function complete(token, value, error) {
         if (!pending || token !== activeToken) return false
-        if (!error) committedValue = value
-        localValue = committedValue
+        if (!error) {
+            committedValue = value
+            localValue = value
+            preserveFailureDraft = false
+        } else if (!preserveFailureDraft) {
+            localValue = committedValue
+        }
         errorText = error || ""
         activeToken = 0
         return true

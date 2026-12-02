@@ -95,12 +95,15 @@ ApplicationWindow {
     readonly property bool nativePopupActive: {
         if (page === "translator" && currentPanel && currentPanel.choicePopupActive) return true
         const children = Overlay.overlay ? Overlay.overlay.children : []
-        for (const child of children) if (child.visible) return true
+        for (const child of children)
+            if (child.visible && !(child.children || []).some(item => item.runixTooltipContent)) return true
         return false
     }
-    readonly property bool contextualInputAllowed: visible && !nativePopupActive && !owner.confirmationActive
-        && !owner.shortcutInfo.recording
+    readonly property bool inputComposing: !!activeFocusItem && !!activeFocusItem.inputMethodComposing
+    readonly property bool contextualInputAllowed: visible && !inputComposing && !nativePopupActive
+        && !owner.confirmationActive && !owner.shortcutInfo.recording
     readonly property bool inputAllowed: contextualInputAllowed && !owner.notificationFocused
+    readonly property Item transientFallbackFocus: actionFocusControl
     onNativePopupActiveChanged: if (!nativePopupActive) Qt.callLater(owner.restoreConfirmationFocus)
     readonly property var currentPanel: page === "appearance" ? appearanceSettings.item
         : page === "network" ? networkSettings.item : page === "browser" ? browserSettings.item
@@ -131,10 +134,15 @@ ApplicationWindow {
         ? owner.contextActions : baseContextActions
     readonly property var actionFooter: contextFooter.item
     readonly property var actionsPanel: actionPanel.item
-    readonly property bool dirty: !!currentPanel && !!currentPanel.dirty
+    property var trackedEditState: null
+    readonly property var focusedEditState: activeFocusItem && activeFocusItem.editLifecycle
+        ? activeFocusItem.editLifecycle : trackedEditState
+    readonly property bool dirty: (!!currentPanel && !!currentPanel.dirty)
+        || !!focusedEditState && (focusedEditState.dirty || focusedEditState.visibleError.length > 0)
     readonly property string draftRevision: page + ":" + (!currentPanel ? ""
         : currentPanel.draftRevision !== undefined ? currentPanel.draftRevision
         : currentPanel.actionRevision !== undefined ? currentPanel.actionRevision : "")
+    property var pendingEditNavigation: null
     property var pendingNavigation: null
     property int leaveToken: 0
     property bool restoringView: false
@@ -142,6 +150,7 @@ ApplicationWindow {
     property var highlightedControl: null
     property string pageFocusID: ""
     onActiveFocusItemChanged: {
+        if (activeFocusItem && activeFocusItem.editLifecycle) trackedEditState = activeFocusItem.editLifecycle
         let belongs = false
         for (let ancestor = activeFocusItem; ancestor; ancestor = ancestor.parent)
             if (ancestor === currentPanel) { belongs = true; break }
@@ -244,7 +253,7 @@ ApplicationWindow {
             })}
     }
     function searchKey(event) {
-        if (!inputAllowed || event.modifiers !== Qt.NoModifier || !searching) return
+        if (inputComposing || !inputAllowed || event.modifiers !== Qt.NoModifier || !searching) return
         if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
             if (searchResults.length)
                 selectSearch((selectedSearchIndex + (event.key === Qt.Key_Down ? 1 : searchResults.length - 1))
@@ -257,6 +266,12 @@ ApplicationWindow {
             if (!event.isAutoRepeat) requestScreenExit(currentScreen.id)
             event.accepted = true
         }
+    }
+    function handleEscape(event) {
+        if (event.key !== Qt.Key_Escape || event.modifiers !== Qt.NoModifier || event.isAutoRepeat
+                || !contextualInputAllowed) return
+        requestScreenExit(currentScreen.id)
+        event.accepted = true
     }
     function requestNavigation(command) {
         if (!visible || !inputAllowed || owner.onboarding) return false
@@ -275,10 +290,19 @@ ApplicationWindow {
             revealRoute()
             return true
         }
+        if (focusedEditState) {
+            if (focusedEditState.pending) return false
+            if (focusedEditState.valid && focusedEditState.visibleError.length === 0)
+                focusedEditState.finish()
+            if (focusedEditState.pending) {
+                pendingEditNavigation = {command: command, instance: currentScreen.id}
+                return true
+            }
+        }
         if (dirty) {
             if (pendingNavigation) return false
             pendingNavigation = {command: command, revision: draftRevision, token: ++leaveToken,
-                instance: currentScreen.id}
+                instance: currentScreen.id, editState: focusedEditState}
             owner.prepareConfirmation(settings)
             owner.confirmationCommand({action: "discard-settings", token: leaveToken})
             if (!owner.confirmationActive) pendingNavigation = null
@@ -293,8 +317,20 @@ ApplicationWindow {
         if (pending.revision !== draftRevision || pending.instance !== currentScreen.id || !confirmed) return
         applyingNavigation = true
         if (currentPanel && currentPanel.discardDraft) currentPanel.discardDraft()
+        if (pending.editState && pending.editState.cancel) pending.editState.cancel()
         applyNavigation(pending.command)
         applyingNavigation = false
+    }
+    Connections {
+        target: settings.focusedEditState
+        function onPendingChanged() {
+            if (!settings.focusedEditState || settings.focusedEditState.pending
+                    || !settings.pendingEditNavigation) return
+            const pending = settings.pendingEditNavigation
+            settings.pendingEditNavigation = null
+            if (pending.instance === settings.currentScreen.id)
+                settings.requestNavigation(pending.command)
+        }
     }
     onDraftRevisionChanged: {
         if (pendingNavigation) {
@@ -449,6 +485,13 @@ ApplicationWindow {
         settingsWindowPolicy.compositorPlacement = geometry.compositor_placement
         settingsWindowPolicy.savedSize = Qt.size(geometry.width, geometry.height)
         settingsWindowPolicy.attach(settings)
+        const keys = contentItem.Keys
+        keys.priority = Keys.AfterItem
+        keys.shortcutOverride.connect(function(event) {
+            if (event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier
+                    && settings.contextualInputAllowed) event.accepted = true
+        })
+        keys.pressed.connect(settings.handleEscape)
     }
     Repeater {
         id: geometryCommands
@@ -489,12 +532,6 @@ ApplicationWindow {
                 }
             }
         }
-    }
-    Shortcut {
-        sequence: "Escape"
-        autoRepeat: false
-        enabled: settings.contextualInputAllowed
-        onActivated: settings.requestScreenExit(settings.currentScreen.id)
     }
     Shortcut { sequence: "Alt+A"; autoRepeat: false; enabled: settings.contextualInputAllowed && contextActions.length > 0
         onActivated: settings.toggleActions() }

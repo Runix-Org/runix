@@ -7,15 +7,8 @@ TextField {
     property string errorText: ""
     property var editLifecycle: null
     Keys.onShortcutOverride: function(event) {
-        if (editLifecycle && event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier)
+        if (inputMethodComposing && event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier)
             event.accepted = true
-    }
-    Keys.onEscapePressed: function(event) {
-        if (!editLifecycle || event.modifiers !== Qt.NoModifier || inputMethodComposing) {
-            event.accepted = false
-            return
-        }
-        event.accepted = editLifecycle.cancel()
     }
     Accessible.description: errorText
     color: runixControlStyle.foreground(control)
