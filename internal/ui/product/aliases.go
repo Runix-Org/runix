@@ -1,14 +1,18 @@
 package product
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 
 	qt "github.com/mappu/miqt/qt6"
+	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
+	"runix/internal/confirmation"
 	"runix/internal/launchable"
 	"runix/internal/ui/icons"
 	"runix/internal/ui/searchview"
@@ -28,7 +32,7 @@ type aliasEditor struct {
 	active, editing, touched, submitted                      bool
 	instance, revision, submitSequence, completed, operation uint64
 	identity                                                 launchable.Identity
-	title, icon, text, errText                               string
+	title, icon, text, baseline, errText                     string
 }
 type aliasAdapter struct {
 	model                   *qt.QAbstractListModel
@@ -40,14 +44,24 @@ type aliasAdapter struct {
 	aliasValues             map[string]string
 	editor                  aliasEditor
 	removeOperation, nextID uint64
+	ctx                     context.Context
+	cancel                  context.CancelFunc
+	workers                 sync.WaitGroup
+	stopped                 bool
+	confirmation            *confirmation.Service
+	exitCancel              context.CancelFunc
+	exitID                  uint64
+	confirmationChanged     func()
 }
 
 func installAliases(engine *qml.QQmlApplicationEngine, history *usage.Session,
 	results *searchview.Adapter, catalog func() *launchable.Catalog, iconSource *icons.Source,
 ) *aliasAdapter {
+	ctx, cancel := context.WithCancel(context.Background())
 	a := &aliasAdapter{
 		model: qt.NewQAbstractListModel2(engine.QObject), history: history,
 		results: results, catalog: catalog, icons: iconSource, previous: history.Aliases(),
+		ctx: ctx, cancel: cancel,
 	}
 	const snap = int(qt.UserRole) + 1
 	const cmd = snap + 1
@@ -99,20 +113,33 @@ func (a *aliasAdapter) snapshot() map[string]any {
 		}
 		a.aliasSource, a.aliasValues = s, m
 	}
-	busy := op.Pending || a.history.Favorites().Operation().Pending
+	busy := op.Pending || a.history.Favorites().Operation().Pending || a.editor.operation != 0
 	e := a.editor
+	dirty := aliasDirty(e.baseline, e.text)
 	return map[string]any{
 		"known": s.Known(), "pending": busy, "operation": op.ID,
 		"active": e.active, "instance": e.instance, "revision": e.revision,
 		"busy": busy, "editing": e.editing, "title": e.title, "icon": e.icon,
-		"text": e.text, "error": e.errText, "touched": e.touched, "submitted": e.submitted,
+		"text": e.text, "baseline": e.baseline, "dirty": dirty, "error": e.errText,
+		"touched": e.touched, "submitted": e.submitted,
 		"submit_sequence": e.submitSequence, "completed": e.completed, "aliases": a.aliasValues,
 	}
 }
 
+func aliasDirty(baseline, text string) bool {
+	if text == baseline {
+		return false
+	}
+	current, err := usage.NormalizeAlias(text)
+	if err != nil {
+		return true
+	}
+	return current.Text != baseline
+}
+
 func (a *aliasAdapter) command(c aliasCommand) bool {
 	s := a.history.Aliases()
-	if a.history.Favorites().Operation().Pending {
+	if a.stopped || a.history.Favorites().Operation().Pending {
 		return false
 	}
 	switch c.Action {
@@ -136,7 +163,8 @@ func (a *aliasAdapter) command(c aliasCommand) bool {
 		}
 		a.editor = aliasEditor{
 			active: true, editing: editing, instance: a.nextID, identity: t.Identity,
-			title: r.Title, icon: a.icons.URL(r.IconName, r.IconPath), text: v.Text,
+			completed: a.editor.completed,
+			title:     r.Title, icon: a.icons.URL(r.IconName, r.IconPath), text: v.Text, baseline: v.Text,
 		}
 		a.publish()
 		return true
@@ -164,9 +192,10 @@ func (a *aliasAdapter) command(c aliasCommand) bool {
 		a.publish()
 		return true
 	case "edit":
-		if !a.validEditorCommand(c) || s.Operation().Pending {
+		if !a.validEditorCommand(c) || s.Operation().Pending || a.editor.operation != 0 {
 			return false
 		}
+		a.cancelExit()
 		a.editor.text = c.Text
 		a.editor.touched = true
 		a.editor.revision++
@@ -178,16 +207,16 @@ func (a *aliasAdapter) command(c aliasCommand) bool {
 		a.publish()
 		return true
 	case "cancel":
-		if !a.validEditorCommand(c) || s.Operation().Pending {
+		if !a.validEditorCommand(c) || s.Operation().Pending || a.editor.operation != 0 {
 			return false
 		}
-		a.editor = aliasEditor{instance: a.editor.instance, completed: a.editor.completed}
-		a.publish()
+		a.leave(c.Instance, c.Revision)
 		return true
 	case "submit":
-		if !a.validEditorCommand(c) || s.Operation().Pending || !s.Known() {
+		if !a.validEditorCommand(c) || s.Operation().Pending || a.editor.operation != 0 || !s.Known() {
 			return false
 		}
+		a.cancelExit()
 		a.editor.text = c.Text
 		a.editor.submitted = true
 		a.editor.submitSequence++
@@ -270,6 +299,86 @@ func aliasEligible(i launchable.Identity) bool {
 
 func (a *aliasAdapter) validEditorCommand(c aliasCommand) bool {
 	return a.editor.active && c.Instance == a.editor.instance && c.Revision == a.editor.revision
+}
+
+func (a *aliasAdapter) leave(instance, revision uint64) {
+	e := a.editor
+	if a.stopped || !e.active || e.instance != instance || e.revision != revision ||
+		e.operation != 0 || a.history.Aliases().Operation().Pending || a.exitCancel != nil {
+		return
+	}
+	if !aliasDirty(e.baseline, e.text) {
+		a.editor = aliasEditor{instance: e.instance, completed: e.completed}
+		a.publish()
+		return
+	}
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	decisionCtx, cancel := context.WithCancel(ctx)
+	if a.confirmation == nil {
+		cancel()
+		return
+	}
+	ticket, err := a.confirmation.Submit(decisionCtx, confirmation.Request{
+		Kind: confirmation.Warning, Title: "Discard changes?",
+		Message: "Your alias changes will be lost.", ConfirmLabel: "Discard Changes",
+		CancelLabel: "Keep editing", Icon: confirmation.WarningIcon,
+		Source: fmt.Sprintf("alias-form:%d", instance),
+	})
+	if err != nil {
+		cancel()
+		return
+	}
+	a.exitCancel = cancel
+	a.exitID++
+	exitID := a.exitID
+	if a.confirmationChanged != nil {
+		a.confirmationChanged()
+	}
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		outcome := <-ticket.Result
+		mainthread.Start(func() {
+			a.resolveExit(exitID, instance, revision, outcome)
+		})
+	}()
+}
+
+func (a *aliasAdapter) resolveExit(exitID, instance, revision uint64, outcome confirmation.Outcome) {
+	if a.stopped || a.exitID != exitID {
+		return
+	}
+	if a.exitCancel != nil {
+		a.exitCancel()
+	}
+	a.exitCancel = nil
+	if outcome == confirmation.Confirmed && a.validEditorCommand(aliasCommand{Instance: instance, Revision: revision}) {
+		a.editor = aliasEditor{instance: a.editor.instance, completed: a.editor.completed}
+	}
+	a.publish()
+}
+
+func (a *aliasAdapter) cancelExit() {
+	if a.exitCancel != nil {
+		a.exitCancel()
+		a.exitCancel = nil
+		a.exitID++
+		if a.confirmationChanged != nil {
+			a.confirmationChanged()
+		}
+	}
+}
+
+func (a *aliasAdapter) stop() {
+	a.stopped = true
+	a.cancelExit()
+	if a.cancel != nil {
+		a.cancel()
+	}
+	a.workers.Wait()
 }
 
 func (a *aliasAdapter) catalogChanged() {

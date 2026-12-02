@@ -13,6 +13,7 @@ ScrollView {
     signal navigationRequested(string route)
     property int observedInstance: -1
     property bool applyingSnapshot: false
+    property bool resetTextForInstance: false
     property Item focusedField: null
 
     Repeater {
@@ -27,18 +28,29 @@ ScrollView {
             }
         }
     }
+    function syncText(field, value) {
+        if (!field) return
+        if (resetTextForInstance) {
+            field.text = ""
+            field.text = value
+        } else if (field.text !== value) field.text = value
+    }
     function updateSnapshot(value) {
         const newInstance = Number(value.instance)
         const newlyActive = !!value.active && (!info.active || newInstance !== observedInstance)
         const previousSubmitSequence = Number(info.submit_sequence || 0)
         const submitSequence = Number(value.submit_sequence || 0)
+        const storageFailed = !!value.errors.storage && (!info.errors.storage || !!info.busy)
+        resetTextForInstance = newlyActive
         applyingSnapshot = true
         info = value
         if (newlyActive) Qt.callLater(function() { root.focusFirst() })
         if (value.active && submitSequence > previousSubmitSequence)
             Qt.callLater(function() { root.revealFirstInvalid() })
+        if (value.active && storageFailed) Qt.callLater(function() { root.reveal(storageError) })
         observedInstance = newInstance
         applyingSnapshot = false
+        resetTextForInstance = false
         const sequence = Number(value.navigation_sequence || 0)
         if (sequence > navigationSequence) {
             navigationSequence = sequence
@@ -155,6 +167,13 @@ ScrollView {
                 spacing: runixControlStyle.spacing
             }
         }
+        Loader {
+            id: storageError
+            Layout.fillWidth: true
+            visible: !!root.info.errors.storage
+            sourceComponent: runixFieldErrorComponent
+            onLoaded: item.text = Qt.binding(function() { return root.info.errors.storage || "" })
+        }
         FieldRow {
             label: "Name"
             Loader {
@@ -171,7 +190,7 @@ ScrollView {
                     target: root
                     function onInfoChanged() {
                         if (!nameField.item) return
-                        nameField.item.text = root.info.name
+                        root.syncText(nameField.item, root.info.name)
                         nameField.item.errorText = root.info.errors.name || ""
                     }
                 }
@@ -192,14 +211,14 @@ ScrollView {
                     item.Accessible.name = "URL"
                     item.errorText = root.info.errors.url || ""
                     item.enabled = Qt.binding(function() { return root.info.active && !root.info.busy })
-                    item.text = root.info.url
+                    root.syncText(item, root.info.url)
                     item.textChanged.connect(function() { root.editDraft() })
                 }
                 Connections {
                     target: root
                     function onInfoChanged() {
                         if (!urlField.item) return
-                        urlField.item.text = root.info.url
+                        root.syncText(urlField.item, root.info.url)
                         urlField.item.errorText = root.info.errors.url || ""
                     }
                 }
@@ -220,14 +239,14 @@ ScrollView {
                     item.Accessible.name = "Description"
                     item.errorText = root.info.errors.description || ""
                     item.enabled = Qt.binding(function() { return root.info.active && !root.info.busy })
-                    item.text = root.info.description
+                    root.syncText(item, root.info.description)
                     item.textChanged.connect(function() { root.editDraft() })
                 }
                 Connections {
                     target: root
                     function onInfoChanged() {
                         if (!descriptionField.item) return
-                        descriptionField.item.text = root.info.description
+                        root.syncText(descriptionField.item, root.info.description)
                         descriptionField.item.errorText = root.info.errors.description || ""
                     }
                 }
@@ -310,12 +329,6 @@ ScrollView {
                 sourceComponent: runixFieldErrorComponent
                 onLoaded: item.text = Qt.binding(function() { return root.info.errors.private || "" })
             }
-        }
-        Loader {
-            Layout.fillWidth: true
-            visible: !!root.info.errors.storage
-            sourceComponent: runixFieldErrorComponent
-            onLoaded: item.text = Qt.binding(function() { return root.info.errors.storage || "" })
         }
         Label {
             Layout.fillWidth: true

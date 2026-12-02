@@ -130,8 +130,16 @@ ApplicationWindow {
         }
         return panel && panel.contextActions ? panel.contextActions : []
     }
-    readonly property var rawContextActions: owner.notificationFocused && owner.feedbackHost === settings
-        ? owner.rawContextActions : baseContextActions
+    readonly property var rawContextActions: {
+        if (owner.notificationFocused && owner.feedbackHost === settings) return owner.rawContextActions
+        if (owner.feedbackHost !== settings) return baseContextActions
+        const footer = owner.feedbackFooter
+        const notices = owner.notificationActions(footer ? footer.notificationEntry : null,
+            false, false, actionContextKey)
+        return baseContextActions.concat(notices)
+    }
+    readonly property var footerNotificationAction: contextActions.find(value => value.notificationAction
+        && value.notificationAction.sourceActionID && value.enabled && !value.busy) || null
     readonly property var contextActions: actionHost ? actionHost.actions : []
     readonly property var actionFooter: contextFooter.item
     readonly property var actionsPanel: actionPanel.item
@@ -441,6 +449,11 @@ ApplicationWindow {
     function executeContextAction(current, captured) {
         if (owner.notificationFocused && owner.feedbackHost === settings)
             return owner.executeContextAction(current, captured)
+        if (captured.notificationAction) {
+            if (owner.feedbackHost !== settings || !current.notificationAction) return false
+            const notices = owner.feedbackFooter.notificationEntry
+            return owner.dispatchNotificationAction(captured.notificationAction, notices)
+        }
         if (current.id === "appearance-import-cancel") return requestScreenExit(currentScreen.id)
         if (page === "shortcut") owner.shortcutRequest(current.id, owner.shortcutInfo.selected_target)
         else if (currentPanel && currentPanel.dispatchAction) return currentPanel.dispatchAction(current.id)

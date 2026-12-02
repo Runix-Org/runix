@@ -4,13 +4,14 @@ import QtQuick.Layouts
 
 ScrollView {
     id: root
-    property var info: ({active: false, instance: 0, revision: 0, busy: false,
+    property var info: ({active: false, instance: 0, revision: 0, busy: false, dirty: false,
         editing: false, title: "", icon: "", text: "", error: "", submit_sequence: 0})
     property Item focusControl: aliasField.item
     property bool interactionActive: false
     property int observedInstance: -1
     property int observedSubmit: 0
     property bool applyingSnapshot: false
+    property bool resetTextForInstance: false
     property bool submitIssued: false
     property int focusedInstance: -1
     Repeater {
@@ -42,7 +43,7 @@ ScrollView {
         const previousSubmit = observedSubmit
         const previousBusy = !!info.busy
         const previousError = info.error || ""
-        const editing = !!value.editing
+        resetTextForInstance = newlyActive
         applyingSnapshot = true
         info = value
         observedInstance = instance
@@ -54,6 +55,7 @@ ScrollView {
         else if (previousError !== (value.error || "") && aliasField.item && aliasField.item.activeFocus)
             Qt.callLater(function() { root.revealError(false) })
         applyingSnapshot = false
+        resetTextForInstance = false
     }
     function focusAlias(selectText) {
         if (!interactionActive || !aliasField.item) return
@@ -165,7 +167,8 @@ ScrollView {
                         target: root
                         function onInfoChanged() {
                             if (!aliasField.item) return
-                            if (!aliasField.item.activeFocus && aliasField.item.text !== (root.info.text || ""))
+                            if (root.resetTextForInstance) aliasField.item.text = ""
+                            if (aliasField.item.text !== (root.info.text || ""))
                                 aliasField.item.text = root.info.text || ""
                             aliasField.item.errorText = root.info.error || ""
                         }

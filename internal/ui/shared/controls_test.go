@@ -463,6 +463,9 @@ ApplicationWindow {
     property int calls: 0
     property int toggles: 0
     property var exits: []
+    property var idleGeometry: null
+    property int detailsOpened: 0
+    property int sourceCalls: 0
     property var events: null
     Loader { id: first; width: 200; sourceComponent: runixTextFieldComponent }
     Loader { id: next; y: 50; width: 200; sourceComponent: runixTextFieldComponent }
@@ -486,6 +489,8 @@ ApplicationWindow {
                 toggles++
             })
             item.backRequested.connect(function(screen) { exits.push(screen) })
+            item.notificationOpened.connect(function() { window.detailsOpened++ })
+            item.notificationTriggered.connect(function() { window.sourceCalls++ })
         }
     }
     function fail(message) { outcome = message; Qt.quit() }
@@ -523,6 +528,55 @@ ApplicationWindow {
                 footer.item.backAllowed = false
                 click(footer.item.backControl, false)
                 if (window.exits.join() !== "17") { fail("Back lost screen identity or bypassed guard"); return }
+                window.idleGeometry = [footer.y, footer.height, footer.item.footerHeight,
+                    footer.item.statusHeight, footer.item.backControl.y, footer.item.primaryControl.y]
+                footer.item.notificationEntry = {id: 1, action_revision: 1, severity: "info",
+                    title: "A long notification title that must not replace the screen identity", message: "Details"}
+                footer.item.notificationAction = {id: "cancel", label: "Cancel Operation", enabled: true}
+                break
+            case 4:
+                if (!footer.item.notificationPresented || !next.item.activeFocus) {
+                    fail("Notification arrival lost presentation or editor focus"); return
+                }
+                const source = footer.item.statusControl.children.find(child =>
+                    child !== footer.item.notificationControl)
+                if (!source || !source.visible) { fail("Source action was not presented"); return }
+                click(source, false)
+                if (window.sourceCalls !== 1 || !next.item.activeFocus) {
+                    fail("Source action lost pointer dispatch or editor focus"); return
+                }
+                events.mousePress(footer.item.notificationControl, 30, 12, Qt.LeftButton, Qt.NoModifier, 0)
+                footer.item.notificationEntry = {id: 1, action_revision: 2, severity: "progress",
+                    title: "Updating fixture", message: "Preparing"}
+                footer.item.notificationProgress = 0.5
+                events.mouseRelease(footer.item.notificationControl, 30, 12, Qt.LeftButton, Qt.NoModifier, 0)
+                if (window.detailsOpened !== 0) { fail("Status click opened a replacement revision"); return }
+                click(footer.item.notificationControl, false)
+                if (window.detailsOpened !== 1) { fail("Current status could not open Details"); return }
+                footer.item.notificationEntry = {id: 2, action_revision: 1, severity: "error",
+                    title: "Could not update fixture", message: "Try again"}
+                break
+            case 5:
+                const currentGeometry = [footer.y, footer.height, footer.item.footerHeight,
+                    footer.item.statusHeight, footer.item.backControl.y, footer.item.primaryControl.y]
+                if (JSON.stringify(currentGeometry) !== JSON.stringify(window.idleGeometry)) {
+                    fail("Notification changed content or footer geometry"); return
+                }
+                footer.width = 180
+                break
+            case 6:
+                if (footer.item.statusControl.children.some(child =>
+                        child !== footer.item.notificationControl && child.visible)) {
+                    fail("Narrow status retained optional source action"); return
+                }
+                footer.width = window.width
+                footer.item.notificationEntry = null
+                break
+            case 7:
+                if (footer.item.notificationPresented || footer.y !== window.idleGeometry[0]
+                        || footer.height !== window.idleGeometry[1] || !next.item.activeFocus) {
+                    fail("Notification dismissal changed geometry or focus"); return
+                }
                 window.outcome = "ok"
                 Qt.quit()
             }

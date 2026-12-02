@@ -262,7 +262,8 @@ const actionsDriver = `
                             - shortcutForm.item.effectiveScrollBarWidth + 0.5) {
                     fail("focused Private guidance was clipped by the form viewport"); return
                 }
-                shortcutForm.item.request("discard")
+                formField("shortcut-form-private").checked = false
+                window.requestScreenExit(window.currentScreen.id)
                 stage++
                 break
             case 12:
@@ -351,7 +352,8 @@ const actionsDriver = `
                         || window.shortcutFormInfo.name !== "Retained hidden draft") {
                     fail("hide/show lost the draft or restored its decision"); return
                 }
-                shortcutForm.item.request("discard")
+                formField("shortcut-form-name").text = ""
+                window.requestScreenExit(window.currentScreen.id)
                 stage++
                 break
             case 23:
@@ -458,7 +460,8 @@ const actionsDriver = `
                         || window.searchInfo.selected_id !== previousInfo.selected_id) {
                     fail("History return lost the retained form/search context"); return
                 }
-                shortcutForm.item.request("discard")
+                formField("shortcut-form-name").text = ""
+                window.requestScreenExit(window.currentScreen.id)
                 activeAppearance.importFile("MISSING_THEME_FIXTURE")
                 stage++
                 break
@@ -493,6 +496,20 @@ const actionsDriver = `
                 break
             case 40:
                 if (!window.settingsOpen || window.settingsWindow.page !== "appearance") return
+                window.useFeedbackHost(window.settingsWindow)
+                const settingsHost = window.settingsWindow
+                const source = settingsHost.contextActions.find(value => value.notificationAction
+                    && value.notificationAction.sourceActionID)
+                if (!source || settingsHost.actionFooter.notificationAction.id !== source.id
+                        || source.context !== settingsHost.actionContextKey) {
+                    fail("Settings status lost its own captured source action"); return
+                }
+                if (settingsHost.dispatchContextAction(captured, captured.context)) {
+                    fail("Settings accepted the launcher's captured notification action"); return
+                }
+                if (!settingsHost.dispatchContextAction(source, source.context)) {
+                    fail("Settings rejected its current notification source action"); return
+                }
                 settings.requestNavigation({action: "close"})
                 notifications.item.openDetails(notifications.item.currentEntry, window.searchContext.queryControl)
                 stage++

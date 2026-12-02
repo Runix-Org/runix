@@ -35,6 +35,49 @@ func (s *StateSuite) TestLifecycleAndStaleCompletion() {
 	s.Equal("Could not save the shortcut.", snapshot.Errors["storage"])
 }
 
+func (s *StateSuite) TestSemanticDirtyReturnsToBaselineAndKeepsDraftSpelling() {
+	state := New()
+	item := shortcuts.Shortcut{Name: " Name ", URL: " https://example.test ", Description: " note "}
+	s.Require().True(state.OpenEdit(item, Capabilities{}))
+	snapshot := state.Snapshot()
+	draft := Draft{Name: "Name", URL: "https://example.test", Description: "note"}
+	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, draft, Capabilities{}))
+	s.False(state.Snapshot().Dirty)
+	s.Equal(draft.Name, state.Snapshot().Name)
+	draft.Name = "Renamed"
+	snapshot = state.Snapshot()
+	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, draft, Capabilities{}))
+	s.True(state.Snapshot().Dirty)
+	draft.Name = " Name "
+	snapshot = state.Snapshot()
+	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, draft, Capabilities{}))
+	s.False(state.Snapshot().Dirty)
+}
+
+func (s *StateSuite) TestPendingAdmissionFailureRetryAndStaleCompletion() {
+	state := New()
+	s.Require().True(state.Open(Capabilities{}))
+	snapshot := state.Snapshot()
+	draft := Draft{Name: "Example", URL: "https://example.test"}
+	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, draft, Capabilities{}))
+	snapshot = state.Snapshot()
+	_, ok := state.BeginSubmit(snapshot.Instance, snapshot.Revision, Capabilities{})
+	s.Require().True(ok)
+	s.False(state.Discard(snapshot.Instance, snapshot.Revision))
+	_, ok = state.BeginSubmit(snapshot.Instance, snapshot.Revision, Capabilities{})
+	s.False(ok)
+	s.True(state.Complete(snapshot.Instance, snapshot.Revision, errors.New("storage unavailable"), false))
+	snapshot = state.Snapshot()
+	s.True(snapshot.Active)
+	s.Equal(draft, state.draft())
+	s.NotEmpty(snapshot.Errors["storage"])
+	_, ok = state.BeginSubmit(snapshot.Instance, snapshot.Revision, Capabilities{})
+	s.True(ok)
+	s.False(state.Complete(snapshot.Instance, snapshot.Revision-1, nil, false))
+	s.True(state.Complete(snapshot.Instance, snapshot.Revision, nil, false))
+	s.False(state.Snapshot().Active)
+}
+
 func (s *StateSuite) TestUnsupportedPrivateRetainsIntentAndCanBeCleared() {
 	state := New()
 	cap := Capabilities{PrivateSupported: true}

@@ -46,7 +46,10 @@ ApplicationWindow {
     visible: false
     title: "runix"
     flags: Qt.Window | Qt.FramelessWindowHint
-    onClosing: { updateConfirmationAvailability(false); Qt.quit() }
+    onClosing: function(close) {
+        close.accepted = false
+        requestScreenExit(currentScreen.id)
+    }
     property var launchInfo: ({busy: false})
     property bool shortcutStarted: false
     property bool shortcutStartupResolved: false
@@ -80,6 +83,10 @@ ApplicationWindow {
             return feedbackHost === host && !!notifications.item && notifications.item.toastAllowed
         })
         footer.reducedMotion = Qt.binding(function() { return !!notifications.item && notifications.item.reducedMotion })
+        footer.notificationAction = Qt.binding(function() { return host.footerNotificationAction })
+        footer.notificationTriggered.connect(function(action) {
+            host.dispatchContextAction(action, action.context)
+        })
         footer.notificationOpened.connect(function() { if (notifications.item) notifications.item.focusNotifications() })
         footer.notificationReadingChanged.connect(function(reading) {
             if (feedbackHost === host && notifications.item) notifications.item.reading(reading)
@@ -238,7 +245,7 @@ ApplicationWindow {
                 || notificationFocused || shortcutInfo.recording) return false
         if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return true }
         if (currentScreen.type === "shortcut-form") return leaveShortcutForm()
-        if (currentScreen.type === "alias-editor") return aliasForm.item && aliasForm.item.cancel()
+        if (currentScreen.type === "alias-editor") return leaveAliasForm()
         if (currentScreen.type === "search") { requestVisibility("hide"); return true }
         return popScreen(currentScreen.id)
     }
@@ -487,6 +494,13 @@ ApplicationWindow {
         updateConfirmationAvailability()
         return shortcutForm.item.request("leave", {navigation: "back"})
     }
+    function leaveAliasForm() {
+        if (!aliasFormOpen || aliasFormInfo.busy || confirmationActive || confirmationBlocked) return false
+        closeActions()
+        prepareConfirmation(window)
+        updateConfirmationAvailability()
+        return aliasForm.item && aliasForm.item.cancel()
+    }
     function restoreFormOrSearchFocus() {
         launcher.query = confirmationActive && confirmationDialog.item ? confirmationDialog.item.cancelControl
             : currentFocusControl()
@@ -561,16 +575,20 @@ ApplicationWindow {
                 busyLabel: actionSurface !== "search" ? "Working…"
                     : selectedTarget.kind === "calculator" ? "Updating…" : "Opening…"}
     }
-    function notificationActions(entry, details, sourcesOnly) {
+    function notificationActions(entry, details, sourcesOnly, contextKey) {
         if (!notifications.item || !entry) return []
         return notifications.item.actionsFor(entry, details).filter(function(value) {
             return !sourcesOnly || !!value.sourceActionID
         }).map(function(value) {
             return Object.assign({}, value, {id: "notification:" + entry.id + ":" + value.id,
                 role: details && value.id === "copy-message" ? "primary" : "",
-                group: "Notifications", context: actionContextKey, notificationRevision: value.revision,
+                group: "Notifications", context: contextKey === undefined ? actionContextKey : contextKey,
+                notificationRevision: value.revision,
                 notificationAction: value})
         })
+    }
+    function dispatchNotificationAction(captured, entry) {
+        return !!notifications.item && notifications.item.dispatchFor(captured, entry)
     }
     readonly property var rawContextActions: {
         if (notificationFocused) return notificationActions(notifications.item.expanded, true, false)
@@ -731,7 +749,7 @@ ApplicationWindow {
             } else return false
         } else if (actionSurface === "alias-editor" && aliasForm.item) {
             if (current.id === "submit-alias") aliasForm.item.submit()
-            else if (current.id === "cancel-alias") aliasForm.item.cancel()
+            else if (current.id === "cancel-alias") return leaveAliasForm()
             else return false
         } else if (actionSurface === "create-shortcut" && shortcutForm.item) {
             shortcutForm.item.submit()
@@ -1412,10 +1430,6 @@ ApplicationWindow {
                 item.actionsAvailable = Qt.binding(function() {
                     return window.actionSurface === "search" && window.searchPresentationPending
                         ? window.searchFooterActions.length > 0 : window.contextActions.length > 0
-                })
-                item.notificationAction = Qt.binding(function() { return window.footerNotificationAction })
-                item.notificationTriggered.connect(function(action) {
-                    window.dispatchContextAction(action, action.context)
                 })
                 item.allowed = Qt.binding(function() { return window.actionInputAllowed && !window.onboarding })
                 item.toggleAllowed = Qt.binding(function() { return window.contextualInputAllowed && !window.onboarding })

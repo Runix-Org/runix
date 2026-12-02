@@ -2,6 +2,7 @@ package shortcutform
 
 import (
 	"errors"
+	"strings"
 
 	"runix/internal/shortcuts"
 )
@@ -275,7 +276,14 @@ func (s *State) draft() Draft {
 func (s *State) applyDraft(d Draft) {
 	s.snapshot.Name, s.snapshot.URL, s.snapshot.Description = d.Name, d.URL, d.Description
 	s.snapshot.BrowserID, s.snapshot.Private = d.BrowserID, d.Private
-	s.snapshot.Dirty = d != s.baseline
+	s.snapshot.Dirty = !sameSemanticDraft(d, s.baseline)
+}
+
+func sameSemanticDraft(a, b Draft) bool {
+	return strings.TrimSpace(a.Name) == strings.TrimSpace(b.Name) &&
+		strings.TrimSpace(a.URL) == strings.TrimSpace(b.URL) &&
+		strings.TrimSpace(a.Description) == strings.TrimSpace(b.Description) &&
+		a.BrowserID == b.BrowserID && a.Private == b.Private
 }
 
 func (s *State) applyCapabilities(cap Capabilities) {

@@ -161,10 +161,6 @@ func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
 		if a.state.Edit(command.Instance, command.Revision, command.Draft, capabilities) {
 			a.cancelLeave()
 		}
-	case "discard":
-		if a.state.Discard(command.Instance, command.Revision) {
-			a.cancelLeave()
-		}
 	case "leave":
 		a.leave(command.Instance, command.Revision, command.Navigation)
 	case "submit":

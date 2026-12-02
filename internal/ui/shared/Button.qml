@@ -8,6 +8,7 @@ Button {
     property bool destructive: false
     property bool warning: false
     property bool busy: false
+    property bool showActiveFocus: false
     implicitWidth: iconOnly ? 36 : Math.max(84, contentItem.implicitWidth + leftPadding + rightPadding)
     implicitHeight: 36
     padding: 9
@@ -58,7 +59,7 @@ Button {
             anchors.margins: -2
             radius: runixControlStyle.radius + 2
             color: "transparent"
-            border.width: runixControlStyle.focusVisible(control) ? 2 : 0
+            border.width: (control.showActiveFocus ? control.activeFocus : runixControlStyle.focusVisible(control)) ? 2 : 0
             border.color: runixControlStyle.focus
         }
         Rectangle {

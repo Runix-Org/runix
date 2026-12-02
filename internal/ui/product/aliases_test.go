@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/confirmation"
 	"runix/internal/launchable"
 	"runix/internal/usage"
 )
@@ -14,6 +15,41 @@ import (
 type aliasAdapterSuite struct{ suite.Suite }
 
 func TestAliasAdapterSuite(t *testing.T) { suite.Run(t, new(aliasAdapterSuite)) }
+
+func (s *aliasAdapterSuite) TestAliasDirtyTracksNormalizedDisplayText() {
+	s.False(aliasDirty("", ""))
+	s.False(aliasDirty("café", "Cafe\u0301"), "canonically equivalent text is unchanged")
+	s.False(aliasDirty("some alias", "  SOME ALIAS  "), "normalization to the same display text is unchanged")
+	s.True(aliasDirty("straße", "STRASSE"), "folded keys do not erase display-text changes")
+	s.True(aliasDirty("valid", ""))
+	s.True(aliasDirty("valid", "bad\u0000text"), "invalid edits remain dirty")
+}
+
+func (s *aliasAdapterSuite) TestTerminalOperationStillBlocksRawEditorCommands() {
+	history := usage.NewSession(usage.Environment{StateHome: s.T().TempDir()}, nil)
+	s.T().Cleanup(history.Close)
+	s.Require().Eventually(func() bool { return history.Aliases().Known() }, 2*time.Second, time.Millisecond)
+	adapter := &aliasAdapter{history: history, editor: aliasEditor{
+		active: true, instance: 1, revision: 2, operation: 9, text: "draft",
+	}}
+	for _, action := range []string{"edit", "cancel", "submit"} {
+		s.False(adapter.command(aliasCommand{Action: action, Instance: 1, Revision: 2, Text: "changed"}), action)
+	}
+	s.Equal("draft", adapter.editor.text)
+}
+
+func (s *aliasAdapterSuite) TestStaleAliasDecisionCannotCloseReplacement() {
+	adapter := &aliasAdapter{
+		exitID: 2,
+		editor: aliasEditor{active: true, instance: 8, revision: 3, text: "replacement"},
+	}
+	adapter.resolveExit(1, 7, 4, confirmation.Confirmed)
+	s.True(adapter.editor.active)
+	s.Equal(uint64(8), adapter.editor.instance)
+	adapter.resolveExit(2, 7, 4, confirmation.Confirmed)
+	s.True(adapter.editor.active, "a result for a different instance cannot close this editor")
+	s.Equal("replacement", adapter.editor.text)
+}
 
 func (s *aliasAdapterSuite) TestTerminalWriteFailureKeepsDraftAndCommittedAlias() {
 	root := s.T().TempDir()
@@ -64,4 +100,16 @@ BEGIN SELECT RAISE(FAIL, 'Private alias save failure'); END;`)
 	committed, ok := history.Aliases().Get(owner)
 	s.True(ok)
 	s.Equal("old alias", committed.Text, "failed update must preserve the committed alias")
+	_, err = db.ExecContext(s.T().Context(), `DROP TRIGGER alias_write_failure`)
+	s.Require().NoError(err)
+	retryID, err := history.SetAlias(owner, "new alias")
+	s.Require().NoError(err)
+	s.Require().Eventually(func() bool {
+		op := history.Aliases().Operation()
+		return op.ID == retryID && !op.Pending
+	}, 2*time.Second, time.Millisecond)
+	s.Require().NoError(history.Aliases().Operation().Err)
+	retried, ok := history.Aliases().Get(owner)
+	s.True(ok)
+	s.Equal("new alias", retried.Text, "a failed durable write can be retried successfully")
 }

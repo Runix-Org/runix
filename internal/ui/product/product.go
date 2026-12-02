@@ -439,6 +439,9 @@ func Run(args []string, options Options) error {
 		if shortcutForm != nil {
 			shortcutForm.stop()
 		}
+		if aliases != nil {
+			aliases.stop()
+		}
 		if registry != nil {
 			registry.Close()
 		}
@@ -512,6 +515,8 @@ func Run(args []string, options Options) error {
 	launches = installLaunch(engine, results, lifecycle, registry, notificationService)
 	favorites = installFavorites(engine, history, results, registry.Catalog)
 	aliases = installAliases(engine, history, results, registry.Catalog, iconSource)
+	aliases.confirmation = confirmationService
+	aliases.confirmationChanged = confirmationUI.refresh
 	rankingReset = installRankingReset(
 		engine, history, results, registry.Catalog, notificationService, confirmationService,
 	)

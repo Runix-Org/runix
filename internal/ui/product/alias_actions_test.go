@@ -134,13 +134,47 @@ const aliasActionsDriver = `
                 stage++
                 break
             case 5:
-                if (window.aliasFormOpen) return
+                if (!window.confirmationActive || !confirmationDialog.item.cancelControl.activeFocus) return
+                if (!window.aliasFormInfo.dirty || field().text !== "discarded alias") {
+                    fail("dirty exit lost its draft or safe decision"); return
+                }
+                events.keyClick(Qt.Key_Escape, Qt.NoModifier, 0)
+                stage = 40
+                break
+            case 40:
+                if (window.confirmationActive) return
+                if (!window.aliasFormOpen || field().text !== "discarded alias" || !field().activeFocus) {
+                    fail("decision Escape did not keep editing"); return
+                }
+                window.requestScreenExit(window.currentScreen.id)
+                stage = 41
+                break
+            case 41:
+                if (!window.confirmationActive) return
+                field().text = "newer draft"
+                stage = 42
+                break
+            case 42:
+                if (window.confirmationActive) return
+                if (!window.aliasFormOpen || field().text !== "newer draft") {
+                    fail("stale decision discarded newer input"); return
+                }
+                window.close()
+                stage = 43
+                break
+            case 43:
+                if (!window.confirmationActive || !confirmationDialog.item.cancelControl.activeFocus) return
+                confirmationDialog.item.confirmControl.clicked()
+                stage = 44
+                break
+            case 44:
+                if (window.confirmationActive || window.aliasFormOpen) return
                 if (ownerAlias() !== aliasText || window.searchInfo.query !== query
                         || window.searchInfo.selected_id !== selectedID) {
                     fail("Escape wrote the draft or lost search context"); return
                 }
                 if (!capture("edit-alias")) return
-                stage++
+                stage = 6
                 break
             case 6:
                 if (!window.aliasFormOpen || !field() || !field().activeFocus) return
@@ -183,6 +217,8 @@ const aliasActionsDriver = `
             case 9:
                 if (!window.aliasFormOpen || !field() || !field().activeFocus) return
                 field().text = "cancel me"
+                field().text = ""
+                if (window.aliasFormInfo.dirty) { fail("reverted assignment remained dirty"); return }
                 events.keyClick(Qt.Key_Escape, Qt.NoModifier, 0)
                 stage++
                 break

@@ -89,6 +89,7 @@ Item {
             return String(confirm ? root.presentation.confirm_label || "Confirm" : root.presentation.cancel_label || "Cancel")
         })
         button.enabled = Qt.binding(function() { return root.logicalOpen })
+        button.showActiveFocus = true
         button.destructive = Qt.binding(function() { return confirm && Number(root.presentation.kind) === 2 })
         button.warning = Qt.binding(function() { return confirm && Number(root.presentation.kind) === 1 })
         button.Accessible.name = Qt.binding(function() { return button.text })
@@ -119,14 +120,17 @@ Item {
             item.height = Qt.binding(function() { return item.contentItem.implicitHeight + item.topPadding + item.bottomPadding })
             item.enter = enterTransition.createObject(item)
             item.exit = exitTransition.createObject(item)
-            item.opened.connect(function() {
-                if (!root.logicalOpen || !root.hostWindow || !root.hostWindow.visible) return
-                const target = root.hostWindow.activeFocusItem
-                if (target === root.cancelControl || target === root.confirmControl)
-                    target.forceActiveFocus(Qt.TabFocusReason)
-            })
-            item.closed.connect(function() { if (!root.logicalOpen) root.closed() })
         }
+    }
+    Connections {
+        target: root.popup
+        function onOpened() {
+            if (!root.logicalOpen || !root.hostWindow || !root.hostWindow.visible) return
+            const target = root.hostWindow.activeFocusItem
+            if (target === root.cancelControl || target === root.confirmControl)
+                target.forceActiveFocus(Qt.TabFocusReason)
+        }
+        function onClosed() { if (!root.logicalOpen) root.closed() }
     }
     Component {
         id: enterTransition

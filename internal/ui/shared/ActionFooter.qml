@@ -6,7 +6,8 @@ Item {
     id: root
     readonly property real footerHeight: Math.max(40, primaryButton.implicitHeight + 1,
         backButton.implicitHeight + 1, actionsButton.implicitHeight + 1)
-    readonly property real statusHeight: Math.max(28, notificationButton.implicitHeight)
+    readonly property real statusHeight: Math.max(28, toastTitle.implicitHeight,
+        percentage.implicitHeight, notificationButton.implicitHeight)
     implicitHeight: footerHeight + statusHeight
     property var actions: []
     property var actionHost: null
@@ -290,10 +291,18 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     property var capturedID: null
+                    property var capturedRevision: null
                     onContainsMouseChanged: root.notificationReadingChanged(containsMouse && toast.interactive)
                     onEnabledChanged: if (!enabled) root.notificationReadingChanged(false)
-                    onPressed: capturedID = toast.displayed ? toast.displayed.id : null
-                    onClicked: if (toast.interactive && capturedID === root.shownNotification.id) root.notificationOpened()
+                    onPressed: {
+                        capturedID = toast.displayed ? toast.displayed.id : null
+                        capturedRevision = toast.displayed ? toast.displayed.action_revision : null
+                    }
+                    onClicked: {
+                        if (toast.interactive && capturedID === root.shownNotification.id
+                                && capturedRevision === root.shownNotification.action_revision)
+                            root.notificationOpened()
+                    }
                     onCanceled: capturedID = null
                     onDoubleClicked: function(event) { event.accepted = true }
                 }
