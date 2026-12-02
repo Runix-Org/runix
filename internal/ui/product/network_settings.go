@@ -215,12 +215,16 @@ func (o *networkSettings) work(command networkSettingsCommand) {
 				o.state.ConnectionChecked = !command.ClearPassword
 			}
 			if err != nil {
-				o.state.Error = err.Error()
-				message := ""
+				message := "Could not save proxy settings. " +
+					"Check the configuration file and Secret Service, then try again."
 				if errors.Is(err, networksettings.ErrConnection) {
 					message = networksettings.ErrConnection.Error()
 					o.state.FieldErrors = map[string]string{"host": networksettings.ErrConnection.Error()}
 					o.state.InvalidSubmit++
+				}
+				o.state.Error = message
+				if errors.Is(err, networksettings.ErrValidation) {
+					o.state.Error = err.Error()
 				}
 				if o.publisher != nil && !errors.Is(err, networksettings.ErrValidation) {
 					o.publisher.Create(notifications.Message{

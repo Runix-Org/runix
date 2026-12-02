@@ -262,6 +262,14 @@ const settingsWindowDriver = `
                 }
                 const importField = find("appearance-import-json", settings.contentItem)
                 if (!importField) return
+                settings.currentPanel.importSource = "path"
+                settings.currentPanel.importSource = "json"
+                if (settings.currentPanel.jsonError || settings.currentPanel.pathError || settings.dirty) {
+                    fail("untouched source choice revealed errors or changed data"); return
+                }
+                importField.text = "{}"
+                importField.text = ""
+                if (settings.dirty) { fail("reverted import input remained dirty"); return }
                 importField.text = "{}"
                 if (!settings.dirty) { fail("appearance import editor did not become dirty"); return }
                 settings.requestNavigation({action: "close"})
@@ -269,14 +277,28 @@ const settingsWindowDriver = `
                 break
             case 17:
                 if (!window.confirmationActive) return
-                const pending = settings.pendingNavigation
+                find("appearance-import-json", settings.contentItem).text = "{ }"
+                if (settings.pendingNavigation) {
+                    fail("editing retained a stale import discard intent"); return
+                }
+                stage = 116
+                break
+            case 116:
+                if (window.confirmationActive || settings.nativePopupActive || window.confirmationRestorePending) return
+                find("appearance-import-json", settings.contentItem).text = "{}"
+                settings.requestNavigation({action: "close"})
+                stage = 117
+                break
+            case 117:
+                if (!window.confirmationActive) return
+                const retainedPending = settings.pendingNavigation
                 activeAppearance.setScheme("light")
-                if (!window.confirmationActive || settings.pendingNavigation !== pending
+                if (!window.confirmationActive || settings.pendingNavigation !== retainedPending
                         || find("appearance-import-json", settings.contentItem).text !== "{}") {
                     fail("theme refresh invalidated the pending import discard decision"); return
                 }
                 confirmationDialog.item.confirmControl.clicked()
-                stage++
+                stage = 18
                 break
             case 18:
                 if (window.confirmationActive || settings.visible) return
@@ -291,6 +313,8 @@ const settingsWindowDriver = `
                 break
             case 19:
                 if (!settings.visible || settings.page !== "appearance" || !settings.currentPanel) return
+                settings.width = 740
+                settings.height = 520
                 settings.requestNavigation({action: "route", route: {page: "appearance", object: "import"}})
                 stage++
                 break
@@ -323,6 +347,10 @@ const settingsWindowDriver = `
                 settings.currentPanel.dispatchAction("appearance-import-submit")
                 if (!settings.currentPanel.submitting || !settings.currentPanel.editorOpen) {
                     fail("accepted import closed before confirmed completion"); return
+                }
+                if (settings.requestScreenExit(settings.currentScreen.id)
+                        || settings.dispatchContextAction(settings.contextActions[0], settings.actionContextKey)) {
+                    fail("pending import admitted exit or another Submit"); return
                 }
                 stage = 21
                 break
@@ -368,6 +396,12 @@ const settingsWindowDriver = `
                         + " buttonFocus=" + settings.currentPanel.importControl.focus
                         + " buttonVisible=" + settings.currentPanel.importControl.visible
                         + " host=" + (window.decisionHost ? window.decisionHost.objectName : "none")); return
+                }
+                const importView = settings.currentPanel.contentItem
+                const importButton = settings.currentPanel.importControl
+                const importTop = importButton.mapToItem(importView, 0, 0).y
+                if (importTop < 0 || importTop + importButton.height > importView.height + 0.5) {
+                    fail("Discard restored Import theme focus outside the viewport"); return
                 }
                 settings.requestNavigation({action: "route", route: {page: "general", anchor: "launcher-layout"}})
                 stage++

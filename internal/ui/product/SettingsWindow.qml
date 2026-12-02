@@ -169,6 +169,21 @@ ApplicationWindow {
             if (name) pageFocusID = name
         }
     }
+    function revealFocusedRow() {
+        if (!visible || searching || !currentPanel || !currentPanel.reveal) return
+        for (let ancestor = activeFocusItem; ancestor; ancestor = ancestor.parent) {
+            if (ancestor === currentPanel) {
+                currentPanel.reveal(activeFocusItem)
+                return
+            }
+        }
+    }
+    Connections {
+        target: settings.currentPanel ? settings.currentPanel.contentItem : null
+        ignoreUnknownSignals: true
+        function onContentHeightChanged() { settings.revealFocusedRow() }
+        function onHeightChanged() { settings.revealFocusedRow() }
+    }
     palette: owner.palette
     background: Rectangle {
         gradient: Gradient {
@@ -403,8 +418,11 @@ ApplicationWindow {
         if (view && view.contentY !== undefined)
             view.contentY = Math.max(0, Math.min(entry.view.scroll || 0, Math.max(0, view.contentHeight - view.height)))
         const target = find(entry.view.focusId || "", contentItem)
-        if (target && target.visible && target.enabled) target.forceActiveFocus(Qt.TabFocusReason)
-        else if (actionFocusControl) actionFocusControl.forceActiveFocus(Qt.TabFocusReason)
+        const focus = target && target.visible && target.enabled ? target : actionFocusControl
+        if (focus) {
+            focus.forceActiveFocus(Qt.TabFocusReason)
+            if (currentPanel && currentPanel.reveal) currentPanel.reveal(focus)
+        }
         restoringView = false
         revealRoute()
     }
@@ -454,7 +472,6 @@ ApplicationWindow {
             const notices = owner.feedbackFooter.notificationEntry
             return owner.dispatchNotificationAction(captured.notificationAction, notices)
         }
-        if (current.id === "appearance-import-cancel") return requestScreenExit(currentScreen.id)
         if (page === "shortcut") owner.shortcutRequest(current.id, owner.shortcutInfo.selected_target)
         else if (currentPanel && currentPanel.dispatchAction) return currentPanel.dispatchAction(current.id)
         else return false
@@ -1037,10 +1054,16 @@ ApplicationWindow {
                         item.editorOpen = Qt.binding(function() {
                             return settings.navigation.current && settings.navigation.current.route.object === "import"
                         })
+                        item.screenInstance = Qt.binding(function() { return settings.currentScreen.id })
+                        item.submitSucceeded.connect(function(instance) {
+                            if (settings.currentScreen.id === instance
+                                    && settings.currentScreen.type === "appearance-import") {
+                                item.discardDraft()
+                                settings.popScreen(instance)
+                            }
+                        })
                         item.navigate.connect(function(route) {
-                            if (settings.currentScreen.type === "appearance-import" && !route.object)
-                                settings.requestScreenExit(settings.currentScreen.id)
-                            else settings.requestNavigation({action: "route", route: route})
+                            settings.requestNavigation({action: "route", route: route})
                         })
                         Qt.callLater(settings.restoreView)
                     }
@@ -1079,7 +1102,6 @@ ApplicationWindow {
                         item.interactionActive = Qt.binding(function() { return settings.visible && settings.page === "network" })
                         item.editorOpening.connect(function() { settings.pushScreen("network-profile") })
                         item.editorOpenChanged.connect(function() { settings.syncEditorScreen("network-profile", item) })
-                        item.cancelRequested.connect(function() { settings.requestScreenExit(settings.currentScreen.id) })
                         Qt.callLater(settings.restoreView)
                     }
                 }
@@ -1110,7 +1132,6 @@ ApplicationWindow {
                         })
                         item.editorOpening.connect(function() { settings.pushScreen("translator-languages") })
                         item.editorOpenChanged.connect(function() { settings.syncEditorScreen("translator-languages", item) })
-                        item.cancelRequested.connect(function() { settings.requestScreenExit(settings.currentScreen.id) })
                         item.consentRequested.connect(function() { owner.prepareConfirmation(settings) })
                         Qt.callLater(settings.restoreView)
                     }

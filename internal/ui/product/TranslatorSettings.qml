@@ -15,11 +15,16 @@ Item {
     property int draftBaseRevision: 0
     property var draft: ({source: "", preferred: "", reverse: "", auto_reverse: false})
     property var draftBase: ({source: "", preferred: "", reverse: "", auto_reverse: false})
+    property bool validationRevealed: false
+    property bool submittingLanguages: false
+    property string editorError: ""
+    property Item languageSummaryControl: null
     property Item defaultProviderControl: null
     property Item sourceLanguageControl: null
     property Item preferredLanguageControl: null
     property Item reverseLanguageControl: null
-    property Item actionFocusControl: defaultProviderControl
+    readonly property Item actionFocusControl: editorOpen ? sourceLanguageControl
+        : languageSummaryControl || defaultProviderControl
     readonly property bool choicePopupActive: !!providerChoicePopup.item && providerChoicePopup.item.opened
         || !!sourceChoicePopup.item && sourceChoicePopup.item.opened
         || !!targetChoicePopup.item && targetChoicePopup.item.opened
@@ -41,8 +46,7 @@ Item {
     readonly property bool canSubmitLanguages: dirty && !info.busy && !languageError
     readonly property string actionRevision: JSON.stringify([info.revision, info.busy, editorOpen, draftRevision])
     readonly property var contextActions: editorOpen ? [
-        {id: "save", label: "Submit", role: "primary", enabled: canSubmitLanguages, busy: info.busy},
-        {id: "cancel", label: "Cancel", enabled: !info.busy, busy: false}
+        {id: "save", label: "Submit", role: "primary", enabled: canSubmitLanguages, busy: info.busy}
     ] : []
     readonly property var inspection: ({editor_open: editorOpen, dirty: dirty,
         draft_revision: draftRevision, controls: ["translator-default-provider", "translator-auto-translate",
@@ -52,17 +56,16 @@ Item {
             "translator-provider-choice", "translator-source-choice", "translator-target-choice"].concat(
                 (info.providers || []).map(provider => "translator-provider-" + provider.id),
                 (info.providers || []).map(provider => "translator-provider-notice-" + provider.id))})
-    signal cancelRequested()
     signal editorOpening()
     signal consentRequested(string target)
-
     function languageDraft(value) {
         return {source: value.sourceLanguage || "", preferred: value.targetLanguage || "",
             reverse: value.reverseTargetLanguage || "", auto_reverse: !!value.autoReverse}
     }
     function inspect() {
         return {editor_open: editorOpen, dirty: dirty, draft_revision: draftRevision, busy: !!info.busy,
-            error: info.error || "", language_error: editorOpen ? languageError : "",
+            error: editorOpen ? editorError : info.error || "",
+            language_error: editorOpen && validationRevealed ? languageError : "",
             settings: {default_provider: info.default_provider || "", auto_translate: !!info.auto_translate,
                 languages: {sourceLanguage: info.languages.sourceLanguage || "", targetLanguage: info.languages.targetLanguage || "",
                     reverseTargetLanguage: info.languages.reverseTargetLanguage || "", autoReverse: !!info.languages.autoReverse},
@@ -81,6 +84,10 @@ Item {
     }
     function updateSnapshot(snapshot) {
         info = snapshot
+        if (editorOpen && submittingLanguages && !info.busy) {
+            editorError = info.error || ""
+            submittingLanguages = false
+        }
         if (!snapshotInitialized) {
             observedSaved = Number(info.language_saved || 0)
             snapshotInitialized = true
@@ -93,16 +100,11 @@ Item {
         if (Number(info.language_saved || 0) > observedSaved) {
             observedSaved = Number(info.language_saved || 0)
             editorOpen = false
-            actionFocusControl = defaultProviderControl
+            validationRevealed = false
             draft = languageDraft(info.languages || ({}))
             draftBase = Object.assign({}, draft)
             draftBaseRevision = Number(info.revision || 0)
             draftRevision++
-        }
-        if (editorOpen && !dirty && !info.busy) {
-            draft = languageDraft(info.languages || ({}))
-            draftBase = Object.assign({}, draft)
-            draftBaseRevision = Number(info.revision || 0)
         }
     }
     function openEditor() {
@@ -111,34 +113,55 @@ Item {
         draft = languageDraft(info.languages || ({}))
         draftBase = Object.assign({}, draft)
         draftBaseRevision = Number(info.revision || 0)
+        validationRevealed = false
+        editorError = ""
         editorOpen = true
         draftRevision++
-        actionFocusControl = sourceLanguageControl
-        Qt.callLater(function() { if (sourceLanguageControl) { sourceLanguageControl.forceActiveFocus(); reveal(sourceLanguageControl) } })
+        Qt.callLater(function() {
+            if (editorOpen && sourceLanguageControl) {
+                sourceLanguageControl.forceActiveFocus()
+                reveal(sourceLanguageControl)
+            }
+        })
         return true
     }
     function closeEditor() {
         if (info.busy) return false
         editorOpen = false
+        validationRevealed = false
         draft = languageDraft(info.languages || ({}))
         draftBase = Object.assign({}, draft)
         draftBaseRevision = Number(info.revision || 0)
         draftRevision++
-        actionFocusControl = defaultProviderControl
+        editorError = ""
         return true
     }
     function discardDraft() { return closeEditor() }
     function dispatchAction(id) {
         if (!interactionActive || info.busy) return false
-        if (id === "cancel" && editorOpen) {
-            cancelRequested()
-            return true
-        }
-        if (id === "save" && editorOpen && canSubmitLanguages) {
+        if (id === "save" && editorOpen) {
+            validationRevealed = true
+            if (!canSubmitLanguages) {
+                const source = languageOption("source", draft.source)
+                const preferred = languageOption("preferred", draft.preferred)
+                const control = !source || !source.available ? sourceLanguageControl
+                    : !preferred || !preferred.available ? preferredLanguageControl : reverseLanguageControl
+                if (control) { control.forceActiveFocus(); reveal(control) }
+                return false
+            }
+            editorError = ""
+            submittingLanguages = true
             send({action: "submit_languages", sourceLanguage: draft.source, targetLanguage: draft.preferred,
                 reverseTargetLanguage: draft.reverse, autoReverse: !!draft.auto_reverse}, draftBaseRevision)
             return true
         }
+        return false
+    }
+    function chooseLanguage(id) {
+        draft = Object.assign({}, draft, {[languageChoiceField]: id})
+        validationRevealed = true
+        draftRevision++
+        languageChoiceField = ""
     }
 
 
@@ -191,11 +214,6 @@ Item {
         languageChoiceField = field
         const picker = field === "source" ? sourceChoicePopup.item : targetChoicePopup.item
         return picker ? picker.open() : false
-    }
-    function chooseLanguage(id) {
-        draft = Object.assign({}, draft, {[languageChoiceField]: id})
-        draftRevision++
-        languageChoiceField = ""
     }
     Repeater {
         id: providerChoiceBridge
@@ -260,23 +278,33 @@ Item {
             x: 4; y: 4
             width: Math.max(0, scroller.availableWidth - scroller.effectiveScrollBarWidth - 8)
             spacing: runixControlStyle.sectionSpacing
-            Label { text: "Translator"; font.pixelSize: runixControlStyle.titleSize; font.bold: true }
+            Label {
+                visible: !root.editorOpen
+                text: "Translator"; font.pixelSize: runixControlStyle.titleSize; font.bold: true
+            }
             Label {
                 Layout.fillWidth: true
+                visible: !root.editorOpen
                 text: "Choose translation defaults and provider privacy settings. These settings never send sample text."
                 color: runixControlStyle.secondary; wrapMode: Text.Wrap
             }
             Loader {
                 Layout.fillWidth: true; Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth; Layout.minimumWidth: 0
                 sourceComponent: runixSettingsSectionComponent
-                onLoaded: { item.title = "General"; item.description = "Set the default behavior for translation."; item.contentComponent = generalRows }
+                onLoaded: {
+                    item.title = Qt.binding(() => root.editorOpen ? "" : "General")
+                    item.description = Qt.binding(() => root.editorOpen ? "" : "Set the default behavior for translation.")
+                    item.contentComponent = generalRows
+                }
             }
             Loader {
+                visible: !root.editorOpen
                 Layout.fillWidth: true; Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth; Layout.minimumWidth: 0
                 sourceComponent: runixSettingsSectionComponent
                 onLoaded: { item.title = "Providers"; item.description = "Enable providers independently. Enabling does not authorize or send text."; item.contentComponent = providerRows }
             }
             Loader {
+                visible: !root.editorOpen
                 Layout.fillWidth: true; Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth; Layout.minimumWidth: 0
                 sourceComponent: runixSettingsSectionComponent
                 onLoaded: { item.title = "Privacy & Integration"; item.description = "Control cloud translation and text integration."; item.contentComponent = privacyRows }
@@ -320,6 +348,7 @@ Item {
         ColumnLayout {
             spacing: 0
             Row {
+                visible: !root.editorOpen
                 label: "Default provider"; anchorId: "translator-default-provider"
                 status: root.defaultProviderUnavailable ? "The saved default is unavailable. Choose an available provider; it will not be replaced automatically." : ""
                 editor: Component {
@@ -339,6 +368,7 @@ Item {
                 }
             }
             Row {
+                visible: !root.editorOpen
                 label: "Auto Translate"; anchorId: "translator-auto-translate"
                 description: "Translate automatically when you submit text."
                 editor: Component {
@@ -356,15 +386,18 @@ Item {
                 }
             }
             Row {
+                visible: !root.editorOpen
                 label: "Languages"; anchorId: "translator-languages"
                 description: "Source, preferred language and reverse translation defaults."
-                errorText: root.editorOpen ? root.info.error : ""
+                status: root.languageName(root.info.languages.sourceLanguage, "source") + " → "
+                    + root.languageName(root.info.languages.targetLanguage, "preferred")
                 editor: Component {
                     Loader {
                         sourceComponent: runixButtonComponent
                         onLoaded: {
+                            root.languageSummaryControl = item
                             item.objectName = "translator-languages"
-                            item.text = root.editorOpen ? "Editing languages" : "Configure"
+                            item.text = "Configure"
                             item.enabled = Qt.binding(() => !root.info.busy && !root.editorOpen)
                             item.clicked.connect(() => root.openEditor())
                         }
@@ -376,8 +409,19 @@ Item {
                 Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
                 Label {
                     Layout.fillWidth: true
-                    text: "Submit saves all language defaults together. Cancel keeps the saved values."
+                    text: "Submit saves all language defaults together. Back keeps the saved values."
                     color: runixControlStyle.secondary; wrapMode: Text.Wrap
+                }
+                Label {
+                    id: languageFeedback
+                    objectName: "translator-languages-error"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: root.editorError || (root.validationRevealed ? root.languageError : "")
+                    textFormat: Text.PlainText
+                    color: runixControlStyle.error
+                    wrapMode: Text.Wrap
+                    onHeightChanged: if (visible) root.reveal(languageFeedback)
                 }
                 Loader {
                     Layout.fillWidth: true; sourceComponent: languageSelect
@@ -413,22 +457,9 @@ Item {
                         item.toggled.connect(() => {
                             root.draft = Object.assign({}, root.draft, {auto_reverse: item.checked})
                             root.draftRevision++
+                            root.validationRevealed = true
                         })
                     }
-                }
-                Label {
-                    Layout.fillWidth: true
-                    visible: !!root.info.error
-                    text: root.info.error
-                    color: runixControlStyle.error
-                    wrapMode: Text.Wrap
-                }
-                Label {
-                    Layout.fillWidth: true
-                    visible: root.dirty && !!root.languageError
-                    text: root.languageError
-                    color: runixControlStyle.error
-                    wrapMode: Text.Wrap
                 }
             }
         }

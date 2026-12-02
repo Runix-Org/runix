@@ -68,14 +68,6 @@ const actionsDriver = `
             console.error("Actions guard regression at stage " + stage + ": " + message)
             Qt.exit(20 + stage)
         }
-        function importEditor(item) {
-            if (item.objectName === "appearance-import-json") return item.item
-            for (const child of item.children || []) {
-                const found = importEditor(child)
-                if (found) return found
-            }
-            return null
-        }
         function formField(name) {
             const children = [shortcutForm.item]
             while (children.length) {
@@ -149,9 +141,10 @@ const actionsDriver = `
                 if (!settings.requestNavigation({action: "route", route: {page: "appearance", object: "import"}})) {
                     fail("import editor route was rejected"); return
                 }
-                importEditor(settings.currentPanel).text = "{}"
-                captured = settings.contextActions.find(value => value.id === "appearance-import-cancel")
-                if (!captured.enabled) { fail("cancel action is not available for guard checks"); return }
+                settings.currentPanel.importSource = "path"
+                settings.find("appearance-import-file", settings.contentItem).text = "/tmp/runix-action-fixture.json"
+                captured = settings.contextActions.find(value => value.id === "appearance-import-submit")
+                if (!captured.enabled) { fail("Submit is not available for guard checks"); return }
                 settings.actionsPanel.open()
                 dialog = runixPopupComponent.createObject(settings.contentItem,
                     {parent: settings.Overlay.overlay, modalScrim: true, width: 200, height: 100})
@@ -203,7 +196,7 @@ const actionsDriver = `
                 window.shortcutInfo = previousInfo
                 if (!settings.visible) { fail("launcher dismissal hid Settings"); return }
                 dialog.destroy()
-                importEditor(settings.currentPanel).text = ""
+                settings.find("appearance-import-file", settings.contentItem).text = ""
                 settings.requestNavigation({action: "close"})
                 stage++
                 break

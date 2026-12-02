@@ -96,7 +96,6 @@ ApplicationWindow {
         sourceComponent: proxyFormComponent
         onLoaded: {
             item.interactionActive = true
-            item.cancelRequested.connect(item.discardDraft)
         }
     }
     Timer {
@@ -137,9 +136,9 @@ ApplicationWindow {
                 if (!form.item.editorOpen || form.item.info.config.mode !== "system") {
                     fail("first custom selection changed policy"); return
                 }
-                form.item.dispatchAction("cancel")
+                form.item.discardDraft()
                 if (form.item.editorOpen || form.item.info.config.mode !== "system") {
-                    fail("cancel changed policy"); return
+                    fail("discard changed the saved mode"); return
                 }
                 form.item.openEditor(true)
                 field("host").text = "invalid/path"
@@ -150,6 +149,9 @@ ApplicationWindow {
             case 1:
                 if (field("host").text !== "invalid/path" || !form.item.fieldError("host")) {
                     fail("probe replaced draft or edited error"); return
+                }
+                if (!form.item.dirty) {
+                    fail("draft became clean after a validation snapshot"); return
                 }
                 form.item.dispatchAction("save")
                 stage++

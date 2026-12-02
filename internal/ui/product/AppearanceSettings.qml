@@ -22,6 +22,11 @@ ScrollView {
     property bool returningFromImport: false
     property int actionRevision: 0
     property int draftRevision: 0
+    property int screenInstance: 0
+    property int importInstance: 0
+    property bool jsonTouched: false
+    property bool pathTouched: false
+    signal submitSucceeded(int instance)
     property Item scaleControl: null
     property Item modeControl: null
     property Item lightControl: null
@@ -35,8 +40,7 @@ ScrollView {
     readonly property var scaleChoices: Array.from({length: 26}, (_, index) => 75 + index * 5)
     readonly property var contextActions: editorOpen ? [
         {id: "appearance-import-submit", label: "Submit", role: "primary", enabled: importValid && !submitting && !appearance.mutationBusy,
-            busy: submitting},
-        {id: "appearance-import-cancel", label: "Cancel", enabled: !submitting, busy: false}
+            busy: submitting}
     ] : [
         {id: "settings-scale-restart", label: "Restart", enabled: !!scaleInfo.restart_required && !scaleInfo.busy,
             busy: scaleInfo.busy},
@@ -56,8 +60,13 @@ ScrollView {
     }
     onScaleInfoChanged: actionRevision++
     onEditorOpenChanged: {
-        if (editorOpen) importSource = "json"
-        if (!editorOpen) returningFromImport = true
+        if (editorOpen) {
+            importSource = "json"
+            returningFromImport = false
+        } else {
+            returningFromImport = true
+            discardDraft()
+        }
         actionRevision++
     }
     onImportSourceChanged: { actionRevision++; draftRevision++; validateImport() }
@@ -66,6 +75,8 @@ ScrollView {
         pathDraft = ""
         jsonError = ""
         pathError = ""
+        jsonTouched = false
+        pathTouched = false
         if (jsonInput.item) jsonInput.item.clear()
         if (filePath.item) filePath.item.clear()
         importFeedback = ""
@@ -75,12 +86,20 @@ ScrollView {
     }
     function validateImport(showEmptyError) {
         const text = importSource === "json" ? jsonDraft : pathDraft
-        if (!text.length && !showEmptyError) { importValid = false; return }
+        if (!text.length && !showEmptyError) {
+            importValid = false
+            if (importSource === "json") jsonError = ""
+            else pathError = ""
+            return
+        }
         importValid = importSource === "json" ? appearance.validateJSON(text) : appearance.validatePath(text)
-        if (importSource === "json") jsonError = importValid ? "" : appearance.importStatus
-        else pathError = importValid ? "" : appearance.importStatus
+        if (importSource === "json") jsonError = importValid || !jsonTouched && !showEmptyError ? "" : appearance.importStatus
+        else pathError = importValid || !pathTouched && !showEmptyError ? "" : appearance.importStatus
     }
     function editImport(source, text) {
+        if (!editorOpen || submitting) return
+        if (source === "json") jsonTouched = true
+        else pathTouched = true
         if (source === "json") jsonDraft = text
         else pathDraft = text
         importFeedback = ""
@@ -89,12 +108,13 @@ ScrollView {
         validateImport(true)
     }
     function submitImport() {
-        if (submitting || appearance.mutationBusy) return
+        if (!editorOpen || submitting || appearance.mutationBusy) return
         validateImport(true)
         const control = importSource === "json" ? jsonInput.item : filePath.item
         if (!importValid) { control.forceActiveFocus(); reveal(control); return }
         importOperation = 0
         submitting = true
+        importInstance = screenInstance
         const accepted = importSource === "json" ? appearance.importJSON(jsonDraft) : appearance.importFile(pathDraft)
         if (accepted) importOperation = appearance.operationID
         else {
@@ -110,12 +130,12 @@ ScrollView {
             preferenceOperation = 0
             saveError = appearance.operationSuccess ? "" : appearance.operationError
         }
-        if (!submitting || importOperation === 0 || appearance.completedOperationID !== importOperation) return
+        if (!editorOpen || importInstance !== screenInstance || !submitting || importOperation === 0
+                || appearance.completedOperationID !== importOperation) return
         submitting = false
         importOperation = 0
         if (appearance.operationSuccess) {
-            discardDraft()
-            navigate({page: "appearance", anchor: "import-theme"})
+            submitSucceeded(importInstance)
         } else {
             importFeedback = appearance.importStatus || appearance.operationError
             const control = importSource === "json" ? jsonInput.item : filePath.item

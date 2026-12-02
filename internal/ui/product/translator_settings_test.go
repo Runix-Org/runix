@@ -51,10 +51,20 @@ const translatorSettingsDriver = `
                 if (settings.highlightedAnchor !== "translator-providers") return
                 panel = settings.currentPanel
                 if (!panel.openEditor()) { fail("language editor did not open"); return }
+                if (panel.dirty || panel.inspect().language_error) {
+                    fail("opening languages revealed an error or changed the baseline"); return
+                }
+                if (!panel.closeEditor() || !panel.openEditor()) {
+                    fail("unchanged languages did not return and reopen"); return
+                }
                 stage = 2
                 break
             case 2:
                 if (!choose("preferred", "en", "english")) { fail("preferred picker rejected English"); return }
+                if (!choose("preferred", panel.draftBase.preferred, "") || panel.dirty) {
+                    fail("reverted language tuple remained dirty"); return
+                }
+                if (!choose("preferred", "en", "english")) { fail("preferred picker did not reopen"); return }
                 if (!panel.dirty || !panel.languageError || panel.dispatchAction("save")) {
                     fail("equal preferred/reverse languages could be submitted with Auto Reverse"); return
                 }
@@ -80,6 +90,10 @@ const translatorSettingsDriver = `
                     fail("focused reverse language control was outside the settings viewport"); return
                 }
                 if (!panel.dispatchAction("save")) { fail("valid tuple was not submitted"); return }
+                if (!panel.info.busy || settings.requestScreenExit(settings.currentScreen.id)
+                        || panel.dispatchAction("save")) {
+                    fail("pending language Submit admitted another write or exit"); return
+                }
                 stage = 3
                 break
             case 3:
@@ -97,21 +111,25 @@ const translatorSettingsDriver = `
                 break
             case 30:
                 if (settings.nativePopupActive) return
-                retainedLink = settings.find("translator-provider-terms-yandex", panel)
-                if (!retainedLink) { fail("provider terms link was not available"); return }
+                if (!choose("source", "en", "english") || panel.dirty) {
+                    fail("reverted source remained dirty"); return
+                }
+                retainedLink = panel.sourceLanguageControl
                 retainedLink.forceActiveFocus()
                 panel.send({action: "set_auto_translate", autoTranslate: !panel.info.auto_translate})
                 stage = 4
                 break
             case 4:
                 if (panel.info.busy || panel.info.revision === savedRevision) return
-                if (settings.find("translator-provider-terms-yandex", panel) !== retainedLink
-                        || !retainedLink.activeFocus) {
-                    fail("a committed publication replaced the provider link or lost its keyboard focus"); return
+                if (panel.sourceLanguageControl !== retainedLink || !retainedLink.activeFocus) {
+                    fail("a committed publication replaced the language control or lost focus"); return
                 }
-                if (!panel.editorOpen || !panel.dirty || panel.draft.source !== "auto"
+                if (!panel.editorOpen || panel.dirty || panel.draft.source !== "en"
                         || panel.draftBaseRevision !== savedRevision) {
-                    fail("another committed setting replaced the dirty language draft or its revision"); return
+                    fail("another committed setting moved the reverted language baseline"); return
+                }
+                if (!choose("source", "auto", "auto") || !panel.dirty) {
+                    fail("conflicting language draft was not retained"); return
                 }
                 if (!panel.dispatchAction("save")) { fail("stale draft did not reach conflict validation"); return }
                 stage++
