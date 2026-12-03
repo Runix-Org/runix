@@ -72,7 +72,7 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 	}
 	a.handle = cgo.NewHandle(a)
 	a.capture = C.runix_capture_new(C.uintptr_t(a.handle))
-	a.native = newNativeHotkeys(dispatch)
+	a.native = newNativeHotkeys()
 	a.timer = qt.NewQTimer2(engine.QObject)
 	a.timer.OnTimeout(func() {
 		if a.stopped || !a.recording || a.busy || !a.captureActive {
@@ -167,6 +167,20 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 	go func() {
 		defer close(a.done)
 		controller := hotkeysettings.NewController(a.native)
+		defer controller.Close()
+		controller.SetDispatcher(func(assignment hotkeysettings.Assignment,
+			activation hotkeysettings.ActivationContext, current func() bool,
+		) {
+			if activation.Phase != "pressed" {
+				return
+			}
+			mainthread.Start(func() {
+				if !a.stopped && current() {
+					dispatch(assignment, activation.Serial, current)
+				}
+			})
+		})
+		applyPending := false
 		executable, startupErr := os.Executable()
 		var startup *autostart.Manager
 		if startupErr == nil {
@@ -181,6 +195,12 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 				return
 			case event := <-a.native.Events():
 				snapshot = controller.Observe(ctx, event)
+			case completion := <-controller.Completions():
+				snapshot = controller.Complete(completion)
+				if applyPending && !snapshot.Pending {
+					command.Action = "apply"
+					applyPending = false
+				}
 			case command = <-a.commands:
 				switch command.Action {
 				case "autostart-on", "autostart-off":
@@ -203,6 +223,10 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 						command.Action = "apply"
 					}
 					snapshot = controller.Run(commandContext, command)
+					if command.Action == "apply" && snapshot.Pending {
+						applyPending = true
+						command.Action = ""
+					}
 				}
 			}
 			if startup != nil && startupState.Error == "" {
@@ -440,7 +464,9 @@ func (a *shortcutAdapter) keyEvent(event *qt.QEvent) bool {
 			return true
 		}
 		for _, assignment := range a.value.Assignments {
-			if assignment.Combination == combination && !sameHotkeyTarget(assignment, a.value.SelectedTarget) {
+			if assignment.Enabled && assignment.Preferred != nil &&
+				assignment.Preferred.Kind == waylandhotkey.TriggerKeyboard &&
+				assignment.Preferred.Keyboard == combination && !sameHotkeyTarget(assignment, a.value.SelectedTarget) {
 				a.recorderError = "This shortcut is assigned to " + a.targetTitle(assignment) +
 					". Remove it there first."
 				a.publish()

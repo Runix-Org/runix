@@ -7,28 +7,28 @@ import (
 
 func (s *controllerSuite) TestToggleChangesAndRemovalPreserveCommands() {
 	c, backend := newTestController(s.T())
-	toggle := Assignment{Action: "toggle", Combination: combo('p')}
-	command := Assignment{Action: "command", ProviderID: "runix", ItemID: "translate", Combination: combo('t')}
+	toggle := assigned("toggle", "", "", 'p')
+	command := assigned("command", "runix", "translate", 't')
 	_, err := c.store.saveAll([]Assignment{toggle, command})
 	s.Require().NoError(err)
 	c.observedFile = false
 	first, translation, replacement := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true},
 		&testBinding{id: 3, valid: true}
 	backend.results = []requestResult{{binding: first}, {binding: translation}, {binding: replacement}}
-	started := c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+	started := runComplete(c, context.Background(), UICommand{Action: "startup", Hidden: true})
 	s.Require().Len(started.Targets, 2)
 	s.Equal("active", started.Targets[0].Status)
 	s.Equal("active", started.Targets[1].Status)
 	s.True(saveCandidate(c, context.Background(), 'q').Completed)
 	s.Zero(translation.closed)
 	s.Equal(1, replacement.activated)
-	removed := c.Run(context.Background(), UICommand{Action: "remove"})
+	removed := runComplete(c, context.Background(), UICommand{Action: "remove"})
 	s.True(removed.Completed)
 	s.Nil(removed.Saved)
 	s.Equal([]Assignment{command}, removed.Assignments)
 	s.Zero(translation.closed)
 	s.Equal(1, replacement.closed)
-	late := c.Observe(context.Background(), Event{Kind: "revoked", Binding: first, Reason: 1})
+	late := c.Observe(context.Background(), Event{Kind: "revoked", BindingID: toggle.ID, Binding: first, Reason: 1})
 	s.Equal("active", late.Targets[0].Status)
 	s.False(late.Targets[0].CheckAgain)
 	persisted, _, err := c.store.readAll()
@@ -38,8 +38,8 @@ func (s *controllerSuite) TestToggleChangesAndRemovalPreserveCommands() {
 
 func (s *controllerSuite) TestRecorderRestoresOnlyActiveIntentAndCheckTargetsOneAssignment() {
 	c, backend := newTestController(s.T())
-	toggle := Assignment{Action: "toggle", Combination: combo('p')}
-	command := Assignment{Action: "command", ProviderID: "runix", ItemID: "translate", Combination: combo('t')}
+	toggle := assigned("toggle", "", "", 'p')
+	command := assigned("command", "runix", "translate", 't')
 	_, err := c.store.saveAll([]Assignment{toggle, command})
 	s.Require().NoError(err)
 	c.observedFile = false
@@ -51,16 +51,16 @@ func (s *controllerSuite) TestRecorderRestoresOnlyActiveIntentAndCheckTargetsOne
 		{binding: restored},
 		{binding: recovered},
 	}
-	started := c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+	started := runComplete(c, context.Background(), UICommand{Action: "startup", Hidden: true})
 	s.Require().Len(started.Targets, 2)
 	s.Equal("active", started.Targets[0].Status)
 	s.Equal("inactive", started.Targets[1].Status)
 	s.True(started.Targets[1].CheckAgain)
 	c.Run(context.Background(), UICommand{Action: "suspend"})
-	resumed := c.Run(context.Background(), UICommand{Action: "resume"})
+	resumed := runComplete(c, context.Background(), UICommand{Action: "resume"})
 	s.Len(backend.requests, 3, "recorder does not automatically retry denied assignments")
 	s.Contains(resumed.Targets[1].Error, "command denied")
-	checked := c.Run(context.Background(), UICommand{Action: "check", Target: command})
+	checked := runComplete(c, context.Background(), UICommand{Action: "check", Target: command})
 	s.Equal("active", checked.Status)
 	s.Len(backend.requests, 4)
 	s.Equal(command, backend.requestAssignments[3])
@@ -77,11 +77,11 @@ func (s *controllerSuite) TestSavedCandidateStaysUnselectedUntilRecordingEnds() 
 	c.Run(context.Background(), UICommand{Action: "suspend"})
 	target := Assignment{Action: "command", ProviderID: "runix", ItemID: "translate"}
 	c.Run(context.Background(), UICommand{Action: "candidate", Target: target, Combination: combo('t')})
-	saved := c.Run(context.Background(), UICommand{Action: "apply", Target: target})
+	saved := runComplete(c, context.Background(), UICommand{Action: "apply", Target: target})
 	s.True(saved.Completed)
 	s.True(saved.Suspended)
 	s.Zero(candidate.activated, "committed candidate cannot activate during recording")
-	resumed := c.Run(context.Background(), UICommand{Action: "resume"})
+	resumed := runComplete(c, context.Background(), UICommand{Action: "resume"})
 	s.False(resumed.Suspended)
 	s.Equal(1, candidate.activated)
 	s.Equal(1, restored.activated)
@@ -90,12 +90,12 @@ func (s *controllerSuite) TestSavedCandidateStaysUnselectedUntilRecordingEnds() 
 
 func (s *controllerSuite) TestSelectTargetClearsCandidateWithoutWritingOrRegistering() {
 	c, backend := newTestController(s.T())
-	saved := Assignment{Action: "toggle", Combination: combo('p')}
+	saved := assigned("toggle", "", "", 'p')
 	_, err := c.store.saveAll([]Assignment{saved})
 	s.Require().NoError(err)
 	c.observedFile = false
 	backend.results = []requestResult{{binding: &testBinding{id: 1, valid: true}}}
-	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+	runComplete(c, context.Background(), UICommand{Action: "startup", Hidden: true})
 	c.Run(context.Background(), UICommand{Action: "candidate", Combination: combo('q')})
 	target := Assignment{Action: "command", ProviderID: "runix", ItemID: "translate"}
 	selected := c.Run(context.Background(), UICommand{Action: "select", Target: target})
@@ -113,17 +113,18 @@ func (s *controllerSuite) TestSelectTargetClearsCandidateWithoutWritingOrRegiste
 
 func (s *controllerSuite) TestDuplicateCandidateNamesOwnerAndApplyDoesNotRequest() {
 	c, backend := newTestController(s.T())
-	owner := Assignment{Action: "command", ProviderID: "runix", ItemID: "translate", Combination: combo('t')}
+	owner := assigned("command", "runix", "translate", 't')
 	_, err := c.store.saveAll([]Assignment{owner})
 	s.Require().NoError(err)
 	c.observedFile = false
 	backend.results = []requestResult{{binding: &testBinding{id: 1, valid: true}}}
-	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+	runComplete(c, context.Background(), UICommand{Action: "startup", Hidden: true})
 	target := Assignment{Action: "toggle"}
 	conflict := c.Run(context.Background(), UICommand{Action: "candidate", Target: target, Combination: combo('t')})
 	s.False(conflict.CanSave)
 	s.Equal("invalid", conflict.CandidateStatus)
 	s.Contains(conflict.CandidateError, "This shortcut is assigned to Translate.")
+	s.Equal(owner.ID, conflict.ConflictOwner)
 	s.Len(backend.requests, 1)
 	candidate := combo('t')
 	c.snapshot.Candidate = &candidate
@@ -150,7 +151,7 @@ func (s *controllerSuite) TestRevocationAtCommitRetainsIntentWithoutClaimingActi
 	s.False(actual.Completed)
 	s.Equal("inactive", actual.Status)
 	s.Require().NotNil(actual.Saved)
-	s.Equal(uint32('p'), actual.Saved.Keysym)
+	s.Equal(uint32('p'), actual.Saved.Preferred.Keyboard.Keysym)
 	s.Contains(actual.Error, "saved")
 	s.Zero(candidate.activated)
 	persisted, _, err := c.store.readAll()

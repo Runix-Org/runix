@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"runix/internal/hotkeysettings"
-	"runix/internal/waylandhotkey"
 
 	"github.com/stretchr/testify/suite"
 )
@@ -16,60 +15,80 @@ type nativeHotkeySuite struct{ suite.Suite }
 
 func TestNativeHotkeySuite(t *testing.T) { suite.Run(t, new(nativeHotkeySuite)) }
 
-func (s *nativeHotkeySuite) TestDispatchUsesExactBindingAndIgnoresRevokedOrClosedCallbacks() {
-	var dispatched []hotkeysettings.Assignment
-	var serials []uint32
-	var guards []func() bool
+func (s *nativeHotkeySuite) TestEventsUseExactBindingAndIgnoreRevokedOrClosedCallbacks() {
 	n := &nativeHotkeys{
 		bindings: make(map[uint64]*nativeBinding),
-		events:   make(chan hotkeysettings.Event, 64),
-		dispatch: func(a hotkeysettings.Assignment, serial uint32, guard func() bool) {
-			dispatched = append(dispatched, a)
-			serials = append(serials, serial)
-			guards = append(guards, guard)
-		},
+		events:   make(chan hotkeysettings.Event, nativeEventCapacity),
 	}
-	first := &nativeBinding{owner: n, id: 1, assignment: hotkeysettings.Assignment{
-		Action: "toggle", Combination: waylandhotkey.Combination{Keysym: 'x'},
-	}}
+	first := &nativeBinding{owner: n, id: 1, assignment: hotkeysettings.Assignment{Action: "toggle"}}
 	second := &nativeBinding{owner: n, id: 2, assignment: hotkeysettings.Assignment{
 		Action: "command", ProviderID: "runix", ItemID: "translate",
-		Combination: waylandhotkey.Combination{Keysym: 'y'},
 	}}
+	first.assignment.ID = first.assignment.BindingID()
+	second.assignment.ID = second.assignment.BindingID()
 	first.valid.Store(true)
 	second.valid.Store(true)
 	n.bindings[first.id] = first
 	n.bindings[second.id] = second
 
-	nativeHotkeyEvent(n, first.id, 4, 9, "")
-	nativeHotkeyEvent(n, second.id, 4, 10, "")
-	s.Empty(dispatched, "candidate presses do not activate unselected registrations")
+	nativeHotkeyEvent(n, first.id, 4, 9, "", 1)
+	nativeHotkeyEvent(n, second.id, 4, 10, "", 2)
+	s.Empty(n.events, "candidate presses do not activate unselected registrations")
 	first.selected.Store(true)
 	second.selected.Store(true)
-	nativeHotkeyEvent(n, first.id, 4, 11, "")
-	nativeHotkeyEvent(n, second.id, 4, 12, "")
-	s.Equal([]hotkeysettings.Assignment{first.assignment, second.assignment}, dispatched)
-	s.Equal([]uint32{11, 12}, serials)
-	s.True(guards[0]())
-	s.True(guards[1]())
+	nativeHotkeyEvent(n, first.id, 4, 11, "", 3)
+	nativeHotkeyEvent(n, second.id, 4, 12, "", 4)
+	a, b := <-n.events, <-n.events
+	s.Equal(first.assignment.BindingID(), a.BindingID)
+	s.Equal(second.assignment.BindingID(), b.BindingID)
+	s.Same(first, a.Binding)
+	s.Same(second, b.Binding)
+	s.Equal("pressed", a.Phase)
+	s.Equal(uint32(11), a.Context.Serial)
+	s.Equal(uint64(3), a.Timestamp)
+	nativeHotkeyEvent(n, first.id, 5, 13, "", 5)
+	release := <-n.events
+	s.Equal("released", release.Phase)
+	s.Equal(a.BindingID, release.BindingID)
 
-	nativeHotkeyEvent(n, first.id, 3, 0, "revoked")
-	s.False(guards[0](), "revocation invalidates only the revoked registration")
-	s.True(guards[1]())
-	count := len(dispatched)
-	nativeHotkeyEvent(n, first.id, 4, 12, "")
-	s.Len(dispatched, count, "late callbacks for a revoked registration are ignored")
+	nativeHotkeyEvent(n, first.id, 3, 0, "revoked", 0)
+	s.False(first.Valid())
+	s.True(second.Valid())
+	s.Equal("revoked", (<-n.events).Kind)
+	nativeHotkeyEvent(n, first.id, 4, 12, "", 6)
+	s.Empty(n.events, "late callbacks for a revoked registration are ignored")
 
-	second.invalidate() // Close invalidates synchronously before its GUI closure runs.
-	nativeHotkeyEvent(n, second.id, 1, 0, "")
+	second.invalidate()
+	nativeHotkeyEvent(n, second.id, 1, 0, "", 0)
 	s.False(second.Valid(), "a late bound event cannot resurrect a closed registration")
-	nativeHotkeyEvent(n, second.id, 4, 13, "")
-	s.Len(dispatched, count, "late callbacks for a closed registration are ignored")
+	nativeHotkeyEvent(n, second.id, 4, 13, "", 7)
+	s.Empty(n.events, "late callbacks for a closed registration are ignored")
 	delete(n.bindings, second.id)
-
 	n.stopped = true
-	nativeHotkeyEvent(n, second.id, 4, 14, "")
-	s.Len(dispatched, count, "shutdown suppresses callbacks")
+	nativeHotkeyEvent(n, second.id, 4, 14, "", 8)
+	s.Empty(n.events, "shutdown suppresses callbacks")
+}
+
+func (s *nativeHotkeySuite) TestBusyOwnerDoesNotQueueRepeatActivationsOrLoseRelease() {
+	n := &nativeHotkeys{
+		bindings: make(map[uint64]*nativeBinding),
+		events:   make(chan hotkeysettings.Event, nativeEventCapacity),
+	}
+	binding := &nativeBinding{owner: n, id: 1, assignment: hotkeysettings.Assignment{Action: "toggle"}}
+	binding.valid.Store(true)
+	binding.selected.Store(true)
+	n.bindings[1] = binding
+	for range 1000 {
+		nativeHotkeyEvent(n, 1, 4, 1, "", 1)
+		nativeHotkeyEvent(n, 1, 5, 2, "", 2)
+	}
+	s.Require().Len(n.events, 2)
+	s.Equal("pressed", (<-n.events).Phase)
+	// The press has reached the owner, but its release still waits in the queue.
+	nativeHotkeyEvent(n, 1, 4, 3, "", 3)
+	nativeHotkeyEvent(n, 1, 5, 4, "", 4)
+	s.Require().Len(n.events, 1)
+	s.Equal("released", (<-n.events).Phase)
 }
 
 func (s *nativeHotkeySuite) TestRevocationsSurviveAvailabilityCoalescing() {
@@ -84,10 +103,10 @@ func (s *nativeHotkeySuite) TestRevocationsSurviveAvailabilityCoalescing() {
 		n.bindings[binding.id] = binding
 	}
 	for id := range 32 {
-		nativeHotkeyEvent(n, uint64(id+1), 3, 7, "revoked")
+		nativeHotkeyEvent(n, uint64(id+1), 3, 7, "revoked", 0)
 	}
 	for availability := range 100 {
-		nativeHotkeyEvent(n, 0, 0, uint32(availability%2), "")
+		nativeHotkeyEvent(n, 0, 0, uint32(availability%2), "", 0)
 	}
 	s.Len(n.events, 33, "32 revocations and one latest availability fit the bounded queue")
 	for range 32 {
@@ -107,14 +126,14 @@ func (s *nativeHotkeySuite) TestClosedRevocationGenerationsArePruned() {
 		binding := &nativeBinding{owner: n, id: uint64(id + 1)}
 		binding.valid.Store(true)
 		n.bindings[binding.id] = binding
-		nativeHotkeyEvent(n, binding.id, 3, 5, "old revoke")
+		nativeHotkeyEvent(n, binding.id, 3, 5, "old revoke", 0)
 		binding.invalidate()
 		delete(n.bindings, binding.id)
 	}
 	live := &nativeBinding{owner: n, id: 101}
 	live.valid.Store(true)
 	n.bindings[live.id] = live
-	nativeHotkeyEvent(n, live.id, 3, 9, "live revoke")
+	nativeHotkeyEvent(n, live.id, 3, 9, "live revoke", 0)
 	s.Len(n.events, 1, "closed generations do not consume the bounded event queue")
 	event := <-n.events
 	s.Same(live, event.Binding)
@@ -133,4 +152,20 @@ func (s *nativeHotkeySuite) TestMockCompositorEvents() {
 	s.Require().NoError(err, "%s", output)
 	output, err = exec.CommandContext(s.T().Context(), binary).CombinedOutput()
 	s.Require().NoError(err, "%s", output)
+}
+
+func (s *nativeHotkeySuite) TestDenialEnumsProduceTypedNoninteractiveOutcomes() {
+	for reason, expected := range []hotkeysettings.OperationResult{
+		hotkeysettings.ResultConflict, hotkeysettings.ResultDenied,
+		hotkeysettings.ResultUnsupported, hotkeysettings.ResultError,
+	} {
+		n := &nativeHotkeys{bindings: make(map[uint64]*nativeBinding)}
+		binding := &nativeBinding{owner: n, id: 1, reply: make(chan error, 1)}
+		n.bindings[1] = binding
+		nativeHotkeyEvent(n, 1, 2, uint32(reason), "arbitrary advisory text", 0)
+		var outcome *hotkeysettings.OperationError
+		s.Require().ErrorAs(<-binding.reply, &outcome)
+		s.Equal(expected, outcome.Result)
+		s.False(outcome.Interactive, "native denial must not imply cancelled user consent")
+	}
 }

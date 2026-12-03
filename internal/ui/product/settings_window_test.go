@@ -60,8 +60,12 @@ func (s *settingsWindowSuite) runSettingsWindow(driver string) {
 	s.Require().NoError(os.MkdirAll(config, 0o700))
 	s.Require().NoError(os.WriteFile(filepath.Join(config, "config.json"),
 		[]byte(`{"shortcut_onboarding_dismissed":true}`), 0o600))
-	const assignments = `{"version":3,"assignments":[{"action":"toggle","keysym":106,"modifiers":14},` +
-		`{"action":"command","keysym":107,"modifiers":14,"provider_id":"runix","item_id":"translate"}]}`
+	const assignments = `{"version":4,"assignments":[{"id":"runix:toggle","action":"toggle",` +
+		`"preferred":{"kind":"keyboard","keyboard":{"keysym":106,"modifiers":14}},` +
+		`"enabled":true,"activation":"press"},{"id":"runix:command:5:runix:9:translate",` +
+		`"action":"command","provider_id":"runix","item_id":"translate",` +
+		`"preferred":{"kind":"keyboard","keyboard":{"keysym":107,"modifiers":14}},` +
+		`"enabled":true,"activation":"press"}]}`
 	if driver == hotkeyRoutesDriver {
 		s.Require().NoError(os.WriteFile(filepath.Join(config, "hotkeys.json"), []byte(assignments), 0o600))
 	}

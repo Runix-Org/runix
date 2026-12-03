@@ -1,0 +1,605 @@
+package hotkeysettings
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+
+	"runix/internal/waylandhotkey"
+)
+
+// A lease invalidates already-posted GUI work without reading owner-thread maps.
+type activationLease struct{ valid atomic.Bool }
+
+func newActivationLease() *activationLease {
+	lease := &activationLease{}
+	lease.valid.Store(true)
+	return lease
+}
+
+func (c *Controller) terminate(a Assignment, runtime *targetRuntime) {
+	if runtime.lease != nil {
+		runtime.lease.valid.Store(false)
+		runtime.lease = nil
+	}
+	if held, ok := c.held[a.ID]; ok {
+		delete(c.held, a.ID)
+		held.Phase, held.Opaque = "released", nil
+		if c.dispatch != nil {
+			c.dispatch(a, held, func() bool { return false })
+		}
+	}
+}
+
+func (c *Controller) retire(a Assignment, runtime *targetRuntime) {
+	c.terminate(a, runtime)
+	if runtime.binding != nil {
+		runtime.binding.Close()
+		runtime.binding = nil
+	}
+	runtime.effective, runtime.description = nil, ""
+	runtime.state = ResultUnassigned
+}
+
+func (c *Controller) closeBindings() {
+	for _, a := range c.assignments {
+		c.retire(a, c.state(a))
+	}
+}
+
+func (c *Controller) Close() {
+	if c.closed {
+		return
+	}
+	c.cancelPending(nil, true)
+	c.closed = true
+	c.generation++
+	close(c.done)
+	c.closeBindings()
+}
+
+func (c *Controller) cancelPending(target *Assignment, consent bool) {
+	for id, request := range c.pending {
+		if target != nil && !sameTarget(request.a, *target) && !request.system {
+			continue
+		}
+		delete(c.pending, id)
+		request.cancel()
+		if consent && request.system && request.action != "configure" {
+			c.gateSet(request, ResultCancelled)
+		}
+		runtime := c.state(request.a)
+		runtime.lastResult = ResultCancelled
+		if runtime.binding == nil && runtime.lease == nil {
+			runtime.state = ResultCancelled
+		}
+	}
+}
+
+// Calls serialize outside the owner. Cancellation remains observable even when a
+// backend is slow to return; any late binding is closed by the delivery owner.
+func (c *Controller) begin(ctx context.Context, a Assignment, action string,
+	proposed []Assignment, old Assignment, found bool,
+) {
+	if c.closed || c.backend == nil {
+		c.fail("Global shortcuts are unavailable.")
+		return
+	}
+	system := c.Capabilities().Ownership == SystemManaged
+	if system {
+		c.cancelPending(nil, false)
+	} else {
+		c.cancelPending(&a, false)
+	}
+	c.nextRequest++
+	id := c.nextRequest
+	requestCtx, cancel := context.WithCancel(ctx)
+	request := pendingRequest{
+		ctx: requestCtx, cancel: cancel, a: a, action: action,
+		proposed: proposed, old: old, found: found, revision: c.state(a).revision,
+		generation: c.generation, collection: c.revision, system: system, baseError: c.snapshot.Error,
+	}
+	var desired []Assignment
+	if system && action != "configure" {
+		source := proposed
+		if source == nil {
+			source = c.assignments
+		}
+		desired = make([]Assignment, 0, len(source))
+		for _, candidate := range source {
+			runtime := c.state(candidate)
+			authorized := action == "apply" && sameTarget(candidate, a)
+			if candidate.Enabled && candidate.RetryReason == "" && (authorized || !runtime.revoked && !runtime.retry) {
+				desired = append(desired, candidate)
+			}
+		}
+		// Reconciliation may replace the whole session. Stop local dispatch before it.
+		c.closeBindings()
+	}
+	c.pending[id] = request
+	previous, next := c.tail, make(chan struct{})
+	c.tail = next
+	backend := c.backend
+	done, completions := c.done, c.completions
+	var once sync.Once
+	deliver := func(completion Completion) {
+		sent := false
+		once.Do(func() {
+			select {
+			case completions <- completion:
+				sent = true
+			case <-done:
+			}
+		})
+		if !sent && completion.Binding != nil {
+			completion.Binding.Close()
+		}
+	}
+	go func() {
+		select {
+		case <-requestCtx.Done():
+			deliver(Completion{RequestID: id, Err: requestCtx.Err()})
+		case <-done:
+		}
+	}()
+	go func() {
+		defer close(next)
+		select {
+		case <-previous:
+		case <-requestCtx.Done():
+			return
+		case <-done:
+			return
+		}
+		if requestCtx.Err() != nil {
+			return
+		}
+		completion := Completion{RequestID: id}
+		if system {
+			manager, ok := backend.(SystemBackend)
+			if !ok {
+				completion.Err = &OperationError{
+					Result: ResultUnsupported, Message: "System shortcut management is unavailable.",
+				}
+			} else if action == "configure" {
+				completion.Err = manager.Configure(requestCtx)
+			} else {
+				completion.Results, completion.Err = manager.Reconcile(requestCtx, desired)
+			}
+		} else {
+			manager, ok := backend.(ApplicationBackend)
+			if !ok {
+				completion.Err = &OperationError{
+					Result: ResultUnsupported, Message: "Application shortcut management is unavailable.",
+				}
+			} else {
+				completion.Binding, completion.Err = manager.Request(requestCtx, a)
+			}
+		}
+		deliver(completion)
+	}()
+}
+
+func (c *Controller) eligible(assignments []Assignment) []Assignment {
+	result := make([]Assignment, 0, len(assignments))
+	for _, a := range assignments {
+		runtime := c.state(a)
+		if a.Enabled && a.RetryReason == "" && !runtime.revoked && !runtime.retry {
+			result = append(result, a)
+		}
+	}
+	return result
+}
+
+func resultFor(err error) OperationResult {
+	if errors.Is(err, context.Canceled) {
+		return ResultCancelled
+	}
+	var operation *OperationError
+	if errors.As(err, &operation) {
+		return operation.Result
+	}
+	var unsupported *waylandhotkey.UnsupportedError
+	if errors.As(err, &unsupported) {
+		return ResultUnsupported
+	}
+	return ResultError
+}
+
+func (c *Controller) failed(request pendingRequest, err error) {
+	result := resultFor(err)
+	runtime := c.state(request.a)
+	runtime.lastResult, runtime.err = result, err.Error()
+	active := runtime.binding != nil && runtime.binding.Valid() || runtime.lease != nil && runtime.lease.valid.Load()
+	if !active {
+		runtime.state = result
+	}
+	if request.action == "apply" {
+		c.snapshot.CandidateStatus, c.snapshot.CandidateError = string(result), err.Error()
+	} else if request.action != "configure" {
+		runtime.retry = true
+	}
+	interactive := request.system
+	var operation *OperationError
+	if errors.As(err, &operation) {
+		interactive = operation.Interactive
+	}
+	if interactive && request.action != "configure" && (result == ResultCancelled || result == ResultDenied) {
+		c.gateSet(request, result)
+	}
+	message := err.Error()
+	if request.action == "restore" && request.baseError != "" {
+		message = request.baseError + " Could not restore the saved shortcut: " + message
+	}
+	// A failed consent write is more important than the backend advisory.
+	if runtime.gateError != "" {
+		message += " " + runtime.gateError
+	}
+	c.fail(message)
+}
+
+func (c *Controller) Complete(completion Completion) UISnapshot {
+	request, ok := c.pending[completion.RequestID]
+	if !ok {
+		if completion.Binding != nil {
+			completion.Binding.Close()
+		}
+		return c.view()
+	}
+	delete(c.pending, completion.RequestID)
+	defer request.cancel()
+	stale := request.generation != c.generation || request.revision != c.state(request.a).revision ||
+		request.system && request.collection != c.revision ||
+		request.action == "apply" && !sameTarget(request.a, c.selectedTarget)
+	if stale {
+		if completion.Binding != nil {
+			completion.Binding.Close()
+		}
+		return c.view()
+	}
+	if err := request.ctx.Err(); err != nil {
+		if completion.Binding != nil {
+			completion.Binding.Close()
+		}
+		c.failed(request, err)
+		return c.view()
+	}
+	if completion.Err != nil {
+		if completion.Binding != nil {
+			completion.Binding.Close()
+		}
+		c.failed(request, completion.Err)
+		return c.view()
+	}
+	if request.system {
+		c.completeSystem(request, completion)
+		return c.view()
+	}
+	binding := completion.Binding
+	if binding == nil || !binding.Valid() {
+		if binding != nil {
+			binding.Close()
+		}
+		c.failed(request, errors.New("the backend did not confirm an active shortcut"))
+		return c.view()
+	}
+	if !c.unchangedFile() {
+		binding.Close()
+		return c.view()
+	}
+	if request.action == "apply" {
+		// Rebase this target on current intent; independent targets may have completed.
+		proposed := c.withAssignment(request.a)
+		if owner, conflict := c.ownerFor(request.a); conflict {
+			binding.Close()
+			c.conflict(request.a, owner)
+			return c.view()
+		}
+		if !request.found || !assignmentsEqual(request.old, request.a) {
+			committed, err := c.save(proposed)
+			if !committed {
+				binding.Close()
+				c.fail("Could not save shortcut: " + err.Error())
+				return c.view()
+			}
+			if err != nil {
+				c.fail("Shortcut was saved, but durability could not be confirmed: " + err.Error())
+			}
+			if c.invalid {
+				binding.Close()
+				return c.view()
+			}
+		}
+	}
+	runtime := c.state(request.a)
+	c.retire(request.a, runtime)
+	runtime.binding, runtime.err, runtime.retry, runtime.revoked = binding, "", false, false
+	runtime.state, runtime.lastResult = ResultActive, ResultActive
+	runtime.effective, runtime.description = request.a.Preferred, completion.Description
+	if completion.Effective != nil {
+		runtime.effective = completion.Effective
+	}
+	runtime.restore = c.suspended
+	c.available = true
+	if !binding.Valid() {
+		c.retire(request.a, runtime)
+		runtime.retry, runtime.state, runtime.lastResult = true, ResultRevoked, ResultRevoked
+		c.gate(request.a, ResultRevoked)
+		c.fail("The shortcut was saved, but the binding was revoked before activation.")
+		return c.view()
+	}
+	runtime.lease = newActivationLease()
+	if !c.suspended {
+		binding.Activate()
+	}
+	if request.action == "apply" {
+		c.snapshot.Completed, c.snapshot.CandidateStatus = true, "active"
+		c.snapshot.Onboarding, c.snapshot.CanSave = false, false
+	}
+	return c.view()
+}
+
+func (c *Controller) completeSystem(request pendingRequest, completion Completion) {
+	if request.action == "configure" {
+		c.snapshot.Completed = true
+		c.state(request.a).lastResult = ResultRegistered
+		return
+	}
+	if !c.unchangedFile() {
+		return
+	}
+	if request.action == "apply" {
+		committed, err := c.save(request.proposed)
+		if !committed {
+			c.fail("Could not save shortcut: " + err.Error())
+			return
+		}
+		if err != nil {
+			c.fail("Shortcut was saved, but durability could not be confirmed: " + err.Error())
+		}
+		if c.invalid {
+			return
+		}
+		runtime := c.state(request.a)
+		runtime.revoked, runtime.retry = false, false
+	}
+	// Missing IDs are distinct from registered IDs with no description.
+	for _, a := range c.assignments {
+		if !a.Enabled || a.RetryReason != "" {
+			continue
+		}
+		runtime := c.state(a)
+		runtime.state, runtime.lastResult = ResultUnassigned, ResultUnassigned
+		runtime.effective, runtime.description = nil, ""
+		runtime.retry = true
+	}
+	for _, result := range completion.Results {
+		c.applySystemResult(result, false)
+	}
+	for _, a := range c.assignments {
+		runtime := c.state(a)
+		if runtime.state == ResultDenied || runtime.state == ResultCancelled || runtime.state == ResultRevoked {
+			c.gate(a, runtime.state)
+		}
+	}
+	c.available = true
+	c.snapshot.Completed = request.action == "apply"
+	c.snapshot.Onboarding, c.snapshot.CanSave = false, false
+}
+
+func (c *Controller) applySystemResult(result BindingResult, changed bool) {
+	for _, a := range c.assignments {
+		if a.ID != result.ID || !a.Enabled || a.RetryReason != "" {
+			continue
+		}
+		runtime := c.state(a)
+		if runtime.revoked || changed && (result.Generation == 0 || result.Generation != runtime.eventGeneration) {
+			return
+		}
+		c.retire(a, runtime)
+		state := result.Status
+		if state == "" {
+			state = ResultRegistered
+		}
+		runtime.state, runtime.lastResult = state, state
+		runtime.effective, runtime.description, runtime.eventGeneration =
+			result.Effective, result.Description, result.Generation
+		runtime.retry = state != ResultActive && state != ResultRegistered
+		runtime.err = ""
+		runtime.conflictOwner = result.ConflictOwner
+		if result.Error != nil {
+			runtime.err = result.Error.Error()
+			runtime.lastResult = resultFor(result.Error)
+		}
+		if state == ResultRegistered || state == ResultActive {
+			runtime.lease = newActivationLease()
+		}
+		return
+	}
+}
+
+func (c *Controller) gateSet(request pendingRequest, reason OperationResult) {
+	if request.system && request.action != "configure" {
+		source := request.proposed
+		if source == nil {
+			source = c.assignments
+		}
+		// Only previously committed intent can be retried after restart.
+		for _, a := range source {
+			if saved, found := c.assignmentFor(a); found && saved.Enabled {
+				c.gate(saved, reason)
+			}
+		}
+	} else if saved, found := c.assignmentFor(request.a); found {
+		c.gate(saved, reason)
+	}
+}
+
+func (c *Controller) gate(a Assignment, reason OperationResult) {
+	runtime := c.state(a)
+	c.retire(a, runtime)
+	runtime.revoked, runtime.retry, runtime.restore = true, true, false
+	runtime.state, runtime.lastResult = reason, reason
+	runtime.revision++
+	c.cancelPending(&a, false)
+	a.RetryReason = string(reason)
+	proposed := c.withAssignment(a)
+	committed, err := c.save(proposed)
+	if !committed || err != nil {
+		if err == nil {
+			err = errors.New("the retry requirement was not saved")
+		}
+		runtime.gateError = "Could not save the shortcut retry requirement: " + err.Error()
+		c.fail(runtime.gateError)
+	} else {
+		runtime.gateError = ""
+	}
+}
+
+func (c *Controller) bindSaved(ctx context.Context, a Assignment) {
+	runtime := c.state(a)
+	if c.closed || c.invalid || runtime.revoked || runtime.retry || a.RetryReason != "" ||
+		c.suspended || !a.Enabled {
+		return
+	}
+	if c.Capabilities().Ownership == SystemManaged {
+		c.begin(ctx, a, "reconcile", c.assignments, Assignment{}, false)
+		return
+	}
+	if a.Preferred == nil {
+		runtime.state = ResultUnassigned
+		return
+	}
+	if runtime.binding != nil && runtime.binding.Valid() {
+		runtime.binding.Activate()
+		runtime.restore = false
+		return
+	}
+	for _, request := range c.pending {
+		if sameTarget(request.a, a) {
+			return
+		}
+	}
+	if runtime.binding != nil {
+		c.retire(a, runtime)
+	}
+	c.begin(ctx, a, "bind", nil, Assignment{}, false)
+}
+
+func (c *Controller) reconcile(ctx context.Context, action string) {
+	if c.closed || c.invalid {
+		return
+	}
+	c.begin(ctx, c.selectedTarget, action, c.assignments, Assignment{}, false)
+}
+
+func (c *Controller) Observe(ctx context.Context, event Event) UISnapshot {
+	if c.closed {
+		return c.view()
+	}
+	switch event.Kind {
+	case "activation":
+		c.activation(event)
+	case "changed":
+		if c.Capabilities().Ownership == SystemManaged {
+			for _, result := range event.Results {
+				c.applySystemResult(result, true)
+			}
+		}
+	case "available":
+		wasAvailable := c.available
+		c.available = event.Available
+		if !event.Available {
+			c.generation++
+			c.cancelPending(nil, false)
+			c.closeBindings()
+			for _, runtime := range c.states {
+				if !runtime.revoked {
+					runtime.state = ResultUnavailable
+				}
+				runtime.restore = false
+			}
+			message := event.Message
+			if message == "" {
+				message = "This session does not provide global shortcuts."
+			}
+			c.fail(message)
+		} else if !wasAvailable && c.loaded && !c.invalid {
+			if c.Capabilities().Ownership == SystemManaged {
+				if len(c.eligible(c.assignments)) > 0 {
+					c.reconcile(ctx, "reconcile")
+				}
+			} else {
+				for _, a := range c.assignments {
+					c.bindSaved(ctx, a)
+				}
+			}
+		}
+	case "revoked":
+		for _, a := range c.assignments {
+			if a.ID != event.BindingID {
+				continue
+			}
+			runtime := c.state(a)
+			if c.Capabilities().Ownership == SystemManaged {
+				if event.Generation == 0 || event.Generation != runtime.eventGeneration || runtime.lease == nil {
+					break
+				}
+			} else if event.Binding == nil || runtime.binding != event.Binding {
+				break
+			}
+			runtime.err = revocationMessage(event.Reason, event.Message)
+			c.gate(a, ResultRevoked)
+			if runtime.gateError == "" {
+				c.fail(runtime.err)
+			}
+			break
+		}
+	}
+	return c.view()
+}
+
+func (c *Controller) activation(event Event) {
+	if event.Phase != "pressed" && event.Phase != "released" || c.suspended {
+		return
+	}
+	for _, a := range c.assignments {
+		if a.ID != event.BindingID || !a.Enabled || a.RetryReason != "" {
+			continue
+		}
+		runtime := c.state(a)
+		lease := runtime.lease
+		if runtime.revoked || lease == nil || !lease.valid.Load() {
+			return
+		}
+		binding := runtime.binding
+		if c.Capabilities().Ownership == SystemManaged {
+			if event.Generation == 0 || event.Generation != runtime.eventGeneration {
+				return
+			}
+		} else if binding == nil || binding != event.Binding || !binding.Valid() {
+			return
+		}
+		activation := event.Context
+		activation.Phase, activation.Timestamp = event.Phase, event.Timestamp
+		if event.Phase == "pressed" {
+			if _, held := c.held[a.ID]; held {
+				return
+			}
+			held := activation
+			held.Opaque = nil
+			c.held[a.ID] = held
+			runtime.state = ResultActive
+		} else {
+			if _, held := c.held[a.ID]; !held {
+				return
+			}
+			delete(c.held, a.ID)
+		}
+		if c.dispatch != nil {
+			c.dispatch(a, activation, func() bool { return lease.valid.Load() && (binding == nil || binding.Valid()) })
+		}
+		return
+	}
+}

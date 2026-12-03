@@ -10,7 +10,7 @@
 #include <string>
 #include <unordered_map>
 
-extern "C" void runixHotkeyEvent(uintptr_t, uint64_t, int, uint32_t, const char *);
+extern "C" void runixHotkeyEvent(uintptr_t, uint64_t, int, uint32_t, const char *, uint32_t);
 
 namespace {
 // Minimal vicinae-hotkey-v1 wire definitions, wire-compatible with upstream and
@@ -64,8 +64,8 @@ struct Native {
     std::string activationToken;
     std::unordered_map<uint64_t, Binding *> bindings;
 };
-void event(Native *n, uint64_t id, int kind, uint32_t reason = 0, const char *message = "") {
-    runixHotkeyEvent(n->handle, id, kind, reason, message);
+void event(Native *n, uint64_t id, int kind, uint32_t reason = 0, const char *message = "", uint32_t timestamp = 0) {
+    runixHotkeyEvent(n->handle, id, kind, reason, message, timestamp);
 }
 void bound(void *data, wl_proxy *) {
     auto *b = static_cast<Binding *>(data);
@@ -84,14 +84,17 @@ void revoked(void *data, wl_proxy *, uint32_t reason, const char *message) {
     b->selected = false;
     event(b->owner, b->id, 3, reason, message);
 }
-void pressed(void *data, wl_proxy *, uint32_t serial, uint32_t) {
+void pressed(void *data, wl_proxy *, uint32_t serial, uint32_t timestamp) {
     auto *b = static_cast<Binding *>(data);
     if (!b->bound || b->pressed) return;
     b->pressed = true;
-    if (b->selected) event(b->owner, b->id, 4, serial);
+    if (b->selected) event(b->owner, b->id, 4, serial, "", timestamp);
 }
-void released(void *data, wl_proxy *, uint32_t, uint32_t) {
-    static_cast<Binding *>(data)->pressed = false;
+void released(void *data, wl_proxy *, uint32_t serial, uint32_t timestamp) {
+    auto *b = static_cast<Binding *>(data);
+    const bool held = b->pressed;
+    b->pressed = false;
+    if (held && b->bound && b->selected) event(b->owner, b->id, 5, serial, "", timestamp);
 }
 struct HotkeyListener {
     void (*bound)(void *, wl_proxy *);

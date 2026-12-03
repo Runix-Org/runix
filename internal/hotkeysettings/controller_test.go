@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -27,22 +28,26 @@ func (b *testBinding) Valid() bool { return b.valid }
 func (b *testBinding) Activate()   { b.activated++ }
 func (b *testBinding) Close()      { b.closed++; b.valid = false }
 
-type (
-	requestResult struct {
-		binding Binding
-		err     error
-	}
-	testBackend struct {
-		results            []requestResult
-		requests           []waylandhotkey.Combination
-		requestAssignments []Assignment
-		afterRequest       func()
-		events             chan Event
-	}
-)
+type requestResult struct {
+	binding Binding
+	err     error
+}
+
+type testBackend struct {
+	mu                 sync.Mutex
+	results            []requestResult
+	requests           []waylandhotkey.Combination
+	requestAssignments []Assignment
+	afterRequest       func()
+	events             chan Event
+}
 
 func (b *testBackend) Request(ctx context.Context, assignment Assignment) (Binding, error) {
-	b.requests = append(b.requests, assignment.Combination)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if assignment.Preferred != nil {
+		b.requests = append(b.requests, assignment.Preferred.Keyboard)
+	}
 	b.requestAssignments = append(b.requestAssignments, assignment)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -57,6 +62,14 @@ func (b *testBackend) Request(ctx context.Context, assignment Assignment) (Bindi
 	b.results = b.results[1:]
 	return r.binding, r.err
 }
+
+func (b *testBackend) Capabilities() Capabilities {
+	return Capabilities{
+		Ownership: ApplicationManaged, Keyboard: true, PressRelease: true,
+		StructuredConflict: true, RecorderSuspends: true,
+	}
+}
+
 func (b *testBackend) Events() <-chan Event { return b.events }
 
 func newTestController(t *testing.T) (*Controller, *testBackend) {
@@ -65,7 +78,10 @@ func newTestController(t *testing.T) (*Controller, *testBackend) {
 	t.Setenv("XDG_CONFIG_HOME", root)
 	backend := &testBackend{events: make(chan Event, 8)}
 	c := NewController(backend)
-	c.store = store{path: filepath.Join(root, "runix", "hotkeys.json"), write: durableWrite}
+	t.Cleanup(c.Close)
+	c.store = store{
+		path: filepath.Join(root, "runix", "hotkeys.json"), write: durableWrite, writeExpected: durableWriteExpected,
+	}
 	c.refresh()
 	return c, backend
 }
@@ -74,9 +90,37 @@ func combo(key uint32) waylandhotkey.Combination {
 	return waylandhotkey.Combination{Keysym: key, Modifiers: waylandhotkey.Super}
 }
 
+func assigned(action, provider, item string, key uint32) Assignment {
+	trigger := waylandhotkey.Trigger{Kind: waylandhotkey.TriggerKeyboard, Keyboard: combo(key)}
+	assignment := Assignment{
+		Action: action, ProviderID: provider, ItemID: item,
+		Preferred: &trigger, Enabled: true, Activation: "press",
+	}
+	assignment.ID = assignment.BindingID()
+	return assignment
+}
+
+func completePending(c *Controller, snapshot UISnapshot) UISnapshot {
+	for len(c.pending) > 0 {
+		snapshot = c.Complete(<-c.Completions())
+	}
+	for {
+		select {
+		case <-c.tail:
+			return snapshot
+		case completion := <-c.Completions():
+			snapshot = c.Complete(completion)
+		}
+	}
+}
+
+func runComplete(c *Controller, ctx context.Context, command UICommand) UISnapshot {
+	return completePending(c, c.Run(ctx, command))
+}
+
 func saveCandidate(c *Controller, ctx context.Context, k uint32) UISnapshot {
 	c.Run(ctx, UICommand{Action: "candidate", Combination: combo(k)})
-	return c.Run(ctx, UICommand{Action: "apply"})
+	return completePending(c, c.Run(ctx, UICommand{Action: "apply"}))
 }
 
 func (s *controllerSuite) TestReplacementRetainsOldBindingOnPersistenceFailure() {
@@ -91,7 +135,7 @@ func (s *controllerSuite) TestReplacementRetainsOldBindingOnPersistenceFailure()
 	b.results = append(b.results, requestResult{binding: replacement})
 	failed := saveCandidate(c, context.Background(), 'q')
 	s.Require().NotNil(failed.Saved)
-	s.Equal(uint32('p'), failed.Saved.Keysym)
+	s.Equal(uint32('p'), failed.Saved.Preferred.Keyboard.Keysym)
 	s.Same(old, c.state(Assignment{Action: "toggle"}).binding)
 	s.Zero(old.closed)
 	s.Equal(1, replacement.closed)
@@ -106,7 +150,7 @@ func (s *controllerSuite) TestBoundReplacementActivatesOnlyAfterCommit() {
 	actual := saveCandidate(c, context.Background(), 'q')
 	s.True(actual.Completed)
 	s.Require().NotNil(actual.Saved)
-	s.Equal(uint32('q'), actual.Saved.Keysym)
+	s.Equal(uint32('q'), actual.Saved.Preferred.Keyboard.Keysym)
 	s.Equal(1, old.closed)
 	s.Equal(1, replacement.activated)
 	s.Same(replacement, c.state(Assignment{Action: "toggle"}).binding)
@@ -120,14 +164,14 @@ func (s *controllerSuite) TestDeniedAndStaleBindingsPreserveSavedIntent() {
 	b.results = append(b.results, requestResult{err: errors.New("conflict")})
 	actual := saveCandidate(c, context.Background(), 'q')
 	s.Require().NotNil(actual.Saved)
-	s.Equal(uint32('p'), actual.Saved.Keysym)
+	s.Equal(uint32('p'), actual.Saved.Preferred.Keyboard.Keysym)
 	s.Same(old, c.state(Assignment{Action: "toggle"}).binding)
 	s.Zero(old.closed)
 	stale := &testBinding{id: 3, valid: false}
 	b.results = append(b.results, requestResult{binding: stale})
 	actual = saveCandidate(c, context.Background(), 'r')
 	s.Require().NotNil(actual.Saved)
-	s.Equal(uint32('p'), actual.Saved.Keysym)
+	s.Equal(uint32('p'), actual.Saved.Preferred.Keyboard.Keysym)
 	s.Same(old, c.state(Assignment{Action: "toggle"}).binding)
 	s.Zero(old.closed)
 	s.Equal(1, stale.closed)
@@ -138,7 +182,7 @@ func (s *controllerSuite) TestRevocationPreservesIntentUntilExplicitCheck() {
 	first, recovered := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true}
 	b.results = append(b.results, requestResult{binding: first})
 	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
-	c.Observe(context.Background(), Event{Kind: "revoked", Binding: first, Reason: 1})
+	c.Observe(context.Background(), Event{Kind: "revoked", BindingID: c.assignments[0].ID, Binding: first, Reason: 1})
 	s.Nil(c.state(Assignment{Action: "toggle"}).binding)
 	s.Equal(1, first.closed)
 	s.Require().NotNil(c.snapshot.Saved)
@@ -148,7 +192,7 @@ func (s *controllerSuite) TestRevocationPreservesIntentUntilExplicitCheck() {
 	s.Len(b.requests, before)
 	s.NotEmpty(c.snapshot.Error)
 	b.results = append(b.results, requestResult{binding: recovered})
-	actual := c.Run(context.Background(), UICommand{Action: "check"})
+	actual := runComplete(c, context.Background(), UICommand{Action: "check"})
 	s.Same(recovered, c.state(Assignment{Action: "toggle"}).binding)
 	s.False(actual.CheckAgain)
 	s.Equal("active", actual.Status)
@@ -163,7 +207,7 @@ func (s *controllerSuite) TestRecorderSuspensionAndResume() {
 	s.True(actual.Suspended)
 	s.Equal(1, first.closed)
 	b.results = append(b.results, requestResult{binding: resumed})
-	actual = c.Run(context.Background(), UICommand{Action: "resume"})
+	actual = runComplete(c, context.Background(), UICommand{Action: "resume"})
 	s.False(actual.Suspended)
 	s.Same(resumed, c.state(Assignment{Action: "toggle"}).binding)
 	s.Equal(1, resumed.activated)
@@ -180,7 +224,7 @@ func (s *controllerSuite) TestUnchangedRecordingRebindsWithoutWriting() {
 		return false, errors.New("unexpected write")
 	}
 	s.True(saveCandidate(c, context.Background(), 'p').Completed)
-	c.Run(context.Background(), UICommand{Action: "resume"})
+	runComplete(c, context.Background(), UICommand{Action: "resume"})
 	s.Same(rebound, c.state(Assignment{Action: "toggle"}).binding)
 	s.Len(b.requests, 2)
 }
@@ -195,7 +239,7 @@ func (s *controllerSuite) TestRefusedRecordingRestoresOldIntentAndReportsFailure
 	s.Require().NoError(err)
 	c.Run(context.Background(), UICommand{Action: "suspend"})
 	s.False(saveCandidate(c, context.Background(), 'q').Completed)
-	actual := c.Run(context.Background(), UICommand{Action: "resume"})
+	actual := runComplete(c, context.Background(), UICommand{Action: "resume"})
 	s.Same(restored, c.state(Assignment{Action: "toggle"}).binding)
 	s.Equal("active", actual.Status)
 	s.Contains(actual.Error, "compositor denied")
@@ -218,7 +262,7 @@ func (s *controllerSuite) TestCommittedDurabilityFailureKeepsNewBinding() {
 	actual := saveCandidate(c, context.Background(), 'q')
 	s.True(actual.Completed)
 	s.Same(replacement, c.state(Assignment{Action: "toggle"}).binding)
-	s.Equal(uint32('q'), actual.Saved.Keysym)
+	s.Equal(uint32('q'), actual.Saved.Preferred.Keyboard.Keysym)
 	s.Contains(actual.Error, "saved, but durability")
 	s.Equal(1, first.closed)
 }
@@ -250,14 +294,14 @@ func (s *controllerSuite) TestFailedRestorationRequiresExplicitRecovery() {
 	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
 	c.Run(context.Background(), UICommand{Action: "suspend"})
 	s.False(saveCandidate(c, context.Background(), 'q').Completed)
-	actual := c.Run(context.Background(), UICommand{Action: "resume"})
+	actual := runComplete(c, context.Background(), UICommand{Action: "resume"})
 	s.Equal("inactive", actual.Status)
 	s.True(actual.CheckAgain)
 	s.Contains(actual.Error, "candidate denied")
 	s.Contains(actual.Error, "Could not restore the saved shortcut")
 	s.Nil(c.state(Assignment{Action: "toggle"}).binding)
 	s.Require().NotNil(actual.Saved)
-	s.Equal(uint32('p'), actual.Saved.Keysym)
+	s.Equal(uint32('p'), actual.Saved.Preferred.Keyboard.Keysym)
 }
 
 func (s *controllerSuite) TestExternalFileChangeBlocksReplacement() {
@@ -265,36 +309,36 @@ func (s *controllerSuite) TestExternalFileChangeBlocksReplacement() {
 	old := &testBinding{id: 1, valid: true}
 	b.results = append(b.results, requestResult{binding: old})
 	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
-	_, err := c.store.saveAll([]Assignment{{Action: "toggle", Combination: combo('x')}})
+	_, err := c.store.saveAll([]Assignment{assigned("toggle", "", "", 'x')})
 	s.Require().NoError(err)
 	actual := saveCandidate(c, context.Background(), 'q')
 	s.Require().NotNil(actual.Saved)
-	s.Equal(uint32('p'), actual.Saved.Keysym)
+	s.Equal(uint32('p'), actual.Saved.Preferred.Keyboard.Keysym)
 	s.Same(old, c.state(Assignment{Action: "toggle"}).binding)
 	s.Zero(old.closed)
 	preserved, _, readErr := c.store.readAll()
 	s.Require().NoError(readErr)
-	s.Equal([]Assignment{{Action: "toggle", Combination: combo('x')}}, preserved)
+	s.Equal([]Assignment{assigned("toggle", "", "", 'x')}, preserved)
 }
 
 func (s *controllerSuite) TestCollectionBindingsAreIndependentAcrossRevocationAndSuspend() {
 	c, backend := newTestController(s.T())
-	first := Assignment{Action: "command", ProviderID: "runix", ItemID: "settings", Combination: combo('a')}
-	second := Assignment{Action: "command", ProviderID: "runix", ItemID: "translate", Combination: combo('b')}
+	first := assigned("command", "runix", "settings", 'a')
+	second := assigned("command", "runix", "translate", 'b')
 	_, err := c.store.saveAll([]Assignment{first, second})
 	s.Require().NoError(err)
 	c.observedFile = false
 	c.refresh()
 	a, b := &testBinding{id: 10, valid: true}, &testBinding{id: 11, valid: true}
 	backend.results = []requestResult{{binding: a}, {binding: b}}
-	snapshot := c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+	snapshot := runComplete(c, context.Background(), UICommand{Action: "startup", Hidden: true})
 	s.Require().Len(backend.requestAssignments, 2)
 	s.Equal(first, backend.requestAssignments[0])
 	s.Equal(second, backend.requestAssignments[1])
 	s.Equal(1, a.activated)
 	s.Equal(1, b.activated)
 	s.Len(snapshot.Targets, 2)
-	c.Observe(context.Background(), Event{Kind: "revoked", Binding: a, Reason: 2})
+	c.Observe(context.Background(), Event{Kind: "revoked", BindingID: first.ID, Binding: a, Reason: 2})
 	s.Equal(1, a.closed)
 	s.True(c.state(first).revoked)
 	s.True(b.Valid())
@@ -302,7 +346,7 @@ func (s *controllerSuite) TestCollectionBindingsAreIndependentAcrossRevocationAn
 	backend.results = append(backend.results, requestResult{binding: restored})
 	c.Run(context.Background(), UICommand{Action: "suspend"})
 	s.Equal(1, b.closed)
-	c.Run(context.Background(), UICommand{Action: "resume"})
+	runComplete(c, context.Background(), UICommand{Action: "resume"})
 	s.Equal(1, restored.activated)
 	s.Nil(c.state(first).binding)
 	s.Same(restored, c.state(second).binding)
@@ -310,7 +354,7 @@ func (s *controllerSuite) TestCollectionBindingsAreIndependentAcrossRevocationAn
 
 func (s *controllerSuite) TestApplyTargetPreservesOtherIntent() {
 	c, backend := newTestController(s.T())
-	original := Assignment{Action: "command", ProviderID: "runix", ItemID: "settings", Combination: combo('a')}
+	original := assigned("command", "runix", "settings", 'a')
 	_, err := c.store.saveAll([]Assignment{original})
 	s.Require().NoError(err)
 	c.observedFile = false
@@ -319,14 +363,14 @@ func (s *controllerSuite) TestApplyTargetPreservesOtherIntent() {
 	backend.results = []requestResult{{binding: newBinding}}
 	target := Assignment{Action: "command", ProviderID: "runix", ItemID: "translate"}
 	c.Run(context.Background(), UICommand{Action: "candidate", Combination: combo('b'), Target: target})
-	result := c.Run(context.Background(), UICommand{Action: "apply", Target: target})
+	result := runComplete(c, context.Background(), UICommand{Action: "apply", Target: target})
 	s.True(result.Completed)
 	s.Equal(1, newBinding.activated)
 	assignments, _, err := c.store.readAll()
 	s.Require().NoError(err)
 	want := []Assignment{
 		original,
-		{Action: "command", ProviderID: "runix", ItemID: "translate", Combination: combo('b')},
+		assigned("command", "runix", "translate", 'b'),
 	}
 	s.Equal(want, assignments)
 }

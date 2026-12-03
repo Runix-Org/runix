@@ -18,10 +18,28 @@ import (
 
 // Assignment is the saved intent for one toggle or permanent command target.
 type Assignment struct {
-	Action string `json:"action"`
-	waylandhotkey.Combination
-	ProviderID string `json:"provider_id,omitempty"`
-	ItemID     string `json:"item_id,omitempty"`
+	ID          string                 `json:"id"`
+	Action      string                 `json:"action"`
+	ProviderID  string                 `json:"provider_id,omitempty"`
+	ItemID      string                 `json:"item_id,omitempty"`
+	Preferred   *waylandhotkey.Trigger `json:"preferred,omitempty"`
+	Enabled     bool                   `json:"enabled"`
+	Activation  string                 `json:"activation"`
+	RetryReason string                 `json:"retry_reason,omitempty"`
+}
+
+func (a Assignment) BindingID() string {
+	if a.Action == "toggle" {
+		return "runix:toggle"
+	}
+	return fmt.Sprintf("runix:command:%d:%s:%d:%s", len(a.ProviderID), a.ProviderID, len(a.ItemID), a.ItemID)
+}
+
+func (a Assignment) Label() string {
+	if a.Preferred == nil {
+		return "Unassigned"
+	}
+	return a.Preferred.Label()
 }
 
 func (a Assignment) ValidateTarget() error {
@@ -35,10 +53,21 @@ func (a Assignment) ValidateTarget() error {
 }
 
 func (a Assignment) Validate() error {
-	if err := a.Combination.Validate(); err != nil {
+	if err := a.ValidateTarget(); err != nil {
 		return err
 	}
-	return a.ValidateTarget()
+	if a.ID != a.BindingID() {
+		return errors.New("hotkey binding ID does not match target")
+	}
+	if a.Activation != "press" {
+		return errors.New("unsupported hotkey activation")
+	}
+	if a.Preferred != nil {
+		if err := a.Preferred.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func permanentCommand(id string) bool {
@@ -70,8 +99,9 @@ func validateAssignments(assignments []Assignment) error {
 			if sameTarget(a, previous) {
 				return errors.New("duplicate hotkey target")
 			}
-			if a.Combination == previous.Combination {
-				return errors.New("duplicate hotkey combination")
+			if a.Enabled && previous.Enabled && a.Preferred != nil && previous.Preferred != nil &&
+				*a.Preferred == *previous.Preferred {
+				return errors.New("duplicate hotkey trigger")
 			}
 		}
 	}
@@ -79,9 +109,20 @@ func validateAssignments(assignments []Assignment) error {
 }
 
 type store struct {
-	path  string
-	write func(string, []byte) (bool, error)
+	path          string
+	write         func(string, []byte) (bool, error)
+	writeExpected func(string, []byte, *[32]byte) (bool, error)
 }
+
+type migrationError struct {
+	committed bool
+	err       error
+}
+
+func (e *migrationError) Error() string {
+	return "Could not migrate shortcut assignments: " + e.err.Error()
+}
+func (e *migrationError) Unwrap() error { return e.err }
 
 func configPath() (string, error) {
 	root := os.Getenv("XDG_CONFIG_HOME")
@@ -95,32 +136,162 @@ func configPath() (string, error) {
 	return filepath.Join(root, "runix", "hotkeys.json"), nil
 }
 
+func readStoreFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || int(owner.Uid) != os.Getuid() {
+		return nil, errors.New("hotkey assignments must be an owner-only 0600 regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 65537))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 65536 {
+		return nil, errors.New("hotkey assignments exceed 64 KiB")
+	}
+	return data, nil
+}
+
 func (s store) readAll() ([]Assignment, string, error) {
-	f, err := os.OpenFile(s.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	data, err := readStoreFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, "absent", nil
 	}
 	if err != nil {
 		return nil, "", err
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, "", err
-	}
-	owner, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || int(owner.Uid) != os.Getuid() {
-		return nil, "", errors.New("hotkey assignments must be an owner-only 0600 regular file")
-	}
-	data, err := io.ReadAll(io.LimitReader(f, 65537))
-	if err != nil {
-		return nil, "", err
-	}
-	if len(data) > 65536 {
-		return nil, "", errors.New("hotkey assignments exceed 64 KiB")
-	}
 	digest := sha256.Sum256(data)
 	token := hex.EncodeToString(digest[:])
+	var header struct {
+		Version int `json:"version"`
+	}
+	if err = json.Unmarshal(data, &header); err != nil {
+		return nil, token, fmt.Errorf("read hotkey assignments: %w", err)
+	}
+	if header.Version == 3 {
+		var legacy struct {
+			Version     int `json:"version"`
+			Assignments []struct {
+				Action     string `json:"action"`
+				Keysym     uint32 `json:"keysym"`
+				Modifiers  uint32 `json:"modifiers"`
+				ProviderID string `json:"provider_id,omitempty"`
+				ItemID     string `json:"item_id,omitempty"`
+			} `json:"assignments"`
+		}
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		if err = decoder.Decode(&legacy); err != nil {
+			return nil, token, fmt.Errorf("read hotkey assignments: %w", err)
+		}
+		if err = decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+			return nil, token, errors.New("hotkey assignments must contain one JSON object")
+		}
+		if legacy.Assignments == nil {
+			return nil, token, errors.New("unsupported hotkey assignments schema")
+		}
+		migrated := make([]Assignment, 0, len(legacy.Assignments))
+		for _, old := range legacy.Assignments {
+			trigger := waylandhotkey.Trigger{
+				Kind:     waylandhotkey.TriggerKeyboard,
+				Keyboard: waylandhotkey.Combination{Keysym: old.Keysym, Modifiers: old.Modifiers},
+			}
+			a := Assignment{
+				Action: old.Action, ProviderID: old.ProviderID, ItemID: old.ItemID,
+				Preferred: &trigger, Enabled: true, Activation: "press",
+			}
+			a.ID = a.BindingID()
+			migrated = append(migrated, a)
+		}
+		if err = validateAssignments(migrated); err != nil {
+			return nil, token, err
+		}
+		payload, marshalErr := marshalAssignments(migrated)
+		if marshalErr != nil {
+			return nil, token, marshalErr
+		}
+		current, readErr := readStoreFile(s.path)
+		if readErr != nil {
+			return nil, token, readErr
+		}
+		if sha256.Sum256(current) != digest {
+			return nil, token, errors.New("hotkey assignments changed during migration")
+		}
+		var committed bool
+		var writeErr error
+		if s.writeExpected != nil {
+			committed, writeErr = s.writeExpected(s.path, payload, &digest)
+		} else if s.write == nil {
+			committed, writeErr = durableWriteExpected(s.path, payload, &digest)
+		} else {
+			committed, writeErr = s.write(s.path, payload)
+			if !committed && writeErr == nil {
+				writeErr = errors.New("hotkey migration was not committed")
+			}
+			if committed || writeErr == nil {
+				latest, latestErr := readStoreFile(s.path)
+				if latestErr != nil {
+					writeErr = latestErr
+				} else if sha256.Sum256(latest) != sha256.Sum256(payload) {
+					writeErr = errors.New("hotkey assignments changed during migration")
+					committed = false
+				}
+			}
+		}
+		if !committed {
+			latest, latestErr := readStoreFile(s.path)
+			if latestErr != nil {
+				return nil, token, latestErr
+			}
+			if sha256.Sum256(latest) != digest {
+				return nil, token, errors.New(
+					"the shortcut assignment file changed during migration; refresh it before saving",
+				)
+			}
+		}
+		if !committed && writeErr == nil {
+			writeErr = errors.New("hotkey migration was not committed")
+		}
+		if committed {
+			sum := sha256.Sum256(payload)
+			token = hex.EncodeToString(sum[:])
+		}
+		if writeErr != nil {
+			return migrated, token, &migrationError{committed: committed, err: writeErr}
+		}
+		return migrated, token, nil
+	}
+	if header.Version != 4 {
+		return nil, token, errors.New("unsupported hotkey assignments schema")
+	}
+	var raw struct {
+		Assignments []map[string]json.RawMessage `json:"assignments"`
+	}
+	if err = json.Unmarshal(data, &raw); err != nil {
+		return nil, token, fmt.Errorf("read hotkey assignments: %w", err)
+	}
+	if raw.Assignments == nil {
+		return nil, token, errors.New("unsupported hotkey assignments schema")
+	}
+	for _, entry := range raw.Assignments {
+		for _, required := range []string{"id", "action", "enabled", "activation"} {
+			value, ok := entry[required]
+			if !ok {
+				return nil, token, fmt.Errorf("hotkey assignment is missing %s", required)
+			}
+			if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+				return nil, token, fmt.Errorf("hotkey assignment field %s cannot be null", required)
+			}
+		}
+	}
 	var saved document
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -130,33 +301,45 @@ func (s store) readAll() ([]Assignment, string, error) {
 	if err = decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return nil, token, errors.New("hotkey assignments must contain one JSON object")
 	}
-	if saved.Version != 3 || saved.Assignments == nil {
-		return nil, token, errors.New("unsupported hotkey assignments schema")
-	}
 	if err = validateAssignments(saved.Assignments); err != nil {
 		return nil, token, err
 	}
 	return saved.Assignments, token, nil
 }
 
-func (s store) saveAll(assignments []Assignment) (bool, error) {
+func marshalAssignments(assignments []Assignment) ([]byte, error) {
 	if assignments == nil {
 		assignments = []Assignment{}
 	}
+	data, err := json.MarshalIndent(document{Version: 4, Assignments: assignments}, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+func (s store) saveAll(assignments []Assignment) (bool, error) {
 	if err := validateAssignments(assignments); err != nil {
 		return false, err
 	}
-	saved := document{Version: 3, Assignments: assignments}
-	data, err := json.MarshalIndent(saved, "", "  ")
+	data, err := marshalAssignments(assignments)
 	if err != nil {
 		return false, err
 	}
-	return s.write(s.path, append(data, '\n'))
+	writer := s.write
+	if writer == nil {
+		writer = durableWrite
+	}
+	return writer(s.path, data)
 }
 
 // The boolean marks the rename commit point. A directory fsync failure is not a
 // pre-commit failure: callers must reconcile the new file, not roll back runtime.
 func durableWrite(path string, data []byte) (bool, error) {
+	return durableWriteExpected(path, data, nil)
+}
+
+func durableWriteExpected(path string, data []byte, expected *[32]byte) (bool, error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return false, err
@@ -194,6 +377,15 @@ func durableWrite(path string, data []byte) (bool, error) {
 	}
 	if err != nil {
 		return false, err
+	}
+	if expected != nil {
+		current, readErr := readStoreFile(path)
+		if readErr != nil {
+			return false, readErr
+		}
+		if sha256.Sum256(current) != *expected {
+			return false, errors.New("hotkey assignments changed during migration")
+		}
 	}
 	if err = os.Rename(f.Name(), path); err != nil {
 		return false, err

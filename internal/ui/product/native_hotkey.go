@@ -23,7 +23,7 @@ import (
 	"github.com/mappu/miqt/qt6/mainthread"
 )
 
-const nativeEventCapacity = 64
+const nativeEventCapacity = 256
 
 type nativeHotkeys struct {
 	pointer   unsafe.Pointer
@@ -35,7 +35,6 @@ type nativeHotkeys struct {
 	next      uint64
 	bindings  map[uint64]*nativeBinding
 	events    chan hotkeysettings.Event
-	dispatch  func(hotkeysettings.Assignment, uint32, func() bool)
 }
 
 type nativeBinding struct {
@@ -48,11 +47,10 @@ type nativeBinding struct {
 	closed     atomic.Bool
 }
 
-func newNativeHotkeys(dispatch func(hotkeysettings.Assignment, uint32, func() bool)) *nativeHotkeys {
+func newNativeHotkeys() *nativeHotkeys {
 	n := &nativeHotkeys{
 		ready: make(chan struct{}), bindings: make(map[uint64]*nativeBinding),
-		events:   make(chan hotkeysettings.Event, nativeEventCapacity),
-		dispatch: dispatch,
+		events: make(chan hotkeysettings.Event, nativeEventCapacity),
 	}
 	n.handle = cgo.NewHandle(n)
 	n.pointer = C.runix_hotkey_new(C.uintptr_t(n.handle))
@@ -61,13 +59,27 @@ func newNativeHotkeys(dispatch func(hotkeysettings.Assignment, uint32, func() bo
 
 func (n *nativeHotkeys) Events() <-chan hotkeysettings.Event { return n.events }
 
-// Request waits on the worker while Qt continues dispatching its own display.
+func (n *nativeHotkeys) Capabilities() hotkeysettings.Capabilities {
+	return hotkeysettings.Capabilities{
+		Ownership: hotkeysettings.ApplicationManaged,
+		Keyboard:  true, PressRelease: true, StructuredConflict: true, RecorderSuspends: true,
+	}
+}
+
+// Request waits outside the serial owner while Qt dispatches its own display.
 func (n *nativeHotkeys) Request(
 	ctx context.Context, assignment hotkeysettings.Assignment,
 ) (hotkeysettings.Binding, error) {
 	if err := assignment.Validate(); err != nil {
 		return nil, err
 	}
+	if assignment.Preferred == nil {
+		return nil, errors.New("choose a keyboard shortcut before registering it")
+	}
+	if err := assignment.Preferred.Validate(); err != nil {
+		return nil, err
+	}
+	combination := assignment.Preferred.Keyboard
 	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	select {
@@ -86,8 +98,8 @@ func (n *nativeHotkeys) Request(
 		n.bindings[b.id] = b
 		description := C.CString(nativeDescription(assignment))
 		defer C.free(unsafe.Pointer(description))
-		if C.runix_hotkey_bind(n.pointer, C.uint64_t(b.id), C.uint32_t(assignment.Keysym),
-			C.uint32_t(assignment.Modifiers), description) == 0 {
+		if C.runix_hotkey_bind(n.pointer, C.uint64_t(b.id), C.uint32_t(combination.Keysym),
+			C.uint32_t(combination.Modifiers), description) == 0 {
 			delete(n.bindings, b.id)
 			created <- nil
 			return
@@ -180,41 +192,41 @@ func (n *nativeHotkeys) stop() {
 	n.handle.Delete()
 }
 
-// enqueueEvent coalesces availability snapshots and removes revocations whose
-// registrations have since closed. Live assignments cap the queue at 32 revocations.
+// enqueueEvent keeps one pending phase per binding and the latest availability.
+// A busy owner never blocks Qt or builds a queue of repeated command executions.
 func (n *nativeHotkeys) enqueueEvent(event hotkeysettings.Event) {
 	var pending [nativeEventCapacity]hotkeysettings.Event
 	count := 0
 	var available hotkeysettings.Event
 	hasAvailability := false
-	retainRevocation := func(candidate hotkeysettings.Event) bool {
+	retain := func(candidate hotkeysettings.Event) {
+		if candidate.Kind == "available" {
+			available, hasAvailability = candidate, true
+			return
+		}
 		binding, ok := candidate.Binding.(*nativeBinding)
-		return ok && n.bindings[binding.id] == binding && !binding.closed.Load()
+		if !ok || n.bindings[binding.id] != binding || binding.closed.Load() {
+			return
+		}
+		if candidate.Kind == "activation" && !binding.Valid() {
+			return
+		}
+		for i := range count {
+			if pending[i].Binding == binding && pending[i].Kind == candidate.Kind &&
+				(pending[i].Phase == candidate.Phase ||
+					candidate.Kind == "activation" && candidate.Phase == "pressed") {
+				return
+			}
+		}
+		pending[count] = candidate
+		count++
 	}
 	for {
 		select {
 		case queued := <-n.events:
-			switch queued.Kind {
-			case "available":
-				available = queued
-				hasAvailability = true
-			case "revoked":
-				if retainRevocation(queued) {
-					pending[count] = queued
-					count++
-				}
-			default:
-				pending[count] = queued
-				count++
-			}
+			retain(queued)
 		default:
-			if event.Kind == "available" {
-				available = event
-				hasAvailability = true
-			} else if event.Kind != "revoked" || retainRevocation(event) {
-				pending[count] = event
-				count++
-			}
+			retain(event)
 			for i := range count {
 				n.events <- pending[i]
 			}
@@ -227,15 +239,17 @@ func (n *nativeHotkeys) enqueueEvent(event hotkeysettings.Event) {
 }
 
 //export runixHotkeyEvent
-func runixHotkeyEvent(handle C.uintptr_t, id C.uint64_t, kind C.int, reason C.uint32_t, message *C.char) {
+func runixHotkeyEvent(handle C.uintptr_t, id C.uint64_t, kind C.int,
+	reason C.uint32_t, message *C.char, timestamp C.uint32_t,
+) {
 	n, ok := cgo.Handle(handle).Value().(*nativeHotkeys)
 	if !ok {
 		panic("invalid native hotkey handle")
 	}
-	nativeHotkeyEvent(n, uint64(id), int(kind), uint32(reason), C.GoString(message))
+	nativeHotkeyEvent(n, uint64(id), int(kind), uint32(reason), C.GoString(message), uint32(timestamp))
 }
 
-func nativeHotkeyEvent(n *nativeHotkeys, id uint64, kind int, reason uint32, message string) {
+func nativeHotkeyEvent(n *nativeHotkeys, id uint64, kind int, reason uint32, message string, timestamp uint32) {
 	if n.stopped {
 		return
 	}
@@ -271,23 +285,40 @@ func nativeHotkeyEvent(n *nativeHotkeys, id uint64, kind int, reason uint32, mes
 		if int(reason) < len(labels) {
 			label = labels[int(reason)]
 		}
+		result := hotkeysettings.ResultError
+		switch reason {
+		case 0:
+			result = hotkeysettings.ResultConflict
+		case 1:
+			result = hotkeysettings.ResultDenied
+		case 2:
+			result = hotkeysettings.ResultUnsupported
+		}
 		select {
-		case b.reply <- fmt.Errorf("%s (reason %d). %s", label, reason, message):
+		case b.reply <- &hotkeysettings.OperationError{
+			Result: result, Message: fmt.Sprintf("%s (reason %d). %s", label, reason, message),
+		}:
 		default:
 		}
 	case 3:
 		b.valid.Store(false)
 		b.selected.Store(false)
 		// enqueueEvent discards closed generations, keeping pending work bounded.
-		n.enqueueEvent(hotkeysettings.Event{Kind: "revoked", Binding: b, Reason: reason, Message: message})
-	case 4:
+		n.enqueueEvent(hotkeysettings.Event{
+			Kind: "revoked", BindingID: b.assignment.ID, Binding: b, Reason: reason, Message: message,
+		})
+	case 4, 5:
 		if !b.selected.Load() {
 			return
 		}
-		if n.dispatch != nil {
-			n.dispatch(b.assignment, reason, func() bool {
-				return !n.stopped && !b.closed.Load() && b.valid.Load() && b.selected.Load() && n.bindings[b.id] == b
-			})
+		phase := "pressed"
+		if kind == 5 {
+			phase = "released"
 		}
+		n.enqueueEvent(hotkeysettings.Event{
+			Kind: "activation", BindingID: b.assignment.ID, Binding: b, Phase: phase,
+			Timestamp: uint64(timestamp),
+			Context:   hotkeysettings.ActivationContext{Serial: reason, Timestamp: uint64(timestamp)},
+		})
 	}
 }

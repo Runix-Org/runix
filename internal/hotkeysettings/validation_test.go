@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+
+	"runix/internal/waylandhotkey"
 )
 
 func (s *controllerSuite) TestInvalidAssignmentsBlockSaveAndRemove() {
@@ -11,7 +13,7 @@ func (s *controllerSuite) TestInvalidAssignmentsBlockSaveAndRemove() {
 		`{"version":3,"assignments":[{"action":"toggle","keysym":112,"modifiers":8,"unexpected":true}]}`,
 		`{"version":1,"assignments":[]}`,
 		`{"version":2,"assignments":[{"action":"toggle","keysym":112,"modifiers":8}]}`,
-		`{"version":4,"assignments":[]}`,
+		`{"version":4,"assignments":[{"action":"toggle"}]}`,
 	} {
 		s.Run(data, func() {
 			c, backend := newTestController(s.T())
@@ -33,14 +35,32 @@ func (s *controllerSuite) TestInvalidAssignmentsBlockSaveAndRemove() {
 	}
 }
 
-func (s *controllerSuite) TestCollectionRejectsDuplicateTargetsAndChords() {
-	a := Assignment{Action: "command", ProviderID: "runix", ItemID: "settings", Combination: combo('p')}
-	b := Assignment{Action: "command", ProviderID: "runix", ItemID: "translate", Combination: combo('q')}
+func (s *controllerSuite) TestCollectionRejectsDuplicateTargetsAndTriggers() {
+	a := testAssignment("settings", combo('p'))
+	b := testAssignment("translate", combo('q'))
 	s.Error(validateAssignments([]Assignment{
 		a,
-		{Action: "command", ProviderID: "runix", ItemID: "settings", Combination: combo('r')},
+		testAssignment("settings", combo('r')),
 	}))
-	b.Combination = a.Combination
+	b.Preferred = trigger(combo('p'))
 	s.Error(validateAssignments([]Assignment{a, b}))
-	s.Error((Assignment{Action: "command", ProviderID: "runix", ItemID: "missing", Combination: combo('x')}).Validate())
+	b.Enabled = false
+	s.NoError(validateAssignments([]Assignment{a, b}), "disabled preferences do not own an active chord")
+	s.Error((Assignment{
+		ID: "runix:command:runix:translate", Action: "command", ProviderID: "runix", ItemID: "missing",
+		Preferred: trigger(combo('x')), Enabled: true, Activation: "press",
+	}).Validate())
+}
+
+func testAssignment(item string, combination waylandhotkey.Combination) Assignment {
+	assignment := Assignment{
+		Action: "command", ProviderID: "runix", ItemID: item,
+		Preferred: trigger(combination), Enabled: true, Activation: "press",
+	}
+	assignment.ID = assignment.BindingID()
+	return assignment
+}
+
+func trigger(combination waylandhotkey.Combination) *waylandhotkey.Trigger {
+	return &waylandhotkey.Trigger{Kind: waylandhotkey.TriggerKeyboard, Keyboard: combination}
 }

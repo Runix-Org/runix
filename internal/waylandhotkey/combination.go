@@ -29,12 +29,132 @@ type Combination struct {
 	Modifiers uint32 `json:"modifiers"`
 }
 
+type TriggerKind string
+
+const (
+	TriggerKeyboard TriggerKind = "keyboard"
+	TriggerButton   TriggerKind = "button"
+)
+
+// Trigger identifies a keyboard combination or a pointer button.
+type Trigger struct {
+	Kind     TriggerKind `json:"kind"`
+	Keyboard Combination `json:"keyboard,omitempty"`
+	Button   uint32      `json:"button,omitempty"`
+}
+
+// UnsupportedError marks a valid trigger that this backend cannot serialize.
+type UnsupportedError struct{ Trigger Trigger }
+
+func (e *UnsupportedError) Error() string {
+	return "unsupported trigger for XDG shortcut serialization"
+}
+
+// ValidateWire checks the discriminated trigger representation.
+func (t Trigger) ValidateWire() error {
+	switch t.Kind {
+	case TriggerKeyboard:
+		if t.Button != 0 {
+			return fmt.Errorf("keyboard trigger has a button")
+		}
+		return t.Keyboard.ValidateWire()
+	case TriggerButton:
+		if t.Button == 0 {
+			return fmt.Errorf("button trigger requires a button number")
+		}
+		if t.Keyboard != (Combination{}) {
+			return fmt.Errorf("button trigger has a keyboard combination")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported trigger kind")
+	}
+}
+
+// Validate checks whether the product supports the trigger.
+func (t Trigger) Validate() error {
+	switch t.Kind {
+	case TriggerKeyboard:
+		if t.Button != 0 {
+			return fmt.Errorf("keyboard trigger has a button")
+		}
+		return t.Keyboard.Validate()
+	case TriggerButton:
+		if err := t.ValidateWire(); err != nil {
+			return err
+		}
+		return &UnsupportedError{Trigger: t}
+	default:
+		return t.ValidateWire()
+	}
+}
+
+// XDG returns the XDG Desktop Portal accelerator representation.
+func (t Trigger) XDG() (string, error) {
+	if err := t.Validate(); err != nil {
+		return "", err
+	}
+	c := t.Keyboard
+	name := xkbName(c.Keysym)
+	if name == "" {
+		return "", fmt.Errorf("unsupported key symbol")
+	}
+	if !validXDGKeyName(name) {
+		return "", fmt.Errorf("unsupported XKB key name")
+	}
+	parts := make([]string, 0, 5)
+	if c.Modifiers&Ctrl != 0 {
+		parts = append(parts, "CTRL")
+	}
+	if c.Modifiers&Shift != 0 {
+		parts = append(parts, "SHIFT")
+	}
+	if c.Modifiers&Alt != 0 {
+		parts = append(parts, "ALT")
+	}
+	if c.Modifiers&Super != 0 {
+		parts = append(parts, "LOGO")
+	}
+	parts = append(parts, name)
+	return strings.Join(parts, "+"), nil
+}
+
+func validXDGKeyName(name string) bool {
+	if name == "" || strings.HasPrefix(name, "0x") {
+		return false
+	}
+	for _, char := range name {
+		if (char < 'a' || char > 'z') && (char < 'A' || char > 'Z') &&
+			(char < '0' || char > '9') && char != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func (t Trigger) Label() string {
+	if t.Kind == TriggerButton {
+		return fmt.Sprintf("Button %d", t.Button)
+	}
+	return t.Keyboard.Label()
+}
+
+func (c Combination) ValidateWire() error {
+	if c.Modifiers & ^modifierMask != 0 {
+		return fmt.Errorf("unsupported modifier")
+	}
+	if c.Keysym == 0 || xkbName(c.Keysym) == "" {
+		return fmt.Errorf("unsupported key symbol")
+	}
+	return nil
+}
+
 func (c Combination) Validate() error {
 	if c.Modifiers & ^modifierMask != 0 {
 		return fmt.Errorf("unsupported modifier")
 	}
 	name := xkbName(c.Keysym)
-	if name == "" {
+	if c.Keysym == 0 || name == "" {
 		return fmt.Errorf("unsupported key symbol")
 	}
 	if _, ok := specialNames[c.Keysym]; ok {
