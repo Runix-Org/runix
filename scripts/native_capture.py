@@ -114,7 +114,7 @@ class NativeWindow:
                      round(right - left), round(bottom - top))
 
     def _target_window(self, snapshot, window_id=None):
-        if window_id in (None, "runix", "launcher"):
+        if window_id in (None, "runix", "launcher", "ui-lab"):
             info = snapshot["window"]
         elif window_id in ("runix-settings-window", "settings"):
             info = snapshot.get("settings_window")

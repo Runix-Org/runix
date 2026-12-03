@@ -88,6 +88,9 @@ func Install(engine *qml.QQmlApplicationEngine) (*Adapter, error) {
 		case "cancel":
 			a.invalidate()
 			a.form.Cancel()
+		case "discard":
+			a.invalidate()
+			a.form.DiscardDraft()
 		default:
 			return false
 		}

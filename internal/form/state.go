@@ -26,6 +26,10 @@ type Snapshot struct {
 	Revision          uint64            `json:"revision"`
 	SubmittedRevision uint64            `json:"submitted_revision"`
 	Busy              bool              `json:"busy"`
+	Dirty             bool              `json:"dirty"`
+	SubmitCount       uint64            `json:"submit_count"`
+	CompletionCount   uint64            `json:"completion_count"`
+	Success           uint64            `json:"success"`
 	Status            string            `json:"status"`
 	Errors            map[string]string `json:"errors"`
 }
@@ -33,9 +37,15 @@ type Snapshot struct {
 // State owns form validation and submission state.
 type State struct {
 	values            Values
+	baseline          Values
 	revision          uint64
 	submittedRevision uint64
 	busy              bool
+	submitted         bool
+	touched           map[string]bool
+	submitCount       uint64
+	completionCount   uint64
+	success           uint64
 	status            string
 	errors            map[string]string
 	generation        uint64
@@ -47,11 +57,40 @@ func New() *State { return &State{status: "Ready"} }
 
 // Edit stores the latest values and invalidates obsolete validation feedback.
 func (s *State) Edit(values Values) {
+	previous := s.values
 	s.values = values
 	s.revision++
-	s.errors = nil
+	if s.touched == nil {
+		s.touched = make(map[string]bool)
+	}
+	if previous.Name != values.Name {
+		s.touched["name"] = true
+	}
+	if previous.Notes != values.Notes {
+		s.touched["notes"] = true
+	}
+	if previous.Password != values.Password {
+		s.touched["password"] = true
+	}
+	if previous.Choice != values.Choice {
+		s.touched["choice"] = true
+	}
+	if previous.Accepted != values.Accepted {
+		s.touched["accepted"] = true
+	}
+	s.refreshErrors()
 	if !s.busy {
 		s.status = "Ready"
+	}
+}
+
+func (s *State) refreshErrors() {
+	all := validate(s.values)
+	s.errors = make(map[string]string)
+	for field, message := range all {
+		if s.submitted || s.touched[field] {
+			s.errors[field] = message
+		}
 	}
 }
 
@@ -60,7 +99,8 @@ func (s *State) Submit() (Ticket, bool) {
 	if s.busy {
 		return Ticket{}, false
 	}
-	s.errors = validate(s.values)
+	s.submitted = true
+	s.refreshErrors()
 	if len(s.errors) != 0 {
 		s.status = "Check the form and try again"
 		return Ticket{}, false
@@ -68,6 +108,7 @@ func (s *State) Submit() (Ticket, bool) {
 	s.generation++
 	ticket := Ticket{Revision: s.revision, generation: s.generation, values: s.values}
 	s.pending = ticket
+	s.submitCount++
 	s.submittedRevision = s.revision
 	s.busy = true
 	s.status = "Submitting"
@@ -79,12 +120,19 @@ func (s *State) Complete(ticket Ticket) {
 	if !s.busy || ticket.generation != s.pending.generation || ticket.Revision != s.pending.Revision {
 		return
 	}
-	s.busy = false
+	s.completionCount++
 	s.pending = Ticket{}
-	if s.revision != ticket.Revision {
-		s.status = "Submission completed; newer edits were not submitted"
-	} else {
+	s.busy = false
+	if ticket.values.Name == "fail" {
+		s.status = "Submission failed; your draft is still here"
+		return
+	}
+	if s.revision == ticket.Revision {
+		s.baseline = ticket.values
+		s.success++
 		s.status = "Submitted"
+	} else {
+		s.status = "Submission completed; newer edits were not submitted"
 	}
 }
 
@@ -99,6 +147,18 @@ func (s *State) Cancel() {
 	s.status = "Canceled"
 }
 
+// DiscardDraft clears the draft, baseline, and all field feedback.
+func (s *State) DiscardDraft() {
+	s.Cancel()
+	s.values = Values{}
+	s.baseline = Values{}
+	s.revision++
+	s.submitted = false
+	s.touched = nil
+	s.errors = nil
+	s.status = "Ready"
+}
+
 // Snapshot returns a detached public view of the state.
 func (s *State) Snapshot() Snapshot {
 	errorsCopy := make(map[string]string, len(s.errors))
@@ -107,7 +167,8 @@ func (s *State) Snapshot() Snapshot {
 	}
 	return Snapshot{
 		Revision: s.revision, SubmittedRevision: s.submittedRevision, Busy: s.busy,
-		Status: s.status, Errors: errorsCopy,
+		Dirty: s.values != s.baseline, SubmitCount: s.submitCount, CompletionCount: s.completionCount,
+		Success: s.success, Status: s.status, Errors: errorsCopy,
 	}
 }
 

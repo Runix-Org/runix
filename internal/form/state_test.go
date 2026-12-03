@@ -77,6 +77,49 @@ func (s *StateSuite) TestCancelResubmitRejectsStaleCompletion() {
 	s.Equal("Submitted", state.Snapshot().Status)
 }
 
+func (s *StateSuite) TestBaselineDirtyFailureAndDiscardCounters() {
+	state := New()
+	values := validValues()
+	values.Name = "fail"
+	state.Edit(values)
+	s.True(state.Snapshot().Dirty)
+	ticket, ok := state.Submit()
+	s.Require().True(ok)
+	state.Complete(ticket)
+	view := state.Snapshot()
+	s.False(view.Busy)
+	s.True(view.Dirty)
+	s.Equal(uint64(1), view.SubmitCount)
+	s.Equal(uint64(1), view.CompletionCount)
+	s.Equal(uint64(0), view.Success)
+	s.Equal("Submission failed; your draft is still here", view.Status)
+
+	state.DiscardDraft()
+	view = state.Snapshot()
+	s.False(view.Dirty)
+	s.Equal(uint64(1), view.SubmitCount)
+	s.Equal(uint64(1), view.CompletionCount)
+	s.Equal(Values{}, state.values)
+}
+
+func (s *StateSuite) TestDirtyClearsOnRevertAndSuccessCommitsBaseline() {
+	state := New()
+	values := validValues()
+	state.Edit(values)
+	s.True(state.Snapshot().Dirty)
+	ticket, ok := state.Submit()
+	s.Require().True(ok)
+	state.Complete(ticket)
+	s.False(state.Snapshot().Dirty)
+
+	changed := values
+	changed.Name = "Grace"
+	state.Edit(changed)
+	s.True(state.Snapshot().Dirty)
+	state.Edit(values)
+	s.False(state.Snapshot().Dirty)
+}
+
 func (s *StateSuite) TestSnapshotJSONNeverExposesSecretsOrValues() {
 	state := New()
 	values := validValues()

@@ -4,6 +4,7 @@ import QtQuick.Controls
 FocusScope {
     id: root
     property var state: null
+    property var actionHost: null
     readonly property var info: state ? JSON.parse(state.snapshot) : ({count: 0, selected_index: -1, sort_column: 0, descending: false})
     property int delegateCount: 0
     readonly property alias view: table
@@ -80,8 +81,14 @@ FocusScope {
         }
         event.accepted = true
     }
-    Keys.onReturnPressed: activate()
-    Keys.onEnterPressed: activate()
+    Keys.onReturnPressed: event => handleEnter(event)
+    Keys.onEnterPressed: event => handleEnter(event)
+    function handleEnter(event) {
+        if (actionHost) { actionHost.handleKey(event); return }
+        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return }
+        if (!event.isAutoRepeat) activate()
+        event.accepted = true
+    }
 
     HorizontalHeaderView {
         id: header

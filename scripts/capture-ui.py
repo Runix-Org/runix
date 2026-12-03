@@ -124,7 +124,7 @@ def prepare(lab, state, pointer, monitors):
     elif state == "form":
         lab.action("form-mode")
         lab.action("form-name", "focus")
-        lab.key("Return")
+        lab.key("Return", "CTRL")
     elif state == "geometry":
         lab.action("geometry-open")
     return target

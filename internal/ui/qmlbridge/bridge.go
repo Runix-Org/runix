@@ -91,9 +91,13 @@ func Run(
 	var grid *tableview.Adapter
 	var form *formview.Adapter
 	var choiceAdapters []*choiceview.Adapter
+	var labConfirmation *labConfirmationAdapter
 	var detail *detailview.Adapter
 	defer func() {
 		stopDebug()
+		if labConfirmation != nil {
+			labConfirmation.Stop()
+		}
 		results.Stop()
 		if grid != nil {
 			grid.Stop()
@@ -108,6 +112,9 @@ func Run(
 			adapter.Stop()
 		}
 		qt.QCoreApplication_SendPostedEvents2(nil, int(qt.QEvent__MetaCall))
+		if labConfirmation != nil {
+			labConfirmation.Delete()
+		}
 		engine.Delete() // QML objects die before the context model.
 		if grid != nil {
 			grid.Delete()
@@ -122,6 +129,10 @@ func Run(
 			adapter.Delete()
 		}
 	}()
+	labConfirmation, err = installLabConfirmation(app, engine)
+	if err != nil {
+		return err
+	}
 	grid, err = tableview.Install(engine, options.TableRecords, options.Activate)
 	if err != nil {
 		return err
@@ -261,6 +272,7 @@ func Run(
 		stopDebug()
 		stopWindow()
 		stopTray()
+		labConfirmation.Stop()
 		qt.QCoreApplication_SendPostedEvents2(nil, int(qt.QEvent__MetaCall))
 	})
 	fmt.Printf("UI backend: %s\n", qt.QGuiApplication_PlatformName())

@@ -7,6 +7,146 @@ ApplicationWindow {
     property var formItem: null
     property var searchInput: null
     property int renderedFrameRevision: 0
+    property string specimenMode: "search"
+    property bool detailContext: false
+    property var searchItem: null
+    property var tableItem: null
+    property var detailItem: null
+    property var searchInfo: ({})
+    property var tableInfo: ({})
+    property int modeRevision: 1
+    property int leaveSequence: 0
+    property var leaveIntent: null
+    property var confirmationInfo: ({active: false})
+    property var decisionFocus: null
+    property var decisionEditor: null
+    property var decisionScroll: []
+    readonly property var actionsPanel: actionsLoader.item
+    readonly property var actionHost: runixActionHostComponent.createObject(contentItem, {host: window})
+    readonly property var contextActions: actionHost ? actionHost.actions : []
+    readonly property bool confirmationActive: !!confirmationInfo.active
+        || !!decisionLoader.item && decisionLoader.item.active
+    readonly property bool nativePopupActive: {
+        const children = Overlay.overlay ? Overlay.overlay.children : []
+        for (const child of children)
+            if (child.visible && !(child.children || []).some(item => item.runixTooltipContent)) return true
+        return false
+    }
+    readonly property bool inputComposing: !!activeFocusItem && activeFocusItem.inputMethodComposing === true
+        || specimenMode === "form" && !!formItem && formItem.composing
+    readonly property bool contextualInputAllowed: visible && !confirmationActive && !nativePopupActive
+        && !inputComposing && specimenMode !== "gallery"
+    readonly property string actionInteraction: specimenMode === "form" ? "form" : detailContext ? "detail" : "list"
+    readonly property string screenTitle: specimenMode === "form" ? "Form specimen"
+        : specimenMode === "table" ? "Table specimen" : specimenMode === "gallery" ? "Control specimens"
+        : detailContext ? "Detail specimen" : "Search specimen"
+    readonly property string screenIcon: "data:image/svg+xml," + encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">'
+        + '<path fill="none" stroke="' + runixControlStyle.secondary + '" stroke-width="1.5" d="'
+        + (specimenMode === "form" ? 'M4 2h8v12H4zM6 5h4M6 8h4M6 11h2'
+            : specimenMode === "table" ? 'M2 3h12v10H2zM2 6h12M6 3v10M10 3v10'
+            : detailContext ? 'M4 2h8v12H4zM6 5h4M6 8h4M6 11h4'
+            : 'M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M10 10l4 4') + '"/></svg>')
+    readonly property string actionContextKey: JSON.stringify([modeRevision, specimenMode, detailContext,
+        specimenMode === "form" && formItem ? formItem.info.revision : 0,
+        specimenMode === "table" ? tableInfo : [searchInfo.selected_id, searchInfo.generation,
+            searchInfo.applied_generation, searchInfo.loading]])
+    readonly property var rawContextActions: {
+        if (specimenMode === "gallery") return []
+        if (specimenMode === "form") return [{id: "submit", role: "primary", label: "Submit",
+            enabled: !!formItem && !formItem.info.busy, busy: !!formItem && !!formItem.info.busy}]
+        if (specimenMode === "table") return [{id: "open-table", role: "primary", label: "Open record",
+            enabled: !!tableInfo.selected_id}]
+        if (detailContext) return [{id: "copy-detail", role: "primary", label: "Copy selection",
+            enabled: !!detailItem && detailItem.focusControl.selectedText.length > 0}]
+        return [{id: "open-search", role: "primary", label: "Open record",
+            enabled: !!searchInfo.activation_enabled && !searchInfo.loading}]
+    }
+    readonly property var searchContext: ({activatePrimary: function(target) {
+        if (!window.searchItem || target.id !== window.searchInfo.selected_id
+                || target.generation !== window.searchInfo.applied_generation) return false
+        window.detailContext = false
+        return window.actionHost.invokeRole("primary")
+    }})
+    function executeContextAction(current, captured) {
+        if (current.id === "submit" && formItem) formItem.submit()
+        else if (current.id === "open-table" && tableItem) tableItem.activate()
+        else if (current.id === "open-search" && searchItem) searchItem.activateCaptured()
+        else if (current.id === "copy-detail" && detailItem) detailItem.copyContent()
+        else return false
+        return true
+    }
+    function sendDecision(command) {
+        const bridge = decisionBridge.itemAt(0)
+        if (bridge) bridge.send(command)
+    }
+    function updateDecisionAvailability() {
+        sendDecision({action: "availability", visible: visible, allowed: !nativePopupActive && !inputComposing})
+    }
+    function cancelLeave() {
+        if (!leaveIntent) return
+        leaveIntent = null
+        sendDecision({action: "cancel-leave"})
+    }
+    function requestExit(intent) {
+        if (confirmationActive || nativePopupActive || inputComposing) return false
+        if (actionsPanel && actionsPanel.opened) { actionsPanel.close(); return false }
+        if (specimenMode === "form" && formItem) {
+            if (formItem.info.busy) return false
+            if (formItem.dirty) {
+                const token = ++leaveSequence
+                leaveIntent = {token: token, revision: formItem.info.revision, intent: intent}
+                decisionFocus = activeFocusItem
+                decisionEditor = decisionFocus && decisionFocus.cursorPosition !== undefined ? {
+                    cursor: decisionFocus.cursorPosition, start: decisionFocus.selectionStart,
+                    end: decisionFocus.selectionEnd} : null
+                const scroll = []
+                for (let item = decisionFocus ? decisionFocus.parent : null; item; item = item.parent)
+                    if (item.contentY !== undefined) scroll.push({item: item, y: item.contentY})
+                decisionScroll = scroll
+                sendDecision({action: "leave", token: token, source: "lab-form-" + modeRevision,
+                    title: "Discard changes?", message: "Your form changes will be lost."})
+                return false
+            }
+        }
+        finishExit(intent)
+        return true
+    }
+    function finishExit(intent) {
+        if (intent === "quit") Qt.quit()
+        else if (intent === "hide") requestVisibility("hide")
+        else setMode(intent)
+    }
+    function requestMode(mode) {
+        if (mode === specimenMode) return
+        requestExit(mode)
+    }
+    function setMode(mode) {
+        if (formItem && specimenMode === "form") formItem.cancel()
+        specimenMode = mode
+        detailContext = false
+        modeRevision++
+        const target = mode === "form" && formItem ? formItem.initialFocus
+            : mode === "table" && tableItem ? tableItem.view
+            : mode === "gallery" && controlsGallery.item ? controlsGallery.item.firstInput : searchInput
+        launcher.query = target
+        if (target) target.forceActiveFocus(Qt.TabFocusReason)
+    }
+    function restoreDecisionFocus() {
+        const target = decisionFocus
+        if (!visible || confirmationActive || !target || !target.visible || !target.enabled) return
+        target.forceActiveFocus(Qt.TabFocusReason)
+        if (decisionEditor) {
+            if (decisionEditor.cursor === decisionEditor.start) target.select(decisionEditor.end, decisionEditor.start)
+            else target.select(decisionEditor.start, decisionEditor.end)
+        }
+        for (const scroll of decisionScroll) if (scroll.item) scroll.item.contentY = scroll.y
+        decisionFocus = null
+        decisionEditor = null
+        decisionScroll = []
+    }
+    onNativePopupActiveChanged: updateDecisionAvailability()
+    onInputComposingChanged: updateDecisionAvailability()
     Connections {
         target: window
         function onFrameSwapped() { window.renderedFrameRevision++ }
@@ -17,7 +157,6 @@ ApplicationWindow {
         property string text: ""
         property bool checkable: false
         property bool checked: false
-        property bool autoExclusive: false
         property bool destructive: false
         signal clicked()
         sourceComponent: runixButtonComponent
@@ -26,12 +165,10 @@ ApplicationWindow {
             item.checkable = Qt.binding(function() { return host.checkable })
             item.checked = Qt.binding(function() { return host.checked })
             item.destructive = Qt.binding(function() { return host.destructive })
-            if (autoExclusive) navigation.addButton(item)
-            item.checkedChanged.connect(function() { host.checked = item.checked })
+            item.focusPolicy = Qt.TabFocus
             item.clicked.connect(host.clicked)
         }
     }
-    ButtonGroup { id: navigation }
     function registerControl(id, control, role, label, actions, activate, secret) {
         semanticDebug.registerControl(id, control instanceof Loader ? control.item : control,
             role, label, actions, activate, secret)
@@ -59,19 +196,24 @@ ApplicationWindow {
         }
     }
     onVisibleChanged: {
-        if (!visible && formItem) formItem.cancel()
-        if (!visible && controlsGallery.item) controlsGallery.item.closeChoice()
+        updateDecisionAvailability()
+        if (!visible) {
+            cancelLeave()
+            if (actionsPanel) actionsPanel.close(false)
+            if (formItem) formItem.cancel()
+            if (controlsGallery.item) controlsGallery.item.closeChoice()
+        }
     }
     visible: !launcherStartHidden
     flags: Qt.Window | Qt.FramelessWindowHint
     title: "runix UI lab"
-    onClosing: Qt.quit()
+    onClosing: function(event) { event.accepted = false; requestExit("quit") }
     Component.onCompleted: {
         windowPolicy.attach(window)
         launcher.window = window
         if (typeof semanticDebug !== "undefined") {
             semanticDebug.window = window
-            semanticDebug.dismiss = function() { window.requestVisibility("hide") }
+            semanticDebug.dismiss = function() { window.requestExit("hide") }
             window.registerControl("quit", quit, "button", "Quit",
                 ["focus", "activate", "key"], function() { quit.clicked() }, false)
             window.registerControl("password-fixture", passwordFixture, "password", "Password fixture", [], null, true)
@@ -97,42 +239,55 @@ ApplicationWindow {
         model: launcherCommands
         delegate: Item { function request(command) { model.command = command } }
     }
-    Shortcut {
-        sequence: "Escape"
-        autoRepeat: false
-        onActivated: {
-            if (controlsGallery.item && controlsGallery.item.choiceIsComposing()) return
-            if (controlsGallery.item && controlsGallery.item.closeChoice()) return
-            if (controlsGallery.item && controlsGallery.item.closeContextActions()) return
-            window.requestVisibility("hide")
+    Connections {
+        target: window.contentItem
+        Component.onCompleted: {
+            window.contentItem.Keys.priority = Keys.AfterItem
+            window.contentItem.Keys.shortcutOverride.connect(function(event) {
+                if (event.key === Qt.Key_Escape && !window.inputComposing) event.accepted = true
+            })
+            window.contentItem.Keys.pressed.connect(function(event) {
+                if (window.inputComposing) return
+                if (window.actionHost && window.actionHost.handleKey(event)) return
+                if (event.key !== Qt.Key_Escape || event.modifiers !== Qt.NoModifier) return
+                event.accepted = true
+                if (event.isAutoRepeat) return
+                if (window.actionsPanel && window.actionsPanel.handleEscape(event)) return
+                if (controlsGallery.item && controlsGallery.item.closeChoice()) return
+                if (controlsGallery.item && controlsGallery.item.closeContextActions()) return
+                window.requestExit("hide")
+            })
         }
     }
     Timer { id: showAgain; interval: 1000; onTriggered: window.requestVisibility("show") }
 
     ColumnLayout {
-        anchors.fill: parent
-        anchors.margins: runixControlStyle.spacing * 2
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: contextFooter.top
+        anchors.margins: runixControlStyle.contentInset
         spacing: runixControlStyle.spacing
         RowLayout {
             Label {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 elide: Text.ElideRight
-                text: "UI lab"
+                text: "Component probes"
                 font.pixelSize: 20
                 MouseArea { anchors.fill: parent; onPressed: windowPolicy.startMove() }
             }
-            Action { id: geometryButton; text: "Window"; onClicked: geometry.open() }
+            Action { id: geometryButton; text: "Window specimen"; onClicked: geometry.open() }
             Action {
                 id: quit
                 text: "Quit"
-                onClicked: Qt.quit()
+                onClicked: window.requestExit("quit")
             }
         }
         ColumnLayout {
             id: appearanceControls
             Layout.fillWidth: true
-            visible: !formMode.checked
+            visible: galleryMode.checked
             function save(key, value) {
                 if (activeAppearance.mutationBusy) return
                 const next = Object.assign({}, activeAppearance.preferences)
@@ -273,59 +428,33 @@ ApplicationWindow {
             Action {
                 id: searchMode
                 text: "Search"
-                checkable: true
-                checked: true
-                autoExclusive: true
-                onClicked: {
-                    checked = true
-                    launcher.query = window.searchInput
-                    if (launcher.query) launcher.query.forceActiveFocus(Qt.TabFocusReason)
-                }
+                checked: window.specimenMode === "search"
+                onClicked: window.requestMode("search")
             }
             Action {
                 id: tableMode
                 text: "Table"
-                checkable: true
-                checked: false
-                autoExclusive: true
-                onClicked: checked = true
+                checked: window.specimenMode === "table"
+                onClicked: window.requestMode("table")
             }
             Action {
                 id: formMode
                 text: "Form"
-                checkable: true
-                autoExclusive: true
-                onClicked: checked = true
-                onCheckedChanged: {
-                    if (!window.formItem) return
-                    if (checked) {
-                        launcher.query = window.formItem.initialFocus
-                        launcher.query.forceActiveFocus(Qt.TabFocusReason)
-                    } else {
-                        window.formItem.cancel()
-                    }
-                }
+                checked: window.specimenMode === "form"
+                onClicked: window.requestMode("form")
             }
             Action {
                 id: galleryMode
                 text: "Controls"
-                checkable: true
-                checked: false
-                autoExclusive: true
-                onClicked: {
-                    checked = true
-                    if (controlsGallery.item && controlsGallery.item.firstInput) {
-                        launcher.query = controlsGallery.item.firstInput
-                        launcher.query.forceActiveFocus(Qt.TabFocusReason)
-                    }
-                }
+                checked: window.specimenMode === "gallery"
+                onClicked: window.requestMode("gallery")
             }
             Component.onCompleted: {
                 if (typeof semanticDebug === "undefined") return
-                window.registerControl("search-mode", searchMode, "button", "Search mode", ["activate"], function() { searchMode.checked = true; searchMode.clicked() }, false)
-                window.registerControl("table-mode", tableMode, "button", "Table mode", ["activate"], function() { tableMode.checked = true; tableMode.clicked() }, false)
-                window.registerControl("form-mode", formMode, "button", "Form mode", ["activate"], function() { formMode.checked = true; formMode.clicked() }, false)
-                window.registerControl("gallery-mode", galleryMode, "button", "Controls gallery", ["activate"], function() { galleryMode.checked = true; galleryMode.clicked() }, false)
+                window.registerControl("search-mode", searchMode, "button", "Search mode", ["activate"], function() { searchMode.clicked() }, false)
+                window.registerControl("table-mode", tableMode, "button", "Table mode", ["activate"], function() { tableMode.clicked() }, false)
+                window.registerControl("form-mode", formMode, "button", "Form mode", ["activate"], function() { formMode.clicked() }, false)
+                window.registerControl("gallery-mode", galleryMode, "button", "Control specimens", ["activate"], function() { galleryMode.clicked() }, false)
             }
         }
         Loader {
@@ -357,6 +486,7 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 readonly property var info: JSON.parse(model.snapshot)
                 readonly property var query: queryLoader.item
+                onInfoChanged: window.searchInfo = info
                 readonly property var iconSize: iconSizeLoader.item
                 function submit() { model.command = JSON.stringify({op: "query", text: query.text}) }
                 Component.onCompleted: {
@@ -394,20 +524,15 @@ ApplicationWindow {
                             item.placeholderText = "Search by title, workspace, category or ID"
                             item.focus = true
                             item.textChanged.connect(screen.submit)
+                            item.activeFocusChanged.connect(function() { if (item.activeFocus) window.detailContext = false })
                         }
                     }
                     Connections {
                         target: query ? query.Keys : null
                         function onUpPressed(event) { results.item.move(-1); event.accepted = true }
                         function onDownPressed(event) { results.item.move(1); event.accepted = true }
-                        function onReturnPressed(event) {
-                            if (!event.isAutoRepeat) results.item.activate()
-                            event.accepted = true
-                        }
-                        function onEnterPressed(event) {
-                            if (!event.isAutoRepeat) results.item.activate()
-                            event.accepted = true
-                        }
+                        function onReturnPressed(event) { window.actionHost.handleKey(event) }
+                        function onEnterPressed(event) { window.actionHost.handleKey(event) }
                         function onPressed(event) {
                             if (event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp) {
                                 results.item.move(event.key === Qt.Key_PageDown ? 5 : -5)
@@ -468,6 +593,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         readonly property var tableInfo: JSON.parse(model.snapshot)
+                        onTableInfoChanged: window.tableInfo = tableInfo
                         RowLayout {
                             Action { id: updateRecord; text: "Update"; enabled: !!tableScreen.tableInfo.selected_id
                                 onClicked: model.command = JSON.stringify({op: "update", id: tableScreen.tableInfo.selected_id}) }
@@ -489,7 +615,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             sourceComponent: tableViewComponent
-                            onLoaded: item.state = model
+                            onLoaded: { item.state = model; item.actionHost = window.actionHost; window.tableItem = item }
                         }
                         Connections {
                             target: tableMode
@@ -553,7 +679,13 @@ ApplicationWindow {
                         SplitView.minimumWidth: 180
                         SplitView.fillHeight: true
                         sourceComponent: resultListComponent
-                        onLoaded: item.state = model
+                        onLoaded: {
+                            item.state = model
+                            item.activationHost = window
+                            item.onPointerSelection = function() { window.detailContext = false }
+                            item.activeFocusChanged.connect(function() { if (item.activeFocus) window.detailContext = false })
+                            window.searchItem = item
+                        }
                     }
                     Repeater {
                         model: detailState
@@ -566,6 +698,10 @@ ApplicationWindow {
                                 item.state = model
                                 item.semanticDebug = typeof semanticDebug !== "undefined" ? semanticDebug : null
                                 item.contentID = Qt.binding(function() { return screen.info.selected_id })
+                                window.detailItem = item
+                                item.focusControl.activeFocusChanged.connect(function() {
+                                    if (item.focusControl.activeFocus) window.detailContext = true
+                                })
                             }
                         }
                     }
@@ -592,7 +728,16 @@ ApplicationWindow {
                 }
                 Connections {
                     target: formLoader.item
-                    function onDismissed() { window.requestVisibility("hide") }
+                    function onSubmitSucceeded() {
+                        if (window.specimenMode === "form") {
+                            window.formItem.discardDraft()
+                            window.setMode("search")
+                        }
+                    }
+                    function onInfoChanged() {
+                        if (window.leaveIntent && window.formItem.info.revision !== window.leaveIntent.revision)
+                            window.cancelLeave()
+                    }
                 }
             }
         }
@@ -603,6 +748,92 @@ ApplicationWindow {
             color: runixControlStyle.secondary
             text: "Capture request " + requestRevision + " · Resize ↘"
             MouseArea { anchors.fill: parent; onPressed: windowPolicy.startResize() }
+        }
+    }
+    Loader {
+        id: contextFooter
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: item ? item.implicitHeight : 0
+        sourceComponent: runixActionFooterComponent
+        onLoaded: {
+            item.actions = Qt.binding(() => window.contextActions)
+            item.actionHost = window.actionHost
+            item.contextLabel = Qt.binding(() => window.screenTitle)
+            item.contextIcon = Qt.binding(() => window.screenIcon)
+            item.screenIdentity = Qt.binding(() => window.modeRevision)
+            item.backAvailable = Qt.binding(() => window.specimenMode !== "search" || window.detailContext)
+            item.cancelExit = Qt.binding(() => window.specimenMode === "form")
+            item.backAllowed = Qt.binding(() => window.contextualInputAllowed
+                && !(window.specimenMode === "form" && window.formItem && window.formItem.info.busy))
+            item.allowed = Qt.binding(() => window.contextualInputAllowed)
+            item.toggleAllowed = Qt.binding(() => window.contextualInputAllowed)
+            item.backRequested.connect(function(instance) {
+                if (instance === window.modeRevision) window.requestExit("hide")
+            })
+            item.toggleRequested.connect(() => window.actionHost.toggleActions())
+            if (typeof semanticDebug !== "undefined") {
+                window.registerControl("context-primary-action", item.primaryControl, "button", "Primary action", [], null, false)
+                window.registerControl("context-actions-toggle", item.actionsControl, "button", "Actions", [], null, false)
+                window.registerControl("screen-back", item.backControl, "button", "Back", [], null, false)
+                semanticDebug.controls["context-actions-toggle"].inspect = function() {
+                    return {panel: window.actionsPanel ? window.actionsPanel.inspect() : null,
+                        mode: window.specimenMode, context: window.actionContextKey}
+                }
+            }
+        }
+    }
+    Loader {
+        id: actionsLoader
+        anchors.fill: parent
+        sourceComponent: runixActionPanelComponent
+        onLoaded: {
+            item.host = window.actionHost
+            item.actions = Qt.binding(() => window.contextActions)
+            item.contextKey = Qt.binding(() => window.actionContextKey)
+            item.allowed = Qt.binding(() => window.contextualInputAllowed)
+            item.fallbackFocus = Qt.binding(() => launcher.query)
+            item.bottomInset = Qt.binding(() => contextFooter.height)
+        }
+    }
+    Repeater {
+        id: decisionBridge
+        model: labConfirmationState
+        delegate: Item {
+            readonly property var info: JSON.parse(model.snapshot)
+            function send(command) { model.command = JSON.stringify(command) }
+            Component.onCompleted: window.updateDecisionAvailability()
+            onInfoChanged: {
+                window.confirmationInfo = info
+                if (decisionLoader.item) {
+                    if (info.active && decisionLoader.item.requestId !== Number(info.id)) decisionLoader.item.present(info)
+                    else if (!info.active) decisionLoader.item.dismiss()
+                }
+                const intent = window.leaveIntent
+                if (intent && info.leave_token === intent.token) {
+                    window.leaveIntent = null
+                    if (info.leave_confirmed && window.formItem
+                            && window.formItem.info.revision === intent.revision && !window.formItem.info.busy) {
+                        window.formItem.discardDraft()
+                        window.finishExit(intent.intent)
+                    }
+                }
+            }
+        }
+    }
+    Loader {
+        id: decisionLoader
+        anchors.fill: parent
+        sourceComponent: runixConfirmationDialogComponent
+        onLoaded: {
+            item.hostWindow = window
+            item.decided.connect(function(id, outcome) { window.sendDecision({action: "resolve", id: id, outcome: outcome}) })
+            item.closed.connect(function() { Qt.callLater(window.restoreDecisionFocus) })
+            if (typeof semanticDebug !== "undefined") {
+                window.registerControl("confirmation-cancel", item.cancelControl, "button", "Keep editing", [], null, false)
+                window.registerControl("confirmation-confirm", item.confirmControl, "button", "Discard Changes", [], null, false)
+            }
         }
     }
     Loader {

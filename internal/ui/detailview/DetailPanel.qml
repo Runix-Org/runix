@@ -7,6 +7,7 @@ ColumnLayout {
     property var state: null
     property string contentID: ""
     property var semanticDebug: null
+    readonly property alias focusControl: textArea
     property var requestedID: null
     readonly property var info: state && state.snapshot
         ? JSON.parse(state.snapshot)
