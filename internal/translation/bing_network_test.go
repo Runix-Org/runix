@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"runix/internal/confirmation"
 	"runix/internal/networksettings"
 	"runix/internal/preferences"
 )
@@ -53,25 +52,17 @@ func (s *bingAdapterSuite) TestCommittedProxyChangesApplyWithoutDirectFallback()
 	s.Equal(int64(1), secondCalls.Load())
 }
 
-func (s *bingAdapterSuite) TestBingRequiresItsOwnConsentAndKeepsYandexDefault() {
+func (s *bingAdapterSuite) TestBingEnabledProviderSendsDirectlyAndKeepsYandexDefault() {
 	provider := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "Привет", Source: "en"}}}}
 	engine := newEngine(map[string]adapter{"microsoft": provider}, newTestOperationClock())
-	service := newService(&memoryPreferenceStore{}, engine, DefaultSettings())
+	settings := DefaultSettings()
+	settings.CloudEnabled = true
+	settings.EnabledProviders = append(settings.EnabledProviders, "microsoft")
+	service := newService(&memoryPreferenceStore{}, engine, settings)
 	defer service.Close()
 	intent := service.NewIntent(context.Background())
 	defer intent.Cancel()
 	request := Request{Provider: "microsoft", Source: "en", Target: "ru", Text: "Hello"}
-	_, err := service.Translate(intent, request)
-	s.ErrorIs(err, ErrConsent)
-	s.Empty(provider.snapshot())
-	consent, err := service.RequireConsent(intent, []string{"microsoft"}, false)
-	s.Require().NoError(err)
-	s.Require().Len(consent.Notices, 1)
-	s.Equal([]string{"www.bing.com"}, consent.Notices[0].Recipients)
-	s.Equal(RouteApplication, consent.Notices[0].EffectiveRoute)
-	s.False(consent.Notices[0].BypassesProxy)
-	_, err = service.Resolve(consent, confirmation.Confirmed)
-	s.Require().NoError(err)
 	result, err := service.Translate(intent, request)
 	s.Require().NoError(err)
 	s.Equal("Привет", result.Text)

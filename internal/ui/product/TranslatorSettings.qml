@@ -54,10 +54,8 @@ Item {
             "translator-reverse-language", "translator-auto-reverse", "translator-providers",
             "translator-cloud", "translator-integration", "translator-settings-status",
             "translator-provider-choice", "translator-source-choice", "translator-target-choice"].concat(
-                (info.providers || []).map(provider => "translator-provider-" + provider.id),
-                (info.providers || []).map(provider => "translator-provider-notice-" + provider.id))})
+                (info.providers || []).map(provider => "translator-provider-" + provider.id))})
     signal editorOpening()
-    signal consentRequested(string target)
     function languageDraft(value) {
         return {source: value.sourceLanguage || "", preferred: value.targetLanguage || "",
             reverse: value.reverseTargetLanguage || "", auto_reverse: !!value.autoReverse}
@@ -176,13 +174,6 @@ Item {
                 y = point.y + control.height + margin - view.height
             view.contentY = Math.max(0, Math.min(y, view.contentHeight - view.height))
         })
-    }
-    function requestConsent(target) {
-        if (!interactionActive || info.busy) return false
-        consentRequested(target)
-        send({action: "consent", provider: target === "cloud" ? "" : target,
-            cloudEnabled: target === "cloud"})
-        return true
     }
     function openProviderChoice() {
         if (!interactionActive || info.busy || !providerChoicePopup.item) return false
@@ -521,17 +512,6 @@ Item {
                                         provider: modelData.id, enabled: item.checked}))
                                 }
                             }
-                            Loader {
-                                visible: modelData.enabled && !!modelData.consent_required
-                                sourceComponent: runixButtonComponent
-                                onLoaded: {
-                                    item.objectName = "translator-provider-notice-" + modelData.id
-                                    item.text = modelData.available ? "Review provider notice" : "Provider unavailable"
-                                    item.Accessible.name = item.text + " for " + modelData.name
-                                    item.enabled = Qt.binding(() => !root.info.busy && !!modelData.available)
-                                    item.clicked.connect(() => root.requestConsent(modelData.id))
-                                }
-                            }
                             RowLayout {
                                 visible: !!modelData.terms_url || !!modelData.privacy_url
                                 Repeater {
@@ -574,14 +554,11 @@ Item {
                             item.Accessible.name = "Cloud translation enabled"
                             item.checked = Qt.binding(() => !!root.info.cloud_enabled)
                             item.enabled = Qt.binding(() => !root.info.busy || !!root.info.cloud_enabled)
-                            item.toggled.connect(() => {
-                                if (item.checked) root.requestConsent("cloud")
-                                else root.send({action: "set_cloud_enabled", cloudEnabled: false})
-                            })
+                            item.toggled.connect(() => root.send({action: "set_cloud_enabled", cloudEnabled: item.checked}))
                         }
                     }
                 }
-            }
+			}
             Row {
                 objectName: anchorId
                 label: "Text integration"; anchorId: "translator-integration"

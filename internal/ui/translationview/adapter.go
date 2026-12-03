@@ -17,7 +17,6 @@ import (
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
 	"runix/internal/choices"
-	"runix/internal/confirmation"
 	"runix/internal/notifications"
 	"runix/internal/translation"
 	"runix/internal/ui/choiceview"
@@ -97,7 +96,6 @@ type command struct {
 // Adapter owns one private Session and GUI-thread models. Stop before engine teardown.
 type Adapter struct {
 	session             *translation.Session
-	confirmations       *confirmation.Service
 	publisher           notifications.Publisher
 	model               *qt.QAbstractListModel
 	encoded             string
@@ -120,14 +118,14 @@ type Adapter struct {
 
 // Install exposes translationState and the three searchable choice catalogs.
 func Install(engine *qml.QQmlApplicationEngine, service *translation.Service,
-	confirmations *confirmation.Service, publisher notifications.Publisher,
+	publisher notifications.Publisher,
 ) (*Adapter, error) {
 	if engine == nil || service == nil {
 		return nil, fmt.Errorf("translation view requires an engine and service")
 	}
 	a := &Adapter{
-		session: translation.NewSession(service), confirmations: confirmations,
-		publisher: publisher, model: qt.NewQAbstractListModel(), stopSignal: make(chan struct{}),
+		session: translation.NewSession(service), publisher: publisher,
+		model: qt.NewQAbstractListModel(), stopSignal: make(chan struct{}),
 	}
 	runtime.SetFinalizer(a.model, nil)
 	a.model.OnRowCount(func(parent *qt.QModelIndex) int {
@@ -352,10 +350,8 @@ func primaryAction(v translation.SessionView) action {
 	switch v.State {
 	case translation.Ready:
 		return action{ID: "copy", Label: "Copy Translation", Enabled: ready && v.CanCopy}
-	case translation.Loading:
-		return action{ID: "primary", Label: "Translating"}
-	case translation.ConsentRequired:
-		return action{ID: "primary", Label: "Enable cloud translation", Enabled: ready}
+	case translation.Disabled:
+		return action{ID: "primary", Label: "Translate Now", Enabled: false}
 	case translation.AwaitingInput, translation.Pending:
 		return action{ID: "primary", Label: "Translate Now", Enabled: ready}
 	case translation.Failed:
@@ -369,8 +365,8 @@ func status(v translation.SessionView) string {
 	switch v.State {
 	case translation.Idle:
 		return ""
-	case translation.ConsentRequired:
-		return "Cloud translation is off. Confirm before sending text."
+	case translation.Disabled:
+		return "Cloud translation or this provider is off. Enable it in Settings to send text."
 	case translation.AwaitingInput:
 		return "Ready to translate."
 	case translation.Pending:
@@ -437,8 +433,6 @@ func (a *Adapter) dispatch(c command) {
 	case "primary":
 		if v.CanCopy {
 			a.copy(identity)
-		} else if v.State == translation.ConsentRequired {
-			a.beginConsent(identity)
 		} else {
 			_ = a.session.TranslateNow(identity)
 		}
@@ -534,45 +528,22 @@ func (a *Adapter) removeComparisonRecipient(id string) {
 }
 
 func (a *Adapter) beginComparison(identity translation.SessionIdentity, recipients []string) {
-	if a.confirmations == nil || len(recipients) == 0 || len(recipients) > 2 {
+	if len(recipients) == 0 || len(recipients) > 2 {
 		return
 	}
+	capturedRecipients := append([]string(nil), recipients...)
 	a.workers.Add(1)
 	go func() {
 		defer a.workers.Done()
-		reply := <-a.session.BeginComparison(identity, append([]string(nil), recipients...))
-		if reply.Err != nil || reply.Consent == nil {
-			return
-		}
+		err := <-a.session.BeginComparison(identity, capturedRecipients)
 		mainthread.Start(func() {
-			if a.stopped || a.session.View().Identity != identity {
-				return
-			}
-			request := reply.Consent.Notice.Confirmation("Compare translations")
-			ticket, err := a.confirmations.Submit(reply.Consent.Notice.Context(), request)
-			if err != nil {
+			if !a.stopped && a.session.View().Identity == identity && err != nil &&
+				!errors.Is(err, translation.ErrStaleIntent) && !errors.Is(err, translation.ErrDisabled) {
 				a.inlineError(err)
-				return
 			}
-			a.workers.Add(1)
-			go func() {
-				defer a.workers.Done()
-				outcome, ok := <-ticket.Result
-				if !ok {
-					outcome = confirmation.Dismissed
-				}
-				resolved := a.session.ResolveComparison(reply.Consent, outcome)
-				err := <-resolved
-				mainthread.Start(func() {
-					if !a.stopped && err != nil && !errors.Is(err, translation.ErrStaleIntent) &&
-						!errors.Is(err, translation.ErrConsent) {
-						a.inlineError(err)
-					}
-					if !a.stopped {
-						a.publish()
-					}
-				})
-			}()
+			if !a.stopped {
+				a.publish()
+			}
 		})
 	}()
 }
@@ -665,52 +636,8 @@ func copiedTranslationNotice() notifications.Message {
 	}
 }
 
-func (a *Adapter) beginConsent(identity translation.SessionIdentity) {
-	if a.confirmations == nil {
-		return
-	}
-	a.workers.Add(1)
-	go func() {
-		defer a.workers.Done()
-		reply := <-a.session.BeginConsent(identity)
-		if reply.Err != nil || reply.Consent == nil {
-			return
-		}
-		mainthread.Start(func() {
-			if a.stopped || a.session.View().Identity != identity {
-				return
-			}
-			request := reply.Consent.Notice.Confirmation("Translate")
-			ticket, err := a.confirmations.Submit(reply.Consent.Notice.Context(), request)
-			if err != nil {
-				a.inlineError(err)
-				return
-			}
-			a.workers.Add(1)
-			go func() {
-				defer a.workers.Done()
-				outcome, ok := <-ticket.Result
-				if !ok {
-					outcome = confirmation.Dismissed
-				}
-				resolved := a.session.ResolveConsent(reply.Consent, outcome)
-				err := <-resolved
-				mainthread.Start(func() {
-					if !a.stopped && err != nil && !errors.Is(err, translation.ErrStaleIntent) &&
-						!errors.Is(err, translation.ErrConsent) {
-						a.inlineError(err)
-					}
-					if !a.stopped {
-						a.publish()
-					}
-				})
-			}()
-		})
-	}()
-}
-
 func (a *Adapter) inlineError(_ error) {
-	a.uiError = "Could not confirm translation. Try again."
+	a.uiError = "Could not translate the text. Try again."
 	a.publish()
 }
 

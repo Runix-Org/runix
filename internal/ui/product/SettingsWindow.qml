@@ -1134,7 +1134,6 @@ ApplicationWindow {
                         })
                         item.editorOpening.connect(function() { settings.pushScreen("translator-languages") })
                         item.editorOpenChanged.connect(function() { settings.syncEditorScreen("translator-languages", item) })
-                        item.consentRequested.connect(function() { owner.prepareConfirmation(settings) })
                         Qt.callLater(settings.restoreView)
                     }
                 }

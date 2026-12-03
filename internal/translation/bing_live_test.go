@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"runix/internal/confirmation"
 	"runix/internal/networksettings"
 	"runix/internal/preferences"
 )
@@ -24,10 +23,10 @@ func (s *bingAdapterSuite) TestLiveAuthorizedService() {
 	defer service.Close()
 	intent := service.NewIntent(s.T().Context())
 	defer intent.Cancel()
-	consent, err := service.RequireConsent(intent, []string{"microsoft"}, false)
-	s.Require().NoError(err)
-	_, err = service.Resolve(consent, confirmation.Confirmed)
-	s.Require().NoError(err)
+	snapshot := service.Snapshot()
+	s.Require().NoError(service.SetCloudEnabled(snapshot.Revision, true))
+	snapshot = service.Snapshot()
+	s.Require().NoError(service.SetProviderEnabled(snapshot.Revision, "microsoft", true, ""))
 	for _, sample := range []struct {
 		source, target, detected, text, word string
 	}{
@@ -67,22 +66,20 @@ func (s *bingAdapterSuite) TestLiveSessionComparison() {
 		manager.Close()
 	})
 	snapshot := service.Snapshot()
+	s.Require().NoError(service.SetCloudEnabled(snapshot.Revision, true))
+	snapshot = service.Snapshot()
 	s.Require().NoError(service.SetProviderEnabled(snapshot.Revision, "microsoft", true, ""))
 	session.Open("Please save this document.")
 	choices := session.View().Choices
-	choices.Source, choices.Target = "en", "ru"
+	choices.Source, choices.Target, choices.AutoTranslate = "en", "ru", false
 	session.Choose(choices)
 	view := session.View()
-	consentReply := <-session.BeginConsent(view.Identity)
-	s.Require().NoError(consentReply.Err)
-	s.Require().NoError(<-session.ResolveConsent(consentReply.Consent, confirmation.Confirmed))
+	s.Require().NoError(session.TranslateNow(view.Identity))
 	view = awaitSessionView(s.T(), session, func(view SessionView) bool { return view.State == Ready })
 	s.True(view.CanCompare)
 	s.Equal("Please save this document.", view.Source)
 	s.Contains(providerIDs(session.ComparisonChoices(view.Identity)), "microsoft")
-	comparisonConsent := <-session.BeginComparison(view.Identity, []string{"microsoft"})
-	s.Require().NoError(comparisonConsent.Err)
-	s.Require().NoError(<-session.ResolveComparison(comparisonConsent.Consent, confirmation.Confirmed))
+	s.Require().NoError(<-session.BeginComparison(view.Identity, []string{"microsoft"}))
 	view = awaitSessionView(s.T(), session, func(view SessionView) bool {
 		return len(view.Comparison.Items) == 2 && view.Comparison.Items[0].State == Ready &&
 			view.Comparison.Items[1].State == Ready

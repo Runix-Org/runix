@@ -101,11 +101,13 @@ func (s *AdapterSuite) TestPrimaryActionTracksTranslationEligibility() {
 		s.False(primaryAction(translation.SessionView{Active: true, State: state}).Enabled)
 	}
 	for _, state := range []translation.SessionState{
-		translation.ConsentRequired, translation.AwaitingInput, translation.Pending, translation.Failed,
+		translation.AwaitingInput, translation.Pending, translation.Failed,
 	} {
 		s.True(primaryAction(translation.SessionView{Active: true, State: state}).Enabled)
 		s.False(primaryAction(translation.SessionView{Active: true, Preedit: true, State: state}).Enabled)
 	}
+	disabled := primaryAction(translation.SessionView{Active: true, State: translation.Disabled})
+	s.False(disabled.Enabled)
 }
 
 func (s *AdapterSuite) TestDisabledAndStaleActionsNeverReachEditorOrDefaults() {

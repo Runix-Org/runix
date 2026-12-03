@@ -1,5 +1,4 @@
-// Package translation owns Qt-free translation operations. It is not composed into the product
-// until committed cloud authorization is available.
+// Package translation owns Qt-free translation operations and product policy.
 package translation
 
 import (
@@ -17,15 +16,15 @@ const (
 type Pair struct{ Source, Target string }
 
 type Provider struct {
-	ID, Name                            string
-	Pairs                               []Pair
-	MaxCodePoints, MaxBytes             int
-	Admitted                            bool
-	UnavailableReason                   string
-	Recipients                          []string
-	Route                               Route
-	Experimental, Cloud                 bool
-	TermsURL, PrivacyURL, NoticeVersion string
+	ID, Name                string
+	Pairs                   []Pair
+	MaxCodePoints, MaxBytes int
+	Admitted                bool
+	UnavailableReason       string
+	Recipients              []string
+	Route                   Route
+	Experimental, Cloud     bool
+	TermsURL, PrivacyURL    string
 }
 
 type Request struct {

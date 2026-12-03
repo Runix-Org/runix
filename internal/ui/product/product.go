@@ -500,13 +500,11 @@ func Run(args []string, options Options) error {
 	if err != nil {
 		return err
 	}
-	translationUI, err = translationview.Install(engine, translationService, confirmationService, notificationService)
+	translationUI, err = translationview.Install(engine, translationService, notificationService)
 	if err != nil {
 		return err
 	}
-	translatorSettingsUI, err = translationsettings.Install(
-		engine, translationService, confirmationService, networkManager,
-	)
+	translatorSettingsUI, err = translationsettings.Install(engine, translationService, networkManager)
 	if err != nil {
 		return err
 	}

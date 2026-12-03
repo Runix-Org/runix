@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 
 	"github.com/woozymasta/transitext/providers/bingfree"
-	"runix/internal/confirmation"
 	"runix/internal/networksettings"
 	"runix/internal/preferences"
 )
@@ -49,19 +48,13 @@ func (s *integrationSuite) TestComparisonKeepsIndependentDirectAndProxyRoutes() 
 	engine := newEngine(map[string]adapter{"yandex": yandex, "microsoft": bing}, newTestOperationClock())
 	settings := DefaultSettings()
 	settings.EnabledProviders = []string{"yandex", "microsoft"}
+	settings.CloudEnabled = true
 	service := newService(&memoryPreferenceStore{}, engine, settings)
 	defer service.Close()
 	intent := service.NewIntent(context.Background())
 	defer intent.Cancel()
 	request := Request{Provider: "yandex", Source: "en", Target: "ru", Text: "Synthetic comparison text"}
-	consent, err := service.RequireComparisonConsent(intent, []string{"yandex", "microsoft"}, request)
-	s.Require().NoError(err)
-	message := consent.Confirmation("comparison-route-test").Message
-	s.Contains(message, "bypasses the application and environment proxies")
-	s.Contains(message, "Follows the committed application network setting")
-	s.Zero(directCalls.Load())
-	s.Zero(proxyCalls.Load())
-	grant, err := service.Resolve(consent, confirmation.Confirmed)
+	grant, err := service.NewComparison(intent, []string{"yandex", "microsoft"}, request)
 	s.Require().NoError(err)
 	result, err := service.TranslateComparison(intent, grant, request)
 	s.Require().NoError(err)

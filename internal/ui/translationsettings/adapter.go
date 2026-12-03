@@ -8,14 +8,12 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
 	"runix/internal/choices"
-	"runix/internal/confirmation"
 	"runix/internal/networksettings"
 	"runix/internal/translation"
 	"runix/internal/ui/choiceview"
@@ -27,20 +25,19 @@ const (
 )
 
 type providerRow struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Enabled         bool   `json:"enabled"`
-	Admitted        bool   `json:"admitted"`
-	Available       bool   `json:"available"`
-	ConsentRequired bool   `json:"consent_required"`
-	Reason          string `json:"reason"`
-	Admission       string `json:"admission"`
-	LastCheck       string `json:"last_check"`
-	TermsURL        string `json:"terms_url"`
-	PrivacyURL      string `json:"privacy_url"`
-	EffectiveRoute  string `json:"effective_route"`
-	Experimental    bool   `json:"experimental"`
-	Cloud           bool   `json:"cloud"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Enabled        bool   `json:"enabled"`
+	Admitted       bool   `json:"admitted"`
+	Available      bool   `json:"available"`
+	Reason         string `json:"reason"`
+	Admission      string `json:"admission"`
+	LastCheck      string `json:"last_check"`
+	TermsURL       string `json:"terms_url"`
+	PrivacyURL     string `json:"privacy_url"`
+	EffectiveRoute string `json:"effective_route"`
+	Experimental   bool   `json:"experimental"`
+	Cloud          bool   `json:"cloud"`
 }
 
 type languageChoice struct {
@@ -97,13 +94,11 @@ type command struct {
 
 var errDefaultProviderReplacement = errors.New("default provider requires an enabled replacement")
 
-// Adapter owns the settings model, catalog choices and consent workers. Stop before engine teardown.
+// Adapter owns settings models and provider/language choices. Stop before engine teardown.
 type Adapter struct {
 	service                *translation.Service
-	confirmations          *confirmation.Service
 	network                *networksettings.Manager
 	model                  *qt.QAbstractListModel
-	encoded                string
 	providers              *choiceview.Adapter
 	sources                *choiceview.Adapter
 	preferred              *choiceview.Adapter
@@ -113,6 +108,7 @@ type Adapter struct {
 	stopped                bool
 	busy                   bool
 	errorText              string
+	encoded                string
 	languageSaved          uint64
 	workers                sync.WaitGroup
 	stopOnce               sync.Once
@@ -127,14 +123,14 @@ type Adapter struct {
 
 // Install exposes translationSettingsState and searchable, verified choice catalogs.
 func Install(engine *qml.QQmlApplicationEngine, service *translation.Service,
-	confirmations *confirmation.Service, network *networksettings.Manager,
+	network *networksettings.Manager,
 ) (*Adapter, error) {
 	if engine == nil || service == nil || network == nil {
 		return nil, fmt.Errorf("translation settings requires an engine and domain services")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Adapter{
-		service: service, confirmations: confirmations, network: network,
+		service: service, network: network,
 		ctx: ctx, cancel: cancel, model: qt.NewQAbstractListModel(), stop: make(chan struct{}),
 	}
 	runtime.SetFinalizer(a.model, nil)
@@ -330,7 +326,6 @@ func (a *Adapter) makeSnapshot(current translation.Snapshot, mode string, catalo
 	result.Integration.Reason = "Selection and paste-back are not available. Copy text and paste it into Translation."
 	for _, provider := range translation.Providers() {
 		enabled := slices.Contains(settings.EnabledProviders, provider.ID)
-		accepted := settings.AcceptedProviderNotices[provider.ID] == provider.NoticeVersion
 		available := provider.Admitted && provider.UnavailableReason == ""
 		admission := "Not admitted. Settings did not run a live check."
 		if provider.Admitted {
@@ -339,8 +334,7 @@ func (a *Adapter) makeSnapshot(current translation.Snapshot, mode string, catalo
 		result.Providers = append(result.Providers, providerRow{
 			ID: provider.ID, Name: provider.Name,
 			Enabled: enabled, Admitted: provider.Admitted, Available: available,
-			ConsentRequired: available && !accepted,
-			Reason:          provider.UnavailableReason, Admission: admission, LastCheck: "No saved live check",
+			Reason: provider.UnavailableReason, Admission: admission, LastCheck: "No saved live check",
 			TermsURL: provider.TermsURL, PrivacyURL: provider.PrivacyURL,
 			EffectiveRoute: effectiveRoute(provider, mode),
 			Experimental:   provider.Experimental, Cloud: provider.Cloud,
@@ -435,29 +429,20 @@ func (a *Adapter) dispatch(request command) {
 			err = a.service.SaveAutoTranslate(request.Revision, request.AutoTranslate)
 		case "set_provider_enabled":
 			err = a.service.SetProviderEnabled(request.Revision, request.Provider, request.Enabled, request.Replacement)
-			if errors.Is(err, translation.ErrConsent) && !request.Enabled {
+			if errors.Is(err, translation.ErrDisabled) && !request.Enabled {
 				current := a.service.Snapshot()
 				if current.Revision == request.Revision && current.Settings.DefaultProvider == request.Provider {
 					err = errDefaultProviderReplacement
 				}
 			}
 		case "set_cloud_enabled":
-			if request.CloudEnabled {
-				err = a.service.SetCloudEnabled(request.Revision, true)
-				if errors.Is(err, translation.ErrConsent) {
-					err = a.confirm(request)
-				}
-			} else {
-				err = a.service.SetCloudEnabled(request.Revision, false)
-			}
+			err = a.service.SetCloudEnabled(request.Revision, request.CloudEnabled)
 		case "submit_languages":
 			err = a.service.SaveLanguageDefaults(request.Revision, translation.LanguageDefaults{
 				Source: request.SourceLanguage, Target: request.TargetLanguage,
 				ReverseTarget: request.ReverseTargetLanguage, AutoReverse: request.AutoReverse,
 			})
 			languageSaved = err == nil
-		case "consent":
-			err = a.confirm(request)
 		default:
 			err = errors.New("unknown translation settings action")
 		}
@@ -466,7 +451,7 @@ func (a *Adapter) dispatch(request command) {
 				return
 			}
 			a.busy = false
-			if err != nil && !errors.Is(err, translation.ErrConsent) {
+			if err != nil {
 				a.errorText = safeError(err)
 			}
 			if languageSaved && err == nil {
@@ -477,44 +462,6 @@ func (a *Adapter) dispatch(request command) {
 	}()
 }
 
-func (a *Adapter) confirm(request command) error {
-	if a.confirmations == nil {
-		return errors.New("confirmation is unavailable")
-	}
-	if a.service.Snapshot().Revision != request.Revision {
-		return translation.ErrStaleIntent
-	}
-	if strings.TrimSpace(request.Provider) == "" && !request.CloudEnabled {
-		return errors.New("cloud consent target is missing")
-	}
-	ctx, cancel := context.WithCancel(a.ctx)
-	defer cancel()
-	intent := a.service.NewIntent(ctx)
-	defer intent.Cancel()
-	var consent *translation.Consent
-	var err error
-	if strings.TrimSpace(request.Provider) == "" {
-		consent, err = a.service.RequireCloudConsent(intent)
-	} else {
-		consent, err = a.service.RequireConsent(intent, []string{request.Provider}, false)
-	}
-	if err != nil {
-		return err
-	}
-	ticket, err := a.confirmations.Submit(consent.Context(), consent.Confirmation("Translation Settings"))
-	if err != nil {
-		return err
-	}
-	var outcome confirmation.Outcome
-	select {
-	case outcome = <-ticket.Result:
-	case <-ctx.Done():
-		return context.Canceled
-	}
-	_, err = a.service.Resolve(consent, outcome)
-	return err
-}
-
 func safeError(err error) string {
 	switch {
 	case errors.Is(err, translation.ErrSave):
@@ -523,8 +470,6 @@ func safeError(err error) string {
 		return "Translation settings changed elsewhere. Review the current values and try again."
 	case errors.Is(err, errDefaultProviderReplacement):
 		return "Choose an enabled replacement before disabling the default provider."
-	case errors.Is(err, translation.ErrConsent):
-		return "Confirmation was cancelled. No settings were changed."
 	default:
 		return err.Error()
 	}

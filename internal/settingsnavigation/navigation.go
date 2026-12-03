@@ -254,7 +254,7 @@ var settings = []Setting{
 	},
 	{
 		ID: "translator-auto-translate", Label: "Auto Translate", Category: "Translator",
-		Description: "Translate edited text after a pause when cloud access is allowed",
+		Description: "Translate submitted text after a pause when Auto Translate is on",
 		Keywords:    []string{"automatic translation", "автоперевод", "переводчик"},
 		Route:       Route{Page: Translator, Anchor: "translator-auto-translate"},
 	},
@@ -272,8 +272,8 @@ var settings = []Setting{
 	},
 	{
 		ID: "translator-cloud", Label: "Cloud translation", Category: "Translator",
-		Description: "Review cloud consent or stop pending translation requests",
-		Keywords:    []string{"privacy", "consent", "облако", "согласие", "конфиденциальность"},
+		Description: "Turn cloud translation on or off and stop pending requests",
+		Keywords:    []string{"privacy", "облако", "конфиденциальность"},
 		Route:       Route{Page: Translator, Anchor: "translator-cloud"},
 	},
 	{

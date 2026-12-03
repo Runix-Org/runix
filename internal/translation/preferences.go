@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 const settingsKey = "translation"
@@ -19,12 +20,10 @@ type LanguageDefaults struct {
 // Settings stores translation preferences. Embedded language fields are flattened in JSON.
 type Settings struct {
 	LanguageDefaults
-	DefaultProvider         string            `json:"defaultProvider"`
-	AutoTranslate           bool              `json:"autoTranslate"`
-	CloudEnabled            bool              `json:"cloudEnabled"`
-	CloudConsentVersion     string            `json:"cloudConsentVersion"`
-	EnabledProviders        []string          `json:"enabledProviders"`
-	AcceptedProviderNotices map[string]string `json:"acceptedProviderNotices"`
+	DefaultProvider  string   `json:"defaultProvider"`
+	AutoTranslate    bool     `json:"autoTranslate"`
+	CloudEnabled     bool     `json:"cloudEnabled"`
+	EnabledProviders []string `json:"enabledProviders"`
 }
 
 type preferenceStore interface {
@@ -39,21 +38,12 @@ func DefaultSettings() Settings {
 			Source: "auto", Target: "ru", ReverseTarget: "en", AutoReverse: true,
 		},
 		DefaultProvider: "yandex", AutoTranslate: true, CloudEnabled: false,
-		EnabledProviders: []string{"yandex"}, AcceptedProviderNotices: map[string]string{},
+		EnabledProviders: []string{"yandex"},
 	}
 }
 
 func cloneSettings(settings Settings) Settings {
-	settings.EnabledProviders = append([]string(nil), settings.EnabledProviders...)
-	if settings.AcceptedProviderNotices == nil {
-		settings.AcceptedProviderNotices = make(map[string]string)
-	} else {
-		notices := make(map[string]string, len(settings.AcceptedProviderNotices))
-		for key, value := range settings.AcceptedProviderNotices {
-			notices[key] = value
-		}
-		settings.AcceptedProviderNotices = notices
-	}
+	settings.EnabledProviders = slices.Clone(settings.EnabledProviders)
 	return settings
 }
 
@@ -92,9 +82,8 @@ func loadSettings(store preferenceStore) (Settings, error) {
 	decode("defaultProvider", &settings.DefaultProvider)
 	decode("autoTranslate", &settings.AutoTranslate)
 	decode("cloudEnabled", &settings.CloudEnabled)
-	decode("cloudConsentVersion", &settings.CloudConsentVersion)
 	decode("enabledProviders", &settings.EnabledProviders)
-	decode("acceptedProviderNotices", &settings.AcceptedProviderNotices)
+	// Obsolete consent preferences are intentionally ignored.
 	return settings, decodeErr
 }
 
@@ -119,6 +108,8 @@ func saveSettings(store preferenceStore, settings Settings) error {
 		for key, value := range typed {
 			nested[key] = value
 		}
+		delete(nested, "cloudConsentVersion")
+		delete(nested, "acceptedProviderNotices")
 		merged, mergeErr := json.Marshal(nested)
 		if mergeErr != nil {
 			return errors.New("could not save translation preferences")

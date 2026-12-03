@@ -113,3 +113,43 @@ func (s *PreferencesSuite) TestLanguageValidationAllowsExplicitSameLanguage() {
 	s.NoError(validateLanguages(LanguageDefaults{Source: "en", Target: "en", ReverseTarget: "ru"}))
 	s.Error(validateLanguages(LanguageDefaults{Source: "auto", Target: "ru", ReverseTarget: "ru", AutoReverse: true}))
 }
+
+func (s *PreferencesSuite) TestEnabledProvidersRoundTripWithoutStartupWrites() {
+	for _, test := range []struct {
+		name      string
+		providers []string
+	}{
+		{name: "without default provider", providers: []string{"microsoft"}},
+		{name: "explicit empty list", providers: []string{}},
+	} {
+		s.Run(test.name, func() {
+			store := &memoryPreferenceStore{}
+			settings := DefaultSettings()
+			settings.EnabledProviders = test.providers
+			s.Require().NoError(saveSettings(store, cloneSettings(settings)))
+			writes := store.writes
+			loaded, err := loadSettings(store)
+			s.Require().NoError(err)
+			s.Equal(settings, loaded)
+			s.Equal(writes, store.writes)
+		})
+	}
+}
+
+func (s *PreferencesSuite) TestObsoleteConsentFieldsAreIgnoredAndRemovedOnWrite() {
+	store := &memoryPreferenceStore{root: map[string]json.RawMessage{
+		"translation": json.RawMessage(`{"cloudEnabled":false,"cloudConsentVersion":false,` +
+			`"acceptedProviderNotices":{"obsolete":null},"futureOption":{"keep":true}}`),
+	}}
+	settings, err := loadSettings(store)
+	s.Require().NoError(err)
+	s.False(settings.CloudEnabled)
+	s.Zero(store.writes)
+	settings.Target = "en"
+	s.Require().NoError(saveSettings(store, settings))
+	var saved map[string]json.RawMessage
+	s.Require().NoError(json.Unmarshal(store.root[settingsKey], &saved))
+	s.NotContains(saved, "cloudConsentVersion")
+	s.NotContains(saved, "acceptedProviderNotices")
+	s.Equal(json.RawMessage(`{"keep":true}`), saved["futureOption"])
+}

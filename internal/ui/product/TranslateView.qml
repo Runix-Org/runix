@@ -190,10 +190,6 @@ Item {
         if (action === "open" || action === "end")
             return stateBridge.itemAt(0).send(action, values || {})
         if (!owner.contextualInputAllowed || !info.active) return false
-        if (action === "primary" || action === "compare") {
-            if (!owner.prepareConfirmation) return false
-            owner.prepareConfirmation(owner)
-        }
         const sent = stateBridge.itemAt(0).send(action,
             Object.assign({}, values || {}, {contextKey: capturedKey === undefined ? root.contextKey : capturedKey}))
         return sent
@@ -261,10 +257,10 @@ Item {
     function statusCaption() {
         if (info.error) return info.error
         if (info.status) return info.status
-        return ({idle: "Enter text to translate.", consent_required: "Enable cloud translation to send text.",
-            awaiting_input: "Enter text to translate.", pending: "Waiting to translate.", loading: "Translating…",
-            ready: "Translation ready.", same_language: "Source and target are the same.",
-            invalid: "Check the source text.", error: "Translation failed."})[info.state] || ""
+		return ({idle: "Enter text to translate.", disabled: "Cloud translation or this provider is off. Enable it in Settings to send text.",
+			awaiting_input: "Enter text to translate.", pending: "Waiting to translate.", loading: "Translating…",
+			ready: "Translation ready.", same_language: "Source and target languages match.",
+			invalid: "Check the source text.", error: "Translation failed."})[info.state] || ""
     }
 
 

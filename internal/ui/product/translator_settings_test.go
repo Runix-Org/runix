@@ -15,6 +15,7 @@ const translatorSettingsDriver = `
         property var panel: null
         property var retainedLink: null
         property int savedRevision: 0
+        property bool expectedAutoTranslate: false
         function fail(message) {
             running = false
             console.error("Translator Settings regression at stage " + stage + ": " + message)
@@ -116,11 +117,15 @@ const translatorSettingsDriver = `
                 }
                 retainedLink = panel.sourceLanguageControl
                 retainedLink.forceActiveFocus()
-                panel.send({action: "set_auto_translate", autoTranslate: !panel.info.auto_translate})
+                expectedAutoTranslate = !panel.info.auto_translate
+                panel.send({action: "set_auto_translate", autoTranslate: expectedAutoTranslate})
                 stage = 4
                 break
             case 4:
                 if (panel.info.busy || panel.info.revision === savedRevision) return
+                if (panel.info.auto_translate !== expectedAutoTranslate) {
+                    fail("Auto Translate did not commit the explicit choice"); return
+                }
                 if (panel.sourceLanguageControl !== retainedLink || !retainedLink.activeFocus) {
                     fail("a committed publication replaced the language control or lost focus"); return
                 }

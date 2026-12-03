@@ -46,8 +46,7 @@ type providerState struct {
 }
 
 // Engine is an application-lifetime owner shared by ordinary and comparison operations.
-// This low-level component is deliberately not composed into product entrypoints: the
-// next domain layer must authorize committed cloud/provider consent before dispatch.
+// The service layer checks committed policy before each dispatch.
 type Engine struct {
 	mu        sync.Mutex
 	providers map[string]*providerState

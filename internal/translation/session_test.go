@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/suite"
-
-	"runix/internal/confirmation"
 )
 
 type sessionSuite struct{ suite.Suite }
@@ -55,12 +53,7 @@ func (s *sessionSuite) fixture(settings Settings, provider adapter) (*Session, *
 
 func authorizedSettings() Settings {
 	settings := DefaultSettings()
-	settings.CloudEnabled, settings.CloudConsentVersion = true, CloudNoticeVersion
-	for _, provider := range Providers() {
-		if provider.ID == "yandex" {
-			settings.AcceptedProviderNotices[provider.ID] = provider.NoticeVersion
-		}
-	}
+	settings.CloudEnabled = true
 	return settings
 }
 
@@ -318,36 +311,31 @@ func (s *sessionSuite) TestUnknownDirectionAndErrorsNeverEnableResultActions() {
 	}
 }
 
-func (s *sessionSuite) TestConsentCancelReplacementCloudOffAndExplicitCompletion() {
+func (s *sessionSuite) TestCloudControlsRetainSourceAndRequireExplicitManualDispatch() {
 	provider := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "result", Source: "en"}}}}
 	settings := DefaultSettings()
 	settings.AutoTranslate = false
 	controller, service, _ := s.fixture(settings, provider)
 	controller.Open("first")
-	s.Equal(ConsentRequired, controller.View().State)
-	first := <-controller.BeginConsent(controller.View().Identity)
-	s.NoError(first.Err)
+	s.Equal(Disabled, controller.View().State)
+	old := controller.View().Identity
 	controller.Edit("second", false)
-	s.ErrorIs(<-controller.ResolveConsent(first.Consent, confirmation.Confirmed), ErrStaleIntent)
-	s.False(service.Snapshot().Settings.CloudEnabled)
-	cancelled := <-controller.BeginConsent(controller.View().Identity)
-	s.NoError(cancelled.Err)
-	s.ErrorIs(<-controller.ResolveConsent(cancelled.Consent, confirmation.Cancelled), ErrConsent)
+	s.ErrorIs(controller.TranslateNow(old), ErrStaleIntent)
 	s.Empty(provider.snapshot())
-	current := <-controller.BeginConsent(controller.View().Identity)
-	s.NoError(current.Err)
-	s.NoError(<-controller.ResolveConsent(current.Consent, confirmation.Confirmed))
+	s.NoError(service.SetCloudEnabled(service.Snapshot().Revision, true))
+	view := controller.View()
+	s.Equal(AwaitingInput, view.State)
+	s.Equal("second", view.Source)
+	s.Empty(provider.snapshot(), "enabling cloud must not dispatch the current editor")
+	s.NoError(controller.TranslateNow(view.Identity))
 	ready := s.state(controller, Ready)
-	s.Equal("second", provider.snapshot()[0].text)
+	s.Equal([]adapterCall{{"auto", "ru", "second"}}, provider.snapshot())
 	s.NoError(service.DisableCloud())
 	_, err := controller.CopyTranslation(ready.Identity)
 	s.ErrorIs(err, ErrStaleIntent)
-	s.Equal(ConsentRequired, controller.View().State)
+	s.Equal(Disabled, controller.View().State)
+	s.Equal("second", controller.View().Source)
 	s.Empty(controller.View().Result.Text)
-	pending := <-controller.BeginConsent(controller.View().Identity)
-	s.NoError(pending.Err)
-	s.NoError(service.DisableCloud())
-	s.ErrorIs(<-controller.ResolveConsent(pending.Consent, confirmation.Confirmed), ErrStaleIntent)
 }
 
 func (s *sessionSuite) TestEndJoinsClearsAndReopenUsesCommittedDefaults() {
@@ -477,7 +465,7 @@ func (s *sessionSuite) TestReplacementDuringProviderSpacingSendsOnlyLatestAndClo
 	s.NoError(controller.TranslateNow(controller.View().Identity))
 	pending := <-waits
 	s.NoError(service.DisableCloud())
-	s.Equal(ConsentRequired, s.state(controller, ConsentRequired).State)
+	s.Equal(Disabled, s.state(controller, Disabled).State)
 	s.Error(pending.Err())
 	s.Len(provider.snapshot(), 2)
 }
@@ -507,17 +495,17 @@ func (s *sessionSuite) TestComparisonAndClearRejectCapturedOldResults() {
 	s.Equal("new text", controller.View().Source)
 }
 
-func (s *sessionSuite) TestEndingSessionCancelsCapturedConsentAndReopenCannotReviveIt() {
-	controller, service, _ := s.fixture(DefaultSettings(), &recordingAdapter{})
+func (s *sessionSuite) TestEndingDisabledSessionCannotReviveCapturedWork() {
+	provider := &recordingAdapter{}
+	controller, service, _ := s.fixture(DefaultSettings(), provider)
 	controller.Open("private")
-	first := <-controller.BeginConsent(controller.View().Identity)
-	s.NoError(first.Err)
+	identity := controller.View().Identity
 	controller.End()
-	s.Error(first.Consent.Notice.Context().Err())
 	controller.Open("replacement")
-	s.ErrorIs(<-controller.ResolveConsent(first.Consent, confirmation.Confirmed), ErrStaleIntent)
+	s.ErrorIs(controller.TranslateNow(identity), ErrStaleIntent)
 	s.False(service.Snapshot().Settings.CloudEnabled)
 	s.Equal("replacement", controller.View().Source)
+	s.Empty(provider.snapshot())
 }
 
 func (s *sessionSuite) TestComparisonReusesPrimaryPromotesRetriesAndInvalidatesStaleActions() {
@@ -540,16 +528,7 @@ func (s *sessionSuite) TestComparisonReusesPrimaryPromotesRetriesAndInvalidatesS
 	ready := s.state(controller, Ready)
 	s.Equal([]string{"microsoft"}, providerIDs(controller.ComparisonChoices(ready.Identity)))
 	s.Empty(microsoft.snapshot())
-	consentReply := <-controller.BeginComparison(ready.Identity, []string{"microsoft"})
-	s.Require().NoError(consentReply.Err)
-	s.Require().NotNil(consentReply.Consent)
-	s.Empty(microsoft.snapshot())
-	s.ErrorIs(<-controller.ResolveComparison(consentReply.Consent, confirmation.Cancelled), ErrConsent)
-	s.Empty(microsoft.snapshot())
-	consentReply = <-controller.BeginComparison(ready.Identity, []string{"microsoft"})
-	s.Require().NoError(consentReply.Err)
-	s.Empty(microsoft.snapshot())
-	s.NoError(<-controller.ResolveComparison(consentReply.Consent, confirmation.Confirmed))
+	s.Require().NoError(<-controller.BeginComparison(ready.Identity, []string{"microsoft"}))
 	comparison := s.comparisonState(controller, func(view SessionView) bool {
 		return len(view.Comparison.Items) == 2 && view.Comparison.Items[1].State == Failed
 	})

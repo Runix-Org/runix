@@ -8,8 +8,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"runix/internal/confirmation"
 )
 
 const editDebounce = 700 * time.Millisecond
@@ -19,15 +17,15 @@ var nextSession atomic.Uint64
 type SessionState string
 
 const (
-	Idle            SessionState = "idle"
-	ConsentRequired SessionState = "consent_required"
-	AwaitingInput   SessionState = "awaiting_input"
-	Pending         SessionState = "pending"
-	Loading         SessionState = "loading"
-	Ready           SessionState = "ready"
-	SameLanguage    SessionState = "same_language"
-	Invalid         SessionState = "invalid"
-	Failed          SessionState = "error"
+	Idle          SessionState = "idle"
+	Disabled      SessionState = "disabled"
+	AwaitingInput SessionState = "awaiting_input"
+	Pending       SessionState = "pending"
+	Loading       SessionState = "loading"
+	Ready         SessionState = "ready"
+	SameLanguage  SessionState = "same_language"
+	Invalid       SessionState = "invalid"
+	Failed        SessionState = "error"
 )
 
 // SessionChoices are session-only preferences, never detected or effective languages.
@@ -76,18 +74,6 @@ type SessionView struct {
 	Comparison                   ComparisonView
 }
 
-// SessionConsent retains the original recipient and content-free action identity.
-// Present Notice using its own Context; never substitute a current session context.
-type SessionConsent struct {
-	Notice   *Consent
-	identity SessionIdentity
-}
-
-type ConsentReply struct {
-	Consent *SessionConsent
-	Err     error
-}
-
 // Session owns no application-wide resources. Close it before closing Service.
 // Changes are coalesced wake-ups for in-memory GUI delivery, not debug exports.
 // All methods except End and Close are nonblocking with respect to network and persistence IO.
@@ -106,7 +92,6 @@ type Session struct {
 	watchDone     chan struct{}
 	unsubscribe   func()
 	closed        bool
-	resolving     bool
 	comparison    *comparisonRun
 	compareCancel context.CancelFunc
 }
@@ -178,11 +163,10 @@ func (s *Session) invalidateLocked() {
 	s.view.Result = Result{}
 	s.view.Failure = nil
 	s.view.CanCopy, s.view.CanSwap, s.view.CanCompare = false, false, false
-	s.resolving = false
 }
 
 func (s *Session) refreshLocked() {
-	if s.service.committed.Load().Revision == s.policy.Revision || s.resolving {
+	if s.service.committed.Load().Revision == s.policy.Revision {
 		return
 	}
 	policy := s.service.Snapshot()
@@ -340,10 +324,8 @@ func (s *Session) prepareLocked(automatic bool) {
 		return
 	}
 	settings := s.policy.Settings
-	if !settings.CloudEnabled || settings.CloudConsentVersion != CloudNoticeVersion ||
-		!slices.Contains(settings.EnabledProviders, c.Provider) ||
-		settings.AcceptedProviderNotices[c.Provider] != provider.NoticeVersion {
-		s.view.State = ConsentRequired
+	if !settings.CloudEnabled || !slices.Contains(settings.EnabledProviders, c.Provider) {
+		s.view.State = Disabled
 		return
 	}
 	s.view.State = AwaitingInput
@@ -363,7 +345,7 @@ func (s *Session) TranslateNow(identity SessionIdentity) error {
 	if !s.currentLocked(identity) {
 		return ErrStaleIntent
 	}
-	if s.view.State == Loading || s.resolving {
+	if s.view.State == Loading {
 		return &Error{Category: Busy}
 	}
 	if s.view.State != Pending && s.view.State != AwaitingInput && s.view.State != Failed {
@@ -376,7 +358,7 @@ func (s *Session) TranslateNow(identity SessionIdentity) error {
 	s.prepareLocked(false)
 	if s.view.State != AwaitingInput {
 		s.publishLocked()
-		return ErrConsent
+		return ErrDisabled
 	}
 	s.launchLocked(0)
 	s.publishLocked()
@@ -437,8 +419,8 @@ func (s *Session) launchLocked(delay time.Duration) {
 			return
 		}
 		if err != nil {
-			if errors.Is(err, ErrConsent) {
-				s.view.State = ConsentRequired
+			if errors.Is(err, ErrDisabled) {
+				s.view.State = Disabled
 			} else {
 				failure := normalizeError(err)
 				if failure.Category == Cancelled || errors.Is(err, ErrStaleIntent) {
@@ -503,80 +485,6 @@ func (s *Session) Swap(identity SessionIdentity) error {
 	s.prepareLocked(true)
 	s.publishLocked()
 	return nil
-}
-
-// BeginConsent performs facade work off the UI thread, retaining its captured identity.
-func (s *Session) BeginConsent(identity SessionIdentity) <-chan ConsentReply {
-	reply := make(chan ConsentReply, 1)
-	s.mu.Lock()
-	s.refreshLocked()
-	if !s.currentLocked(identity) || s.view.State != ConsentRequired || s.resolving {
-		s.mu.Unlock()
-		reply <- ConsentReply{Err: ErrStaleIntent}
-		return reply
-	}
-	if s.intent != nil {
-		s.intent.Cancel()
-	}
-	s.intent = s.service.NewIntent(context.Background())
-	intent, provider := s.intent, s.view.Choices.Provider
-	s.workers.Add(1)
-	s.mu.Unlock()
-	go func() {
-		defer s.workers.Done()
-		notice, err := s.service.RequireConsent(intent, []string{provider}, false)
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.refreshLocked()
-		if !s.currentLocked(identity) || s.intent != intent {
-			reply <- ConsentReply{Err: ErrStaleIntent}
-			return
-		}
-		if err != nil {
-			reply <- ConsentReply{Err: err}
-			return
-		}
-		reply <- ConsentReply{Consent: &SessionConsent{Notice: notice, identity: identity}}
-	}()
-	return reply
-}
-
-func (s *Session) ResolveConsent(consent *SessionConsent, outcome confirmation.Outcome) <-chan error {
-	reply := make(chan error, 1)
-	s.mu.Lock()
-	s.refreshLocked()
-	if consent == nil || !s.currentLocked(consent.identity) || consent.Notice == nil ||
-		consent.Notice.intent != s.intent || s.resolving {
-		s.mu.Unlock()
-		reply <- ErrStaleIntent
-		return reply
-	}
-	s.resolving = true
-	s.workers.Add(1)
-	s.mu.Unlock()
-	go func() {
-		defer s.workers.Done()
-		_, err := s.service.Resolve(consent.Notice, outcome)
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if !s.currentLocked(consent.identity) {
-			reply <- ErrStaleIntent
-			return
-		}
-		s.resolving = false
-		if err == nil {
-			s.policy = s.service.Snapshot()
-			s.invalidateLocked()
-			s.prepareLocked(false)
-			// Confirmation completes an explicit translation action even with Auto Translate off.
-			if s.view.State == AwaitingInput {
-				s.launchLocked(0)
-			}
-		}
-		s.publishLocked()
-		reply <- err
-	}()
-	return reply
 }
 
 // SaveProviderDefault captures the provider choice and policy revision before asynchronous IO.
@@ -663,31 +571,30 @@ func (s *Session) ComparisonChoices(identity SessionIdentity) []Provider {
 	return choices
 }
 
-// BeginComparison captures a known Ready result and prepares explicit recipient consent.
-func (s *Session) BeginComparison(identity SessionIdentity, recipients []string) <-chan ConsentReply {
-	reply := make(chan ConsentReply, 1)
+// BeginComparison captures and starts one explicit known-pair comparison run.
+func (s *Session) BeginComparison(identity SessionIdentity, recipients []string) <-chan error {
+	reply := make(chan error, 1)
 	s.mu.Lock()
 	s.refreshLocked()
-	if !s.currentLocked(identity) || !s.view.CanCompare || s.view.State != Ready || s.resolving {
+	if !s.currentLocked(identity) || !s.view.CanCompare || s.view.State != Ready {
 		s.mu.Unlock()
-		reply <- ConsentReply{Err: ErrStaleIntent}
+		reply <- ErrStaleIntent
 		return reply
 	}
-	eligible := s.comparisonChoicesLocked()
-	if len(recipients) == 0 || len(recipients) > 2 {
+	if len(recipients) == 0 || len(recipients) > 2 || hasDuplicates(recipients) {
 		s.mu.Unlock()
-		reply <- ConsentReply{Err: &Error{Category: InvalidInput}}
+		reply <- &Error{Category: InvalidInput}
 		return reply
 	}
 	ordered := make([]string, 0, len(recipients))
-	for _, provider := range eligible {
+	for _, provider := range s.comparisonChoicesLocked() {
 		if slices.Contains(recipients, provider.ID) {
 			ordered = append(ordered, provider.ID)
 		}
 	}
-	if len(ordered) != len(recipients) || hasDuplicates(recipients) {
+	if len(ordered) != len(recipients) {
 		s.mu.Unlock()
-		reply <- ConsentReply{Err: &Error{Category: InvalidInput}}
+		reply <- &Error{Category: InvalidInput}
 		return reply
 	}
 	request := s.requestLocked()
@@ -695,31 +602,42 @@ func (s *Session) BeginComparison(identity SessionIdentity, recipients []string)
 	if s.comparison != nil {
 		s.comparison.cancel()
 		s.comparison.intent.Cancel()
-		s.comparison = nil
-		s.compareCancel = nil
 		s.view.Comparison = ComparisonView{}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	intent := s.service.NewIntent(ctx)
-	s.comparison = &comparisonRun{id: nextComparison.Add(1), request: request, intent: intent, cancel: cancel}
-	s.compareCancel = cancel
-	run := s.comparison
+	run := &comparisonRun{id: nextComparison.Add(1), request: request, intent: intent, cancel: cancel}
+	s.comparison, s.compareCancel = run, cancel
 	s.workers.Add(1)
 	s.mu.Unlock()
 	go func() {
 		defer s.workers.Done()
-		consent, err := s.service.RequireComparisonConsent(intent, ordered, request)
+		grant, err := s.service.NewComparison(intent, ordered, request)
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		s.refreshLocked()
 		if !s.currentLocked(identity) || s.comparison != run || ctx.Err() != nil {
-			reply <- ConsentReply{Err: ErrStaleIntent}
+			reply <- ErrStaleIntent
 			return
 		}
 		if err != nil {
-			reply <- ConsentReply{Err: err}
+			cancel()
+			intent.Cancel()
+			s.comparison, s.compareCancel = nil, nil
+			s.publishLocked()
+			reply <- err
 			return
 		}
-		reply <- ConsentReply{Consent: &SessionConsent{Notice: consent, identity: identity}}
+		run.grant = grant
+		run.items = make([]ComparisonItem, 1, len(ordered)+1)
+		run.items[0] = ComparisonItem{Provider: request.Provider, State: Ready, Result: s.view.Result}
+		for _, provider := range ordered {
+			run.items = append(run.items, ComparisonItem{Provider: provider, State: Pending})
+		}
+		s.view.Comparison = ComparisonView{Run: run.id, Items: slices.Clone(run.items)}
+		s.startComparisonItemsLocked(run, false, nil)
+		s.publishLocked()
+		reply <- nil
 	}()
 	return reply
 }
@@ -748,61 +666,6 @@ func (s *Session) comparisonChoicesLocked() []Provider {
 		}
 	}
 	return choices
-}
-
-// ResolveComparison dispatches only after an explicit current confirmation.
-func (s *Session) ResolveComparison(consent *SessionConsent, outcome confirmation.Outcome) <-chan error {
-	reply := make(chan error, 1)
-	s.mu.Lock()
-	s.refreshLocked()
-	if consent == nil || !s.currentLocked(consent.identity) || consent.Notice == nil ||
-		!consent.Notice.comparison || s.comparison == nil ||
-		consent.Notice.intent != s.comparison.intent || s.resolving {
-		s.mu.Unlock()
-		reply <- ErrStaleIntent
-		return reply
-	}
-	s.resolving = true
-	run := s.comparison
-	s.workers.Add(1)
-	s.mu.Unlock()
-	go func() {
-		defer s.workers.Done()
-		grant, err := s.service.Resolve(consent.Notice, outcome)
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if !s.currentLocked(consent.identity) || s.comparison != run {
-			reply <- ErrStaleIntent
-			return
-		}
-		s.resolving = false
-		if err != nil {
-			if errors.Is(err, ErrConsent) {
-				run.cancel()
-				s.comparison = nil
-				s.compareCancel = nil
-				s.view.Comparison = ComparisonView{}
-			}
-			reply <- err
-			s.publishLocked()
-			return
-		}
-		s.policy = s.service.Snapshot()
-		recipients := make([]string, 0, len(consent.Notice.providers))
-		for _, provider := range consent.Notice.providers {
-			recipients = append(recipients, provider.ID)
-		}
-		run.grant = grant
-		run.items = []ComparisonItem{{Provider: run.request.Provider, State: Ready, Result: s.view.Result}}
-		for _, provider := range recipients {
-			run.items = append(run.items, ComparisonItem{Provider: provider, State: Pending})
-		}
-		s.view.Comparison = ComparisonView{Run: run.id, Items: slices.Clone(run.items)}
-		s.startComparisonItemsLocked(run, false, nil)
-		s.publishLocked()
-		reply <- nil
-	}()
-	return reply
 }
 
 func (s *Session) startComparisonItemsLocked(run *comparisonRun, retry bool, selected []int) {
@@ -905,7 +768,7 @@ func (s *Session) RetryComparison(identity SessionIdentity, run uint64, provider
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refreshLocked()
-	if !s.currentLocked(identity) || s.comparison == nil || s.view.Comparison.Run != run || s.resolving {
+	if !s.currentLocked(identity) || s.comparison == nil || s.view.Comparison.Run != run {
 		return ErrStaleIntent
 	}
 	index, err := s.comparisonItemLocked(run, provider)

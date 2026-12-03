@@ -16,7 +16,7 @@ type translateSuite struct{ suite.Suite }
 
 func TestTranslateSuite(t *testing.T) { suite.Run(t, new(translateSuite)) }
 
-func (s *translateSuite) TestCommandEditorConsentAndSessionLifetime() {
+func (s *translateSuite) TestCommandEditorDisabledTranslationAndSessionLifetime() {
 	if runQtTestSubprocess(s.T()) {
 		return
 	}
@@ -50,7 +50,6 @@ func (s *translateSuite) TestCommandEditorConsentAndSessionLifetime() {
 	persisted, err := os.ReadFile(filepath.Join(config, "config.json"))
 	s.Require().NoError(err)
 	s.NotContains(string(persisted), "private editor text")
-	s.NotContains(string(persisted), "translation", "cancelled consent must not save authorization")
 }
 
 const translateDriver = `
@@ -132,32 +131,30 @@ const translateDriver = `
                 events.keyClick(Qt.Key_Return, Qt.ControlModifier, 0)
                 stage++
                 break
-            case 4:
-                if (!window.confirmationActive || !confirmationDialog.item.active) return
-                if (window.translateInfo.canCopy || !window.translateOpen) {
-                    fail("consent exposed a stale result or closed Translate"); return
-                }
-                events.keyClick(Qt.Key_Escape, Qt.NoModifier, 0)
-                stage++
-                break
-            case 5:
-                if (window.confirmationActive || window.nativePopupActive) return
-                if (window.translateInfo.state !== "consent_required" || !source().text) {
-                    fail("cancelled consent changed content or authorized translation"); return
-                }
-                if (!choose("translate-provider-choice", "yandex")
-                        || !choose("translate-source-choice", "en") || window.translateInfo.sourceLanguage !== "en"
-                        || !choose("translate-source-choice", "auto")) {
-                    fail("provider/source choices did not reach the session"); return
-                }
-                if (!choose("translate-target-choice", "en") || window.translateInfo.targetLanguage !== "en"
-                        || window.translateInfo.reverseTargetLanguage !== "ru"
-                        || window.translateInfo.state !== "consent_required"
-                        || !choose("translate-target-choice", "ru")
-                        || window.translateInfo.reverseTargetLanguage !== "en") {
-                    fail("target selection broke the distinct Auto reverse destination"); return
-                }
-                const beforeBrowse = window.translateInfo.source
+			case 4:
+				if (window.confirmationActive) { fail("manual translation opened a dialog"); return }
+				if (window.translateInfo.state !== "disabled" || !source().text || window.translateInfo.canCopy) {
+					fail("cloud-off translation changed source or exposed a result"); return
+				}
+				stage++
+				break
+			case 5:
+				if (window.confirmationActive || window.nativePopupActive) return
+				if (window.translateInfo.state !== "disabled" || !source().text) {
+					fail("cloud-off state changed after opening the session"); return
+				}
+				if (!choose("translate-provider-choice", "yandex")
+						|| !choose("translate-source-choice", "en") || window.translateInfo.sourceLanguage !== "en"
+						|| !choose("translate-source-choice", "auto")) {
+					fail("provider/source choices did not reach the session"); return
+				}
+				if (!choose("translate-target-choice", "en") || window.translateInfo.targetLanguage !== "en"
+						|| window.translateInfo.reverseTargetLanguage !== "ru"
+						|| !choose("translate-target-choice", "ru")
+						|| window.translateInfo.reverseTargetLanguage !== "en") {
+					fail("target selection broke the distinct Auto reverse destination"); return
+				}
+				const beforeBrowse = window.translateInfo.source
                 window.toggleActions()
                 if (!actionPanel.item.opened || window.translateInfo.source !== beforeBrowse) {
                     fail("opening Actions changed the translation session"); return
