@@ -287,11 +287,13 @@ Item {
                     color: runixControlStyle.text
                     Accessible.ignored: true
                 }
-                Text {
+                Loader {
                     x: 6
                     y: row.headerHeight + 8
-                    text: root.currentId === row.modelData.id ? "✓" : ""
-                    color: row.modelData.available ? runixControlStyle.focus : runixControlStyle.disabled
+                    width: 16; height: 16
+                    active: root.currentId === row.modelData.id
+                    sourceComponent: runixIconComponent
+                    onLoaded: { item.name = "check"; item.size = 16; item.color = Qt.binding(() => row.modelData.available ? runixControlStyle.focus : runixControlStyle.disabled) }
                     Accessible.ignored: true
                 }
                 MouseArea {

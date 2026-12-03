@@ -25,12 +25,18 @@ CheckBox {
             color: control.checked && control.enabled ? runixControlStyle.selectedFill : "transparent"
             border.width: control.checked && control.enabled ? 0 : 1
             border.color: control.enabled ? runixControlStyle.unchecked : runixControlStyle.disabled
-            Text {
+            Loader {
                 anchors.centerIn: parent
-                text: control.checkState === Qt.PartiallyChecked ? "−" : "✓"
-                visible: control.checked || control.checkState === Qt.PartiallyChecked
-                color: control.enabled && control.checked ? runixControlStyle.onChecked : runixControlStyle.disabled
-                font.pixelSize: 13
+                width: 13
+                height: 13
+                active: control.checked || control.checkState === Qt.PartiallyChecked
+                sourceComponent: runixIconComponent
+                onLoaded: {
+                    item.name = Qt.binding(() => control.checkState === Qt.PartiallyChecked ? "minus" : "check")
+                    item.size = 13
+                    item.color = Qt.binding(() => control.enabled && control.checked
+                        ? runixControlStyle.onChecked : runixControlStyle.disabled)
+                }
             }
         }
         Rectangle {

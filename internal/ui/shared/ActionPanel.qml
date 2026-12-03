@@ -252,12 +252,18 @@ Item {
                         anchors.top: parent.top; anchors.bottom: parent.bottom
                         anchors.topMargin: row.startsGroup ? 24 : 0
                         anchors.leftMargin: 10; anchors.rightMargin: 8; spacing: 8
-                        Image {
+                        Loader {
                             id: actionIcon
                             anchors.verticalCenter: parent.verticalCenter
                             visible: !!row.modelData.icon
-                            width: 18; height: 18; source: row.modelData.icon || ""
-                            fillMode: Image.PreserveAspectFit
+                            width: 18; height: 18
+                            sourceComponent: runixIconComponent
+                            onLoaded: {
+                                item.source = Qt.binding(() => String(row.modelData.icon || ""))
+                                item.size = 18
+                                item.color = Qt.binding(() => !root.eligible(row.modelData) ? runixControlStyle.disabled
+                                    : row.modelData.destructive ? runixControlStyle.errorIcon : runixControlStyle.icon)
+                            }
                             Accessible.ignored: true
                         }
                         Text {

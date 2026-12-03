@@ -78,11 +78,17 @@ ComboBox {
             visible: !control.searchable || !control.popup.visible
         }
     }
-    indicator: Text {
-        x: control.width - width - 12
+    indicator: Loader {
+        x: control.width - 24
         y: (control.height - height) / 2
-        text: "▾"
-        color: control.enabled ? runixControlStyle.icon : runixControlStyle.disabled
+        width: 16
+        height: 16
+        sourceComponent: runixIconComponent
+        onLoaded: {
+            item.name = "chevron-down"
+            item.size = 16
+            item.color = Qt.binding(() => control.enabled ? runixControlStyle.icon : runixControlStyle.disabled)
+        }
     }
     background: Item {
         Rectangle {
@@ -128,12 +134,14 @@ ComboBox {
                 anchors.fill: parent
                 color: row.hovered && !row.highlighted && row.enabled ? runixControlStyle.hover : "transparent"
             }
-            Text {
+            Loader {
                 anchors.left: parent.left
                 anchors.leftMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
-                text: row.index === control.currentIndex ? "✓" : ""
-                color: row.enabled ? runixControlStyle.focus : runixControlStyle.disabled
+                width: 16; height: 16
+                active: row.index === control.currentIndex
+                sourceComponent: runixIconComponent
+                onLoaded: { item.name = "check"; item.size = 16; item.color = Qt.binding(() => row.enabled ? runixControlStyle.focus : runixControlStyle.disabled) }
             }
         }
     }
@@ -248,12 +256,14 @@ ComboBox {
                             color: searchRow.hovered && !searchRow.highlighted && searchRow.enabled
                                 ? runixControlStyle.hover : "transparent"
                         }
-                        Text {
+                        Loader {
                             anchors.left: parent.left
                             anchors.leftMargin: 8
                             anchors.verticalCenter: parent.verticalCenter
-                            text: searchRow.modelData === control.currentIndex ? "✓" : ""
-                            color: searchRow.enabled ? runixControlStyle.focus : runixControlStyle.disabled
+                            width: 16; height: 16
+                            active: searchRow.modelData === control.currentIndex
+                            sourceComponent: runixIconComponent
+                            onLoaded: { item.name = "check"; item.size = 16; item.color = Qt.binding(() => searchRow.enabled ? runixControlStyle.focus : runixControlStyle.disabled) }
                         }
                     }
                 }

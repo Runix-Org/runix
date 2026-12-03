@@ -238,11 +238,21 @@ Item {
             spacing: 8
             RowLayout {
                 Layout.fillWidth: true
-                Label {
-                    text: root.expanded ? ({info: "ⓘ", success: "✓", warning: "⚠", error: "⊗", progress: "◌"})[root.expanded.severity] : ""
-                    color: !root.expanded ? runixControlStyle.text : root.expanded.severity === "progress"
-                        ? runixControlStyle.loader : runixControlStyle.hueIcon(
-                            ({info: "blue", success: "green", warning: "yellow", error: "red"})[root.expanded.severity] || "blue")
+                Loader {
+                    Layout.preferredWidth: 16
+                    Layout.preferredHeight: 16
+                    sourceComponent: runixIconComponent
+                    onLoaded: {
+                        item.name = Qt.binding(function() {
+                            return root.expanded ? ({info: "info", success: "circle-check", warning: "triangle-alert",
+                                error: "circle-x", progress: "loader-circle"})[root.expanded.severity] || "info" : "info"
+                        })
+                        item.color = Qt.binding(function() {
+                            return root.expanded && root.expanded.severity === "progress" ? runixControlStyle.loader
+                                : runixControlStyle.hueIcon(root.expanded ? ({info: "blue", success: "green",
+                                    warning: "yellow", error: "red"})[root.expanded.severity] || "blue" : "blue")
+                        })
+                    }
                     Accessible.ignored: true
                 }
                 Label { text: "Notification details"; font.bold: true; color: runixControlStyle.text }

@@ -235,22 +235,33 @@ FocusScope {
                         }
                         contentItem: RowLayout {
                             spacing: 8
-                            Label {
+                            Loader {
                                 Layout.preferredWidth: 24
-                                text: entryRow.modelData.icon === "success" ? "✓" : entryRow.modelData.icon === "warning" ? "⚠"
-                                    : entryRow.modelData.icon === "error" ? "⊗" : entryRow.modelData.icon === "progress" ? "◌" : "ⓘ"
-                                color: entryRow.modelData.severity === "progress" ? runixControlStyle.loader
-                                    : runixControlStyle.hueIcon(entryRow.modelData.severity === "success" ? "green"
-                                        : entryRow.modelData.severity === "warning" ? "yellow"
-                                            : entryRow.modelData.severity === "error" ? "red" : "blue")
+                                Layout.preferredHeight: 16
+                                sourceComponent: runixIconComponent
+                                onLoaded: {
+                                    item.name = Qt.binding(function() {
+                                        return ({success: "circle-check", warning: "triangle-alert", error: "circle-x",
+                                            progress: "loader-circle"})[entryRow.modelData.icon] || "info"
+                                    })
+                                    item.color = Qt.binding(function() {
+                                        return entryRow.modelData.severity === "progress" ? runixControlStyle.loader
+                                            : runixControlStyle.hueIcon(({success: "green", warning: "yellow",
+                                                error: "red"})[entryRow.modelData.severity] || "blue")
+                                    })
+                                }
                             }
-                            Label {
+                            Item {
                                 visible: !entryRow.modelData.read
                                 Layout.preferredWidth: 8
-                                text: "●"
-                                font.pixelSize: 10
-                                horizontalAlignment: Text.AlignHCenter
-                                color: activeAppearance.foregrounds["selection-marker"]
+                                Layout.preferredHeight: 10
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 6
+                                    height: 6
+                                    radius: 3
+                                    color: activeAppearance.foregrounds["selection-marker"]
+                                }
                                 Accessible.name: "Unread"
                             }
                             ColumnLayout {

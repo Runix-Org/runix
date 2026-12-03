@@ -30,10 +30,17 @@ ApplicationWindow {
         Layout.fillWidth: true
         visible: text.length > 0
         spacing: runixControlStyle.spacing
-        Label {
-            text: ({red: "!", yellow: "⚠", green: "✓", blue: "i"})[notice.hue] || "i"
-            color: runixControlStyle.hueIcon(notice.hue)
+        Loader {
+            Layout.preferredWidth: 16
+            Layout.preferredHeight: 16
             Layout.alignment: Qt.AlignTop
+            sourceComponent: runixIconComponent
+            onLoaded: {
+                item.name = Qt.binding(function() {
+                    return ({red: "circle-x", yellow: "triangle-alert", green: "circle-check", blue: "info"})[notice.hue] || "info"
+                })
+                item.color = Qt.binding(function() { return runixControlStyle.hueIcon(notice.hue) })
+            }
         }
         Label {
             Layout.fillWidth: true
@@ -1222,29 +1229,17 @@ ApplicationWindow {
                             Component {
                                 id: queryBackground
                                 Item {
-                                    Item {
+                                    Loader {
                                         anchors.left: parent.left
                                         anchors.leftMargin: runixControlStyle.contentInset
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: 20
                                         height: 20
-                                        Rectangle {
-                                            width: 14
-                                            height: 14
-                                            radius: 7
-                                            color: "transparent"
-                                            border.width: 2
-                                            border.color: runixControlStyle.secondary
-                                        }
-                                        Rectangle {
-                                            x: 13
-                                            y: 13
-                                            width: 8
-                                            height: 2
-                                            radius: 1
-                                            rotation: 45
-                                            transformOrigin: Item.Left
-                                            color: runixControlStyle.secondary
+                                        sourceComponent: runixIconComponent
+                                        onLoaded: {
+                                            item.name = "search"
+                                            item.size = 20
+                                            item.color = Qt.binding(function() { return runixControlStyle.secondary })
                                         }
                                     }
                                     Rectangle {

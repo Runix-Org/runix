@@ -40,13 +40,8 @@ ApplicationWindow {
     readonly property string screenTitle: specimenMode === "form" ? "Form specimen"
         : specimenMode === "table" ? "Table specimen" : specimenMode === "gallery" ? "Control specimens"
         : detailContext ? "Detail specimen" : "Search specimen"
-    readonly property string screenIcon: "data:image/svg+xml," + encodeURIComponent(
-        '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">'
-        + '<path fill="none" stroke="' + runixControlStyle.secondary + '" stroke-width="1.5" d="'
-        + (specimenMode === "form" ? 'M4 2h8v12H4zM6 5h4M6 8h4M6 11h2'
-            : specimenMode === "table" ? 'M2 3h12v10H2zM2 6h12M6 3v10M10 3v10'
-            : detailContext ? 'M4 2h8v12H4zM6 5h4M6 8h4M6 11h4'
-            : 'M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M10 10l4 4') + '"/></svg>')
+    readonly property string screenIcon: "runix-icon:" + (specimenMode === "table" ? "table-2"
+        : specimenMode === "form" || detailContext ? "file-text" : "search")
     readonly property string actionContextKey: JSON.stringify([modeRevision, specimenMode, detailContext,
         specimenMode === "form" && formItem ? formItem.info.revision : 0,
         specimenMode === "table" ? tableInfo : [searchInfo.selected_id, searchInfo.generation,
@@ -741,12 +736,23 @@ ApplicationWindow {
                 }
             }
         }
-        Label {
-            id: captureStatus
-            property int requestRevision: 0
+        RowLayout {
             Layout.alignment: Qt.AlignRight
-            color: runixControlStyle.secondary
-            text: "Capture request " + requestRevision + " · Resize ↘"
+            Label {
+                id: captureStatus
+                property int requestRevision: 0
+                color: runixControlStyle.secondary
+                text: "Capture request " + requestRevision + " · Resize"
+            }
+            Loader {
+                Layout.preferredWidth: 16
+                Layout.preferredHeight: 16
+                sourceComponent: runixIconComponent
+                onLoaded: {
+                    item.name = "move-diagonal-2"
+                    item.color = Qt.binding(function() { return runixControlStyle.secondary })
+                }
+            }
             MouseArea { anchors.fill: parent; onPressed: windowPolicy.startResize() }
         }
     }

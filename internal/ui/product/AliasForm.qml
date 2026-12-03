@@ -109,13 +109,16 @@ ScrollView {
         RowLayout {
             Layout.fillWidth: true
             spacing: runixControlStyle.spacing
-            Image {
-                source: root.info.icon || ""
-                sourceSize.width: 32
-                sourceSize.height: 32
+            Loader {
                 Layout.preferredWidth: 32
                 Layout.preferredHeight: 32
                 visible: !!root.info.icon
+                sourceComponent: runixIconComponent
+                onLoaded: {
+                    item.source = Qt.binding(function() { return root.info.icon || "" })
+                    item.size = 32
+                    item.color = Qt.binding(function() { return runixControlStyle.icon })
+                }
             }
             Label {
                 Layout.fillWidth: true

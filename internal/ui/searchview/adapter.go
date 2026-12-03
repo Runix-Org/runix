@@ -93,9 +93,6 @@ type Adapter struct {
 func Install(
 	engine *qml.QQmlApplicationEngine, find search.Find, activate func(Activation), source *icons.Source,
 ) (*Adapter, error) {
-	pinIcon := qt.NewQVariant14(source.URL("runix-pin", ""))
-	engine.RootContext().SetContextProperty2("favoritePinIcon", pinIcon)
-	pinIcon.Delete()
 	component := qml.NewQQmlComponent2(engine.QQmlEngine)
 	component.SetParent(engine.QObject)
 	url := qt.NewQUrl3("qrc:/runix/searchview/ResultList.qml")

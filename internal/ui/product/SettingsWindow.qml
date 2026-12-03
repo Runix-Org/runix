@@ -667,10 +667,12 @@ ApplicationWindow {
                                     anchors.leftMargin: 8
                                     sourceComponent: runixButtonComponent
                                     onLoaded: {
-                                        const glyphs = {general: "⚙", appearance: "◐", shortcut: "⌨", browser: "◎",
-                                            network: "⇄", calculator: "∑", translator: "⇆"}
-                                        item.text = (glyphs[category.modelData.id] || "") + "  " + category.modelData.label
+                                        const icons = {general: "settings", appearance: "palette", shortcut: "keyboard", browser: "globe",
+                                            network: "network", calculator: "calculator", translator: "languages"}
+                                        item.text = category.modelData.label
+                                        item.iconName = icons[category.modelData.id] || "settings"
                                         item.iconOnly = true
+                                        item.display = AbstractButton.TextBesideIcon
                                         item.Accessible.name = category.modelData.label
                                         item.Accessible.description = category.selected ? "Selected page" : "Open page"
                                         item.clicked.connect(function() {

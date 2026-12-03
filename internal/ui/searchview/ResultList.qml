@@ -297,8 +297,8 @@ FocusScope {
                 height: aliasBadge.height, text: aliasBadge.item ? aliasBadge.item.text : "",
                 styled_text: aliasBadge.item ? aliasBadge.item.styledText : "",
                 title_width: titleLabel.width, region_width: textRegion.width})
-            readonly property int iconStatus: rowImage.status
-            readonly property int iconWidth: rowImage.implicitWidth
+            readonly property int iconStatus: rowImage.item ? rowImage.item.status : Image.Null
+            readonly property int iconWidth: rowImage.item ? rowImage.item.sourceWidth : 0
             readonly property string recordKey: recordID
             readonly property string rowTitle: title
             readonly property int rowIndex: index
@@ -324,16 +324,17 @@ FocusScope {
             }
             contentItem: Row {
                 spacing: root.rowSpacing
-                Image {
+                Loader {
                     id: rowImage
                     anchors.verticalCenter: parent.verticalCenter
                     width: root.iconSize
                     height: root.iconSize
-                    source: row.iconSource
-                    cache: false
-                    smooth: true
-                    mipmap: true
-                    fillMode: Image.PreserveAspectFit
+                    sourceComponent: runixIconComponent
+                    onLoaded: {
+                        item.source = Qt.binding(function() { return row.iconSource })
+                        item.size = Qt.binding(function() { return root.iconSize })
+                        item.color = Qt.binding(function() { return runixControlStyle.icon })
+                    }
                 }
                 Item {
                     id: textRegion
@@ -381,21 +382,17 @@ FocusScope {
                         maximumLineCount: 1
                     }
                 }
-                Button {
+                Loader {
                     id: pinImage
                     visible: row.pinned
-                    enabled: false
-                    focusPolicy: Qt.NoFocus
                     width: 16
                     height: 16
-                    padding: 0
                     anchors.verticalCenter: parent.verticalCenter
-                    display: AbstractButton.IconOnly
-                    icon.source: visible ? favoritePinIcon : ""
-                    icon.width: 16
-                    icon.height: 16
-                    icon.color: activeAppearance.foregrounds["secondary-icon"]
-                    background: null
+                    sourceComponent: runixIconComponent
+                    onLoaded: {
+                        item.name = "pin"
+                        item.color = Qt.binding(function() { return activeAppearance.foregrounds["secondary-icon"] })
+                    }
                     Accessible.ignored: true
                 }
                 Label {

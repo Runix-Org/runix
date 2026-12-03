@@ -13,13 +13,24 @@ import (
 	"strings"
 	"testing"
 
+	icondata "runix/data/icons"
+
 	qt "github.com/mappu/miqt/qt6"
+
 	"github.com/stretchr/testify/suite"
 )
 
 type SourceSuite struct{ suite.Suite }
 
 func TestSourceSuite(t *testing.T) { suite.Run(t, new(SourceSuite)) }
+
+func (s *SourceSuite) TestEmbeddedIconNotices() {
+	notices := icondata.Notices()
+	s.Contains(notices["LICENSE"], "ISC License")
+	s.Contains(notices["LICENSE"], "Cole Bemis 2013-2022")
+	s.Contains(notices["FEATHER-LICENSE"], "The MIT License (MIT)")
+	s.Contains(notices["UPSTREAM"], "f12b0de177fbc2a6795e99be065887e72b237123")
+}
 
 func (s *SourceSuite) TestCacheEvictionNegativeEntriesAndExplicitRefresh() {
 	runtime.LockOSThread()
@@ -31,18 +42,23 @@ func (s *SourceSuite) TestCacheEvictionNegativeEntriesAndExplicitRefresh() {
 	path := filepath.Join(directory, "icon.png")
 	s.Require().NoError(os.WriteFile(path, []byte("corrupt"), 0o600))
 	fallback := source.URL("", path)
+	fallbackPNG, fallbackErr := base64.StdEncoding.DecodeString(strings.TrimPrefix(fallback, "data:image/png;base64,"))
+	s.Require().NoError(fallbackErr)
+	fallbackRaster, fallbackErr := png.Decode(bytes.NewReader(fallbackPNG))
+	s.Require().NoError(fallbackErr)
+	corner, cornerOK := color.NRGBAModel.Convert(fallbackRaster.At(0, 0)).(color.NRGBA)
+	s.Require().True(cornerOK)
+	stroke, strokeOK := color.NRGBAModel.Convert(fallbackRaster.At(12, 64)).(color.NRGBA)
+	s.Require().True(strokeOK)
+	s.Zero(corner.A, "window artwork leaves the background transparent")
+	s.Equal(uint8(0x8b), stroke.R, "fallback uses the neutral Lucide stroke")
+	s.Greater(stroke.A, uint8(0), "fallback contains the app-window outline")
 	owned := source.URL("runix-settings", "")
-	pin := source.URL("runix-pin", "")
-	s.NotEqual(fallback, pin, "owned pin icon does not depend on the system theme")
-	pinPNG, pinErr := base64.StdEncoding.DecodeString(strings.TrimPrefix(pin, "data:image/png;base64,"))
-	s.Require().NoError(pinErr)
-	_, pinErr = png.Decode(bytes.NewReader(pinPNG))
-	s.Require().NoError(pinErr)
-	s.NotEqual(fallback, owned, "owned settings icon does not depend on the system theme")
-	ownedPNG, ownedErr := base64.StdEncoding.DecodeString(strings.TrimPrefix(owned, "data:image/png;base64,"))
-	s.Require().NoError(ownedErr)
-	_, ownedErr = png.Decode(bytes.NewReader(ownedPNG))
-	s.Require().NoError(ownedErr)
+	shortcut := source.URL("runix-shortcut", "")
+	s.Equal("runix-icon:link", shortcut)
+	s.Equal("runix-icon:settings", owned)
+	s.Equal("runix-icon:search", source.URL("runix-search", ""))
+	s.Equal(source.URL("runix-shortcut", ""), shortcut, "owned icon URL remains stable")
 	s.Equal(source.URL("", ""), fallback)
 	s.Equal(source.URL("invalid/name", ""), fallback)
 	s.Equal(source.URL("theme-name", path), fallback)

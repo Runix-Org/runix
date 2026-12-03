@@ -587,7 +587,8 @@ ScrollView {
                 id: iconButton
                 sourceComponent: runixButtonComponent
                 onLoaded: {
-                    item.text = "+"
+                    item.text = "Add"
+                    item.iconName = "plus"
                     item.iconOnly = true
                     item.Accessible.name = "Add"
                     item.clicked.connect(function() { gallery.activationCount++ })
@@ -791,7 +792,7 @@ ScrollView {
             Loader { id: tagSample; sourceComponent: runixSupportingComponent; onLoaded: { item.kind = "tag"; item.text = "Featured"; item.hue = "purple" } }
             Loader { id: sectionSample; sourceComponent: runixSupportingComponent; onLoaded: { item.kind = "section"; item.text = "Recent items"; item.detail = "6" } }
             Loader { id: statusSample; sourceComponent: runixSupportingComponent; onLoaded: { item.kind = "status"; item.text = "Connected"; item.hue = "green" } }
-            Loader { id: iconSample; sourceComponent: runixSupportingComponent; onLoaded: { item.kind = "glyph"; item.text = "◆"; item.detail = "Monochrome UI glyph" } }
+            Loader { id: iconSample; sourceComponent: runixSupportingComponent; onLoaded: { item.kind = "glyph"; item.iconName = "app-window"; item.detail = "Monochrome UI icon" } }
             Loader {
                 id: emptySample
                 Layout.fillWidth: true

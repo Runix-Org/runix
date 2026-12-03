@@ -33,17 +33,21 @@ Item {
             y: Math.max(runixControlStyle.contentInset, (viewport.height - height) / 2)
             width: Math.max(0, Math.min(360, viewport.width - 2 * runixControlStyle.contentInset))
             spacing: runixControlStyle.spacing
-            Label {
-                width: parent.width
-                text: root.kind === "loading" ? "◌" : root.kind === "error" ? "⊗"
-                    : root.kind === "permission" ? "⚠" : root.kind === "configuration" ? "⚙"
-                    : root.kind === "no-results" ? "⌕" : "▤"
-                font.pixelSize: 32
-                horizontalAlignment: Text.AlignHCenter
-                color: root.kind === "loading" ? runixControlStyle.loader
-                    : root.kind === "error" ? runixControlStyle.errorIcon
-                    : root.kind === "permission" ? runixControlStyle.hueIcon("yellow")
-                    : activeAppearance.foregrounds["secondary-icon"]
+            Loader {
+                width: 32
+                height: 32
+                anchors.horizontalCenter: parent.horizontalCenter
+                sourceComponent: runixIconComponent
+                onLoaded: {
+                    item.name = Qt.binding(() => root.kind === "loading" ? "loader-circle" : root.kind === "error" ? "circle-x"
+                        : root.kind === "permission" ? "triangle-alert" : root.kind === "configuration" ? "settings"
+                        : root.kind === "no-results" ? "search" : "inbox")
+                    item.size = 32
+                    item.color = Qt.binding(() => root.kind === "loading" ? runixControlStyle.loader
+                        : root.kind === "error" ? runixControlStyle.errorIcon
+                        : root.kind === "permission" ? runixControlStyle.hueIcon("yellow")
+                        : activeAppearance.foregrounds["secondary-icon"])
+                }
                 Accessible.ignored: true
             }
             Label {

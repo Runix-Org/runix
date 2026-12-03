@@ -6,6 +6,8 @@ import (
 	"os"
 	"runtime"
 
+	icondata "runix/data/icons"
+
 	qt "github.com/mappu/miqt/qt6"
 )
 
@@ -27,23 +29,17 @@ func InstallProduct(request func(string) bool) func() {
 type menuAction struct{ label, command string }
 
 func install(request func(string) bool, tooltip, clickCommand string, actions []menuAction) func() {
-	// A built-in raster icon does not depend on a desktop theme or SVG plugin.
-	image := qt.NewQImage3(32, 32, qt.QImage__Format_ARGB32)
-	image.Fill(0xff3878d4)
-	for y := 7; y < 25; y++ {
-		for x := 8; x < 24; x++ {
-			if x < 12 || y < 11 || y >= 15 && y < 19 || x-y >= 0 && x-y <= 3 {
-				image.SetPixel(x, y, 0xffffffff)
-			}
-		}
-	}
-	pixmap := qt.QPixmap_FromImage(image)
+	// This transparent raster is derived from the bundled Lucide app-window SVG.
+	pixmap := qt.NewQPixmap()
 	runtime.SetFinalizer(pixmap, nil)
+	if !pixmap.LoadFromData4(icondata.AppWindowPNG(), "PNG") {
+		pixmap.Delete()
+		panic("bundled tray icon could not be decoded")
+	}
 	icon := qt.NewQIcon2(pixmap)
 	entry := qt.NewQSystemTrayIcon2(icon)
 	icon.Delete()
 	pixmap.Delete()
-	image.Delete()
 	menu := qt.NewQMenu2()
 	for _, action := range actions {
 		menu.AddActionWithText(action.label).OnTriggered(func() {

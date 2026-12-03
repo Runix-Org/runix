@@ -17,11 +17,16 @@ MenuItem {
     }
     indicator: Item {
         implicitWidth: 30
-        implicitHeight: 24
-        Text {
+        Loader {
             anchors.centerIn: parent
-            text: control.checked ? (control.checkable ? "✓" : "•") : ""
-            color: control.enabled ? runixControlStyle.focus : runixControlStyle.disabled
+            width: 16; height: 16
+            active: control.checked
+            sourceComponent: runixIconComponent
+            onLoaded: {
+                item.name = Qt.binding(() => control.checkable ? "check" : "circle")
+                item.size = 16
+                item.color = Qt.binding(() => control.enabled ? runixControlStyle.focus : runixControlStyle.disabled)
+            }
         }
     }
     background: Item {

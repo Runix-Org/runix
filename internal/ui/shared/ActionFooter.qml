@@ -74,11 +74,14 @@ Item {
         Accessible.description: shortcut
         contentItem: RowLayout {
             spacing: runixControlStyle.spacing
-            Label {
+            Loader {
                 Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: control.busy ? 18 : 0
+                Layout.preferredHeight: 18
                 visible: control.busy
-                text: "◌"
-                color: runixControlStyle.loader
+                sourceComponent: runixIconComponent
+                onLoaded: { item.name = "loader-circle"; item.size = 18; item.color = Qt.binding(() => runixControlStyle.loader) }
+                RotationAnimator on rotation { from: 0; to: 360; duration: 900; loops: Animation.Infinite; running: control.busy && control.visible && !root.reducedMotion }
             }
             Label {
                 id: label
@@ -210,43 +213,25 @@ Item {
                     color: pointer.pressed ? runixControlStyle.press
                         : pointer.containsMouse ? runixControlStyle.hover : "transparent"
                 }
-                Canvas {
+                Loader {
                     id: statusIcon
                     width: 16; height: 16
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
                     opacity: toast.reveal
                     readonly property string severity: toast.displayed ? toast.displayed.severity : "info"
-                    readonly property color ink: severity === "progress" ? runixControlStyle.loader
-                        : runixControlStyle.hueIcon(({error: "red", warning: "yellow", success: "green"})[severity] || "blue")
-                    onSeverityChanged: { if (severity !== "progress") rotation = 0; requestPaint() }
-                    onInkChanged: requestPaint()
-                    Component.onCompleted: requestPaint()
+                    sourceComponent: runixIconComponent
+                    onLoaded: {
+                        item.name = Qt.binding(() => ({error: "circle-x", warning: "triangle-alert",
+                            success: "circle-check", progress: "loader-circle"})[statusIcon.severity] || "info")
+                        item.size = 16
+                        item.color = Qt.binding(() => statusIcon.severity === "progress" ? runixControlStyle.loader
+                            : runixControlStyle.hueIcon(({error: "red", warning: "yellow", success: "green"})[statusIcon.severity] || "blue"))
+                    }
                     RotationAnimator on rotation {
                         from: 0; to: 360; duration: 900; loops: Animation.Infinite
                         running: statusIcon.severity === "progress" && toast.visible
                             && root.visible && root.notificationAllowed && !root.reducedMotion
-                    }
-                    onPaint: {
-                        const ctx = getContext("2d")
-                        ctx.reset(); ctx.strokeStyle = ink; ctx.fillStyle = ink
-                        ctx.lineWidth = 1.5; ctx.lineCap = "round"; ctx.lineJoin = "round"
-                        ctx.beginPath()
-                        if (severity === "warning") {
-                            ctx.moveTo(8, 1.5); ctx.lineTo(14.5, 14); ctx.lineTo(1.5, 14); ctx.closePath()
-                        } else if (severity === "progress") ctx.arc(8, 8, 6, -Math.PI / 2, Math.PI)
-                        else ctx.arc(8, 8, 6.25, 0, 2 * Math.PI)
-                        ctx.stroke()
-                        ctx.beginPath()
-                        if (severity === "success") {
-                            ctx.moveTo(4.5, 8); ctx.lineTo(7, 10.5); ctx.lineTo(11.5, 5.5); ctx.stroke()
-                        } else if (severity === "info") {
-                            ctx.moveTo(8, 7); ctx.lineTo(8, 11); ctx.stroke()
-                            ctx.beginPath(); ctx.arc(8, 4.5, 0.8, 0, 2 * Math.PI); ctx.fill()
-                        } else if (severity !== "progress") {
-                            ctx.moveTo(8, 5); ctx.lineTo(8, 9); ctx.stroke()
-                            ctx.beginPath(); ctx.arc(8, 11.5, 0.8, 0, 2 * Math.PI); ctx.fill()
-                        }
                     }
                 }
                 Label {
@@ -342,23 +327,13 @@ Item {
                 sourceComponent: runixToolTipComponent
                 onLoaded: { item.text = backButton.text + " (Esc)"; item.open() }
             }
-            contentItem: Canvas {
-                implicitWidth: 16
-                implicitHeight: 16
-                readonly property color ink: backButton.available ? runixControlStyle.icon : runixControlStyle.disabled
-                onInkChanged: requestPaint()
-                onPaint: {
-                    const ctx = getContext("2d")
-                    ctx.reset()
-                    ctx.strokeStyle = ink
-                    ctx.lineWidth = 1.5
-                    ctx.lineCap = "round"
-                    ctx.lineJoin = "round"
-                    ctx.beginPath()
-                    ctx.moveTo(width / 2 + 3, height / 2 - 5)
-                    ctx.lineTo(width / 2 - 2, height / 2)
-                    ctx.lineTo(width / 2 + 3, height / 2 + 5)
-                    ctx.stroke()
+            contentItem: Loader {
+                width: 16; height: 16
+                sourceComponent: runixIconComponent
+                onLoaded: {
+                    item.name = "chevron-left"
+                    item.size = 16
+                    item.color = Qt.binding(() => backButton.available ? runixControlStyle.icon : runixControlStyle.disabled)
                 }
             }
             captureTarget: function() { return root.screenIdentity }
@@ -379,16 +354,21 @@ Item {
             Accessible.role: Accessible.StaticText
             Accessible.name: root.contextLabel
             Accessible.description: root.contextLabel
-            Image {
+            Loader {
                 visible: root.contextIcon.length > 0
-                source: root.contextIcon
-                sourceSize: Qt.size(20, 20)
-                Layout.preferredWidth: 20
-                Layout.preferredHeight: 20
+                width: visible ? 20 : 0
+                height: 20
                 Layout.alignment: Qt.AlignVCenter
+                sourceComponent: runixIconComponent
+                onLoaded: {
+                    item.source = Qt.binding(() => root.contextIcon)
+                    item.size = 20
+                    item.color = Qt.binding(() => activeAppearance.foregrounds["secondary-icon"])
+                }
                 Accessible.ignored: true
             }
             Label {
+                id: identityLabel
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 text: root.contextLabel
@@ -399,7 +379,7 @@ Item {
             }
             HoverHandler { id: identityHover }
             Loader {
-                active: identityHover.hovered
+                active: identityHover.hovered && identityLabel.truncated
                 sourceComponent: runixToolTipComponent
                 onLoaded: {
                     const tooltip = item

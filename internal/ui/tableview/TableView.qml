@@ -129,13 +129,18 @@ FocusScope {
                     font: headerButton.font
                     elide: Text.ElideRight
                 }
-                Text {
+                Loader {
                     id: sortGlyph
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     width: 18
-                    text: root.info.sort_column === headerButton.index ? (root.info.descending ? "▼" : "▲") : ""
-                    color: runixControlStyle.selectionMarker
+                    height: 16
+                    visible: root.info.sort_column === headerButton.index
+                    sourceComponent: runixIconComponent
+                    onLoaded: {
+                        item.name = Qt.binding(function() { return root.info.descending ? "chevron-down" : "chevron-up" })
+                        item.color = Qt.binding(function() { return runixControlStyle.selectionMarker })
+                    }
                 }
             }
             MouseArea {

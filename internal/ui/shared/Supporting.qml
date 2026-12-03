@@ -4,6 +4,7 @@ import QtQuick.Controls
 Item {
     id: root
     property string kind: "keycap"
+    property string iconName: "app-window"
     property string text: ""
     property string detail: ""
     property string hue: "blue"
@@ -70,12 +71,16 @@ Item {
         spacing: 3
         Row {
             spacing: 6
-            Text {
-                textFormat: Text.PlainText
-                text: root.kind === "glyph" ? root.text : ({red: "!", yellow: "⚠", green: "✓", blue: "i"})[root.hue] || "i"
-                visible: root.kind === "glyph" || root.kind === "status"
-                font.pixelSize: 20
-                color: root.kind === "glyph" ? runixControlStyle.icon : runixControlStyle.hueIcon(root.hue)
+            Loader {
+                width: 20; height: 20
+                visible: root.kind === "status" || root.kind === "glyph"
+                sourceComponent: runixIconComponent
+                onLoaded: {
+                    item.name = Qt.binding(() => root.kind === "glyph" ? root.iconName
+                        : ({red: "circle-x", yellow: "triangle-alert", green: "circle-check", blue: "info"})[root.hue] || "info")
+                    item.size = 20
+                    item.color = Qt.binding(() => root.kind === "glyph" ? runixControlStyle.icon : runixControlStyle.hueIcon(root.hue))
+                }
             }
             Text {
                 textFormat: Text.PlainText

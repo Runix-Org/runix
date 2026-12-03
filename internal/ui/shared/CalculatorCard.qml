@@ -143,10 +143,11 @@ FocusScope {
                     implicitWidth: 1
                     color: runixControlStyle.separator
                 }
-                Label {
-                    text: "→"
-                    color: runixControlStyle.secondary
-                    font.pixelSize: 24
+                Loader {
+                    width: 24; height: 24
+                    Layout.alignment: Qt.AlignVCenter
+                    sourceComponent: runixIconComponent
+                    onLoaded: { item.name = "arrow-right"; item.size = 24; item.color = Qt.binding(() => runixControlStyle.secondary) }
                 }
                 Rectangle {
                     Layout.fillHeight: true
@@ -221,8 +222,8 @@ FocusScope {
         height: 24
         sourceComponent: runixButtonComponent
         onLoaded: {
+            item.iconName = "circle-help"
             item.iconOnly = true
-            item.icon.source = runixCalculatorHelpIcon
             item.icon.color = Qt.binding(function() { return activeAppearance.foregrounds["secondary-icon"] })
             item.icon.width = 16
             item.icon.height = 16

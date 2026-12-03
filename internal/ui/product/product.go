@@ -363,7 +363,7 @@ func Run(args []string, options Options) error {
 	engine.RootContext().SetContextProperty2("shortcutFormIcon", formIcon)
 	formIcon.Delete()
 	for _, icon := range []struct{ property, name string }{
-		{"searchScreenIcon", "system-search"},
+		{"searchScreenIcon", "runix-search"},
 		{"settingsScreenIcon", "runix-settings"},
 		{"historyScreenIcon", "runix-notifications"},
 		{"translateScreenIcon", "runix-translate"},

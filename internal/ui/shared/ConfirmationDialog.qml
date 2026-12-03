@@ -182,13 +182,17 @@ Item {
                             Layout.preferredHeight: 40
                             Layout.alignment: Qt.AlignTop
                             visible: !!root.presentation.icon
-                            Label {
+                            Loader {
                                 anchors.centerIn: parent
-                                text: root.presentation.icon === "warning" ? "⚠"
-                                    : root.presentation.icon === "delete" ? "⊗" : root.presentation.icon === "info" ? "ⓘ" : ""
-                                font.pixelSize: 24
-                                color: Number(root.presentation.kind) === 1 ? runixControlStyle.hueIcon("yellow")
-                                    : Number(root.presentation.kind) === 2 ? runixControlStyle.errorIcon : runixControlStyle.icon
+                                width: 24; height: 24
+                                sourceComponent: runixIconComponent
+                                onLoaded: {
+                                    item.name = Qt.binding(() => root.presentation.icon === "warning" ? "triangle-alert"
+                                        : root.presentation.icon === "delete" ? "circle-x" : root.presentation.icon === "info" ? "info" : "")
+                                    item.size = 24
+                                    item.color = Qt.binding(() => Number(root.presentation.kind) === 1 ? runixControlStyle.hueIcon("yellow")
+                                        : Number(root.presentation.kind) === 2 ? runixControlStyle.errorIcon : runixControlStyle.icon)
+                                }
                                 Accessible.ignored: true
                             }
                         }

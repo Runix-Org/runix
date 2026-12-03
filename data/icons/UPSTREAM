@@ -1,0 +1,18 @@
+Bundled artwork source: https://github.com/lucide-icons/lucide
+Pinned release/tag: 0.468.0
+Resolved commit: f12b0de177fbc2a6795e99be065887e72b237123
+Asset directory: https://github.com/lucide-icons/lucide/tree/f12b0de177fbc2a6795e99be065887e72b237123/icons
+
+The SVG files in this directory are the original Lucide 0.468.0 files. Their
+local semantic identities are the original kebab-case icon names. No SVG artwork
+was modified. `app-window.png` is a generated raster derivative of the original
+`app-window.svg`: `currentColor` was replaced with neutral `#8b9099`, and
+`rsvg-convert --width 128 --height 128` rendered it as a 128×128 transparent PNG.
+The raster is used for missing/corrupt icon fallback and native tray artwork so
+those paths do not depend on Qt's SVG plugin. The derived color/size are the only
+modifications; source vector geometry is unchanged.
+
+`source.go` embeds the used SVGs, generated raster, provenance and notices.
+Applicable notices are included in LICENSE. Lucide is ISC-licensed and its
+license identifies portions held by Cole Bemis as part of Feather under MIT;
+FEATHER-LICENSE preserves the full upstream MIT notice.
