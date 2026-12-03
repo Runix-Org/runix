@@ -1,7 +1,10 @@
 // Package icons contains the pinned, bundled Lucide SVG artwork used by runix.
 package icons
 
-import "embed"
+import (
+	"embed"
+	"fmt"
+)
 
 //go:embed *.svg *.png LICENSE FEATHER-LICENSE UPSTREAM
 var files embed.FS
@@ -31,15 +34,24 @@ func AppWindowPNG() []byte {
 
 // Notices returns the upstream provenance and complete applicable license texts.
 func Notices() map[string]string {
+	notices, err := NoticesChecked()
+	if err != nil {
+		panic(err)
+	}
+	return notices
+}
+
+// NoticesChecked returns the embedded provenance and license texts or an honest read error.
+func NoticesChecked() (map[string]string, error) {
 	notices := make(map[string]string, 3)
 	for _, name := range []string{"LICENSE", "FEATHER-LICENSE", "UPSTREAM"} {
 		data, err := files.ReadFile(name)
 		if err != nil {
-			panic("embedded icon notice missing: " + name)
+			return nil, fmt.Errorf("read embedded icon notice %s: %w", name, err)
 		}
 		notices[name] = string(data)
 	}
-	return notices
+	return notices, nil
 }
 
 var names = []string{

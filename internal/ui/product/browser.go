@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"runtime"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
+	"runix/data/licenses"
 	"runix/internal/browserpreference"
 	"runix/internal/desktop"
 	"runix/internal/notifications"
@@ -24,21 +26,23 @@ type browserChoice struct {
 }
 
 type browserSettings struct {
-	preference *browserpreference.Preference
-	browsers   *desktop.Browsers
-	publisher  notifications.Publisher
-	cancel     context.CancelFunc
-	worker     sync.WaitGroup
-	refresh    func()
-	stopped    bool
-	changed    func()
+	preference    *browserpreference.Preference
+	browsers      *desktop.Browsers
+	publisher     notifications.Publisher
+	cancel        context.CancelFunc
+	worker        sync.WaitGroup
+	refresh       func()
+	stopped       bool
+	changed       func()
+	ctx           context.Context
+	sourcePending bool
 }
 
 func installBrowserSettings(engine *qml.QQmlApplicationEngine, browsers *desktop.Browsers,
 	publisher notifications.Publisher,
 ) *browserSettings {
 	ctx, cancel := context.WithCancel(context.Background())
-	b := &browserSettings{browsers: browsers, publisher: publisher, cancel: cancel}
+	b := &browserSettings{browsers: browsers, publisher: publisher, cancel: cancel, ctx: ctx}
 	var err error
 	b.preference, err = browserpreference.Open(ctx, usage.Environment{
 		StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME"),
@@ -80,7 +84,9 @@ func installBrowserSettings(engine *qml.QQmlApplicationEngine, browsers *desktop
 		if !index.IsValid() || index.Row() != 0 || role != snapshotRole {
 			return qt.NewQVariant()
 		}
-		encoded, _ := json.Marshal(state)
+		snapshot := state
+		snapshot.Busy = state.Busy || b.sourcePending
+		encoded, _ := json.Marshal(snapshot)
 		return qt.NewQVariant14(string(encoded))
 	})
 	b.refresh = func() {
@@ -114,10 +120,27 @@ func installBrowserSettings(engine *qml.QQmlApplicationEngine, browsers *desktop
 	model.OnSetData(func(_ func(*qt.QModelIndex, *qt.QVariant, int) bool,
 		index *qt.QModelIndex, value *qt.QVariant, role int,
 	) bool {
-		if b.stopped || state.Busy || !state.Ready || !index.IsValid() || index.Row() != 0 || role != commandRole {
+		if b.stopped || state.Busy || b.sourcePending || !index.IsValid() || index.Row() != 0 || role != commandRole {
 			return false
 		}
+		command := value.ToString()
+		var sourceCommand struct {
+			Action string `json:"action"`
+			ID     string `json:"id"`
+			URL    string `json:"url"`
+		}
+		if json.Unmarshal([]byte(command), &sourceCommand) == nil && sourceCommand.Action != "" {
+			if sourceCommand.Action != "open-license-source" || b.sourcePending ||
+				!b.openApprovedLicenseSource(sourceCommand.ID, sourceCommand.URL, report) {
+				return false
+			}
+			b.refresh()
+			return true
+		}
 		id := value.ToString()
+		if !state.Ready {
+			return false
+		}
 		valid := id == ""
 		for _, browser := range b.browsers.Snapshot().Choices {
 			valid = valid || browser.ID == id
@@ -149,6 +172,62 @@ func installBrowserSettings(engine *qml.QQmlApplicationEngine, browsers *desktop
 	b.refresh()
 	engine.RootContext().SetContextProperty("defaultBrowserState", model.QObject)
 	return b
+}
+
+func (b *browserSettings) openApprovedLicenseSource(id, address string, report func(string, error)) bool {
+	components, err := licenses.Load()
+	if err != nil {
+		report("Could not load license source information", err)
+		return false
+	}
+	approved := false
+	for _, component := range components {
+		if component.ID != id {
+			continue
+		}
+		for _, source := range component.URLs {
+			if source == address {
+				approved = true
+				break
+			}
+		}
+		break
+	}
+	parsed, err := url.Parse(address)
+	if !approved || err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") ||
+		parsed.Host == "" || parsed.User != nil {
+		return false
+	}
+	if b.stopped || b.sourcePending {
+		return false
+	}
+	if b.preference == nil {
+		report("Open Browser Settings and choose an available default browser",
+			fmt.Errorf("browser settings are unavailable"))
+		return false
+	}
+	b.sourcePending = true
+	ctx, cancel := context.WithTimeout(b.ctx, desktop.HandoffTimeout)
+	b.worker.Add(1)
+	go func() {
+		defer b.worker.Done()
+		defer cancel()
+		request := desktop.URLRequest{
+			DefaultBrowserID: b.preference.ID(), Generation: b.browsers.Snapshot().Generation, URL: address,
+		}
+		_, openErr := b.browsers.Open(ctx, request)
+		mainthread.Start(func() {
+			if b.stopped {
+				return
+			}
+			b.sourcePending = false
+			if openErr != nil && b.ctx.Err() == nil {
+				report("Could not open license source", openErr)
+			}
+			b.refresh()
+		})
+	}()
+	return true
 }
 
 func (b *browserSettings) stop() {

@@ -33,6 +33,10 @@ func (s *settingsWindowSuite) TestHotkeyRoutesPreserveAssignmentsAndRejectStaleA
 	s.runSettingsWindow(hotkeyRoutesDriver)
 }
 
+func (s *settingsWindowSuite) TestThirdPartyLicenseListDetailAndStackReturn() {
+	s.runSettingsWindow(thirdPartyLicenseDriver)
+}
+
 func (s *settingsWindowSuite) runSettingsWindow(driver string) {
 	if runQtTestSubprocess(s.T()) {
 		return
@@ -611,3 +615,92 @@ const settingsOrdinaryEditDriver = `
         }
     }
 }`
+
+const thirdPartyLicenseDriver = `
+    Timer {
+        interval: 20
+        running: true
+        repeat: true
+        property int stage: 0
+        property int ticks: 0
+        property var settings: null
+        property var license: null
+        property int listScreen: 0
+        property int detailScreen: 0
+        function fail(message) {
+            console.error("License screen regression at stage " + stage + ": " + message)
+            Qt.exit(60 + stage)
+        }
+        onTriggered: {
+            if (++ticks > 500) { fail("timed out"); return }
+            switch (stage) {
+            case 0:
+                if (!window.shortcutStartupResolved || window.searchInfo.loading || !window.visible) return
+                if (!window.requestSettingsRoute("general")) { fail("Settings did not open"); return }
+                settings = window.settingsWindow
+                stage++
+                break
+            case 1:
+                if (!settings.visible) return
+                if (!settings.openRoute({page: "about", object: "licenses"})) {
+                    fail("license list route was rejected"); return
+                }
+                stage++
+                break
+            case 2:
+                if (settings.currentScreen.type !== "third-party-licenses") return
+                if (settings.navigation.current.route.object !== "licenses") {
+                    fail("list route was not retained"); return
+                }
+                license = settings.currentPanel.sortedComponents[1]
+                if (!license || !settings.currentPanel.actionFocusControl) {
+                    fail("license list or its first focus target is missing"); return
+                }
+                listScreen = settings.currentScreen.id
+                if (settings.openRoute({page: "about", object: "licenses/not-a-license"})) {
+                    fail("unknown license detail route was accepted"); return
+                }
+                const view = settings.find("license-open-" + license.id, settings.contentItem)
+                if (!view) { fail("the selected component has no View control"); return }
+                view.forceActiveFocus(Qt.TabFocusReason)
+                const open = settings.contextActions.find(action => action.id === "open-license-details")
+                if (!open || !settings.dispatchContextAction(open, open.context)) {
+                    fail("the selected component's shared View action was rejected"); return
+                }
+                stage++
+                break
+            case 3:
+                if (settings.currentScreen.type !== "third-party-license") return
+                detailScreen = settings.currentScreen.id
+                const text = settings.find("third-party-license-text", settings.contentItem)
+                const info = settings.inspectLicenses()
+                if (!text || text.text !== license.text || info.selected_id !== license.id
+                        || info.detail_length !== license.text.length) {
+                    fail("detail did not show the complete selected notice"); return
+                }
+                const copy = settings.contextActions.find(action => action.id === "copy-license-text")
+                if (!copy || copy.role !== "primary"
+                        || !settings.dispatchContextAction(copy, copy.context)) {
+                    fail("shared Copy action was missing or rejected"); return
+                }
+                if (settings.popScreen(listScreen)) { fail("stale caller instance popped the detail"); return }
+                if (!settings.requestScreenExit(detailScreen)) { fail("detail Back was rejected"); return }
+                stage++
+                break
+            case 4:
+                if (settings.currentScreen.id !== listScreen
+                        || settings.currentScreen.type !== "third-party-licenses"
+                        || settings.navigation.current.route.object !== "licenses") return
+                if (!settings.requestScreenExit(listScreen)) { fail("list Back was rejected"); return }
+                stage++
+                break
+            case 5:
+                if (settings.currentScreen.type !== "settings"
+                        || (settings.navigation.current.route.object || "") !== "") return
+                Qt.quit()
+                break
+            }
+        }
+    }
+}
+`

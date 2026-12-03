@@ -10,10 +10,8 @@ import "C"
 
 import (
 	"context"
-	_ "embed"
 	"errors"
 	"fmt"
-	"runtime"
 	"runtime/cgo"
 	"sync"
 	"sync/atomic"
@@ -24,11 +22,6 @@ import (
 
 	"github.com/mappu/miqt/qt6/mainthread"
 )
-
-// Keep the protocol notices in the distributed executable as well as source.
-//
-//go:embed hotkey-protocol.LICENSE
-var hotkeyProtocolLicense string
 
 const nativeEventCapacity = 64
 
@@ -43,7 +36,6 @@ type nativeHotkeys struct {
 	bindings  map[uint64]*nativeBinding
 	events    chan hotkeysettings.Event
 	dispatch  func(hotkeysettings.Assignment, uint32, func() bool)
-	license   string
 }
 
 type nativeBinding struct {
@@ -60,7 +52,7 @@ func newNativeHotkeys(dispatch func(hotkeysettings.Assignment, uint32, func() bo
 	n := &nativeHotkeys{
 		ready: make(chan struct{}), bindings: make(map[uint64]*nativeBinding),
 		events:   make(chan hotkeysettings.Event, nativeEventCapacity),
-		dispatch: dispatch, license: hotkeyProtocolLicense,
+		dispatch: dispatch,
 	}
 	n.handle = cgo.NewHandle(n)
 	n.pointer = C.runix_hotkey_new(C.uintptr_t(n.handle))
@@ -186,7 +178,6 @@ func (n *nativeHotkeys) stop() {
 	clear(n.bindings)
 	n.readyOnce.Do(func() { close(n.ready) })
 	n.handle.Delete()
-	runtime.KeepAlive(n.license)
 }
 
 // enqueueEvent coalesces availability snapshots and removes revocations whose

@@ -14,7 +14,8 @@ extern "C" void runixHotkeyEvent(uintptr_t, uint64_t, int, uint32_t, const char 
 
 namespace {
 // Minimal vicinae-hotkey-v1 wire definitions, wire-compatible with upstream and
-// Hyprland eb8bf9d6c7a105432829c8ed4d312368ac3b0ad0. See hotkey-protocol.LICENSE.
+// Hyprland eb8bf9d6c7a105432829c8ed4d312368ac3b0ad0. See
+// data/licenses/notices/hotkey-protocol.txt for the vendored protocol notices.
 const wl_message hotkeyRequests[] = {{"destroy", "", nullptr}};
 const wl_message hotkeyEvents[] = {{"bound", "", nullptr}, {"denied", "us", nullptr},
     {"revoked", "us", nullptr}, {"pressed", "uu", nullptr}, {"released", "uu", nullptr}};

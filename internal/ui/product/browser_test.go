@@ -11,6 +11,7 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
 	"github.com/stretchr/testify/suite"
+	"runix/data/licenses"
 	"runix/internal/desktop"
 	"runix/internal/notifications"
 	"runix/internal/ui/appearanceview"
@@ -20,6 +21,22 @@ import (
 type browserRowSuite struct{ suite.Suite }
 
 func TestBrowserRowSuite(t *testing.T) { suite.Run(t, new(browserRowSuite)) }
+
+func (s *browserRowSuite) TestLicenseSourceRequiresAllowlistedHTTPURL() {
+	components, err := licenses.Load()
+	s.Require().NoError(err)
+	s.Require().NotEmpty(components)
+	owner := &browserSettings{}
+	var reports []string
+	report := func(message string, failure error) { reports = append(reports, message+": "+failure.Error()) }
+	s.False(owner.openApprovedLicenseSource(components[0].ID, "https://example.invalid/not-listed", report))
+	s.False(owner.openApprovedLicenseSource(components[0].ID, "file:///etc/passwd", report))
+	s.Empty(reports, "unlisted URLs must not reach the browser or create feedback")
+	s.NotEmpty(components[0].URLs)
+	s.False(owner.openApprovedLicenseSource(components[0].ID, components[0].URLs[0], report),
+		"an approved URL still needs the installed browser owner")
+	s.Contains(strings.Join(reports, "\n"), "Browser Settings")
+}
 
 func (s *browserRowSuite) TestRefreshPendingFailureAndUnavailableChoice() {
 	if runQtTestSubprocess(s.T()) {

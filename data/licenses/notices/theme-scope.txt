@@ -1,0 +1,3 @@
+The preceding upstream manifest preserves the original per-theme paths, authors, user names and hashes. The root MIT notice does not establish contributor rights for every theme. This collection remains authorized for the closed prototype only; public redistribution requires review.
+
+The local Runix light theme uses Alucard colors by Lucas de França (luxonauta) from the pinned collection, with modified background colors. This attribution records the existing derivation, not independent contributor clearance. No font files are bundled.

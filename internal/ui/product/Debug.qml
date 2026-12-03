@@ -14,7 +14,8 @@ Item {
         if (name === "shortcut-record") return window.onboarding ? window : settingsWindow
         if (name.indexOf("settings-") === 0 || name.indexOf("network-") === 0
                 || name.indexOf("appearance-") === 0 || name.indexOf("translator-") === 0
-                || name === "shortcut-autostart" || name === "hotkey-assignments")
+                || name === "shortcut-autostart" || name === "hotkey-assignments"
+                || name.indexOf("third-party-") === 0 || name.indexOf("license-open-") === 0)
             return settingsWindow
         return window
     }
@@ -74,6 +75,39 @@ Item {
             register("hotkey-assignments", "combobox", "Hotkey assignment", ["focus"])
         }
     }
+    function registerLicenseControls() {
+        for (const id of Object.keys(semanticDebug.controls)) {
+            if (id.indexOf("third-party-") === 0 || id.indexOf("license-open-") === 0)
+                delete semanticDebug.controls[id]
+        }
+        if (settingsWindow.page !== "about") return
+        const row = control("third-party-licenses")
+        if (row && !semanticDebug.controls["third-party-licenses"])
+            register("third-party-licenses", "button", "Third-party licenses", ["focus", "activate"], function() {
+                control("third-party-licenses").clicked()
+            })
+        const copy = control("third-party-license-copy")
+        if (copy && !semanticDebug.controls["third-party-license-copy"])
+            register("third-party-license-copy", "button", "Copy license text", ["focus", "activate"], function() {
+                control("third-party-license-copy").clicked()
+            })
+        const text = control("third-party-license-text")
+        if (text && !semanticDebug.controls["third-party-license-text"])
+            semanticDebug.registerControl("third-party-license-text", text, "textbox", "Complete license text",
+                ["focus", "select"], null, true, settingsWindow)
+        const info = settingsWindow.inspectLicenses()
+        for (const id of info ? info.list_ids : []) {
+            const name = "license-open-" + id
+            if (control(name) && !semanticDebug.controls[name])
+                register(name, "button", "Open license details", ["focus", "activate"], function() {
+                    control(name).clicked()
+                })
+        }
+        for (const name of info ? info.source_control_ids : []) {
+            if (control(name) && !semanticDebug.controls[name])
+                register(name, "button", "Open license source", ["focus"])
+        }
+    }
     function registerFooterControls() {
         for (const id of ["search-primary-action", "settings-scale-restart", "shortcut-submit",
                           "settings-formatting-locale", "settings-ranking-reset"])
@@ -112,11 +146,12 @@ Item {
         target: debug.settingsWindow
         function onPageChanged() {
             Qt.callLater(debug.registerShortcutControls)
-            Qt.callLater(debug.registerFooterControls)
+            Qt.callLater(debug.registerLicenseControls)
         }
+        function onCurrentScreenChanged() { Qt.callLater(debug.registerLicenseControls) }
         function onActionContextKeyChanged() {
             Qt.callLater(debug.registerFooterControls)
-            if (settingsWindow.page === "translator") Qt.callLater(debug.registerTranslatorControls)
+            Qt.callLater(debug.registerLicenseControls)
         }
     }
 
@@ -404,7 +439,7 @@ Item {
                             current_type: settingsWindow.currentScreen.type,
                             stack: settingsWindow.screenStack.map(screen => ({id: screen.id, type: screen.type}))},
                         highlighted_anchor: settingsWindow.highlightedAnchor,
-                        search: settingsWindow.inspectSearch(),
+                        third_party_licenses: settingsWindow.inspectLicenses(),
                         translator: translator && translator.inspect ? translator.inspect() : null,
                         content_language: {
                             info: {committed: settingsWindow.contentLanguageInfo.committed,
@@ -513,9 +548,12 @@ Item {
         register("settings-translator", "button", "Translator", ["focus", "activate"], function() {
             control("settings-translator").clicked()
         })
-        register("settings-window-reset", "button", "Reset launcher layout", ["focus", "activate"], function() {
-            control("settings-window-reset").clicked()
+        register("settings-about", "button", "About", ["focus", "activate"], function() {
+            control("settings-about").clicked()
         })
+        register("settings-window-reset", "button", "Reset launcher layout", ["focus", "activate"], function() {
+	        control("settings-window-reset").clicked()
+	    })
         semanticDebug.registerControl("settings-anchor", settingsWindow.contentItem, "navigation",
                                       "Reveal Settings anchor", ["activate"], null, false, settingsWindow)
         semanticDebug.controls["settings-anchor"].handleAction = function(request) {

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"runix/data/licenses"
 )
 
 func TestNavigationSuite(t *testing.T) { suite.Run(t, new(NavigationSuite)) }
@@ -116,6 +117,40 @@ func (s *NavigationSuite) TestResolveRejectsUnavailableTargetsAndLegacyPage() {
 	s.ErrorIs(err, ErrUnknownTarget)
 	_, err = Resolve(Route{Page: "unknown"})
 	s.ErrorIs(err, ErrUnknownPage)
+}
+
+func (s *NavigationSuite) TestLicenseSearchAndRoutesStayLocalAndRejectUnknownComponents() {
+	for _, query := range []string{"licenses", "open source", "attributions", "лицензии", "открытый код"} {
+		s.Run(query, func() {
+			results := Search(query)
+			s.Require().NotEmpty(results)
+			s.Equal(Route{Page: About, Object: "licenses"}, results[0].Route)
+		})
+	}
+	for _, route := range []Route{
+		{Page: About}, {Page: About, Object: "licenses"},
+	} {
+		resolved, err := Resolve(route)
+		s.Require().NoError(err)
+		s.Equal(route, resolved)
+	}
+	components, err := licenses.Load()
+	s.Require().NoError(err)
+	for _, component := range components {
+		route := Route{Page: About, Object: "licenses/" + component.ID}
+		resolved, resolveErr := Resolve(route)
+		s.Require().NoError(resolveErr)
+		s.Equal(route, resolved)
+	}
+	state, err := NewState(Route{Page: About, Object: "licenses"})
+	s.Require().NoError(err)
+	before := state.Current()
+	for _, object := range []string{"licenses/", "licenses/not-a-shipped-component", "unknown"} {
+		changed, routeErr := state.Navigate(Route{Page: About, Object: object})
+		s.ErrorIs(routeErr, ErrUnknownTarget)
+		s.False(changed)
+		s.Equal(before, state.Current())
+	}
 }
 
 func (s *NavigationSuite) TestCategoryViewsRestoreAndObjectViewIsSeparate() {

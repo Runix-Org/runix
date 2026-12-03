@@ -51,6 +51,27 @@ func (s *AdapterSuite) TestSearchStateDoesNotChangeRouteOrRevision() {
 	s.Equal(uint64(0), adapter.state().Revision)
 }
 
+func (s *AdapterSuite) TestLicenseSearchResolvesWithoutChangingCallerView() {
+	state, err := settingsnavigation.NewState(settingsnavigation.Route{Page: settingsnavigation.General})
+	s.Require().NoError(err)
+	state.SaveView(settingsnavigation.View{Scroll: 125, FocusID: "content-language"})
+	adapter := &Adapter{viewState: state}
+	before := state.Current()
+	s.True(adapter.dispatch(command{Action: "search", Query: "attributions"}))
+	results := adapter.state().SearchResults
+	s.Require().NotEmpty(results)
+	s.Equal(settingsnavigation.Route{Page: settingsnavigation.About, Object: "licenses"}, results[0].Route)
+	s.True(adapter.dispatch(command{Action: "resolve", Route: results[0].Route}))
+	s.Equal(before, state.Current())
+	s.Equal(uint64(0), adapter.state().Revision)
+	s.False(adapter.dispatch(command{
+		Action: "resolve", Route: settingsnavigation.Route{
+			Page: settingsnavigation.About, Object: "licenses/missing-component",
+		},
+	}))
+	s.Equal(before, state.Current())
+}
+
 func (s *AdapterSuite) TestSnapshotHasCurrentViewAndNoHistoryContract() {
 	state, err := settingsnavigation.NewState(settingsnavigation.Route{Page: settingsnavigation.General})
 	s.Require().NoError(err)

@@ -28,30 +28,34 @@ ApplicationWindow {
     readonly property var currentScreen: screenStack[screenStack.length - 1]
     readonly property string screenTitle: currentScreen.type === "appearance-import" ? "Import theme"
         : currentScreen.type === "network-profile" ? "Proxy profile"
-        : currentScreen.type === "translator-languages" ? "Default languages" : "Settings"
+        : currentScreen.type === "translator-languages" ? "Default languages"
+        : currentScreen.type === "third-party-licenses" ? "Third-party licenses"
+        : currentScreen.type === "third-party-license" ? "Third-party license" : "Settings"
     property bool applyingNavigation: false
     function captureScreenState() {
         if (actionPanel.item && actionPanel.item.opened) actionPanel.item.close()
         if (!searching) saveView()
         const focus = activeFocusItem
-        return {route: Object.assign({}, navigation.current.route), view: navigation.current.view,
+        return {route: Object.assign({}, navigation.current.route),
+            view: searching ? navigation.current.view : captureViewState(),
             query: searchQuery, selected: selectedSearchID, searchScroll: searchList.contentY,
-            focus: focus, editor: focus && focus.cursorPosition !== undefined
+            focusID: stableFocus(), focus: focus, editor: focus && focus.cursorPosition !== undefined
                 ? {cursor: focus.cursorPosition, start: focus.selectionStart, end: focus.selectionEnd} : null}
     }
     function pushScreen(type) {
-        if (screenStack.length !== 1) return 0
+        if (screenStack.length >= 3) return 0
         const entries = screenStack.slice()
-        entries[0] = Object.assign({}, entries[0], {state: captureScreenState()})
+        const callerIndex = entries.length - 1
+        entries[callerIndex] = Object.assign({}, entries[callerIndex], {state: captureScreenState()})
         const instance = nextScreenInstance++
         entries.push({id: instance, type: type, state: null})
         screenStack = entries
         return instance
     }
-    function popScreen(instanceID) {
-        if (screenStack.length <= 1 || currentScreen.id !== instanceID) return false
-        screenStack = screenStack.slice(0, -1)
-        const state = currentScreen.state
+	function popScreen(instanceID) {
+	    if (screenStack.length <= 1 || currentScreen.id !== instanceID) return false
+	    screenStack = screenStack.slice(0, -1)
+	    const state = currentScreen.state
         const callerID = currentScreen.id
         routeBridge.itemAt(0).send({action: "route", route: state.route})
         routeBridge.itemAt(0).send({action: "saveView", view: state.view})
@@ -62,7 +66,9 @@ ApplicationWindow {
             if (!settings.visible || settings.currentScreen.id !== callerID || owner.confirmationActive) return
             settings.restoreView()
             searchList.contentY = state.searchScroll
-            const focus = owner.usableFocus(state.focus, settings) ? state.focus : settings.actionFocusControl
+            const target = settings.find(state.focusID || "", settings.contentItem)
+            const focus = target && target.visible && target.enabled ? target
+                : owner.usableFocus(state.focus, settings) ? state.focus : settings.actionFocusControl
             if (!focus) return
             focus.forceActiveFocus(Qt.OtherFocusReason)
             if (state.editor && focus === state.focus) {
@@ -106,7 +112,8 @@ ApplicationWindow {
     readonly property var currentPanel: page === "appearance" ? appearanceSettings.item
         : page === "network" ? networkSettings.item : page === "browser" ? browserSettings.item
         : page === "calculator" ? calculatorSettings.item : page === "translator" ? translatorSettings.item
-        : page === "shortcut" ? shortcutSettings.item : generalPage
+        : page === "about" ? aboutSettings.item : page === "shortcut" ? shortcutSettings.item
+        : generalPage
     readonly property var actionFocusControl: searching ? settingsSearch.item
         : currentPanel && currentPanel.actionFocusControl ? currentPanel.actionFocusControl : categoryPicker.item
     readonly property string actionContextKey: owner.notificationFocused && owner.feedbackHost === settings
@@ -115,7 +122,8 @@ ApplicationWindow {
         + (currentPanel && currentPanel.actionRevision !== undefined ? currentPanel.actionRevision : "")
         + ":" + JSON.stringify([owner.shortcutInfo.busy, owner.shortcutInfo.recording, owner.shortcutInfo.candidate])
     readonly property string actionInteraction: owner.notificationFocused && owner.feedbackHost === settings
-        ? owner.actionInteraction : currentScreen.type === "settings" ? "settings" : "form"
+        ? owner.actionInteraction : currentScreen.type.indexOf("third-party-") === 0 ? "list"
+        : currentScreen.type === "settings" ? "settings" : "form"
     readonly property var baseContextActions: {
         if (searching) return []
         const panel = currentPanel
@@ -223,12 +231,14 @@ ApplicationWindow {
         }
         return ""
     }
+    function captureViewState() {
+        const view = currentPanel && currentPanel.contentItem
+        return {scroll: view && view.contentY !== undefined ? Math.max(0, view.contentY) : 0,
+            focusId: pageFocusID}
+    }
     function saveView() {
         if (restoringView || !navigation.current) return
-        const view = currentPanel && currentPanel.contentItem
-        routeBridge.itemAt(0).send({action: "saveView", view: {
-            scroll: view && view.contentY !== undefined ? Math.max(0, view.contentY) : 0,
-            focusId: pageFocusID}})
+        routeBridge.itemAt(0).send({action: "saveView", view: captureViewState()})
     }
     function updateSearch(query) {
         if (!inputAllowed) return false
@@ -384,6 +394,26 @@ ApplicationWindow {
             }
             return true
         }
+        const licenseRoute = command.route.page === "about" &&
+            (command.route.object === "licenses" || (command.route.object || "").indexOf("licenses/") === 0)
+        if (licenseRoute) {
+            const type = command.route.object === "licenses" ? "third-party-licenses" : "third-party-license"
+            if (type === "third-party-licenses" && currentScreen.type === "third-party-license") {
+                popScreen(currentScreen.id)
+            } else {
+                if (screenStack.length > 1 && currentScreen.type !== "third-party-licenses"
+                        && currentScreen.type !== "third-party-license")
+                    screenStack = screenStack.slice(0, 1)
+                if (currentScreen.type !== type && !pushScreen(type)) {
+                    applyingNavigation = false
+                    return false
+                }
+            }
+            const accepted = routeBridge.itemAt(0).send(command)
+            if (accepted) { clearSearch(false); Qt.callLater(restoreView) }
+            applyingNavigation = false
+            return accepted
+        }
         const revealImport = command.route.object === "import" && currentScreen.type === "appearance-import"
         if (screenStack.length > 1 && !revealImport) screenStack = screenStack.slice(0, 1)
         if (command.route.object === "import" && !revealImport) {
@@ -463,6 +493,12 @@ ApplicationWindow {
         highlightedControl = target
         if (target.enabled) target.forceActiveFocus(Qt.TabFocusReason)
         highlightTimer.restart()
+    }
+    function inspectLicenses() {
+        if (!aboutSettings.item) return null
+        const info = aboutSettings.item.inspect()
+        info.focus_object_name = activeFocusItem ? activeFocusItem.objectName : ""
+        return info
     }
     function executeContextAction(current, captured) {
         if (owner.notificationFocused && owner.feedbackHost === settings)
@@ -668,12 +704,10 @@ ApplicationWindow {
                                     sourceComponent: runixButtonComponent
                                     onLoaded: {
                                         const icons = {general: "settings", appearance: "palette", shortcut: "keyboard", browser: "globe",
-                                            network: "network", calculator: "calculator", translator: "languages"}
+                                            network: "network", calculator: "calculator", translator: "languages", about: "info"}
                                         item.text = category.modelData.label
-                                        item.iconName = icons[category.modelData.id] || "settings"
                                         item.iconOnly = true
                                         item.display = AbstractButton.TextBesideIcon
-                                        item.Accessible.name = category.modelData.label
                                         item.Accessible.description = category.selected ? "Selected page" : "Open page"
                                         item.clicked.connect(function() {
                                             settings.requestNavigation({action: "route", route: {page: category.modelData.id}})
@@ -689,7 +723,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumWidth: 0
-                currentIndex: ["general", "appearance", "shortcut", "browser", "network", "calculator", "translator"].indexOf(settings.page)
+                currentIndex: ["general", "appearance", "shortcut", "browser", "network", "calculator", "translator", "about"].indexOf(settings.page)
                 ScrollView {
                     id: generalPage
                     property var languageInfo: ({choices: [], committed: "en", effective: "en"})
@@ -1137,6 +1171,15 @@ ApplicationWindow {
                         Qt.callLater(settings.restoreView)
                     }
                 }
+                Loader {
+                    id: aboutSettings
+                    objectName: "settings-about-panel"
+                    sourceComponent: settings.page === "about" ? runixAboutLicensesComponent : null
+                    onLoaded: {
+                        item.route = Qt.binding(function() { return settings.navigation.current.route })
+                        item.navigate.connect(function(route) { settings.requestNavigation({action: "route", route: route}) })
+                    }
+                }
             }
         }
         Item {
@@ -1247,10 +1290,16 @@ ApplicationWindow {
             sourceComponent: runixActionFooterComponent
             onLoaded: {
                 item.contextLabel = Qt.binding(function() { return settings.screenTitle })
-                item.contextIcon = settingsScreenIcon
+                item.contextIcon = Qt.binding(function() {
+                    return settings.page === "about" || settings.currentScreen.type.indexOf("third-party-") === 0
+                        ? "info" : settingsScreenIcon
+                })
                 item.screenIdentity = Qt.binding(function() { return settings.currentScreen.id })
                 item.backAvailable = true
-                item.cancelExit = Qt.binding(function() { return settings.currentScreen.type !== "settings" })
+                item.cancelExit = Qt.binding(function() {
+                    return settings.currentScreen.type !== "settings"
+                        && settings.currentScreen.type.indexOf("third-party-") !== 0
+                })
                 item.backAllowed = Qt.binding(function() {
                     return settings.actionInputAllowed && !(settings.currentPanel && settings.currentPanel.info
                         && settings.currentPanel.info.busy)

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"runix/data/licenses"
 )
 
 // Page identifies a canonical settings category.
@@ -19,6 +21,7 @@ const (
 	Network    Page = "network"
 	Calculator Page = "calculator"
 	Translator Page = "translator"
+	About      Page = "about"
 )
 
 // Route identifies a page and, optionally, a nested object and setting anchor.
@@ -59,6 +62,7 @@ var pages = []PageInfo{
 	{Network, "Network", "network"},
 	{Calculator, "Calculator", "calculator"},
 	{Translator, "Translator", "translate"},
+	{About, "About", "info"},
 }
 
 // Pages returns canonical page metadata in deterministic sidebar order.
@@ -282,6 +286,15 @@ var settings = []Setting{
 		Keywords:    []string{"selection", "clipboard", "вставка", "буфер", "выделенный текст"},
 		Route:       Route{Page: Translator, Anchor: "translator-integration"},
 	},
+	{
+		ID: "third-party-licenses", Label: "Third-party licenses", Category: "About",
+		Description: "View local license texts and sources for third-party components",
+		Keywords: []string{
+			"licenses", "open source", "attributions", "copyright", "лицензии", "лицензия",
+			"открытый код", "авторы", "авторские права", "благодарности",
+		},
+		Route: Route{Page: About, Object: "licenses"},
+	},
 }
 
 // Search matches every query word across safe metadata, prioritizing visible labels.
@@ -386,7 +399,12 @@ func Resolve(route Route) (Route, error) {
 	if !known {
 		return Route{}, fmt.Errorf("%w: %q", ErrUnknownPage, route.Page)
 	}
-	if route.Object != "" && (route.Page != Appearance || route.Object != "import") {
+	validObject := route.Page == Appearance && route.Object == "import"
+	if route.Page == About {
+		id, detail := strings.CutPrefix(route.Object, "licenses/")
+		validObject = route.Object == "licenses" || detail && licenses.Contains(id)
+	}
+	if route.Object != "" && !validObject {
 		return Route{}, fmt.Errorf("%w: object %q", ErrUnknownTarget, route.Object)
 	}
 	if route.Anchor != "" {
