@@ -64,6 +64,7 @@ func (s *controllerSuite) TestSystemPartialResultsPreserveIntentAndRequireActiva
 	c.observedFile = false
 	c.refresh()
 	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+	c.Run(context.Background(), UICommand{Action: "check"})
 	call := <-backend.calls
 	s.Equal([]Assignment{toggle, command}, call.assignments)
 	effective := trigger(combo('q'))
@@ -107,6 +108,7 @@ func (s *controllerSuite) TestCancelledSystemSetupPersistsGateAcrossRestart() {
 	c.observedFile = false
 	c.refresh()
 	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+	c.Run(context.Background(), UICommand{Action: "check"})
 	<-backend.calls
 	actual := c.Run(context.Background(), UICommand{Action: "cancel"})
 	completePending(c, actual)
@@ -140,6 +142,7 @@ func (s *controllerSuite) TestFailedConsentGateWriteSuppressesAutomaticRetryInPr
 	c.observedFile = false
 	c.refresh()
 	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+	c.Run(context.Background(), UICommand{Action: "check"})
 	<-backend.calls
 	c.store.write = func(string, []byte) (bool, error) { return false, errors.New("disk full") }
 	actual := c.Run(context.Background(), UICommand{Action: "cancel"})
@@ -163,6 +166,7 @@ func (s *controllerSuite) TestSystemSetupRevocationPersistsExplicitRetryGate() {
 	s.Require().NoError(err)
 	c.observedFile = false
 	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+	c.Run(context.Background(), UICommand{Action: "check"})
 	call := <-backend.calls
 	call.reply <- systemReply{err: &OperationError{
 		Result: ResultRevoked, Interactive: true, Message: "The system closed the shortcut session.",

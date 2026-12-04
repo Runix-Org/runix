@@ -7,15 +7,19 @@ import (
 
 // hotkeyChoice projects the existing supported targets, not a second command catalog.
 type hotkeyChoice struct {
-	ID         string                    `json:"id"`
-	Identity   string                    `json:"identity"`
-	Title      string                    `json:"title"`
-	Target     hotkeysettings.Assignment `json:"target"`
-	Available  bool                      `json:"available"`
-	SavedLabel string                    `json:"saved_label"`
-	Status     string                    `json:"status"`
-	Error      string                    `json:"error"`
-	CheckAgain bool                      `json:"check_again"`
+	ID             string                         `json:"id"`
+	Identity       string                         `json:"identity"`
+	Title          string                         `json:"title"`
+	Target         hotkeysettings.Assignment      `json:"target"`
+	Available      bool                           `json:"available"`
+	SavedLabel     string                         `json:"saved_label"`
+	Status         string                         `json:"status"`
+	Error          string                         `json:"error"`
+	CheckAgain     bool                           `json:"check_again"`
+	State          hotkeysettings.OperationResult `json:"state"`
+	EffectiveLabel string                         `json:"effective_label"`
+	Description    string                         `json:"description"`
+	Assigned       bool                           `json:"assigned"`
 }
 
 func sameHotkeyTarget(a, b hotkeysettings.Assignment) bool {
@@ -63,6 +67,7 @@ func (a *shortcutAdapter) choices() []hotkeyChoice {
 		for _, saved := range a.value.Assignments {
 			if sameHotkeyTarget(saved, target) {
 				choice.Target, choice.SavedLabel, choice.Status = saved, saved.Label(), "inactive"
+				choice.Assigned = true
 				break
 			}
 		}
@@ -70,6 +75,10 @@ func (a *shortcutAdapter) choices() []hotkeyChoice {
 			if sameHotkeyTarget(status.Target, target) {
 				choice.Status, choice.Error = status.Status, status.Error
 				choice.CheckAgain = status.CheckAgain && choice.Available
+				choice.State, choice.Description = status.State, status.Description
+				if status.Effective != nil {
+					choice.EffectiveLabel = status.Effective.Label()
+				}
 				break
 			}
 		}

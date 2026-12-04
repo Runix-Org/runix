@@ -127,15 +127,7 @@ ApplicationWindow {
     readonly property var baseContextActions: {
         if (searching) return []
         const panel = currentPanel
-        if (page === "shortcut") {
-            const info = owner.shortcutInfo, ready = !info.busy && !info.recording && panel && !panel.selecting
-            const choice = panel ? panel.selectedChoice : null
-            const values = []
-            if (info.saved) values.push({id: "remove", label: "Remove", enabled: ready, busy: info.busy, destructive: true})
-            values.push({id: "check", label: "Check again", enabled: ready && info.check_again
-                && (!choice || choice.available), busy: info.busy})
-            return values
-        }
+        if (page === "shortcut") return panel ? panel.contextActions : []
         return panel && panel.contextActions ? panel.contextActions : []
     }
     readonly property var rawContextActions: {

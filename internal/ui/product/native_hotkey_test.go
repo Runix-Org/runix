@@ -153,8 +153,16 @@ func (s *nativeHotkeySuite) TestMockCompositorEvents() {
 	protocolArgs = append(protocolArgs, strings.Fields(string(cflags))...)
 	output, err := exec.CommandContext(s.T().Context(), "cc", protocolArgs...).CombinedOutput()
 	s.Require().NoError(err, "%s", output)
+	activationObject := filepath.Join(tempDir, "activation-protocol.o")
+	activationArgs := []string{"-fPIC", "-c", "native_dialog_protocol.c", "-o", activationObject}
+	activationArgs = append(activationArgs, strings.Fields(string(cflags))...)
+	output, err = exec.CommandContext(s.T().Context(), "cc", activationArgs...).CombinedOutput()
+	s.Require().NoError(err, "%s", output)
 	binary := filepath.Join(tempDir, "native-hotkey-events")
-	args := []string{"-std=c++17", "-fPIC", "-no-pie", "testdata/native_hotkey_events.cpp", protocolObject}
+	args := []string{
+		"-std=c++17", "-fPIC", "-no-pie", "testdata/native_hotkey_events.cpp", protocolObject,
+		activationObject,
+	}
 	args = append(args, strings.Fields(string(cflags))...)
 	args = append(args, "-o", binary)
 	output, err = exec.CommandContext(s.T().Context(), "g++", args...).CombinedOutput()

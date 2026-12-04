@@ -11,12 +11,15 @@ import (
 	"runix/internal/waylandhotkey"
 )
 
-// UICommand is one serialized settings operation. A zero Target means launcher toggle.
+// UICommand is one serialized settings operation. Zero guards retain legacy behavior.
 type UICommand struct {
-	Action      string                    `json:"action"`
-	Combination waylandhotkey.Combination `json:"combination"`
-	Target      Assignment                `json:"target"`
-	Hidden      bool                      `json:"hidden"`
+	Action                 string                    `json:"action"`
+	Combination            waylandhotkey.Combination `json:"combination"`
+	Target                 Assignment                `json:"target"`
+	Hidden                 bool                      `json:"hidden"`
+	ExpectedRevision       uint64                    `json:"expected_revision,omitempty"`
+	ExpectedGeneration     uint64                    `json:"expected_generation,omitempty"`
+	ExpectedTargetRevision uint64                    `json:"expected_target_revision,omitempty"`
 }
 
 type ActivationContext struct {
@@ -98,38 +101,41 @@ type TargetStatus struct {
 }
 
 type UISnapshot struct {
-	SelectedTarget   Assignment                 `json:"selected_target"`
-	Saved            *Assignment                `json:"saved"`
-	Assignments      []Assignment               `json:"assignments"`
-	Targets          []TargetStatus             `json:"targets"`
-	Status           string                     `json:"status"`
-	Error            string                     `json:"error"`
-	ErrorEvent       bool                       `json:"-"`
-	Candidate        *waylandhotkey.Combination `json:"candidate"`
-	CandidateLabel   string                     `json:"candidate_label"`
-	SavedLabel       string                     `json:"saved_label"`
-	CandidateStatus  string                     `json:"candidate_status"`
-	CandidateError   string                     `json:"candidate_error"`
-	CanSave          bool                       `json:"can_save"`
-	Onboarding       bool                       `json:"onboarding"`
-	Completed        bool                       `json:"completed"`
-	Available        bool                       `json:"available"`
-	Suspended        bool                       `json:"suspended"`
-	CheckAgain       bool                       `json:"check_again"`
-	Pending          bool                       `json:"pending"`
-	Capabilities     Capabilities               `json:"capabilities"`
-	State            OperationResult            `json:"state"`
-	LastResult       OperationResult            `json:"last_result"`
-	ConflictOwner    string                     `json:"conflict_owner,omitempty"`
-	BackendName      string                     `json:"backend_name"`
-	XXAvailable      bool                       `json:"xx_available"`
-	PortalVersion    uint32                     `json:"portal_version"`
-	ConnectionStatus string                     `json:"connection_status"`
-	ActiveCount      int                        `json:"active_count"`
-	ErrorCount       int                        `json:"error_count"`
-	RecoveryEvents   []RecoveryEvent            `json:"recovery_events"`
-	RepairRequired   bool                       `json:"repair_required"`
-	SessionStatus    string                     `json:"session_status"`
+	SelectedTarget    Assignment                 `json:"selected_target"`
+	Saved             *Assignment                `json:"saved"`
+	Assignments       []Assignment               `json:"assignments"`
+	Targets           []TargetStatus             `json:"targets"`
+	Status            string                     `json:"status"`
+	Error             string                     `json:"error"`
+	ErrorEvent        bool                       `json:"-"`
+	Candidate         *waylandhotkey.Combination `json:"candidate"`
+	CandidateLabel    string                     `json:"candidate_label"`
+	SavedLabel        string                     `json:"saved_label"`
+	CandidateStatus   string                     `json:"candidate_status"`
+	CandidateError    string                     `json:"candidate_error"`
+	CanSave           bool                       `json:"can_save"`
+	Onboarding        bool                       `json:"onboarding"`
+	Completed         bool                       `json:"completed"`
+	Available         bool                       `json:"available"`
+	Suspended         bool                       `json:"suspended"`
+	CheckAgain        bool                       `json:"check_again"`
+	Pending           bool                       `json:"pending"`
+	Capabilities      Capabilities               `json:"capabilities"`
+	State             OperationResult            `json:"state"`
+	LastResult        OperationResult            `json:"last_result"`
+	ConflictOwner     string                     `json:"conflict_owner,omitempty"`
+	BackendName       string                     `json:"backend_name"`
+	XXAvailable       bool                       `json:"xx_available"`
+	PortalVersion     uint32                     `json:"portal_version"`
+	ConnectionStatus  string                     `json:"connection_status"`
+	ActiveCount       int                        `json:"active_count"`
+	ErrorCount        int                        `json:"error_count"`
+	RecoveryEvents    []RecoveryEvent            `json:"recovery_events"`
+	RepairRequired    bool                       `json:"repair_required"`
+	SessionStatus     string                     `json:"session_status"`
+	Revision          uint64                     `json:"revision"`
+	BackendGeneration uint64                     `json:"backend_generation"`
+	TargetRevision    uint64                     `json:"target_revision"`
 }
 
 type RecoveryEvent struct {
@@ -252,6 +258,7 @@ type Controller struct {
 	nextRequest     uint64
 	revision        uint64
 	generation      uint64
+	targetRevision  uint64
 	dispatch        func(Assignment, ActivationContext, func() bool)
 	recoveryAllowed bool
 	held            map[string]ActivationContext
@@ -268,6 +275,7 @@ func NewController(backend Backend) *Controller {
 		backend: backend, recoveryAllowed: backend != nil && backend.Capabilities().Ownership == ApplicationManaged,
 		store:  store{path: path, write: durableWrite, writeExpected: durableWriteExpected},
 		states: make(map[assignmentTarget]*targetRuntime), selectedTarget: Assignment{Action: "toggle"},
+		revision: 1, generation: 1, targetRevision: 1,
 		completions: make(chan Completion), pending: make(map[uint64]pendingRequest),
 		done: make(chan struct{}), held: make(map[string]ActivationContext), tail: tail,
 	}
@@ -350,6 +358,12 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 	if c.closed {
 		return c.view()
 	}
+	if (command.ExpectedRevision != 0 && command.ExpectedRevision != c.revision) ||
+		(command.ExpectedGeneration != 0 && command.ExpectedGeneration != c.generation) ||
+		(command.ExpectedTargetRevision != 0 && command.ExpectedTargetRevision != c.targetRevision) {
+		c.fail("This shortcut view is out of date. Refresh it and try again.")
+		return c.view()
+	}
 	switch command.Action {
 	case "candidate", "apply", "assign", "remove", "check", "select", "refresh", "enable", "disable",
 		"configure", "cancel":
@@ -369,6 +383,7 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 					break
 				}
 			}
+			c.targetRevision++
 			c.selectedTarget = target
 			c.snapshot.Candidate, c.snapshot.CandidateLabel = nil, ""
 			c.snapshot.CandidateStatus, c.snapshot.CandidateError, c.snapshot.ConflictOwner = "", "", ""
@@ -502,6 +517,7 @@ func (c *Controller) view() UISnapshot {
 		result.Status = "degraded"
 	}
 	result.Available, result.Suspended, result.RepairRequired = c.available && !c.closed, c.suspended, c.invalid
+	result.Revision, result.BackendGeneration, result.TargetRevision = c.revision, c.generation, c.targetRevision
 	result.Capabilities = c.Capabilities()
 	if result.Candidate != nil {
 		candidate := *result.Candidate
@@ -526,8 +542,12 @@ func (c *Controller) startup(ctx context.Context, hidden bool) {
 		return
 	}
 	if c.Capabilities().Ownership == SystemManaged {
-		if (!hidden || !c.Capabilities().InteractiveStartup) && len(c.eligible(c.assignments)) > 0 {
-			c.reconcile(ctx, "reconcile")
+		for _, a := range c.eligible(c.assignments) {
+			runtime := c.state(a)
+			if a.RetryReason == "" {
+				runtime.retry = true
+				runtime.state, runtime.lastResult = ResultUnassigned, ResultUnassigned
+			}
 		}
 	} else {
 		for _, a := range c.assignments {
@@ -545,6 +565,7 @@ func (c *Controller) refresh() {
 	assignments, token, err := c.store.readAll()
 	changed := c.observedFile && token != c.fileToken
 	if changed || err != nil {
+		c.revision++
 		c.generation++
 		c.cancelPending(nil, false)
 		c.closeBindings()
@@ -654,6 +675,10 @@ func (c *Controller) apply(ctx context.Context) {
 }
 
 func (c *Controller) propose(ctx context.Context, desired Assignment) {
+	if c.backend == nil || c.Capabilities().Ownership == 0 {
+		c.fail("Global shortcuts are unavailable. Saved assignments were not changed.")
+		return
+	}
 	if !c.unchangedFile() {
 		return
 	}
@@ -773,6 +798,14 @@ func (c *Controller) retry(ctx context.Context) {
 	}
 	runtime.revoked, runtime.retry, runtime.gateError = false, false, ""
 	runtime.revision++
+	if c.Capabilities().Ownership == SystemManaged {
+		for _, candidate := range c.assignments {
+			state := c.state(candidate)
+			if candidate.Enabled && candidate.RetryReason == "" && !state.revoked {
+				state.retry = false
+			}
+		}
+	}
 	c.snapshot.Error, c.snapshot.ErrorEvent = "", false
 	c.bindSaved(ctx, a)
 }
@@ -785,6 +818,10 @@ func (c *Controller) setEnabled(ctx context.Context, enabled bool) {
 	}
 	if a.Enabled == enabled {
 		c.snapshot.Completed = true
+		return
+	}
+	if enabled && (c.backend == nil || c.Capabilities().Ownership == 0) {
+		c.fail("Global shortcuts are unavailable. The assignment remains disabled.")
 		return
 	}
 	a.Enabled = enabled
@@ -808,10 +845,12 @@ func (c *Controller) setEnabled(ctx context.Context, enabled bool) {
 	if err != nil {
 		c.fail("Shortcut was saved, but durability could not be confirmed: " + err.Error())
 	}
-	if c.Capabilities().Ownership == SystemManaged {
-		c.reconcile(ctx, "reconcile")
-	} else if enabled {
-		c.bindSaved(ctx, a)
+	if enabled {
+		if c.Capabilities().Ownership == SystemManaged {
+			c.reconcile(ctx, "reconcile")
+		} else {
+			c.bindSaved(ctx, a)
+		}
 	}
 }
 
@@ -848,9 +887,6 @@ func (c *Controller) remove(ctx context.Context) {
 	c.snapshot.Completed, c.snapshot.Onboarding = true, false
 	if writeErr != nil {
 		c.fail("Shortcut removal was saved, but durability could not be confirmed: " + writeErr.Error())
-	}
-	if c.Capabilities().Ownership == SystemManaged {
-		c.reconcile(ctx, "reconcile")
 	}
 }
 

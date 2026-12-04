@@ -3,6 +3,7 @@
 #include <QtCore/QTimer>
 #include <QtCore/QPointer>
 #include "protocols/generated/xx-hotkey-v1-client-protocol.h"
+#include "protocols/generated/xdg-activation-v1-client-protocol.h"
 #include <QtGui/QGuiApplication>
 #include <QtGui/QWindow>
 #include <QtGui/qguiapplication_platform.h>
@@ -17,17 +18,7 @@
 extern "C" void runixHotkeyEvent(uintptr_t, uint64_t, int, uint32_t, const char *, uint32_t);
 
 namespace {
-const wl_interface *serialTypes[] = {nullptr, &wl_seat_interface};
-const wl_interface *surfaceTypes[] = {&wl_surface_interface};
-const wl_interface *activateTypes[] = {nullptr, &wl_surface_interface};
-const wl_message tokenRequests[] = {{"set_serial", "uo", serialTypes}, {"set_app_id", "s", nullptr},
-    {"set_surface", "o", surfaceTypes}, {"commit", "", nullptr}, {"destroy", "", nullptr}};
-const wl_message tokenEvents[] = {{"done", "s", nullptr}};
-const wl_interface tokenInterface = {"xdg_activation_token_v1", 1, 5, tokenRequests, 1, tokenEvents};
-const wl_interface *tokenTypes[] = {&tokenInterface};
-const wl_message activationRequests[] = {{"destroy", "", nullptr},
-    {"get_activation_token", "n", tokenTypes}, {"activate", "so", activateTypes}};
-const wl_interface activationInterface = {"xdg_activation_v1", 1, 3, activationRequests, 0, nullptr};
+
 
 
 struct Activation;
@@ -56,7 +47,7 @@ struct Native {
     xkb_context *context = nullptr;
     xkb_keymap *keymap = nullptr;
     xkb_state *state = nullptr;
-    wl_proxy *activation = nullptr;
+    xdg_activation_v1 *activation = nullptr;
     uint32_t activationName = 0;
     std::unordered_map<uint64_t, Activation *> activations;
     std::unordered_map<uint64_t, Binding *> bindings;
@@ -65,7 +56,7 @@ struct Activation {
     Native *owner;
     uint64_t id;
     bool serialBound = false;
-    wl_proxy *request = nullptr;
+    xdg_activation_token_v1 *request = nullptr;
     std::string token;
     std::string objectName;
     QPointer<QWindow> window;
@@ -187,9 +178,10 @@ void global(void *data, wl_registry *registry, uint32_t name, const char *interf
             wl_seat_add_listener(n->seat, &seatListener, n);
         }
         if (!n->sync) event(n, 0, 0, n->manager && n->seat ? 1 : 0);
-    } else if (!n->activation && std::strcmp(interface, activationInterface.name) == 0) {
-        n->activation = static_cast<wl_proxy *>(wl_registry_bind(registry, name, &activationInterface, 1));
-        n->activationName = name;
+	} else if (!n->activation && std::strcmp(interface, "xdg_activation_v1") == 0) {
+		n->activation = static_cast<xdg_activation_v1 *>(wl_registry_bind(
+			registry, name, &xdg_activation_v1_interface, 1));
+		n->activationName = name;
 }
 }
 void globalRemove(void *data, wl_registry *, uint32_t name) {
@@ -230,7 +222,7 @@ void globalRemove(void *data, wl_registry *, uint32_t name) {
     }
     if (name == n->activationName) {
         while (!n->activations.empty()) cancelActivation(n, n->activations.begin()->first);
-        if (n->activation) wl_proxy_marshal_flags(n->activation, 0, nullptr, 1, WL_MARSHAL_FLAG_DESTROY);
+		if (n->activation) xdg_activation_v1_destroy(n->activation);
         n->activation = nullptr;
         n->activationName = 0;
     }
@@ -249,7 +241,7 @@ void cancelActivation(Native *n, uint64_t id) {
     auto *activation = it->second;
     removeExposureWatcher(activation);
     if (activation->request)
-        wl_proxy_marshal_flags(activation->request, 4, nullptr, 1, WL_MARSHAL_FLAG_DESTROY);
+		xdg_activation_token_v1_destroy(activation->request);
     n->activations.erase(it);
     delete activation;
 }
@@ -297,19 +289,18 @@ void tryActivate(Activation *activation) {
         cancelActivation(n, activation->id);
         return;
     }
-    wl_proxy_marshal_flags(n->activation, 2, nullptr, 1, 0, activation->token.c_str(), surface);
+	xdg_activation_v1_activate(n->activation, activation->token.c_str(), surface);
     wl_display_flush(n->display);
     cancelActivation(n, activation->id);
 }
-void tokenDone(void *data, wl_proxy *token, const char *value) {
-    auto *activation = static_cast<Activation *>(data);
-    activation->token = value ? value : "";
-    wl_proxy_marshal_flags(token, 4, nullptr, 1, WL_MARSHAL_FLAG_DESTROY);
-    activation->request = nullptr;
-    tryActivate(activation);
-}
-struct TokenListener { void (*done)(void *, wl_proxy *, const char *); };
-const TokenListener tokenListener = {tokenDone};
+	void tokenDone(void *data, xdg_activation_token_v1 *token, const char *value) {
+		auto *activation = static_cast<Activation *>(data);
+		activation->token = value ? value : "";
+		xdg_activation_token_v1_destroy(token);
+		activation->request = nullptr;
+		tryActivate(activation);
+	}
+	const xdg_activation_token_v1_listener tokenListener = {tokenDone};
 } // namespace
 
 void *runix_hotkey_new(uintptr_t handle) {
@@ -396,15 +387,14 @@ int runix_hotkey_activation_prepare(void *value, uint64_t id, uint32_t serial, c
     if (!n->activation || !n->seat || n->seats.size() != 1 || !id || !app_id || !*app_id || n->activations.count(id)) return 0;
     auto *activation = new Activation{n, id};
     activation->serialBound = true;
-    activation->request = wl_proxy_marshal_flags(n->activation, 1, &tokenInterface, 1, 0, nullptr);
-    if (!activation->request) { delete activation; return 0; }
-    n->activations.emplace(id, activation);
-    QTimer::singleShot(2000, n->lifetime, [n, id]() { cancelActivation(n, id); });
-    wl_proxy_add_listener(activation->request,
-        reinterpret_cast<void (**)(void)>(const_cast<TokenListener *>(&tokenListener)), activation);
-    wl_proxy_marshal_flags(activation->request, 0, nullptr, 1, 0, serial, n->seat);
-    wl_proxy_marshal_flags(activation->request, 1, nullptr, 1, 0, app_id);
-    wl_proxy_marshal_flags(activation->request, 3, nullptr, 1, 0);
+	activation->request = xdg_activation_v1_get_activation_token(n->activation);
+	if (!activation->request) { delete activation; return 0; }
+	n->activations.emplace(id, activation);
+	QTimer::singleShot(2000, n->lifetime, [n, id]() { cancelActivation(n, id); });
+	xdg_activation_token_v1_add_listener(activation->request, &tokenListener, activation);
+	xdg_activation_token_v1_set_serial(activation->request, serial, n->seat);
+	xdg_activation_token_v1_set_app_id(activation->request, app_id);
+	xdg_activation_token_v1_commit(activation->request);
     wl_display_flush(n->display);
     return 1;
 }
@@ -438,7 +428,7 @@ void runix_hotkey_delete(void *value) {
     n->lifetime = nullptr;
     while (!n->bindings.empty()) runix_hotkey_close(n, n->bindings.begin()->first);
     if (n->sync) wl_callback_destroy(n->sync);
-    if (n->activation) wl_proxy_marshal_flags(n->activation, 0, nullptr, 1, WL_MARSHAL_FLAG_DESTROY);
+	if (n->activation) xdg_activation_v1_destroy(n->activation);
     if (n->manager) xx_hotkey_manager_v1_destroy(n->manager);
     if (n->keyboard) wl_keyboard_release(n->keyboard);
     if (n->seat) wl_seat_release(n->seat);

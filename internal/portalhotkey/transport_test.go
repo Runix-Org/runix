@@ -38,6 +38,9 @@ type portalFixture struct {
 	returnedPath         dbus.ObjectPath
 	sessionHandle        any
 	shortcuts            []shortcut
+	bindParent           string
+	configureParent      string
+	configureOptions     map[string]dbus.Variant
 	registerError        *dbus.Error
 	bindError            *dbus.Error
 	requireRegistry      bool
@@ -46,6 +49,7 @@ type portalFixture struct {
 	peers                map[dbus.Sender]bool
 	configured           atomic.Int32
 	bindCalls            atomic.Int32
+	listCalls            atomic.Int32
 	closedRequests       chan dbus.ObjectPath
 	closedSessions       chan dbus.ObjectPath
 	requests             chan fixtureRequest
@@ -167,8 +171,9 @@ func (f *portalFixture) createSession(sender dbus.Sender,
 }
 
 func (f *portalFixture) bindShortcuts(sender dbus.Sender, _ dbus.ObjectPath, _ []shortcut,
-	_ string, options map[string]dbus.Variant,
+	parent string, options map[string]dbus.Variant,
 ) (dbus.ObjectPath, *dbus.Error) {
+	f.bindParent = parent
 	f.bindCalls.Add(1)
 	if f.bindError != nil {
 		return "", f.bindError
@@ -180,11 +185,15 @@ func (f *portalFixture) bindShortcuts(sender dbus.Sender, _ dbus.ObjectPath, _ [
 func (f *portalFixture) listShortcuts(sender dbus.Sender, _ dbus.ObjectPath,
 	options map[string]dbus.Variant,
 ) (dbus.ObjectPath, *dbus.Error) {
+	f.listCalls.Add(1)
 	return f.submit("ListShortcuts", sender, options, 0,
 		map[string]dbus.Variant{"shortcuts": dbus.MakeVariant(f.shortcuts)})
 }
 
-func (f *portalFixture) configureShortcuts(_ dbus.ObjectPath, _ string, _ map[string]dbus.Variant) *dbus.Error {
+func (f *portalFixture) configureShortcuts(_ dbus.ObjectPath, parent string,
+	options map[string]dbus.Variant,
+) *dbus.Error {
+	f.configureParent, f.configureOptions = parent, options
 	f.configured.Add(1)
 	return nil
 }
@@ -251,6 +260,17 @@ func (s *transportSuite) TestCancellationAndFailureAreNotPolicyDenial() {
 	}
 }
 
+func (s *transportSuite) TestBindPassesParentWindowToPortal() {
+	f := newPortalFixture(s.T(), 2)
+	ctx := s.client()
+	conn, err := newTransport(ctx)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = conn.Close() })
+	_, err = conn.bind(ctx, fixtureSession, nil, "parent-window")
+	s.Require().NoError(err)
+	s.Equal("parent-window", f.bindParent)
+}
+
 func (s *transportSuite) TestOptionalRegistryAndDirectVersionedConfigure() {
 	for _, version := range []uint32{1, 2, 9} {
 		s.Run(strconv.FormatUint(uint64(version), 10), func() {
@@ -261,7 +281,7 @@ func (s *transportSuite) TestOptionalRegistryAndDirectVersionedConfigure() {
 			conn, err := newTransport(ctx)
 			s.Require().NoError(err)
 			s.T().Cleanup(func() { _ = conn.Close() })
-			err = conn.configure(ctx, fixtureSession, "")
+			err = conn.configure(ctx, fixtureSession, "parent-window", "activation-token")
 			if version == 1 {
 				var operation *hotkeysettings.OperationError
 				s.Require().ErrorAs(err, &operation)
@@ -270,6 +290,10 @@ func (s *transportSuite) TestOptionalRegistryAndDirectVersionedConfigure() {
 			} else {
 				s.NoError(err)
 				s.Equal(int32(1), f.configured.Load())
+				s.Equal("parent-window", f.configureParent)
+				value, ok := f.configureOptions["activation_token"].Value().(string)
+				s.True(ok)
+				s.Equal("activation-token", value)
 			}
 		})
 	}

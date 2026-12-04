@@ -16,6 +16,14 @@ type shortcutSettingsSuite struct{ suite.Suite }
 func TestShortcutSettingsSuite(t *testing.T) { suite.Run(t, new(shortcutSettingsSuite)) }
 
 func (s *shortcutSettingsSuite) TestVisibleRecordTargetAndReopening() {
+	s.runShortcutSettings(shortcutSettingsDriver)
+}
+
+func (s *shortcutSettingsSuite) TestSystemPreferenceAndEffectiveStateRemainSeparate() {
+	s.runShortcutSettings(shortcutCapabilityDriver)
+}
+
+func (s *shortcutSettingsSuite) runShortcutSettings(driver string) {
 	if runQtTestSubprocess(s.T()) {
 		return
 	}
@@ -39,7 +47,7 @@ func (s *shortcutSettingsSuite) TestVisibleRecordTargetAndReopening() {
 	component.SetData(shortcutSettingsDocument, url)
 	s.Require().True(component.IsReady(), component.ErrorString())
 	engine.RootContext().SetContextProperty("recorderSettingsComponent", component.QObject)
-	engine.LoadData([]byte(shortcutSettingsDriver))
+	engine.LoadData([]byte(driver))
 	s.Require().Len(engine.RootObjects(), 1)
 	s.Equal(0, qt.QApplication_Exec())
 	s.Equal("ok", engine.RootObjects()[0].Property("outcome").ToString())
@@ -62,7 +70,8 @@ ApplicationWindow {
         height: 500
         sourceComponent: recorderSettingsComponent
         onLoaded: {
-            item.info = {available: true, status: "active", saved_label: "Ctrl + Alt + Shift + K"}
+            item.info = {available: true, state: "active", saved_label: "Ctrl + Alt + Shift + K",
+                capabilities: {Ownership: 1, Keyboard: true}}
             item.requested.connect(function(action) {
                 if (action === "cancel") {
                     window.cancellations++

@@ -178,7 +178,8 @@ func (b *Backend) Reconcile(ctx context.Context,
 	b.mu.Lock()
 	b.attempted = true
 	b.mu.Unlock()
-	bound, err := b.conn.bind(callCtx, session, shortcuts, "")
+	dialog := hotkeysettings.DialogContextFrom(callCtx)
+	bound, err := b.conn.bind(callCtx, session, shortcuts, dialog.ParentWindow)
 	if err != nil {
 		return nil, b.operationError(err)
 	}
@@ -324,7 +325,8 @@ func (b *Backend) Configure(ctx context.Context) error {
 	b.cancel = cancel
 	b.mu.Unlock()
 	defer func() { cancel(); b.mu.Lock(); b.cancel = nil; b.mu.Unlock() }()
-	return b.operationError(b.conn.configure(callCtx, session, ""))
+	dialog := hotkeysettings.DialogContextFrom(callCtx)
+	return b.operationError(b.conn.configure(callCtx, session, dialog.ParentWindow, dialog.ActivationToken))
 }
 
 func (b *Backend) readEvents() {

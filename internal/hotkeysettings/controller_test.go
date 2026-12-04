@@ -144,6 +144,30 @@ func saveCandidate(c *Controller, ctx context.Context, k uint32) UISnapshot {
 	return completePending(c, c.Run(ctx, UICommand{Action: "apply"}))
 }
 
+func (s *controllerSuite) TestStaleRevisionAndGenerationCannotSwitchSelectedTarget() {
+	c, _ := newTestController(s.T())
+	initial := c.Run(context.Background(), UICommand{Action: "refresh"})
+	s.Require().NotZero(initial.Revision)
+	s.Require().NotZero(initial.BackendGeneration)
+	target := assigned("command", "runix", "settings", 's')
+	for _, command := range []UICommand{
+		{Action: "select", Target: target, ExpectedRevision: initial.Revision + 1},
+		{Action: "select", Target: target, ExpectedGeneration: initial.BackendGeneration + 1},
+	} {
+		actual := c.Run(context.Background(), command)
+		s.Equal("toggle", actual.SelectedTarget.Action)
+		s.False(actual.Completed)
+	}
+	switched := c.Run(context.Background(), UICommand{
+		Action: "select", Target: target, ExpectedTargetRevision: initial.TargetRevision,
+	})
+	s.Equal(target.ItemID, switched.SelectedTarget.ItemID)
+	stale := c.Run(context.Background(), UICommand{
+		Action: "select", ExpectedTargetRevision: initial.TargetRevision,
+	})
+	s.Equal(target.ItemID, stale.SelectedTarget.ItemID)
+}
+
 func (s *controllerSuite) TestReplacementRetainsOldBindingOnPersistenceFailure() {
 	c, b := newTestController(s.T())
 	old, replacement := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true}
@@ -439,6 +463,7 @@ func (s *controllerSuite) TestExternalFileChangeBlocksReplacement() {
 	actual := saveCandidate(c, context.Background(), 'q')
 	s.Require().NotNil(actual.Saved)
 	s.Equal(uint32('p'), actual.Saved.Preferred.Keyboard.Keysym)
+	s.Contains(actual.Error, "changed externally")
 	s.Same(old, c.state(Assignment{Action: "toggle"}).binding)
 	s.Zero(old.closed)
 	preserved, _, readErr := c.store.readAll()

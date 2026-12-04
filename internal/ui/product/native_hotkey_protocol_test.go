@@ -18,10 +18,14 @@ func (s *nativeHotkeySuite) TestProtocolRebindAndOwnershipLifetime() {
 	output, err := exec.CommandContext(s.T().Context(), "cc", args...).CombinedOutput()
 	s.Require().NoError(err, "%s", output)
 	s.Require().NoError(os.Chmod(object, 0o600))
+	activationObject := filepath.Join(directory, "activation-protocol.o")
+	args = append([]string{"-fPIC", "-c", "native_dialog_protocol.c", "-o", activationObject}, cflags...)
+	output, err = exec.CommandContext(s.T().Context(), "cc", args...).CombinedOutput()
+	s.Require().NoError(err, "%s", output)
 	binary := filepath.Join(directory, "native-hotkey-protocol")
 	args = append([]string{
 		"-std=c++17", "-fPIC", "-no-pie",
-		"testdata/native_hotkey_protocol.cpp", object,
+		"testdata/native_hotkey_protocol.cpp", object, activationObject,
 	}, cflags...)
 	args = append(args, "-o", binary)
 	output, err = exec.CommandContext(s.T().Context(), "g++", args...).CombinedOutput()

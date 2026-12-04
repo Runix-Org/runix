@@ -455,7 +455,7 @@ func responseShortcuts(results map[string]dbus.Variant) ([]shortcut, error) {
 	return items, nil
 }
 
-func (t *transport) configure(ctx context.Context, session dbus.ObjectPath, parent string) error {
+func (t *transport) configure(ctx context.Context, session dbus.ObjectPath, parent, activationToken string) error {
 	if t.version < 2 {
 		return &hotkeysettings.OperationError{
 			Result:  hotkeysettings.ResultUnsupported,
@@ -464,8 +464,12 @@ func (t *transport) configure(ctx context.Context, session dbus.ObjectPath, pare
 	}
 	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
+	options := map[string]dbus.Variant{}
+	if activationToken != "" {
+		options["activation_token"] = dbus.MakeVariant(activationToken)
+	}
 	err := t.conn.Object(t.owner, desktopPath).CallWithContext(callCtx,
-		shortcutsInterface+".ConfigureShortcuts", 0, session, parent, map[string]dbus.Variant{}).Err
+		shortcutsInterface+".ConfigureShortcuts", 0, session, parent, options).Err
 	if err != nil {
 		return portalError("Configure system shortcuts", err, true)
 	}

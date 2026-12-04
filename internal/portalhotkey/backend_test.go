@@ -21,19 +21,22 @@ type backendSuite struct {
 }
 
 type backendConnection struct {
-	mu           sync.Mutex
-	version      uint32
-	created      int
-	closed       []dbus.ObjectPath
-	attempts     [][]shortcut
-	lists        [][]shortcut
-	bound        []shortcut
-	eventCh      chan *dbus.Signal
-	closeOnce    sync.Once
-	bindEntered  chan struct{}
-	bindGate     chan struct{}
-	configureErr error
-	bindErr      error
+	mu              sync.Mutex
+	version         uint32
+	created         int
+	closed          []dbus.ObjectPath
+	attempts        [][]shortcut
+	lists           [][]shortcut
+	bound           []shortcut
+	bindParent      string
+	configureParent string
+	activationToken string
+	eventCh         chan *dbus.Signal
+	closeOnce       sync.Once
+	bindEntered     chan struct{}
+	bindGate        chan struct{}
+	configureErr    error
+	bindErr         error
 }
 
 func newBackendConnection(version uint32) *backendConnection {
@@ -48,9 +51,10 @@ func (c *backendConnection) createSession(context.Context) (dbus.ObjectPath, err
 }
 
 func (c *backendConnection) bind(ctx context.Context, _ dbus.ObjectPath,
-	shortcuts []shortcut, _ string,
+	shortcuts []shortcut, parent string,
 ) ([]shortcut, error) {
 	c.mu.Lock()
+	c.bindParent = parent
 	c.attempts = append(c.attempts, append([]shortcut(nil), shortcuts...))
 	entered, gate, bindErr := c.bindEntered, c.bindGate, c.bindErr
 	c.mu.Unlock()
@@ -84,7 +88,10 @@ func (c *backendConnection) list(context.Context, dbus.ObjectPath) ([]shortcut, 
 	return append([]shortcut(nil), c.lists[index]...), nil
 }
 
-func (c *backendConnection) configure(context.Context, dbus.ObjectPath, string) error {
+func (c *backendConnection) configure(_ context.Context, _ dbus.ObjectPath, parent, token string) error {
+	c.mu.Lock()
+	c.configureParent, c.activationToken = parent, token
+	c.mu.Unlock()
 	return c.configureErr
 }
 
@@ -203,6 +210,19 @@ func (s *backendSuite) TestSessionClosureAndOwnerLossAreDistinct() {
 	s.Equal("available", unavailable.Kind)
 	s.Equal("portal_lost", unavailable.Code)
 	s.False(unavailable.Available)
+}
+
+func (s *backendSuite) TestDialogContextReachesPortalBindAndConfigure() {
+	a := portalAssignment("toggle", "", "")
+	ctx := hotkeysettings.WithDialogContext(context.Background(), hotkeysettings.DialogContext{
+		ParentWindow: "parent-window", ActivationToken: "activation-token",
+	})
+	_, err := s.backend.Reconcile(ctx, []hotkeysettings.Assignment{a})
+	s.Require().NoError(err)
+	s.Equal("parent-window", s.conn.bindParent)
+	s.NoError(s.backend.Configure(ctx))
+	s.Equal("parent-window", s.conn.configureParent)
+	s.Equal("activation-token", s.conn.activationToken)
 }
 
 func (s *backendSuite) TestConfigureRequiresV2AndUsesDirectCall() {

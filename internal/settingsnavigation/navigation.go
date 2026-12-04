@@ -154,18 +154,21 @@ var settings = []Setting{
 	},
 	{
 		ID: "toggle-shortcut", Label: "Keyboard shortcut",
-		Description: "Record and confirm the runix toggle shortcut; Remove and Check again depend on saved state",
+		Description: "View saved and effective shortcuts; record a preference, retry or configure system shortcuts",
 		Category:    "Keyboard shortcut",
 		Keywords: []string{
 			"hotkey", "горячая клавиша", "сочетание", "remove shortcut", "check again",
 			"проверить снова", "удалить сочетание",
+			"preferred", "effective", "system shortcuts", "portal", "configure shortcuts", "системные сочетания",
 		},
 		Route: Route{Page: Shortcut, Anchor: "toggle-shortcut"},
 	},
 	{
 		ID: "hotkey-assignments", Label: "Command hotkeys", Category: "Keyboard shortcut",
-		Description: "View and assign hotkeys for supported runix commands",
-		Keywords:    []string{"hotkey", "command", "assignment", "горячая клавиша", "команда"},
+		Description: "View and assign hotkeys for supported runix commands; the desktop may choose the actual keys",
+		Keywords: []string{
+			"hotkey", "command", "assignment", "горячая клавиша", "команда", "system assignment", "preference",
+		},
 		Route:       Route{Page: Shortcut, Anchor: "hotkey-assignments"},
 	},
 	{

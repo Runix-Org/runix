@@ -571,7 +571,8 @@ ApplicationWindow {
         : actionSurface === "notifications-history" ? (historyPanel.item ? historyPanel.item.actionRevision : "")
         : actionSurface === "translate" ? (translatePanel.item ? translatePanel.item.contextKey : "")
         : actionSurface === "shortcut" ? JSON.stringify([onboarding, shortcutInfo.saved, shortcutInfo.candidate,
-            shortcutInfo.can_save, shortcutInfo.recording]) : "")
+            shortcutInfo.can_save, shortcutInfo.recording, shortcutInfo.capabilities, shortcutInfo.revision,
+            shortcutInfo.backend_generation, shortcutInfo.target_revision, shortcutInfo.pending]) : "")
     // Stable launchable.Identity encoding of the registered runix/settings command.
     function isSettingsCommand(info) {
         return info.selected_provider === "runix" && info.selected_id === "cnVuaXg.c2V0dGluZ3M"
@@ -674,8 +675,8 @@ ApplicationWindow {
                 const choice = (shortcutInfo.choices || []).find(value => value.available
                     && value.identity === searchInfo.selected_id)
                 if (choice) {
-                    const hotkey = action(choice.saved_label ? "edit-hotkey" : "assign-hotkey",
-                        choice.saved_label ? "Edit Hotkey" : "Assign Hotkey", ready, false)
+                    const hotkey = action(choice.assigned ? "edit-hotkey" : "assign-hotkey",
+                        choice.assigned ? "Edit Hotkey" : "Assign Hotkey", ready, false)
                     hotkey.commandChoice = choice
                     values.push(hotkey)
                 }
@@ -684,9 +685,7 @@ ApplicationWindow {
         }
         if (actionSurface === "shortcut" && shortcutContext) {
             const info = shortcutInfo, ready = !info.busy && !info.recording
-            const values = []
-            if (info.saved) values.push(action("remove", "Remove", ready, info.busy, true))
-            values.push(action("check", "Check again", ready && info.check_again, info.busy))
+            const values = onboardingShortcut.item ? onboardingShortcut.item.contextActions.slice() : []
             values.push(action("leave", "Not now", ready, false))
             return values
         }
@@ -996,7 +995,8 @@ ApplicationWindow {
         delegate: Item {
             readonly property var info: JSON.parse(model.snapshot)
             function request(action, target) {
-                const request = {action: action}
+                const request = {action: action, expected_revision: info.revision,
+                    expected_generation: info.backend_generation, expected_target_revision: info.target_revision}
                 if (target !== undefined && target !== null) request.target = target
                 model.command = JSON.stringify(request)
             }

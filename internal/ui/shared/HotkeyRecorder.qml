@@ -8,6 +8,7 @@ Popup {
     property string phase: "waiting"
     property int countdownMs: 1500
     property string error: ""
+    property bool systemManaged: false
     signal cancelled()
     signal confirmed()
     property bool explicitClose: false
@@ -74,7 +75,9 @@ Popup {
         }
         Label {
             Layout.fillWidth: true
-            text: "Runix may pause its own shortcut while recording. Other applications may still receive keys if the compositor does not block them."
+            text: root.systemManaged
+                ? "This records a preference, not the actual system assignment. Other applications may still receive these keys."
+                : "Runix pauses its own shortcuts while recording. Other applications may still receive keys if the compositor does not block them."
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: runixControlStyle.secondary

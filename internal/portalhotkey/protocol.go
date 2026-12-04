@@ -31,7 +31,7 @@ type portalConnection interface {
 	createSession(context.Context) (dbus.ObjectPath, error)
 	bind(context.Context, dbus.ObjectPath, []shortcut, string) ([]shortcut, error)
 	list(context.Context, dbus.ObjectPath) ([]shortcut, error)
-	configure(context.Context, dbus.ObjectPath, string) error
+	configure(context.Context, dbus.ObjectPath, string, string) error
 	closeSession(dbus.ObjectPath) error
 	events() <-chan *dbus.Signal
 	Close() error

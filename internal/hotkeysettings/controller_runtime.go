@@ -120,7 +120,7 @@ func (c *Controller) begin(ctx context.Context, a Assignment, action string,
 		desired = make([]Assignment, 0, len(source))
 		for _, candidate := range source {
 			runtime := c.state(candidate)
-			authorized := action == "apply" && sameTarget(candidate, a)
+			authorized := action == "apply" && (sameTarget(candidate, a) || !runtime.revoked)
 			if candidate.Enabled && candidate.RetryReason == "" && (authorized || !runtime.revoked && !runtime.retry) {
 				desired = append(desired, candidate)
 			}
@@ -267,6 +267,9 @@ func (c *Controller) failed(request pendingRequest, err error) {
 	// A failed consent write is more important than the backend advisory.
 	if runtime.gateError != "" {
 		message += " " + runtime.gateError
+	}
+	if result == ResultCancelled && (request.action == "configure" || runtime.gateError == "") {
+		return
 	}
 	c.fail(message)
 }
@@ -636,6 +639,10 @@ func (c *Controller) bindSaved(ctx context.Context, a Assignment) {
 	runtime := c.state(a)
 	if c.closed || c.invalid || runtime.revoked || runtime.retry || a.RetryReason != "" ||
 		c.suspended || !a.Enabled {
+		return
+	}
+	if c.backend == nil || c.Capabilities().Ownership == 0 {
+		runtime.state, runtime.retry = ResultUnavailable, true
 		return
 	}
 	if c.Capabilities().Ownership == SystemManaged {
