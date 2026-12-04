@@ -50,7 +50,7 @@ func (s *portalControllerSuite) TestPortalCancellationPersistsIntentAndPreventsS
 	s.T().Cleanup(func() { _ = backend.Close() })
 	controller := hotkeysettings.NewController(backend)
 	s.T().Cleanup(controller.Close)
-	s.True(controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true}).Pending)
+	s.True(controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: false}).Pending)
 	actual := s.complete(ctx, controller)
 	s.False(actual.Pending)
 	s.Equal(hotkeysettings.ResultCancelled, actual.State)
@@ -79,6 +79,53 @@ func (s *portalControllerSuite) TestPortalCancellationPersistsIntentAndPreventsS
 	afterRestart, err := os.ReadFile(path)
 	s.Require().NoError(err)
 	s.Equal(savedBytes, afterRestart)
+}
+
+func (s *portalControllerSuite) TestHiddenStartupDoesNotBindPortalAssignments() {
+	fixture := newPortalFixture(s.T(), 2)
+	assignment := portalAssignment("toggle", "", "")
+	root := s.T().TempDir()
+	s.T().Setenv("XDG_CONFIG_HOME", root)
+	directory := filepath.Join(root, "runix")
+	s.Require().NoError(os.Mkdir(directory, 0o700))
+	data, err := json.Marshal(struct {
+		Version     int                         `json:"version"`
+		Assignments []hotkeysettings.Assignment `json:"assignments"`
+	}{Version: 4, Assignments: []hotkeysettings.Assignment{assignment}})
+	s.Require().NoError(err)
+	s.Require().NoError(os.WriteFile(filepath.Join(directory, "hotkeys.json"), data, 0o600))
+	ctx, cancel := context.WithTimeout(s.T().Context(), 3*time.Second)
+	defer cancel()
+	backend, err := New(ctx)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = backend.Close() })
+	controller := hotkeysettings.NewController(backend)
+	s.T().Cleanup(controller.Close)
+	snapshot := controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true})
+	s.False(snapshot.Pending)
+	s.Zero(fixture.bindCalls.Load())
+	s.Equal(assignment.Preferred, snapshot.Targets[0].Preferred)
+	s.Equal(hotkeysettings.ResultUnassigned, snapshot.Targets[0].State)
+}
+
+func (s *portalControllerSuite) TestIdlePortalSessionClosureRemainsVisible() {
+	fixture := newPortalFixture(s.T(), 2)
+	root := s.T().TempDir()
+	s.T().Setenv("XDG_CONFIG_HOME", root)
+	ctx, cancel := context.WithTimeout(s.T().Context(), 3*time.Second)
+	defer cancel()
+	backend, err := New(ctx)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = backend.Close() })
+	controller := hotkeysettings.NewController(backend)
+	s.T().Cleanup(controller.Close)
+	controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true})
+	s.Require().NoError(fixture.conn.Emit(fixtureSession, portalClosed, map[string]dbus.Variant{}))
+	snapshot := controller.Observe(ctx, s.event(ctx, backend))
+	s.Equal("closed_by_policy", snapshot.ConnectionStatus)
+	s.Equal("portal_session_closed", snapshot.SessionStatus)
+	s.Equal("portal_session_closed", snapshot.RecoveryEvents[0].Code)
+	s.Zero(fixture.bindCalls.Load())
 }
 
 func (s *portalControllerSuite) complete(ctx context.Context,
@@ -120,7 +167,7 @@ func (s *portalControllerSuite) TestPrivatePortalDispatchChangesAndDisableUseCom
 	s.T().Cleanup(func() { _ = backend.Close() })
 	controller := hotkeysettings.NewController(backend)
 	s.T().Cleanup(controller.Close)
-	controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true})
+	controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: false})
 	actual := s.complete(ctx, controller)
 	s.Require().Len(actual.Targets, 2)
 	s.Equal(hotkeysettings.ResultRegistered, actual.Targets[0].State)
@@ -174,6 +221,9 @@ func (s *portalControllerSuite) TestPrivatePortalDispatchChangesAndDisableUseCom
 	s.Equal(hotkeysettings.ResultDisabled, actual.Targets[0].State)
 	s.Equal(hotkeysettings.ResultRegistered, actual.Targets[1].State)
 	s.Require().NoError(fixture.conn.Emit(fixtureSession, portalClosed, map[string]dbus.Variant{}))
+	actual = controller.Observe(ctx, s.event(ctx, backend))
+	s.Equal("closed_by_policy", actual.ConnectionStatus)
+	s.Equal("portal_session_closed", actual.SessionStatus)
 	actual = controller.Observe(ctx, s.event(ctx, backend))
 	s.Equal(hotkeysettings.ResultRevoked, actual.Targets[1].State)
 	saved, err := os.ReadFile(path)

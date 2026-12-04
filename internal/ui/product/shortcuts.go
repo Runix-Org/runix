@@ -166,8 +166,35 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 	engine.RootContext().SetContextProperty("shortcutState", a.model.QObject)
 	go func() {
 		defer close(a.done)
-		controller := hotkeysettings.NewController(a.native)
+		selection := selectHotkeyBackend(ctx, a.native)
+		controller := hotkeysettings.NewController(selection.backend)
+		controller.SetBackendDiagnostics(
+			selection.name, selection.status, selection.xxAvailable, selection.portalVersion,
+		)
+		if selection.code != "" {
+			controller.Observe(ctx, hotkeysettings.Event{
+				Kind: "available", Available: selection.status == "connected",
+				Code: selection.code, Message: selection.message,
+			})
+		}
 		defer controller.Close()
+		defer func() { closeHotkeyBackend(selection.backend) }()
+		var backendEvents <-chan hotkeysettings.Event
+		if selection.backend != nil {
+			backendEvents = selection.backend.Events()
+		}
+		var nativeEvents <-chan hotkeysettings.Event
+		if selection.name != "xx" {
+			nativeEvents = a.native.Events()
+		}
+		recoveryResults := make(chan hotkeyRecovery, 1)
+		var recoveryPending bool
+		var recoveryCancel context.CancelFunc
+		defer func() {
+			if recoveryCancel != nil {
+				recoveryCancel()
+			}
+		}()
 		controller.SetDispatcher(func(assignment hotkeysettings.Assignment,
 			activation hotkeysettings.ActivationContext, current func() bool,
 		) {
@@ -193,8 +220,103 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 			select {
 			case <-ctx.Done():
 				return
-			case event := <-a.native.Events():
+			case event, open := <-backendEvents:
+				if !open {
+					backendEvents = nil
+					continue
+				}
+				if recoveryPending && event.Available {
+					continue
+				}
 				snapshot = controller.Observe(ctx, event)
+				if shouldRecoverBackendLoss(event) && !recoveryPending {
+					recoveryPending = true
+					recoveryCtx, cancel := context.WithCancel(ctx)
+					recoveryCancel = cancel
+					current := selection
+					go func() {
+						if current.name == "xx" {
+							if err := a.native.Retire(recoveryCtx); err != nil {
+								current.status = "restart_required"
+								current.code = "restart_required"
+								current.message = err.Error()
+								sendRecoveryResult(recoveryCtx, recoveryResults, hotkeyRecovery{
+									selection: current, code: "restart_required",
+								})
+								return
+							}
+						}
+						if current.name == "portal" {
+							closeHotkeyBackend(current.backend)
+						}
+						result := recoverHotkeyBackend(recoveryCtx, a.native, current)
+						sendRecoveryResult(recoveryCtx, recoveryResults, result)
+					}()
+				}
+			case event, open := <-nativeEvents:
+				if !open {
+					nativeEvents = nil
+					continue
+				}
+				if event.Kind != "available" {
+					continue
+				}
+				snapshot = controller.Observe(ctx, hotkeysettings.Event{
+					Kind: "xx_discovery", Available: event.Available,
+				})
+				if selection.name == "none" && !selection.retryBlocked && event.Available &&
+					event.Code == "xx_available" && !recoveryPending {
+					recoveryPending = true
+					recoveryCtx, cancel := context.WithCancel(ctx)
+					recoveryCancel = cancel
+					current := selection
+					go func() {
+						result := recoverHotkeyBackend(recoveryCtx, a.native, current)
+						sendRecoveryResult(recoveryCtx, recoveryResults, result)
+					}()
+				}
+			case recovery := <-recoveryResults:
+				if ctx.Err() != nil {
+					closeHotkeyBackend(recovery.selection.backend)
+					return
+				}
+				recoveryPending = false
+				if recovery.accepted != nil {
+					close(recovery.accepted)
+				}
+				if recoveryCancel != nil {
+					recoveryCancel()
+					recoveryCancel = nil
+				}
+				if recovery.code == "" {
+					continue
+				}
+				previous := selection
+				selection = recovery.selection
+				nativeEvents = nil
+				if selection.name != "xx" {
+					nativeEvents = a.native.Events()
+				}
+				controller.SetBackend(selection.backend)
+				controller.SetBackendDiagnostics(
+					selection.name, selection.status, selection.xxAvailable, selection.portalVersion,
+				)
+				if previous.name == "portal" {
+					if closer, ok := previous.backend.(interface{ Close() error }); ok {
+						_ = closer.Close()
+					}
+				}
+				backendEvents = nil
+				if selection.backend != nil {
+					backendEvents = selection.backend.Events()
+					snapshot = controller.Observe(ctx, hotkeysettings.Event{
+						Kind: "available", Available: selection.status == "connected", Code: recovery.code,
+					})
+				} else {
+					snapshot = controller.Observe(ctx, hotkeysettings.Event{
+						Kind: "available", Available: false, Code: recovery.code, Message: selection.message,
+					})
+				}
 			case completion := <-controller.Completions():
 				snapshot = controller.Complete(completion)
 				if applyPending && !snapshot.Pending {

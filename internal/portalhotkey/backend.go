@@ -70,7 +70,7 @@ func newBackend(ctx context.Context, conn portalConnection) (*Backend, error) {
 func (b *Backend) Version() uint32 { return b.version }
 func (b *Backend) Capabilities() hotkeysettings.Capabilities {
 	return hotkeysettings.Capabilities{
-		Ownership: hotkeysettings.SystemManaged, Keyboard: true, PressRelease: true,
+		Ownership: hotkeysettings.SystemManaged, Keyboard: true, PressRelease: true, InteractiveStartup: true,
 		ExternalConfigure: b.version >= 2,
 	}
 }
@@ -358,7 +358,9 @@ func (b *Backend) handleUnavailable() {
 		b.cancel()
 	}
 	b.mu.Unlock()
-	b.emit(hotkeysettings.Event{Kind: "available", Available: false, Message: "The global shortcuts service stopped."})
+	b.emit(hotkeysettings.Event{
+		Kind: "available", Available: false, Code: "portal_lost", Message: "The global shortcuts service stopped.",
+	})
 }
 
 func (b *Backend) handleSignal(signal *dbus.Signal) {
@@ -461,8 +463,13 @@ func (b *Backend) handleClosed(session dbus.ObjectPath) {
 	b.owned = make(map[string]uint64)
 	clear(b.descriptions)
 	b.mu.Unlock()
+	b.emit(hotkeysettings.Event{
+		Kind: "session_closed", Code: "portal_session_closed",
+		Message: "The system closed the shortcut session.",
+	})
 	for id, generation := range owned {
 		b.emit(hotkeysettings.Event{
+			Code: "portal_session_closed",
 			Kind: "revoked", BindingID: id, Generation: generation,
 			Message: "The system closed the shortcut session.",
 		})

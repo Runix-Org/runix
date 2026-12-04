@@ -190,6 +190,9 @@ func (s *backendSuite) TestSessionClosureAndOwnerLossAreDistinct() {
 	s.backend.handleSignal(&dbus.Signal{
 		Name: portalClosed, Path: s.backend.session, Body: []any{map[string]dbus.Variant{}},
 	})
+	closed := <-s.backend.Events()
+	s.Equal("session_closed", closed.Kind)
+	s.Equal("portal_session_closed", closed.Code)
 	revoked := <-s.backend.Events()
 	s.Equal("revoked", revoked.Kind)
 	s.Equal(results[0].Generation, revoked.Generation)
@@ -198,6 +201,7 @@ func (s *backendSuite) TestSessionClosureAndOwnerLossAreDistinct() {
 	})
 	unavailable := <-s.backend.Events()
 	s.Equal("available", unavailable.Kind)
+	s.Equal("portal_lost", unavailable.Code)
 	s.False(unavailable.Available)
 }
 
@@ -287,6 +291,9 @@ func (s *backendSuite) TestPolicyClosureDuringSetupIsNotServiceLoss() {
 		s.FailNow("policy closure did not end the dialog")
 	}
 	s.False(s.backend.unavailable)
+	closed := <-s.backend.Events()
+	s.Equal("session_closed", closed.Kind)
+	s.Equal("portal_session_closed", closed.Code)
 	s.Empty(s.backend.Events(), "policy closure does not request capability fallback")
 }
 

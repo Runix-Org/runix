@@ -47,6 +47,7 @@ const (
 
 type OperationError struct {
 	Result      OperationResult
+	Code        string
 	Message     string
 	Interactive bool
 }
@@ -67,6 +68,7 @@ type Capabilities struct {
 	AtomicRebind       bool
 	StructuredConflict bool
 	ExternalConfigure  bool
+	InteractiveStartup bool
 	RecorderSuspends   bool
 }
 
@@ -96,30 +98,43 @@ type TargetStatus struct {
 }
 
 type UISnapshot struct {
-	SelectedTarget  Assignment                 `json:"selected_target"`
-	Saved           *Assignment                `json:"saved"`
-	Assignments     []Assignment               `json:"assignments"`
-	Targets         []TargetStatus             `json:"targets"`
-	Status          string                     `json:"status"`
-	Error           string                     `json:"error"`
-	ErrorEvent      bool                       `json:"-"`
-	Candidate       *waylandhotkey.Combination `json:"candidate"`
-	CandidateLabel  string                     `json:"candidate_label"`
-	SavedLabel      string                     `json:"saved_label"`
-	CandidateStatus string                     `json:"candidate_status"`
-	CandidateError  string                     `json:"candidate_error"`
-	CanSave         bool                       `json:"can_save"`
-	Onboarding      bool                       `json:"onboarding"`
-	Completed       bool                       `json:"completed"`
-	Available       bool                       `json:"available"`
-	Suspended       bool                       `json:"suspended"`
-	CheckAgain      bool                       `json:"check_again"`
-	Pending         bool                       `json:"pending"`
-	Capabilities    Capabilities               `json:"capabilities"`
-	State           OperationResult            `json:"state"`
-	LastResult      OperationResult            `json:"last_result"`
-	ConflictOwner   string                     `json:"conflict_owner,omitempty"`
-	RepairRequired  bool                       `json:"repair_required"`
+	SelectedTarget   Assignment                 `json:"selected_target"`
+	Saved            *Assignment                `json:"saved"`
+	Assignments      []Assignment               `json:"assignments"`
+	Targets          []TargetStatus             `json:"targets"`
+	Status           string                     `json:"status"`
+	Error            string                     `json:"error"`
+	ErrorEvent       bool                       `json:"-"`
+	Candidate        *waylandhotkey.Combination `json:"candidate"`
+	CandidateLabel   string                     `json:"candidate_label"`
+	SavedLabel       string                     `json:"saved_label"`
+	CandidateStatus  string                     `json:"candidate_status"`
+	CandidateError   string                     `json:"candidate_error"`
+	CanSave          bool                       `json:"can_save"`
+	Onboarding       bool                       `json:"onboarding"`
+	Completed        bool                       `json:"completed"`
+	Available        bool                       `json:"available"`
+	Suspended        bool                       `json:"suspended"`
+	CheckAgain       bool                       `json:"check_again"`
+	Pending          bool                       `json:"pending"`
+	Capabilities     Capabilities               `json:"capabilities"`
+	State            OperationResult            `json:"state"`
+	LastResult       OperationResult            `json:"last_result"`
+	ConflictOwner    string                     `json:"conflict_owner,omitempty"`
+	BackendName      string                     `json:"backend_name"`
+	XXAvailable      bool                       `json:"xx_available"`
+	PortalVersion    uint32                     `json:"portal_version"`
+	ConnectionStatus string                     `json:"connection_status"`
+	ActiveCount      int                        `json:"active_count"`
+	ErrorCount       int                        `json:"error_count"`
+	RecoveryEvents   []RecoveryEvent            `json:"recovery_events"`
+	RepairRequired   bool                       `json:"repair_required"`
+	SessionStatus    string                     `json:"session_status"`
+}
+
+type RecoveryEvent struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 type Binding interface {
@@ -143,6 +158,7 @@ type Event struct {
 	Context    ActivationContext
 	Reason     uint32
 	Message    string
+	Code       string
 	Available  bool
 	Generation uint64
 	Results    []BindingResult
@@ -218,29 +234,30 @@ type pendingRequest struct {
 // Controller and its state are owned by one serial worker. Only immutable
 // snapshots and atomic activation leases cross into GUI callbacks.
 type Controller struct {
-	backend        Backend
-	store          store
-	snapshot       UISnapshot
-	assignments    []Assignment
-	states         map[assignmentTarget]*targetRuntime
-	selectedTarget Assignment
-	observedFile   bool
-	available      bool
-	suspended      bool
-	loaded         bool
-	invalid        bool
-	fileToken      string
-	setupDismissed bool
-	completions    chan Completion
-	pending        map[uint64]pendingRequest
-	nextRequest    uint64
-	revision       uint64
-	generation     uint64
-	dispatch       func(Assignment, ActivationContext, func() bool)
-	held           map[string]ActivationContext
-	closed         bool
-	done           chan struct{}
-	tail           chan struct{}
+	backend         Backend
+	store           store
+	snapshot        UISnapshot
+	assignments     []Assignment
+	states          map[assignmentTarget]*targetRuntime
+	selectedTarget  Assignment
+	observedFile    bool
+	available       bool
+	suspended       bool
+	loaded          bool
+	invalid         bool
+	fileToken       string
+	setupDismissed  bool
+	completions     chan Completion
+	pending         map[uint64]pendingRequest
+	nextRequest     uint64
+	revision        uint64
+	generation      uint64
+	dispatch        func(Assignment, ActivationContext, func() bool)
+	recoveryAllowed bool
+	held            map[string]ActivationContext
+	closed          bool
+	done            chan struct{}
+	tail            chan struct{}
 }
 
 func NewController(backend Backend) *Controller {
@@ -248,7 +265,8 @@ func NewController(backend Backend) *Controller {
 	tail := make(chan struct{})
 	close(tail)
 	c := &Controller{
-		backend: backend, store: store{path: path, write: durableWrite, writeExpected: durableWriteExpected},
+		backend: backend, recoveryAllowed: backend != nil && backend.Capabilities().Ownership == ApplicationManaged,
+		store:  store{path: path, write: durableWrite, writeExpected: durableWriteExpected},
 		states: make(map[assignmentTarget]*targetRuntime), selectedTarget: Assignment{Action: "toggle"},
 		completions: make(chan Completion), pending: make(map[uint64]pendingRequest),
 		done: make(chan struct{}), held: make(map[string]ActivationContext), tail: tail,
@@ -258,6 +276,33 @@ func NewController(backend Backend) *Controller {
 		c.fail(err.Error())
 	}
 	return c
+}
+
+// SetBackendDiagnostics records the selected runtime owner without changing saved intent.
+func (c *Controller) SetBackendDiagnostics(name, status string, xxAvailable bool, portalVersion uint32) {
+	c.snapshot.BackendName = name
+	c.snapshot.ConnectionStatus = status
+	c.snapshot.XXAvailable = xxAvailable
+	c.snapshot.PortalVersion = portalVersion
+}
+
+// SetBackend retires the previous generation before changing the sole runtime owner.
+func (c *Controller) SetBackend(backend Backend) {
+	if c.closed {
+		return
+	}
+	c.cancelPending(nil, false)
+	c.closeBindings()
+	c.generation++
+	c.backend = backend
+	c.recoveryAllowed = backend != nil && backend.Capabilities().Ownership == ApplicationManaged
+	c.available = false
+	for _, a := range c.assignments {
+		runtime := c.state(a)
+		if !runtime.revoked {
+			runtime.state = ResultUnavailable
+		}
+	}
 }
 
 func (c *Controller) Completions() <-chan Completion { return c.completions }
@@ -426,6 +471,24 @@ func (c *Controller) view() UISnapshot {
 			result.Status, result.State, result.LastResult = status, state, runtime.lastResult
 		}
 	}
+	result.ActiveCount, result.ErrorCount = 0, 0
+	result.RecoveryEvents = append([]RecoveryEvent(nil), c.snapshot.RecoveryEvents...)
+	for _, target := range result.Targets {
+		if target.Status == "active" {
+			result.ActiveCount++
+		}
+		if target.Error != "" || target.State == ResultError || target.State == ResultUnavailable ||
+			target.State == ResultDenied || target.State == ResultRevoked {
+			result.ErrorCount++
+		}
+	}
+	if result.ConnectionStatus == "" {
+		if c.backend == nil {
+			result.ConnectionStatus = "none"
+		} else if c.available {
+			result.ConnectionStatus = "connected"
+		}
+	}
 	for _, request := range c.pending {
 		if request.system || sameTarget(request.a, c.selectedTarget) {
 			result.Pending = true
@@ -463,7 +526,7 @@ func (c *Controller) startup(ctx context.Context, hidden bool) {
 		return
 	}
 	if c.Capabilities().Ownership == SystemManaged {
-		if len(c.eligible(c.assignments)) > 0 {
+		if (!hidden || !c.Capabilities().InteractiveStartup) && len(c.eligible(c.assignments)) > 0 {
 			c.reconcile(ctx, "reconcile")
 		}
 	} else {

@@ -108,10 +108,13 @@ func (s *nativeHotkeySuite) TestRevocationsSurviveAvailabilityCoalescing() {
 	for availability := range 100 {
 		nativeHotkeyEvent(n, 0, 0, uint32(availability%2), "", 0)
 	}
-	s.Len(n.events, 33, "32 revocations and one latest availability fit the bounded queue")
+	s.Len(n.events, 34, "32 revocations, capability loss and latest availability fit the bounded queue")
 	for range 32 {
 		s.Equal("revoked", (<-n.events).Kind)
 	}
+	loss := <-n.events
+	s.Equal("available", loss.Kind)
+	s.False(loss.Available, "rediscovery must not hide an ownership-loss transition")
 	latest := <-n.events
 	s.Equal("available", latest.Kind)
 	s.True(latest.Available)

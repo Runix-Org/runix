@@ -37,6 +37,7 @@ struct ServerBinding {
 struct Server {
     wl_display *display = nullptr;
     wl_global *manager = nullptr;
+    wl_resource *identifiedManager = nullptr;
     std::array<ServerBinding, 4> bindings;
     unsigned created = 0;
     unsigned destroyed = 0;
@@ -93,16 +94,21 @@ static void commit(wl_client *, wl_resource *resource) {
 static const struct xx_hotkey_v1_interface bindingImplementation = {
     destroyBinding, description, setSeat, keyTrigger, buttonTrigger, commit,
 };
-static void destroyManager(wl_client *, wl_resource *resource) { wl_resource_destroy(resource); }
+static void destroyManager(wl_client *, wl_resource *resource) {
+    auto *server = static_cast<Server *>(wl_resource_get_user_data(resource));
+    if (server->identifiedManager == resource) server->identifiedManager = nullptr;
+    wl_resource_destroy(resource);
+}
 static void appID(wl_client *, wl_resource *resource, const char *id) {
     auto *server = static_cast<Server *>(wl_resource_get_user_data(resource));
-    assert(server->appIDs == 0 && server->created == 0);
+    assert(!server->identifiedManager && server->created == server->destroyed);
+    server->identifiedManager = resource;
     assert(std::string(id) == "runix");
     server->appIDs++;
 }
 static void createBinding(wl_client *client, wl_resource *manager, uint32_t id) {
     auto *server = static_cast<Server *>(wl_resource_get_user_data(manager));
-    assert(server->appIDs == 1 && server->created < server->bindings.size());
+    assert(server->identifiedManager == manager && server->created < server->bindings.size());
     auto &value = server->bindings[server->created++];
     value.server = server;
     value.resource = wl_resource_create(client, &xx_hotkey_v1_interface, 1, id);
@@ -149,7 +155,8 @@ int main(int argc, char **argv) {
     assert(server.display);
     server.manager = wl_global_create(server.display, &xx_hotkey_manager_v1_interface, 1, &server, bindManager);
     assert(server.manager);
-    assert(wl_global_create(server.display, &wl_seat_interface, 5, &server, bindSeat));
+    auto *seatGlobal = wl_global_create(server.display, &wl_seat_interface, 5, &server, bindSeat);
+    assert(seatGlobal);
     int sockets[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) == 0);
     assert(wl_client_create(server.display, sockets[0]));
@@ -161,6 +168,7 @@ int main(int argc, char **argv) {
     wl_registry_add_listener(native->registry, &registryListener, native);
     pump(server, client);
     assert(native->manager && native->seat && server.appIDs == 1);
+    assert(runix_hotkey_status(native) == 1);
 
     assert(runix_hotkey_bind(native, 41, 'u', 7, "Original"));
     pump(server, client);
@@ -202,6 +210,28 @@ int main(int argc, char **argv) {
     assert(!native->manager && native->bindings.empty() && server.destroyed == 2);
     for (size_t i = previousEvents; i < observed.size(); ++i) assert(observed[i].kind != 3);
     assert(observed.back().kind == 0 && observed.back().reason == 0);
+
+    // Rediscovery uses the same live display after all previous objects are gone.
+    server.manager = wl_global_create(server.display, &xx_hotkey_manager_v1_interface, 1, &server, bindManager);
+    pump(server, client);
+    assert(runix_hotkey_status(native) == 1 && server.appIDs == 2);
+    assert(runix_hotkey_bind(native, 43, 'q', 7, "Restored"));
+    pump(server, client);
+    const auto beforeSeatLoss = observed.size();
+    wl_global_remove(seatGlobal);
+    pump(server, client);
+    assert(runix_hotkey_status(native) == 0 && native->bindings.empty() && server.destroyed == 3);
+    for (size_t i = beforeSeatLoss; i < observed.size(); ++i) assert(observed[i].kind != 3);
+    assert(observed.back().kind == 0 && observed.back().reason == 0);
+    seatGlobal = wl_global_create(server.display, &wl_seat_interface, 5, &server, bindSeat);
+    pump(server, client);
+    assert(runix_hotkey_status(native) == 1);
+    assert(runix_hotkey_bind(native, 44, 'r', 7, "Retire barrier"));
+    pump(server, client);
+    runix_hotkey_retire(native);
+    pump(server, client);
+    assert(native->bindings.empty() && server.destroyed == 4);
+    assert(runix_hotkey_status(native) == 1);
 
     runix_hotkey_delete(native);
     assert(wl_display_flush(client) >= 0);

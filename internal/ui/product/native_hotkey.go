@@ -69,6 +69,68 @@ func newNativeHotkeys() *nativeHotkeys {
 	return n
 }
 
+// Discover waits for Qt's registry round trip, never a desktop-name heuristic.
+func (n *nativeHotkeys) Discover(ctx context.Context) (hotkeysettings.Backend, error) {
+	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	select {
+	case <-bounded.Done():
+		return nil, bounded.Err()
+	case <-n.ready:
+	}
+	result := make(chan int, 1)
+	mainthread.Start(func() {
+		if n.stopped || n.pointer == nil {
+			result <- -1
+			return
+		}
+		result <- int(C.runix_hotkey_status(n.pointer))
+	})
+	select {
+	case <-bounded.Done():
+		return nil, bounded.Err()
+	case status := <-result:
+		switch status {
+		case 1:
+			return n, nil
+		case 0:
+			return nil, &hotkeysettings.OperationError{
+				Result: hotkeysettings.ResultUnsupported, Message: "This session does not provide XX hotkeys.",
+			}
+		default:
+			return nil, &hotkeysettings.OperationError{
+				Result: hotkeysettings.ResultUnavailable, Code: "restart_required",
+				Message: "The Wayland connection stopped. Restart runix.",
+			}
+		}
+	}
+}
+
+// Retire is a GUI barrier: no old native registration survives successful return.
+func (n *nativeHotkeys) Retire(ctx context.Context) error {
+	result := make(chan error, 1)
+	mainthread.Start(func() {
+		if ctx.Err() != nil {
+			result <- ctx.Err()
+			return
+		}
+		if !n.stopped && n.pointer != nil {
+			for _, binding := range n.bindings {
+				binding.invalidate()
+			}
+			C.runix_hotkey_retire(n.pointer)
+			clear(n.bindings)
+		}
+		result <- nil
+	})
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-result:
+		return err
+	}
+}
+
 func (n *nativeHotkeys) PrepareActivation(activation hotkeysettings.ActivationContext, appID string) *nativeActivation {
 	if opaque, handled := n.nativeActivationFromContext(activation.Opaque); handled {
 		return opaque
@@ -393,16 +455,19 @@ func (n *nativeHotkeys) stop() {
 	n.handle.Delete()
 }
 
-// enqueueEvent keeps one pending phase per binding and the latest availability.
+// enqueueEvent keeps one pending phase per binding, capability loss and latest availability.
 // A busy owner never blocks Qt or builds a queue of repeated command executions.
 func (n *nativeHotkeys) enqueueEvent(event hotkeysettings.Event) {
 	var pending [nativeEventCapacity]hotkeysettings.Event
 	count := 0
-	var available hotkeysettings.Event
-	hasAvailability := false
+	var available, lost hotkeysettings.Event
+	hasAvailability, hasLoss := false, false
 	retain := func(candidate hotkeysettings.Event) {
 		if candidate.Kind == "available" {
 			available, hasAvailability = candidate, true
+			if !candidate.Available {
+				lost, hasLoss = candidate, true
+			}
 			return
 		}
 		binding, ok := candidate.Binding.(*nativeBinding)
@@ -430,6 +495,9 @@ func (n *nativeHotkeys) enqueueEvent(event hotkeysettings.Event) {
 			retain(event)
 			for i := range count {
 				n.events <- pending[i]
+			}
+			if hasLoss && available.Available {
+				n.events <- lost
 			}
 			if hasAvailability {
 				n.events <- available
@@ -476,7 +544,14 @@ func nativeHotkeyEvent(n *nativeHotkeys, id uint64, kind int, reason uint32, mes
 			}
 		}
 		n.readyOnce.Do(func() { close(n.ready) })
-		n.enqueueEvent(hotkeysettings.Event{Kind: "available", Available: n.available})
+		code := message
+		if code == "" {
+			code = "xx_absent"
+			if n.available {
+				code = "xx_available"
+			}
+		}
+		n.enqueueEvent(hotkeysettings.Event{Kind: "available", Available: n.available, Code: code})
 		return
 	}
 	b := n.bindings[id]

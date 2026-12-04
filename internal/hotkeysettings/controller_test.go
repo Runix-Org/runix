@@ -499,3 +499,26 @@ func (s *controllerSuite) TestApplyTargetPreservesOtherIntent() {
 	}
 	s.Equal(want, assignments)
 }
+
+func (s *controllerSuite) TestCapabilityLossPreservesCodeAndCountsErrors() {
+	c, backend := newTestController(s.T())
+	assignment := assigned("toggle", "", "", 'a')
+	_, err := c.store.saveAll([]Assignment{assignment})
+	s.Require().NoError(err)
+	c.observedFile = false
+	c.refresh()
+	binding := &testBinding{id: 1, valid: true}
+	backend.results = []requestResult{{binding: binding}}
+	snapshot := runComplete(c, context.Background(), UICommand{Action: "startup", Hidden: true})
+	s.Equal(1, snapshot.ActiveCount)
+	snapshot = c.Observe(context.Background(), Event{
+		Kind: "available", Available: false, Code: "xx_seat_lost", Message: "Seat removed.",
+	})
+	s.Equal("xx_seat_lost", snapshot.SessionStatus)
+	s.Equal("unavailable", snapshot.ConnectionStatus)
+	s.Equal(0, snapshot.ActiveCount)
+	s.Equal(1, snapshot.ErrorCount)
+	s.Require().Len(snapshot.RecoveryEvents, 1)
+	s.Equal("xx_seat_lost", snapshot.RecoveryEvents[0].Code)
+	s.Equal(1, binding.closed)
+}

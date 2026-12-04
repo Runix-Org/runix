@@ -206,11 +206,7 @@ void globalRemove(void *data, wl_registry *, uint32_t name) {
         n->seats.erase(seat);
         cancelSerialActivations(n);
         if (name == n->seatName) {
-            while (!n->bindings.empty()) {
-                auto *b = n->bindings.begin()->second;
-                event(n, b->id, 3, 0, "The keyboard seat was removed.");
-                runix_hotkey_close(n, b->id);
-            }
+            while (!n->bindings.empty()) runix_hotkey_close(n, n->bindings.begin()->first);
             if (n->keyboard) wl_keyboard_release(n->keyboard);
             n->keyboard = nullptr;
             wl_seat_release(n->seat);
@@ -229,7 +225,7 @@ void globalRemove(void *data, wl_registry *, uint32_t name) {
                     wl_seat_add_listener(n->seat, &seatListener, n);
                 }
             }
-            event(n, 0, 0, n->manager && n->seat ? 1 : 0);
+            event(n, 0, 0, 0, "xx_seat_lost");
         }
     }
     if (name == n->activationName) {
@@ -329,6 +325,18 @@ void *runix_hotkey_new(uintptr_t handle) {
     wl_callback_add_listener(n->sync, &syncListener, n);
     wl_display_flush(n->display);
     return n;
+}
+int runix_hotkey_status(void *value) {
+    auto *n = static_cast<Native *>(value);
+    if (!n->display) return 0;
+    if (wl_display_get_error(n->display)) return -1;
+    return n->manager && n->seat ? 1 : 0;
+}
+void runix_hotkey_retire(void *value) {
+    auto *n = static_cast<Native *>(value);
+    while (!n->bindings.empty()) runix_hotkey_close(n, n->bindings.begin()->first);
+    cancelSerialActivations(n);
+    if (n->display && !wl_display_get_error(n->display)) wl_display_flush(n->display);
 }
 int runix_hotkey_bind(void *value, uint64_t id, uint32_t keysym, uint32_t modifiers, const char *description) {
     auto *n = static_cast<Native *>(value);

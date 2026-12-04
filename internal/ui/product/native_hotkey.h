@@ -5,6 +5,8 @@ extern "C" {
 #endif
 void *runix_hotkey_new(uintptr_t handle);
 void runix_hotkey_delete(void *value);
+int runix_hotkey_status(void *value);
+void runix_hotkey_retire(void *value);
 int runix_hotkey_bind(void *value, uint64_t id, uint32_t keysym, uint32_t modifiers, const char *description);
 int runix_hotkey_reconfigure(void *value, uint64_t id, uint32_t keysym, uint32_t modifiers, const char *description);
 void runix_hotkey_close(void *value, uint64_t id);

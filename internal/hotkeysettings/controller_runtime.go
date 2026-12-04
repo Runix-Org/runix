@@ -682,10 +682,19 @@ func (c *Controller) Observe(ctx context.Context, event Event) UISnapshot {
 				c.applySystemResult(result, true)
 			}
 		}
+	case "xx_discovery":
+		c.snapshot.XXAvailable = event.Available
 	case "available":
+		if event.Code == "xx_absent" || event.Code == "xx_seat_lost" || event.Code == "xx_available" ||
+			event.Code == "xx_recovered" || event.Code == "xx_fallback" {
+			c.snapshot.XXAvailable = event.Available
+		}
 		wasAvailable := c.available
 		c.available = event.Available
 		if !event.Available {
+			c.snapshot.ConnectionStatus = "unavailable"
+			c.snapshot.SessionStatus = event.Code
+			c.recordRecoveryEvent(RecoveryEvent{Code: event.Code, Message: event.Message})
 			c.generation++
 			c.cancelPending(nil, false)
 			c.closeBindings()
@@ -700,17 +709,33 @@ func (c *Controller) Observe(ctx context.Context, event Event) UISnapshot {
 				message = "This session does not provide global shortcuts."
 			}
 			c.fail(message)
-		} else if !wasAvailable && c.loaded && !c.invalid {
-			if c.Capabilities().Ownership == SystemManaged {
-				if len(c.eligible(c.assignments)) > 0 {
-					c.reconcile(ctx, "reconcile")
-				}
-			} else {
-				for _, a := range c.assignments {
-					c.bindSaved(ctx, a)
+		} else {
+			c.snapshot.ConnectionStatus = "connected"
+			c.snapshot.SessionStatus = event.Code
+			if !wasAvailable && event.Code != "" {
+				c.recordRecoveryEvent(RecoveryEvent{Code: event.Code, Message: event.Message})
+			}
+			if event.Code == "xx_recovered" || event.Code == "portal_selected" ||
+				event.Code == "portal_recovered" || event.Code == "xx_fallback" {
+				c.snapshot.Error, c.snapshot.ErrorEvent = "", false
+			}
+			if !wasAvailable && c.loaded && !c.invalid && c.recoveryAllowed {
+				if c.Capabilities().Ownership == SystemManaged {
+					if len(c.eligible(c.assignments)) > 0 {
+						c.reconcile(ctx, "reconcile")
+					}
+				} else {
+					for _, a := range c.assignments {
+						c.bindSaved(ctx, a)
+					}
 				}
 			}
 		}
+	case "session_closed":
+		c.snapshot.ConnectionStatus = "closed_by_policy"
+		c.snapshot.SessionStatus = event.Code
+		c.recordRecoveryEvent(RecoveryEvent{Code: event.Code, Message: event.Message})
+		c.fail(event.Message)
 	case "revoked":
 		for _, a := range c.assignments {
 			if a.ID != event.BindingID {
@@ -726,6 +751,10 @@ func (c *Controller) Observe(ctx context.Context, event Event) UISnapshot {
 			}
 			runtime.err = revocationMessage(event.Reason, event.Message)
 			c.gate(a, ResultRevoked)
+			if event.Code != "" {
+				c.snapshot.SessionStatus = event.Code
+				c.recordRecoveryEvent(RecoveryEvent{Code: event.Code, Message: event.Message})
+			}
 			if runtime.gateError == "" {
 				c.fail(runtime.err)
 			}
@@ -733,6 +762,15 @@ func (c *Controller) Observe(ctx context.Context, event Event) UISnapshot {
 		}
 	}
 	return c.view()
+}
+
+func (c *Controller) recordRecoveryEvent(event RecoveryEvent) {
+	c.snapshot.RecoveryEvents = append(c.snapshot.RecoveryEvents, event)
+	if len(c.snapshot.RecoveryEvents) > 8 {
+		c.snapshot.RecoveryEvents = append(
+			[]RecoveryEvent(nil), c.snapshot.RecoveryEvents[len(c.snapshot.RecoveryEvents)-8:]...,
+		)
+	}
 }
 
 func (c *Controller) activation(event Event) {
