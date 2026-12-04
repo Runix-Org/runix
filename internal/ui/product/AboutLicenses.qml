@@ -68,7 +68,7 @@ Item {
             detail_length: selected ? detailText.text.length : 0,
             selection_start: selected ? detailText.selectionStart : -1,
             selection_end: selected ? detailText.selectionEnd : -1,
-            detail_scroll: selected ? detailScroller.contentItem.contentY : 0}
+            detail_scroll: selected ? detailScroller.contentY : 0}
     }
     signal navigate(var route)
     component NavigationRow: RowLayout {
@@ -109,7 +109,7 @@ Item {
             onLoaded: {
                 item.objectName = row.buttonID
                 item.text = "View"
-                item.iconName = "chevron-right"
+                item.iconName = "arrow-right"
                 item.Accessible.name = "View " + row.label
                 if (!row.componentID) root.categoryFocusControl = item
                 else if (row.componentID === root.sortedComponents[0].id) root.licenseFocusControl = item
@@ -129,14 +129,14 @@ Item {
             return
         }
         const cursor = detailText.cursorPosition
-        const documentScroll = detailScroller.contentItem.contentY
+        const documentScroll = detailScroller.contentY
         const pageScroll = scroller.contentItem.contentY
         detailText.selectAll()
         detailText.copy()
         detailText.deselect()
         detailText.cursorPosition = cursor
         Qt.callLater(function() {
-            detailScroller.contentItem.contentY = documentScroll
+            detailScroller.contentY = documentScroll
             scroller.contentItem.contentY = pageScroll
         })
     }
@@ -243,7 +243,7 @@ Item {
                     }
                 }
             }
-            ScrollView {
+            Flickable {
                 id: detailScroller
                 objectName: "third-party-license-document"
                 visible: root.selected !== null
@@ -251,19 +251,21 @@ Item {
                 Layout.preferredHeight: Math.max(80, Math.min(420,
                     scroller.availableHeight - detailMetadata.implicitHeight - runixControlStyle.formRowSpacing))
                 clip: true
-                contentWidth: availableWidth
-                rightPadding: effectiveScrollBarWidth
-                background: Rectangle {
+                boundsBehavior: Flickable.StopAtBounds
+                Rectangle {
+                    parent: detailScroller
+                    anchors.fill: parent
+                    z: -1
                     color: "transparent"
                     border.color: detailText.activeFocus ? runixControlStyle.focus : runixControlStyle.separator
                     border.width: detailText.activeFocus ? 2 : 1
                     radius: runixControlStyle.radius
                 }
                 ScrollBar.vertical: runixScrollBarComponent.createObject(null)
-                TextArea {
+                TextArea.flickable: TextArea {
                     id: detailText
                     objectName: "third-party-license-text"
-                    width: detailScroller.availableWidth
+                    rightPadding: leftPadding + detailScroller.ScrollBar.vertical.width
                     readOnly: true
                     selectByMouse: true
                     selectByKeyboard: true

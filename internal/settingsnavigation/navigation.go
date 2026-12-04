@@ -169,7 +169,7 @@ var settings = []Setting{
 		Keywords: []string{
 			"hotkey", "command", "assignment", "горячая клавиша", "команда", "system assignment", "preference",
 		},
-		Route:       Route{Page: Shortcut, Anchor: "hotkey-assignments"},
+		Route: Route{Page: Shortcut, Anchor: "hotkey-assignments"},
 	},
 	{
 		ID: "command-settings", Label: "Settings command hotkey", Category: "Keyboard shortcut",

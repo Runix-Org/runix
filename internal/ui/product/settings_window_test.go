@@ -137,6 +137,10 @@ const settingsWindowDriver = `
                 if (settings !== window.settingsWindow || settings.page !== "general") {
                     fail("Settings did not open one General window"); return
                 }
+                const language = find("settings-content-language", settings.contentItem)
+                if (!language || !language.activeFocus || settings.currentPanel.contentItem.contentY !== 0) {
+                    fail("General did not open at the top with Content language focused"); return
+                }
                 if (!window.requestSettingsRoute("appearance")) { fail("Appearance route was rejected"); return }
                 stage++
                 break

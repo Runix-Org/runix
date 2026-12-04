@@ -19,6 +19,7 @@ import (
 	"runix/internal/commands"
 	"runix/internal/confirmation"
 	"runix/internal/contentlanguage"
+	"runix/internal/datadb"
 	"runix/internal/desktop"
 	"runix/internal/desktopintegration"
 	"runix/internal/formattinglocale"
@@ -236,7 +237,7 @@ func Run(args []string, options Options) error {
 		}
 		return browserPreferences.preference.ID()
 	}
-	shortcutProvider := shortcuts.NewProvider(shortcuts.Environment{
+	shortcutProvider := shortcuts.NewProvider(datadb.Environment{
 		DataHome: os.Getenv("XDG_DATA_HOME"), Home: os.Getenv("HOME"),
 	}, desktopProvider.Browsers(), defaultBrowserID, func(id launchable.Identity) {
 		if _, forgetErr := history.ForgetQueryPreferences(id); forgetErr != nil {

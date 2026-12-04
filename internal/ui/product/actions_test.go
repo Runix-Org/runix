@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/datadb"
 	"runix/internal/shortcuts"
 )
 
@@ -31,13 +32,15 @@ func (s *actionsSuite) TestRootDispatchPreservesInputPriority() {
 	s.T().Setenv("QT_QUICK_BACKEND", "software")
 	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
 	ctx := context.Background()
-	content, err := shortcuts.Open(ctx, shortcuts.Environment{DataHome: filepath.Join(root, "DATA")})
+	owner, err := datadb.Open(ctx, datadb.Environment{DataHome: filepath.Join(root, "DATA")})
+	s.Require().NoError(err)
+	content, err := shortcuts.Open(ctx, owner)
 	s.Require().NoError(err)
 	_, err = content.Create(ctx, shortcuts.Shortcut{
 		Name: "Aaa Deletefixture " + strings.Repeat("long shortcut name ", 20), URL: "https://example.test/",
 	})
 	s.Require().NoError(err)
-	s.Require().NoError(content.Close(ctx))
+	s.Require().NoError(owner.Close(ctx))
 	// Run the real product composition. This in-window driver has no production hook,
 	// fake provider or duplicate implementation of the dispatch/guard policy.
 	original := document

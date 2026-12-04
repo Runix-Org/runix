@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"runix/internal/datadb"
 	"runix/internal/launchable"
 	"runix/internal/querykey"
 	"runix/internal/usage"
@@ -14,12 +15,14 @@ func (s *ProviderSuite) TestCommittedDeletionForgetsOnlyQueryPreferences() {
 	ctx := context.Background()
 	root := s.T().TempDir()
 	stateEnv := usage.Environment{StateHome: filepath.Join(root, "state")}
-	contentEnv := Environment{DataHome: filepath.Join(root, "data")}
-	content, err := Open(ctx, contentEnv)
+	contentEnv := datadb.Environment{DataHome: filepath.Join(root, "data")}
+	owner, err := datadb.Open(ctx, contentEnv)
+	s.Require().NoError(err)
+	content, err := Open(ctx, owner)
 	s.Require().NoError(err)
 	item, err := content.Create(ctx, Shortcut{Name: "Saved", URL: "https://saved.invalid/"})
 	s.Require().NoError(err)
-	s.Require().NoError(content.Close(ctx))
+	s.Require().NoError(owner.Close(ctx))
 	id := launchable.Identity{ProviderID: "shortcut", ItemID: item.ID}
 	other := launchable.Identity{ProviderID: "desktop", ItemID: item.ID}
 	key, ok := querykey.Prepare("saved")

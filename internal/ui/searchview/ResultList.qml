@@ -324,16 +324,21 @@ FocusScope {
             }
             contentItem: Row {
                 spacing: root.rowSpacing
-                Loader {
-                    id: rowImage
+                Item {
                     anchors.verticalCenter: parent.verticalCenter
                     width: root.iconSize
                     height: root.iconSize
-                    sourceComponent: runixIconComponent
-                    onLoaded: {
-                        item.source = Qt.binding(function() { return row.iconSource })
-                        item.size = Qt.binding(function() { return root.iconSize })
-                        item.color = Qt.binding(function() { return runixControlStyle.icon })
+                    Loader {
+                        id: rowImage
+                        anchors.centerIn: parent
+                        width: row.iconSource.startsWith("runix-icon:") ? root.iconSize * 0.75 : root.iconSize
+                        height: width
+                        sourceComponent: runixIconComponent
+                        onLoaded: {
+                            item.source = Qt.binding(function() { return row.iconSource })
+                            item.size = Qt.binding(function() { return rowImage.width })
+                            item.color = Qt.binding(function() { return runixControlStyle.icon })
+                        }
                     }
                 }
                 Item {

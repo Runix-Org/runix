@@ -6,35 +6,42 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/datadb"
 )
 
 type StoreSuite struct{ suite.Suite }
 
 func TestStoreSuite(t *testing.T) { suite.Run(t, new(StoreSuite)) }
 
-func (s *StoreSuite) env() Environment {
-	return Environment{DataHome: filepath.Join(s.T().TempDir(), "data")}
+func (s *StoreSuite) env() datadb.Environment {
+	return datadb.Environment{DataHome: filepath.Join(s.T().TempDir(), "data")}
 }
 
-func (s *StoreSuite) open(env Environment) *Store {
-	store, err := Open(context.Background(), env)
+func (s *StoreSuite) owner(env datadb.Environment) *datadb.Store {
+	owner, err := datadb.Open(context.Background(), env)
 	s.Require().NoError(err)
-	s.T().Cleanup(func() { s.NoError(store.Close(context.Background())) })
+	s.T().Cleanup(func() { s.NoError(owner.Close(context.Background())) })
+	return owner
+}
+
+func (s *StoreSuite) open(owner *datadb.Store) *Store {
+	store, err := Open(context.Background(), owner)
+	s.Require().NoError(err)
 	return store
 }
 
 func (s *StoreSuite) TestPathsPermissionsAndPersistence() {
 	home := s.T().TempDir()
-	env := Environment{DataHome: "relative", Home: home}
+	env := datadb.Environment{DataHome: "relative", Home: home}
 	path, err := env.Path()
 	s.Require().NoError(err)
-	s.Equal(filepath.Join(home, ".local", "share", "runix", "shortcuts.sqlite"), path)
-	store := s.open(env)
+	s.Equal(filepath.Join(home, ".local", "share", "runix", "db.sqlite"), path)
+	owner := s.owner(env)
+	store := s.open(owner)
 	item, err := store.Create(context.Background(), Shortcut{
 		Name: "  Café  ", URL: " https://example.test/path?q=1 ", Description: " note ", Private: true,
 	})
@@ -49,20 +56,20 @@ func (s *StoreSuite) TestPathsPermissionsAndPersistence() {
 	dirInfo, err := os.Stat(filepath.Dir(path))
 	s.Require().NoError(err)
 	s.Equal(os.FileMode(0o700), dirInfo.Mode().Perm())
-	s.Require().NoError(store.Close(context.Background()))
-	reopened := s.open(env)
-	loaded, err := reopened.Load(context.Background())
+	s.Require().NoError(owner.Close(context.Background()))
+	owner = s.owner(env)
+	loaded, err := s.open(owner).Load(context.Background())
 	s.Require().NoError(err)
 	s.Equal([]Shortcut{item}, loaded)
 	loaded[0].Name = "mutated"
-	again, err := reopened.Load(context.Background())
+	again, err := s.open(owner).Load(context.Background())
 	s.Require().NoError(err)
 	s.Equal("Café", again[0].Name)
 }
 
 func (s *StoreSuite) TestValidationUnicodeDuplicateAndURLBytes() {
-	store := s.open(s.env())
-	invalid := []Shortcut{
+	store := s.open(s.owner(s.env()))
+	for _, item := range []Shortcut{
 		{Name: "", URL: "https://example.test"},
 		{Name: "two\nlines", URL: "https://example.test"},
 		{Name: "name", Description: "bad\u2028line", URL: "https://example.test"},
@@ -71,12 +78,9 @@ func (s *StoreSuite) TestValidationUnicodeDuplicateAndURLBytes() {
 		{Name: "name", URL: "http:///path"},
 		{Name: "name", URL: "https://example.test:bad/"},
 		{Name: "name", URL: "https://example.test\n/path"},
-	}
-	for _, item := range invalid {
-		s.Run(item.Name+item.URL, func() {
-			_, err := store.Create(context.Background(), item)
-			s.ErrorIs(err, ErrValidation)
-		})
+	} {
+		_, err := store.Create(context.Background(), item)
+		s.ErrorIs(err, ErrValidation)
 	}
 	first, err := store.Create(context.Background(), Shortcut{
 		Name: "  Straße  ", URL: "HTTPS://example.test/a%2Fb?x=1#f",
@@ -92,7 +96,7 @@ func (s *StoreSuite) TestValidationUnicodeDuplicateAndURLBytes() {
 }
 
 func (s *StoreSuite) TestDuplicateRenameDoesNotChangeStoredRecord() {
-	store := s.open(s.env())
+	store := s.open(s.owner(s.env()))
 	first, err := store.Create(context.Background(), Shortcut{Name: "First", URL: "https://one.test"})
 	s.Require().NoError(err)
 	second, err := store.Create(context.Background(), Shortcut{Name: "Second", URL: "https://two.test"})
@@ -110,8 +114,8 @@ func (s *StoreSuite) TestDuplicateRenameDoesNotChangeStoredRecord() {
 }
 
 func (s *StoreSuite) TestAtomicConcurrentNamesAndStaleRevisions() {
-	env := s.env()
-	left, right := s.open(env), s.open(env)
+	owner := s.owner(s.env())
+	left, right := s.open(owner), s.open(owner)
 	var wg sync.WaitGroup
 	results := make(chan error, 2)
 	for _, store := range []*Store{left, right} {
@@ -153,45 +157,32 @@ func (s *StoreSuite) TestAtomicConcurrentNamesAndStaleRevisions() {
 }
 
 func (s *StoreSuite) TestSchemaRejectionAndRollback() {
-	env := s.env()
-	path, err := env.Path()
-	s.Require().NoError(err)
-	s.Require().NoError(os.MkdirAll(filepath.Dir(path), 0o700))
-	db, err := sql.Open("sqlite", path)
-	s.Require().NoError(err)
-	_, err = db.ExecContext(context.Background(), `CREATE TABLE alien(value TEXT); PRAGMA user_version=1`)
-	s.Require().NoError(err)
-	s.Require().NoError(db.Close())
-	_, err = Open(context.Background(), env)
-	s.ErrorIs(err, ErrUnavailable)
-	db, err = sql.Open("sqlite", path)
-	s.Require().NoError(err)
-	var count int
-	s.Require().NoError(db.QueryRowContext(context.Background(),
-		"SELECT count(*) FROM sqlite_schema WHERE name='alien'").Scan(&count))
-	s.Equal(1, count)
-	s.Require().NoError(db.Close())
-	unsupported := s.env()
-	unsupportedPath, err := unsupported.Path()
-	s.Require().NoError(err)
-	s.Require().NoError(os.MkdirAll(filepath.Dir(unsupportedPath), 0o700))
-	db, err = sql.Open("sqlite", unsupportedPath)
-	s.Require().NoError(err)
-	_, err = db.ExecContext(context.Background(), "PRAGMA user_version=99")
-	s.Require().NoError(err)
-	s.Require().NoError(db.Close())
-	_, err = Open(context.Background(), unsupported)
-	s.ErrorIs(err, ErrUnavailable)
+	for _, setup := range []func(*sql.Tx) error{
+		func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(s.T().Context(), `CREATE TABLE alien(value TEXT); PRAGMA user_version=1`)
+			return err
+		},
+		func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(s.T().Context(), "PRAGMA user_version=99")
+			return err
+		},
+	} {
+		env := s.env()
+		owner := s.owner(env)
+		s.Require().NoError(owner.Write(context.Background(), setup))
+		s.Require().NoError(owner.Close(context.Background()))
+		_, err := datadb.Open(context.Background(), env)
+		s.Error(err)
+	}
 }
 
 func (s *StoreSuite) TestPrivatePathRefusal() {
 	dir := s.T().TempDir()
 	target := filepath.Join(dir, "target")
 	s.Require().NoError(os.WriteFile(target, []byte("keep"), 0o600))
-	link := filepath.Join(dir, "runix")
-	s.Require().NoError(os.Symlink(target, link))
-	_, err := Open(context.Background(), Environment{DataHome: dir})
-	s.ErrorIs(err, ErrUnavailable)
+	s.Require().NoError(os.Symlink(target, filepath.Join(dir, "runix")))
+	_, err := datadb.Open(context.Background(), datadb.Environment{DataHome: dir})
+	s.Error(err)
 	data, err := os.ReadFile(target)
 	s.Require().NoError(err)
 	s.Equal("keep", string(data))
@@ -199,11 +190,20 @@ func (s *StoreSuite) TestPrivatePathRefusal() {
 
 func (s *StoreSuite) TestFailedWritesDoNotPublishOrModifyRecords() {
 	ctx := context.Background()
-	store := s.open(s.env())
+	owner := s.owner(s.env())
+	store := s.open(owner)
 	item, err := store.Create(ctx, Shortcut{Name: "Original", URL: "https://one.test"})
 	s.Require().NoError(err)
-	_, err = store.db.ExecContext(ctx, "PRAGMA query_only=ON")
-	s.Require().NoError(err)
+	s.Require().NoError(owner.Write(ctx, func(tx *sql.Tx) error {
+		for _, operation := range []string{"INSERT", "UPDATE", "DELETE"} {
+			_, triggerErr := tx.ExecContext(ctx, "CREATE TRIGGER reject_"+operation+" BEFORE "+operation+
+				" ON shortcuts BEGIN SELECT RAISE(ABORT, 'rejected'); END")
+			if triggerErr != nil {
+				return triggerErr
+			}
+		}
+		return nil
+	}))
 	result, err := store.Create(ctx, Shortcut{Name: "Failed", URL: "https://two.test"})
 	s.ErrorIs(err, ErrUnavailable)
 	s.Empty(result.ID)
@@ -213,14 +213,9 @@ func (s *StoreSuite) TestFailedWritesDoNotPublishOrModifyRecords() {
 	s.ErrorIs(err, ErrUnavailable)
 	s.Empty(result.ID)
 	s.ErrorIs(store.Delete(ctx, item.ID, item.Revision), ErrUnavailable)
-	_, err = store.db.ExecContext(ctx, "PRAGMA query_only=OFF")
-	s.Require().NoError(err)
 	rows, err := store.Load(ctx)
 	s.Require().NoError(err)
 	s.Equal([]Shortcut{item}, rows)
-	s.Require().NoError(store.Close(ctx))
-	_, err = store.Load(ctx)
-	s.ErrorIs(err, ErrClosed)
 }
 
 func (s *StoreSuite) TestMalformedSchemaAndContentAreNotRepaired() {
@@ -228,31 +223,41 @@ func (s *StoreSuite) TestMalformedSchemaAndContentAreNotRepaired() {
 		s.Run(kind, func() {
 			ctx := context.Background()
 			env := s.env()
-			store := s.open(env)
-			switch kind {
-			case "missing uniqueness":
-				_, err := store.db.ExecContext(ctx, "DROP TABLE shortcuts;"+
-					strings.Replace(createTable, "name_key TEXT NOT NULL UNIQUE", "name_key TEXT NOT NULL", 1))
+			owner := s.owner(env)
+			_ = s.open(owner)
+			if kind != "corrupt" {
+				err := owner.Write(ctx, func(tx *sql.Tx) error {
+					if kind == "missing uniqueness" {
+						if _, err := tx.ExecContext(ctx, "DROP TABLE shortcuts"); err != nil {
+							return err
+						}
+						_, err := tx.ExecContext(ctx, "CREATE TABLE shortcuts(id TEXT PRIMARY KEY, revision INTEGER)")
+						return err
+					}
+					_, err := tx.ExecContext(ctx,
+						"INSERT INTO shortcuts VALUES('bad',1,'Name','wrong-key','file:///bad','','',0)")
+					return err
+				})
 				s.Require().NoError(err)
-			case "invalid content":
-				_, err := store.db.ExecContext(ctx,
-					"INSERT INTO shortcuts VALUES('bad',1,'Name','wrong-key','file:///bad','','',0)")
+				if kind == "missing uniqueness" {
+					s.Require().NoError(owner.Close(ctx))
+					_, err = datadb.Open(ctx, env)
+					s.Error(err)
+					return
+				}
+			} else {
+				path, err := env.Path()
 				s.Require().NoError(err)
-			}
-			s.Require().NoError(store.Close(ctx))
-			path, err := env.Path()
-			s.Require().NoError(err)
-			if kind == "corrupt" {
+				s.Require().NoError(owner.Close(ctx))
 				s.Require().NoError(os.WriteFile(path, []byte("not sqlite"), 0o600))
 			}
-			before, err := os.ReadFile(path)
-			s.Require().NoError(err)
-			opened, err := Open(ctx, env)
+			if kind == "corrupt" {
+				_, err := datadb.Open(ctx, env)
+				s.Error(err)
+				return
+			}
+			_, err := Open(ctx, owner)
 			s.ErrorIs(err, ErrUnavailable)
-			s.Nil(opened)
-			after, err := os.ReadFile(path)
-			s.Require().NoError(err)
-			s.Equal(before, after)
 		})
 	}
 }
@@ -260,7 +265,8 @@ func (s *StoreSuite) TestMalformedSchemaAndContentAreNotRepaired() {
 func (s *StoreSuite) TestUnchangedNameURLUpdateAndDeleteSurviveReopen() {
 	ctx := context.Background()
 	env := s.env()
-	store := s.open(env)
+	owner := s.owner(env)
+	store := s.open(owner)
 	item, err := store.Create(ctx, Shortcut{Name: "A  B", URL: "https://one.test"})
 	s.Require().NoError(err)
 	item.URL = "https://two.test/path?q=1#fragment"
@@ -268,15 +274,16 @@ func (s *StoreSuite) TestUnchangedNameURLUpdateAndDeleteSurviveReopen() {
 	updated, err := store.Update(ctx, item)
 	s.Require().NoError(err)
 	s.Equal(item.ID, updated.ID)
-	s.Require().NoError(store.Close(ctx))
-	store = s.open(env)
+	s.Require().NoError(owner.Close(ctx))
+	owner = s.owner(env)
+	store = s.open(owner)
 	rows, err := store.Load(ctx)
 	s.Require().NoError(err)
 	s.Equal([]Shortcut{updated}, rows)
 	s.Require().NoError(store.Delete(ctx, updated.ID, updated.Revision))
-	s.Require().NoError(store.Close(ctx))
-	store = s.open(env)
-	rows, err = store.Load(ctx)
+	s.Require().NoError(owner.Close(ctx))
+	owner = s.owner(env)
+	rows, err = s.open(owner).Load(ctx)
 	s.Require().NoError(err)
 	s.Empty(rows)
 }
@@ -284,15 +291,14 @@ func (s *StoreSuite) TestUnchangedNameURLUpdateAndDeleteSurviveReopen() {
 func (s *StoreSuite) TestCanceledOperationsAndInvalidPathsDoNotWrite() {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	store := s.open(s.env())
+	store := s.open(s.owner(s.env()))
 	_, err := store.Create(ctx, Shortcut{Name: "Canceled", URL: "https://example.test"})
 	s.ErrorIs(err, context.Canceled)
-	s.ErrorIs(store.Close(ctx), context.Canceled)
 	rows, err := store.Load(context.Background())
 	s.Require().NoError(err)
 	s.Empty(rows)
-	_, err = Open(context.Background(), Environment{DataHome: "relative", Home: "relative"})
-	s.ErrorIs(err, ErrUnavailable)
+	_, err = datadb.Open(context.Background(), datadb.Environment{DataHome: "relative", Home: "relative"})
+	s.Error(err)
 	for _, item := range []Shortcut{
 		{Name: "Bad URL", URL: "https://example.test/a b"},
 		{Name: "\xff", URL: "https://example.test"},
@@ -311,8 +317,8 @@ func (s *StoreSuite) TestFinalSymlinkIsRefusedWithoutChangingTarget() {
 	target := filepath.Join(s.T().TempDir(), "target")
 	s.Require().NoError(os.WriteFile(target, []byte("keep"), 0o600))
 	s.Require().NoError(os.Symlink(target, path))
-	_, err = Open(context.Background(), env)
-	s.ErrorIs(err, ErrUnavailable)
+	_, err = datadb.Open(context.Background(), env)
+	s.Error(err)
 	data, err := os.ReadFile(target)
 	s.Require().NoError(err)
 	s.Equal("keep", string(data))

@@ -746,7 +746,7 @@ ApplicationWindow {
                             function send(value) { model.command = JSON.stringify(value) }
                         }
                     }
-                    readonly property Item actionFocusControl: settings.find("shortcut-autostart", generalPage)
+                    readonly property Item actionFocusControl: settings.find("settings-content-language", generalPage)
                     readonly property string actionRevision: JSON.stringify([owner.shortcutInfo.busy,
                         owner.shortcutInfo.recording, languageInfo.committed, languageInfo.effective,
                         languageInfo.pending, languageInfo.restart_required, languageInfo.operation_error,
@@ -1284,7 +1284,7 @@ ApplicationWindow {
                 item.contextLabel = Qt.binding(function() { return settings.screenTitle })
                 item.contextIcon = Qt.binding(function() {
                     return settings.page === "about" || settings.currentScreen.type.indexOf("third-party-") === 0
-                        ? "info" : settingsScreenIcon
+                        ? "runix-icon:info" : settingsScreenIcon
                 })
                 item.screenIdentity = Qt.binding(function() { return settings.currentScreen.id })
                 item.backAvailable = true

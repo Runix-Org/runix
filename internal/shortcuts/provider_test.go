@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/datadb"
 	"runix/internal/desktop"
 	"runix/internal/launchable"
 	"runix/internal/runixcommands"
@@ -28,7 +29,7 @@ type ProviderSuite struct{ suite.Suite }
 
 func TestProviderSuite(t *testing.T) { suite.Run(t, new(ProviderSuite)) }
 
-func (s *ProviderSuite) start(env Environment) (*Provider, <-chan launchable.ProviderUpdate) {
+func (s *ProviderSuite) start(env datadb.Environment) (*Provider, <-chan launchable.ProviderUpdate) {
 	s.T().Helper()
 	updates := make(chan launchable.ProviderUpdate, 8)
 	provider := NewProvider(env, nil, nil, nil)
@@ -52,14 +53,16 @@ func (s *ProviderSuite) initial(updates <-chan launchable.ProviderUpdate) *launc
 }
 
 func (s *ProviderSuite) TestLoadsPersistedShortcutRecords() {
-	env := Environment{DataHome: filepath.Join(s.T().TempDir(), "data")}
-	store, err := Open(context.Background(), env)
+	env := datadb.Environment{DataHome: filepath.Join(s.T().TempDir(), "data")}
+	owner, err := datadb.Open(context.Background(), env)
+	s.Require().NoError(err)
+	store, err := Open(context.Background(), owner)
 	s.Require().NoError(err)
 	item, err := store.Create(context.Background(), Shortcut{
 		Name: "Saved", URL: "https://saved.invalid/", Description: "From storage",
 	})
 	s.Require().NoError(err)
-	s.Require().NoError(store.Close(context.Background()))
+	s.Require().NoError(owner.Close(context.Background()))
 	_, updates := s.start(env)
 	snapshot := s.initial(updates)
 	s.Equal(uint64(1), snapshot.Generation())
@@ -71,7 +74,7 @@ func (s *ProviderSuite) TestLoadsPersistedShortcutRecords() {
 }
 
 func (s *ProviderSuite) TestDescriptionSearchExcludesURLAndMutationPreservesIdentity() {
-	p, updates := s.start(Environment{DataHome: filepath.Join(s.T().TempDir(), "data")})
+	p, updates := s.start(datadb.Environment{DataHome: filepath.Join(s.T().TempDir(), "data")})
 	initial := s.initial(updates)
 	s.Empty(initial.Items())
 	created, err := p.Create(context.Background(), Shortcut{
@@ -116,7 +119,7 @@ func (s *ProviderSuite) TestDescriptionSearchExcludesURLAndMutationPreservesIden
 }
 
 func (s *ProviderSuite) TestStaleMutationsDoNotPublishAndDeleteRemovesRecord() {
-	p, updates := s.start(Environment{DataHome: filepath.Join(s.T().TempDir(), "data")})
+	p, updates := s.start(datadb.Environment{DataHome: filepath.Join(s.T().TempDir(), "data")})
 	s.initial(updates)
 	created, err := p.Create(context.Background(), Shortcut{Name: "One", URL: "https://one.invalid/"})
 	s.Require().NoError(err)
@@ -144,7 +147,7 @@ func (s *ProviderSuite) TestStaleMutationsDoNotPublishAndDeleteRemovesRecord() {
 }
 
 func (s *ProviderSuite) TestCaptureRejectsBusyStaleAndDeletedSources() {
-	p, updates := s.start(Environment{DataHome: filepath.Join(s.T().TempDir(), "data")})
+	p, updates := s.start(datadb.Environment{DataHome: filepath.Join(s.T().TempDir(), "data")})
 	s.initial(updates)
 	item, err := p.Create(context.Background(), Shortcut{Name: "One", URL: "https://one.invalid/"})
 	s.Require().NoError(err)
@@ -172,7 +175,7 @@ func (s *ProviderSuite) TestCaptureRejectsBusyStaleAndDeletedSources() {
 }
 
 func (s *ProviderSuite) TestLoadFailurePublishesIsolatedDiagnostic() {
-	env := Environment{DataHome: "relative", Home: "relative"}
+	env := datadb.Environment{DataHome: "relative", Home: "relative"}
 	p, updates := s.start(env)
 	update := s.initial(updates)
 	s.Empty(update.Items())
@@ -185,7 +188,7 @@ func (s *ProviderSuite) TestLoadFailurePublishesIsolatedDiagnostic() {
 }
 
 func (s *ProviderSuite) TestLoadFailureDoesNotDisableOtherProviders() {
-	shortcuts := NewProvider(Environment{DataHome: "relative", Home: "relative"}, nil, nil, nil)
+	shortcuts := NewProvider(datadb.Environment{DataHome: "relative", Home: "relative"}, nil, nil, nil)
 	registry, err := launchable.NewRegistry(runixcommands.NewProvider(), shortcuts)
 	s.Require().NoError(err)
 	updates := make(chan launchable.Update, 8)
@@ -238,7 +241,7 @@ func (s *ProviderSuite) TestExecuteUsesCurrentDefaultAndPrivateMode() {
 	s.Require().NoError(err)
 	browsers.Update(desktopSnapshot)
 	defaultID := "b.desktop"
-	provider := NewProvider(Environment{DataHome: filepath.Join(directory, "data")}, browsers,
+	provider := NewProvider(datadb.Environment{DataHome: filepath.Join(directory, "data")}, browsers,
 		func() string { return defaultID }, nil)
 	updates := make(chan launchable.ProviderUpdate, 8)
 	s.Require().NoError(provider.Start(context.Background(), func(update launchable.ProviderUpdate) {

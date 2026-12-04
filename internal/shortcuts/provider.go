@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"runix/internal/datadb"
 	"runix/internal/desktop"
 	"runix/internal/launchable"
 	"runix/internal/search"
@@ -26,11 +27,12 @@ const (
 // Call mutations off the GUI thread. Publication callbacks must only enqueue updates.
 type Provider struct {
 	mu              sync.Mutex
-	env             Environment
+	env             datadb.Environment
 	browsers        *desktop.Browsers
 	defaultBrowser  func() string
 	deleted         func(launchable.Identity)
 	store           *Store
+	data            *datadb.Store
 	publish         func(launchable.ProviderUpdate)
 	current         map[string]Shortcut
 	generation      uint64
@@ -44,7 +46,7 @@ type Provider struct {
 // NewProvider captures a committed-deletion callback. It must not block or call back into the provider.
 // The callback runs only after a successful content delete; cleanup failures cannot undo that commit.
 func NewProvider(
-	env Environment, browsers *desktop.Browsers, defaultBrowser func() string, deleted func(launchable.Identity),
+	env datadb.Environment, browsers *desktop.Browsers, defaultBrowser func() string, deleted func(launchable.Identity),
 ) *Provider {
 	return &Provider{env: env, browsers: browsers, defaultBrowser: defaultBrowser, deleted: deleted}
 }
@@ -70,7 +72,11 @@ func (p *Provider) Start(ctx context.Context, publish func(launchable.ProviderUp
 
 func (p *Provider) loadInitial() {
 	defer p.workers.Done()
-	store, err := Open(p.ctx, p.env)
+	data, err := datadb.Open(p.ctx, p.env)
+	var store *Store
+	if err == nil {
+		store = &Store{owner: data}
+	}
 	var items []Shortcut
 	if err == nil {
 		items, err = store.Load(p.ctx)
@@ -78,8 +84,8 @@ func (p *Provider) loadInitial() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed || err != nil {
-		if store != nil {
-			p.closeStore(store)
+		if data != nil {
+			p.closeStore(data)
 		}
 		if !p.closed && p.ctx.Err() == nil {
 			p.publishLocked([]launchable.Diagnostic{{Code: "start", Message: err.Error()}})
@@ -87,6 +93,7 @@ func (p *Provider) loadInitial() {
 		return
 	}
 	p.store = store
+	p.data = data
 	p.current = make(map[string]Shortcut, len(items))
 	for _, item := range items {
 		p.current[item.ID] = item
@@ -221,8 +228,8 @@ func (p *Provider) Delete(ctx context.Context, id string, revision int64) error 
 	return err
 }
 
-func (p *Provider) closeStore(store *Store) {
-	if err := store.Close(context.Background()); err != nil {
+func (p *Provider) closeStore(data *datadb.Store) {
+	if err := data.Close(context.Background()); err != nil {
 		fmt.Fprintf(os.Stderr, "Could not close shortcut storage: %s\n", err)
 	}
 }
@@ -234,11 +241,11 @@ func (p *Provider) Close() {
 		if p.cancel != nil {
 			p.cancel()
 		}
-		store := p.store
+		data := p.data
 		p.mu.Unlock()
 		p.workers.Wait()
-		if store != nil {
-			p.closeStore(store)
+		if data != nil {
+			p.closeStore(data)
 		}
 	})
 }

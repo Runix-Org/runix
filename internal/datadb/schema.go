@@ -1,0 +1,129 @@
+package datadb
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// ShortcutsTable is the supported original domain schema, unchanged by the DATA cutover.
+const ShortcutsTable = `CREATE TABLE shortcuts (
+ id TEXT PRIMARY KEY NOT NULL,
+ revision INTEGER NOT NULL CHECK(revision > 0),
+ name TEXT NOT NULL,
+ name_key TEXT NOT NULL UNIQUE,
+ url TEXT NOT NULL,
+ description TEXT NOT NULL,
+ browser_id TEXT NOT NULL,
+ private INTEGER NOT NULL CHECK(private IN (0,1))
+) STRICT`
+
+const importsTable = `CREATE TABLE data_imports(source TEXT PRIMARY KEY NOT NULL, token TEXT NOT NULL) STRICT`
+
+func initialize(ctx context.Context, db *sql.DB, path string) error {
+	var version, objects int
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version == 0 {
+		if err := db.QueryRowContext(ctx,
+			"SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").Scan(&objects); err != nil {
+			return err
+		}
+		if objects != 0 {
+			return errors.New("unversioned data storage is not supported")
+		}
+		mode, modeErr := initialVacuum(ctx, path)
+		if modeErr != nil {
+			return modeErr
+		}
+		if _, err := db.ExecContext(ctx, fmt.Sprintf("PRAGMA auto_vacuum=%d", mode)); err != nil {
+			return err
+		}
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	switch version {
+	case 0:
+		if err = tx.QueryRowContext(ctx,
+			"SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").Scan(&objects); err != nil {
+			return err
+		}
+		if objects != 0 {
+			return errors.New("unversioned data storage is not supported")
+		}
+		if _, err = tx.ExecContext(ctx, ShortcutsTable+"; PRAGMA user_version=1"); err != nil {
+			return err
+		}
+		fallthrough
+	case 1:
+		if err = validateLegacy(ctx, tx); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, importsTable+"; PRAGMA user_version=2"); err != nil {
+			return err
+		}
+	case 2:
+	default:
+		return fmt.Errorf("unsupported data schema version %d", version)
+	}
+	// Validate owned objects, not a shortcuts-only object allowlist. Future migrations
+	// can add their tables, indexes and FTS shadow objects without rejecting them here.
+	if err = validateTable(ctx, tx, "shortcuts", ShortcutsTable); err != nil {
+		return err
+	}
+	if err = validateTable(ctx, tx, "data_imports", importsTable); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func validateTable(ctx context.Context, tx *sql.Tx, name, expected string) error {
+	var definition string
+	if err := tx.QueryRowContext(ctx,
+		"SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", name).Scan(&definition); err != nil {
+		return err
+	}
+	if definition != expected {
+		return fmt.Errorf("data storage has an incompatible %s table", name)
+	}
+	return nil
+}
+
+func validateLegacy(ctx context.Context, tx *sql.Tx) error {
+	var objects int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'
+		AND (name != 'shortcuts' OR type != 'table')`).Scan(&objects); err != nil {
+		return err
+	}
+	if objects != 0 {
+		return errors.New("old shortcuts database contains unsupported schema objects")
+	}
+	return validateTable(ctx, tx, "shortcuts", ShortcutsTable)
+}
+
+func initialVacuum(ctx context.Context, target string) (int, error) {
+	source := filepath.Join(filepath.Dir(target), "shortcuts.sqlite")
+	if _, err := os.Lstat(source); errors.Is(err, os.ErrNotExist) {
+		return 2, nil
+	} else if err != nil {
+		return 0, err
+	}
+	db, err := openFile(source, false)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = db.Close() }()
+	var mode int
+	err = db.QueryRowContext(ctx, "PRAGMA auto_vacuum").Scan(&mode)
+	return mode, err
+}
