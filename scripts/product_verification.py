@@ -6,10 +6,12 @@ import json
 import os
 from pathlib import Path
 import signal
+import struct
 import subprocess
 import tempfile
 import time
 
+from desktop_verification import DesktopState
 from native_capture import NativeWindow, command, wait_for, write_json
 from wayland_keyboard import Keyboard
 from wayland_pointer import Pointer
@@ -21,6 +23,34 @@ LIMITS = ["Software Qt Quick on native Wayland; not GPU evidence.",
           "Screenshots need a separate visual assessment; no model is invoked by this runner."]
 GEOMETRIES = {"normal": (640, 420), "constrained": (520, 360)}
 FIXTURE_ID = "ZGVza3RvcA." + base64.urlsafe_b64encode(b"nativeproof-alpha.desktop").decode().rstrip("=")
+
+
+def png_dimensions(path):
+    """Inspect PNG header dimensions, not pixel appearance or full image integrity."""
+    with Path(path).open("rb") as stream:
+        header = stream.read(24)
+    if len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+        raise RuntimeError("The capture has no valid PNG header: " + str(path))
+    width, height = struct.unpack(">II", header[16:24])
+    if width == 0 or height == 0:
+        raise RuntimeError("The capture dimensions are empty: " + str(path))
+    return width, height
+
+
+def verified_report(output):
+    """Read programmatic evidence, rejecting failed cleanup/handoff or missing captures."""
+    output = Path(output)
+    report = json.loads((output / "report.json").read_text())
+    cleanup = report["cleanup"]
+    if (report["status"] != "passed" or not report["checks"]
+            or any(check["status"] != "passed" for check in report["checks"])
+            or cleanup["status"] != "passed" or not cleanup["child_reaped"]
+            or not cleanup["disposable_state_removed"] or report["desktop_handoff"]["status"] != "passed"):
+        raise RuntimeError("Verification or desktop cleanup did not pass; inspect " + str(output / "report.json"))
+    for capture in report["captures"]:
+        if list(png_dimensions(output / capture["image"])) != capture["pixel_size"]:
+            raise RuntimeError("Capture dimensions do not match the report: " + capture["image"])
+    return report
 
 
 class ProductWindow(NativeWindow):
@@ -85,12 +115,16 @@ class ProductSession:
         self.keyboard = None
         self.temporary = None
         self.log = None
+        self.desktop = None
         self.stage = "startup"
         planned = ["startup"]
-        if scenario in ("search", "activate"):
+        if scenario in ("search", "activate", "tooling"):
             planned += ["keyboard_search", "fixture_identity"]
-        if scenario == "activate":
+        if scenario in ("activate", "tooling"):
             planned.append("safe_activation")
+        if scenario == "tooling":
+            planned += ["settings_native_key", "wrong_window_guard", "settings_query_cleared",
+                        "settings_native_back", "no_implicit_capture"]
         self.report = dict(format=1, status="incomplete", scenario=scenario,
                            checks=[dict(name=name, status="incomplete") for name in planned], captures=[],
                            requested_appearance=appearance, requested_theme="ikupenov/sonoma-" + appearance + ".json",
@@ -131,6 +165,7 @@ class ProductSession:
         with self.binary.open("rb") as stream:
             self.report["binary_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
         self.report["binary"] = str(self.binary)
+        self.desktop = DesktopState.capture()
         self.temporary = tempfile.TemporaryDirectory(prefix="runix-product-")
         self.root = Path(self.temporary.name)
         env = os.environ.copy()
@@ -234,9 +269,71 @@ class ProductSession:
         else:
             self.report["checks"].append(result)
 
-    def key(self, key, ctrl=False, alt=False, shift=False):
-        self.window.focused()
+    def wait_state(self, predicate, description):
+        """Return the first snapshot satisfying a read-only predicate, not an input action."""
+        self.stage = "waiting for " + description
+
+        def observed():
+            snapshot = self.window.snapshot()
+            return snapshot if predicate(snapshot) else None
+
+        return wait_for(observed, description)
+
+    def expect(self, name, predicate, description):
+        """Record an outcome only after observing it; a failed wait remains incomplete."""
+        existing = next((check for check in self.report["checks"] if check["name"] == name), None)
+        pending = dict(name=name, status="incomplete", detail=description)
+        if existing is None:
+            self.report["checks"].append(pending)
+        else:
+            existing.update(pending)
+        snapshot = self.wait_state(predicate, description)
+        self.check(name, description)
+        return snapshot
+
+    def key(self, key, ctrl=False, alt=False, shift=False, *, window=None):
+        self.stage = "native keyboard input"
+        if window is None:
+            self.window.focused()
+        else:
+            _, client = self.window._target_window(self.window.snapshot(), window)
+            self.window.focused(client)
         self.keyboard.press(key, ctrl=ctrl, alt=alt, shift=shift)
+
+    def click(self, target):
+        """Click a fully visible enabled control; never acquire or repair native focus."""
+        self.stage = "native pointer click " + target
+        snapshot = self.window.snapshot()
+        control = next((entry for entry in snapshot["controls"] if entry["id"] == target), None)
+        if (control is None or not control.get("enabled") or not control.get("in_view")
+                or control.get("clipped", True)):
+            raise RuntimeError("The pointer target is not enabled and fully visible: " + target)
+        window_id = control.get("window_id")
+        _, client = self.window._target_window(snapshot, window_id)
+        self.window.focused(client)
+        bounds = control["bounds"]
+        x = bounds["x"] + bounds["width"] / 2
+        y = bounds["y"] + bounds["height"] / 2
+        if self.pointer is None:
+            self.pointer = Pointer().__enter__()
+        # A compositor warp can leave virtual-device coordinates stale. Stay inside
+        # the target: a window corner can lie outside its rounded input region.
+        resync_x, resync_y = x, y
+        if bounds["width"] >= bounds["height"]:
+            resync_x -= bounds["width"] / 4
+        else:
+            resync_y -= bounds["height"] / 4
+        self.stage = "native pointer resync " + target
+        self.window.point_at(self.pointer, self.monitors, resync_x, resync_y, window_id, snapshot)
+        self.stage = "native pointer target " + target
+        self.window.point_at(self.pointer, self.monitors, x, y, window_id, snapshot)
+        self.window.focused(client)
+        self.stage = "native pointer press " + target
+        try:
+            self.pointer.button(True)
+        finally:
+            # A press may open another window. Always release, including on input errors.
+            self.pointer.button(False)
 
     def search(self, query="nativeproof", count=3):
         self.stage = "native keyboard search"
@@ -282,6 +379,7 @@ class ProductSession:
         rendering = snapshot["rendering"] if window == "launcher" else target["rendering"]
         self.report["captures"].append(dict(image=image.name, snapshot=name + ".json",
             status="awaiting_visual_assessment", window=target, rendering=rendering,
+            pixel_size=list(png_dimensions(image)),
             compositor_bounds=dict(at=client["at"], size=client["size"])))
         return snapshot
 
@@ -295,14 +393,9 @@ class ProductSession:
         if self.launches.exists():
             raise RuntimeError("A fixture ran before the activation check")
         if mode == "keyboard":
-            self.key("Return")
+            self.key("Return", window="launcher")
         elif mode == "pointer":
-            self.pointer = Pointer().__enter__()
-            self.window.point(self.pointer, self.monitors, "search-primary-action")
-            self.window.focused()
-            self.pointer.button(True)
-            self.window.focused()
-            self.pointer.button(False)
+            self.click("search-primary-action")
         else:
             raise ValueError("Activation mode must be keyboard or pointer")
         def launched():
@@ -364,6 +457,12 @@ class ProductSession:
                     raise RuntimeError("Disposable product state remains")
         except Exception as cleanup_error:
             cleanup_errors.append(str(cleanup_error))
+        if self.desktop is not None:
+            self.report["desktop_handoff"] = self.desktop.restore(self.process.pid if self.process else None)
+            if self.report["desktop_handoff"]["status"] != "passed":
+                cleanup_errors.extend(self.report["desktop_handoff"]["errors"] or ["Desktop handoff did not complete"])
+        else:
+            self.report["desktop_handoff"] = dict(status="not_started")
         for sig, handler in self._old_handlers.items():
             signal.signal(sig, handler)
         self.report["cleanup"] = dict(status="failed" if cleanup_errors else "passed", errors=cleanup_errors,
@@ -381,6 +480,7 @@ class ProductSession:
             if error:
                 lines += ["- FAILED/INCOMPLETE at " + self.stage + ": " + str(error)]
             lines += ["- Cleanup: " + self.report["cleanup"]["status"]] + ["- " + item for item in cleanup_errors]
+            lines += ["- Desktop handoff: " + self.report["desktop_handoff"]["status"]]
             lines += ["", "## Screenshots awaiting visual assessment", ""]
             lines += ["- " + item["image"] for item in self.report["captures"]]
             lines += ["", "## Coverage limits", ""] + ["- " + item for item in LIMITS]
@@ -392,15 +492,55 @@ class ProductSession:
         return False
 
 
-def run_scenario(session, scenario, activation):
+def run_scenario(session, scenario, activation, *, capture=False):
     session.search()
-    snapshot = session.capture()
-    state = snapshot["search"]["state"]
-    rows = snapshot["search"]["visible_rows"]
-    if state["selected_id"] != FIXTURE_ID or not any(row["id"] == FIXTURE_ID and row["selected"] for row in rows):
-        raise RuntimeError("The expected alpha fixture is not visibly selected")
-    if state["count"] != 3 or len(rows) != 3:
-        raise RuntimeError("The bounded long-text and empty-support fixtures are not all visible")
-    session.check("fixture_identity", "All three fixture rows are visible; the exact alpha identity is selected.")
-    if scenario == "activate":
+
+    def fixtures_visible(snapshot):
+        state = snapshot["search"]["state"]
+        rows = snapshot["search"]["visible_rows"]
+        return (state["selected_id"] == FIXTURE_ID and state["count"] == 3 and len(rows) == 3
+                and any(row["id"] == FIXTURE_ID and row["selected"] for row in rows))
+
+    session.expect("fixture_identity", fixtures_visible,
+                   "All three fixture rows are visible; the exact alpha identity is selected.")
+    if scenario == "tooling":
+        _tooling_checks(session)
+    if capture:
+        session.capture()
+    if scenario in ("activate", "tooling"):
         session.activate(activation)
+
+
+def _tooling_checks(session):
+    """Exercise the runner through real product controls, not another subprocess harness."""
+    def query(snapshot):
+        return next(control["value"] for control in snapshot["controls"] if control["id"] == "settings-search")
+
+    session.window.action("settings-open")
+    session.report["semantic_setup"].append("Settings opened and its search field focused as semantic setup.")
+    session.wait_state(lambda state: state["settings_window"]["visible"] and state["settings_window"]["active"],
+                       "Settings visible and active")
+    session.window.action("settings-search", "focus")
+    session.key("a", window="settings")
+    session.expect("settings_native_key", lambda state: query(state) == "a",
+                   "Native keys changed the actual Settings search field.")
+    try:
+        session.key("b", window="launcher")
+    except RuntimeError as error:
+        if "input focus" not in str(error):
+            raise
+    else:
+        raise RuntimeError("Wrong-window keyboard input was not rejected")
+    session.expect("wrong_window_guard", lambda state: query(state) == "a",
+                   "Wrong-window input was rejected without changing Settings search.")
+    session.key("a", ctrl=True, window="settings")
+    session.key("Backspace", window="settings")
+    session.expect("settings_query_cleared", lambda state: query(state) == "",
+                   "Native Ctrl+A and Backspace cleared the transient query.")
+    session.click("settings-back")
+    session.expect("settings_native_back", lambda state: not state["settings_window"]["visible"],
+                   "A native pointer click closed clean Settings.")
+    session.wait_state(lambda state: state["launcher"]["active"], "Launcher active after Settings closed")
+    if session.report["captures"]:
+        raise RuntimeError("Interaction-only operations unexpectedly captured pixels")
+    session.check("no_implicit_capture", "Interaction assertions completed without an implicit screenshot.")

@@ -256,7 +256,8 @@ func (c *Controller) failed(request pendingRequest, err error) {
 	if errors.As(err, &operation) {
 		interactive = operation.Interactive
 	}
-	if interactive && request.action != "configure" && (result == ResultCancelled || result == ResultDenied) {
+	if interactive && request.action != "configure" &&
+		(result == ResultCancelled || result == ResultDenied || result == ResultRevoked) {
 		c.gateSet(request, result)
 	}
 	message := err.Error()

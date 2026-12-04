@@ -156,6 +156,30 @@ func (s *controllerSuite) TestFailedConsentGateWriteSuppressesAutomaticRetryInPr
 	s.Empty(saved[0].RetryReason, "failed persistence must not claim a durable gate")
 }
 
+func (s *controllerSuite) TestSystemSetupRevocationPersistsExplicitRetryGate() {
+	c, backend := systemController(s.T())
+	assignment := assigned("toggle", "", "", 'p')
+	_, err := c.store.saveAll([]Assignment{assignment})
+	s.Require().NoError(err)
+	c.observedFile = false
+	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+	call := <-backend.calls
+	call.reply <- systemReply{err: &OperationError{
+		Result: ResultRevoked, Interactive: true, Message: "The system closed the shortcut session.",
+	}}
+	actual := completePending(c, c.view())
+	s.True(actual.CheckAgain)
+	s.Equal(ResultRevoked, actual.State)
+	saved, _, err := c.store.readAll()
+	s.Require().NoError(err)
+	s.Require().Len(saved, 1)
+	s.Equal(string(ResultRevoked), saved[0].RetryReason)
+	restarted := NewController(backend)
+	s.T().Cleanup(restarted.Close)
+	s.False(restarted.Run(context.Background(), UICommand{Action: "startup", Hidden: true}).Pending)
+	s.Empty(backend.calls)
+}
+
 type (
 	applicationCall struct {
 		assignment Assignment
