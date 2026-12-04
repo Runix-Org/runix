@@ -58,6 +58,7 @@ Window {
 			a.value.Busy = outcome.State.Busy
 			if !outcome.State.Busy {
 				a.commandGuard = nil
+				a.commandActivated = nil
 			}
 		})
 	defer a.controller.Stop()
@@ -81,18 +82,26 @@ Window {
 	assignment := hotkeysettings.Assignment{Action: "command", ProviderID: "runix", ItemID: "translate"}
 	current := true
 	valid := func() bool { return current }
+	focused := 0
+	activate := func(destination string, guard func() bool) {
+		s.Equal("translate", destination)
+		s.True(guard())
+		focused++
+	}
 	unavailable, err := launchable.NewRegistry()
 	s.Require().NoError(err)
 	defer unavailable.Close()
-	s.False(a.requestCommandHotkey(lifecycle, unavailable, assignment, valid), "missing targets never show or redirect")
+	s.False(a.requestCommandHotkey(lifecycle, unavailable, assignment, valid, activate), "missing targets never show")
 	s.False(a.requestCommandHotkey(lifecycle, registry,
-		hotkeysettings.Assignment{Action: "command", ProviderID: "desktop", ItemID: "translate"}, valid))
+		hotkeysettings.Assignment{Action: "command", ProviderID: "desktop", ItemID: "translate"}, valid, activate))
 	current = false
-	s.False(a.requestCommandHotkey(lifecycle, registry, assignment, valid))
+	s.False(a.requestCommandHotkey(lifecycle, registry, assignment, valid, activate))
 	current = true
-	s.True(a.requestCommandHotkey(lifecycle, registry, assignment, valid))
-	s.False(a.requestCommandHotkey(lifecycle, registry, assignment, valid), "no queued duplicate open")
+	s.True(a.requestCommandHotkey(lifecycle, registry, assignment, valid, activate))
+	s.False(a.requestCommandHotkey(lifecycle, registry, assignment, valid, activate), "no queued duplicate open")
 	stage, ticks, cancelledAt := 0, 0, 0
+	var visibility []bool
+	observeVisibility := func(show bool) { visibility = append(visibility, show) }
 	timer := qt.NewQTimer2(engine.QObject)
 	timer.OnTimeout(func() {
 		ticks++
@@ -109,12 +118,13 @@ Window {
 				complete()
 				s.Zero(opened, "removed assignment cannot navigate after submission")
 				s.Zero(counted)
+				s.Zero(focused, "stale commands cannot consume activation context")
 				current = true
 				stage++
 			default:
 			}
 		case 1:
-			if a.requestCommandHotkey(lifecycle, registry, assignment, valid) {
+			if a.requestCommandHotkey(lifecycle, registry, assignment, valid, activate) {
 				stage++
 			}
 		case 2:
@@ -124,11 +134,12 @@ Window {
 				s.True(window.Property("visible").ToBool())
 				s.Equal(1, opened)
 				s.Equal(1, counted)
+				s.Equal(1, focused, "only the acknowledged destination consumes activation")
 				stage++
 			default:
 			}
 		case 3:
-			if a.requestCommandHotkey(lifecycle, registry, assignment, valid) {
+			if a.requestCommandHotkey(lifecycle, registry, assignment, valid, activate) {
 				stage++
 			}
 		case 4:
@@ -138,6 +149,7 @@ Window {
 				s.True(window.Property("visible").ToBool(), "command never toggles the launcher closed")
 				s.Equal(1, opened, "already-open command does not create another session")
 				s.Equal(1, counted, "only acknowledged opening counts")
+				s.Equal(1, focused, "rejected navigation cannot consume activation again")
 				stage++
 			default:
 			}
@@ -148,7 +160,7 @@ Window {
 		case 6:
 			if !window.Property("visible").ToBool() {
 				a.controller.VisibilityChanged(false)
-				if a.requestCommandHotkey(lifecycle, registry, assignment, valid) {
+				if a.requestCommandHotkey(lifecycle, registry, assignment, valid, activate) {
 					current = false
 					cancelledAt = ticks
 					stage++
@@ -158,11 +170,40 @@ Window {
 			if ticks-cancelledAt >= 5 {
 				s.False(window.Property("visible").ToBool(), "removed assignment cannot show the launcher")
 				s.Equal(1, counted)
+				s.Equal(1, focused)
+				stage++
+			}
+		case 8:
+			current = true
+			if lifecycle.RequestGuarded("toggle", valid, observeVisibility) {
+				current = false
+				cancelledAt = ticks
+				stage++
+			}
+		case 9:
+			if ticks-cancelledAt >= 5 {
+				s.False(window.Property("visible").ToBool(), "retired hotkeys cannot toggle the window")
+				s.Empty(visibility, "retired hotkeys cannot consume a focus token")
+				current = true
+				if lifecycle.RequestGuarded("toggle", valid, observeVisibility) {
+					stage++
+				}
+			}
+		case 10:
+			if window.Property("visible").ToBool() {
+				s.Equal([]bool{true}, visibility)
+				if lifecycle.RequestGuarded("toggle", valid, observeVisibility) {
+					stage++
+				}
+			}
+		case 11:
+			if !window.Property("visible").ToBool() {
+				s.Equal([]bool{true, false}, visibility, "hiding cancels rather than consumes activation")
 				qt.QCoreApplication_Quit()
 			}
 		}
 	})
 	timer.Start(5)
 	s.Equal(0, qt.QApplication_Exec())
-	s.Equal(7, stage)
+	s.Equal(11, stage)
 }

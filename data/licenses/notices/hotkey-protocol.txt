@@ -1,7 +1,7 @@
-vicinae-hotkey-v1 minimal wire definitions in native_hotkey.cpp derive from:
-https://github.com/vicinaehq/vicinae-wayland-protocols/blob/main/staging/vicinae-hotkey/vicinae-hotkey-v1.xml
-Wire compatibility reference:
-https://github.com/hyprwm/Hyprland/blob/eb8bf9d6c7a105432829c8ed4d312368ac3b0ad0/protocols/vicinae-hotkey-v1.xml
+XX hotkey v1 XML and generated bindings derive from:
+https://github.com/hyprwm/Hyprland/blob/11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947/protocols/xx-hotkey-v1.xml
+Pinned XML SHA-256:
+e2272a3961b8c908c3d7d9426c1f05192ee5afad57008aa4fdd11cfbea49bcfe
 
 Copyright © 2026 Aurelien Brabant
 

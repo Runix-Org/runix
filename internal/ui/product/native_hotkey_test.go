@@ -144,11 +144,17 @@ func (s *nativeHotkeySuite) TestMockCompositorEvents() {
 	cflags, err := exec.CommandContext(s.T().Context(),
 		"pkg-config", "--cflags", "--libs", "Qt6Gui", "wayland-client", "xkbcommon").Output()
 	s.Require().NoError(err)
-	binary := filepath.Join(s.T().TempDir(), "native-hotkey-events")
-	args := []string{"-std=c++17", "-fPIC", "-no-pie", "testdata/native_hotkey_events.cpp"}
+	tempDir := s.T().TempDir()
+	protocolObject := filepath.Join(tempDir, "xx-hotkey-v1-protocol.o")
+	protocolArgs := []string{"-fPIC", "-c", "xx-hotkey-v1-protocol.c", "-o", protocolObject}
+	protocolArgs = append(protocolArgs, strings.Fields(string(cflags))...)
+	output, err := exec.CommandContext(s.T().Context(), "cc", protocolArgs...).CombinedOutput()
+	s.Require().NoError(err, "%s", output)
+	binary := filepath.Join(tempDir, "native-hotkey-events")
+	args := []string{"-std=c++17", "-fPIC", "-no-pie", "testdata/native_hotkey_events.cpp", protocolObject}
 	args = append(args, strings.Fields(string(cflags))...)
 	args = append(args, "-o", binary)
-	output, err := exec.CommandContext(s.T().Context(), "g++", args...).CombinedOutput()
+	output, err = exec.CommandContext(s.T().Context(), "g++", args...).CombinedOutput()
 	s.Require().NoError(err, "%s", output)
 	output, err = exec.CommandContext(s.T().Context(), binary).CombinedOutput()
 	s.Require().NoError(err, "%s", output)
@@ -157,7 +163,7 @@ func (s *nativeHotkeySuite) TestMockCompositorEvents() {
 func (s *nativeHotkeySuite) TestDenialEnumsProduceTypedNoninteractiveOutcomes() {
 	for reason, expected := range []hotkeysettings.OperationResult{
 		hotkeysettings.ResultConflict, hotkeysettings.ResultDenied,
-		hotkeysettings.ResultUnsupported, hotkeysettings.ResultError,
+		hotkeysettings.ResultError,
 	} {
 		n := &nativeHotkeys{bindings: make(map[uint64]*nativeBinding)}
 		binding := &nativeBinding{owner: n, id: 1, reply: make(chan error, 1)}
@@ -168,4 +174,52 @@ func (s *nativeHotkeySuite) TestDenialEnumsProduceTypedNoninteractiveOutcomes() 
 		s.Equal(expected, outcome.Result)
 		s.False(outcome.Interactive, "native denial must not imply cancelled user consent")
 	}
+}
+
+func (s *nativeHotkeySuite) TestDeniedActiveReconfigurationPreservesBindingAndSelection() {
+	n := &nativeHotkeys{bindings: make(map[uint64]*nativeBinding)}
+	binding := &nativeBinding{owner: n, id: 1, reply: make(chan error, 1)}
+	binding.valid.Store(true)
+	binding.selected.Store(true)
+	n.bindings[1] = binding
+
+	nativeHotkeyEvent(n, binding.id, 2, 0, "advisory", 0)
+
+	s.True(binding.Valid())
+	s.True(binding.selected.Load())
+	var outcome *hotkeysettings.OperationError
+	s.Require().ErrorAs(<-binding.reply, &outcome)
+	s.Equal(hotkeysettings.ResultConflict, outcome.Result)
+}
+
+func (s *nativeHotkeySuite) TestActivationContextsExpireAndClaimOneTarget() {
+	n := &nativeHotkeys{activations: make(map[uint64]*nativeActivation)}
+	previous := &nativeActivation{owner: n, id: 1}
+	previous.valid.Store(true)
+	n.activationNext = previous.id
+	n.activations[previous.id] = previous
+	current := n.newActivation()
+	s.False(previous.valid.Load(), "a replacement invalidates the prior activation context")
+	current.timer.Stop()
+	current.valid.Store(false)
+
+	s.Nil(n.PrepareActivation(hotkeysettings.ActivationContext{
+		Opaque: current, Serial: 55,
+	}, "runix"), "an expired native context must not reacquire a token from its serial")
+	s.Equal(uint64(2), n.activationNext)
+	s.Nil(n.PrepareActivation(hotkeysettings.ActivationContext{}, "runix"), "no serial or token means no activation")
+
+	target := &nativeActivation{owner: n, id: 3}
+	target.valid.Store(true)
+	n.activations[target.id] = target
+	currentChecks := 0
+	s.True(target.claimWindow("runix-settings-window", func() bool {
+		currentChecks++
+		return true
+	}))
+	s.False(target.claimWindow("runix-policy-window", func() bool {
+		currentChecks++
+		return true
+	}), "a prepared context may select only one destination")
+	s.Equal(1, currentChecks)
 }

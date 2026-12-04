@@ -214,6 +214,19 @@ func (a *Adapter) runOperations() {
 // Request submits a GUI-originated operation without blocking the event loop.
 // Call only on the GUI thread, including during shutdown.
 func (a *Adapter) Request(command string) bool {
+	return a.requestGuarded(command, nil, nil)
+}
+
+// RequestGuarded revalidates a hotkey before each GUI operation. The visibility
+// hook runs on the GUI thread immediately before the accepted show or hide.
+func (a *Adapter) RequestGuarded(command string, valid func() bool, visibility func(bool)) bool {
+	if valid == nil || !valid() {
+		return false
+	}
+	return a.requestGuarded(command, valid, visibility)
+}
+
+func (a *Adapter) requestGuarded(command string, valid func() bool, visibility func(bool)) bool {
 	if command != "show" && command != "hide" && command != "toggle" &&
 		command != "focus-settings" && !isSettingsCommand(command) {
 		return false
@@ -231,7 +244,7 @@ func (a *Adapter) Request(command string) bool {
 	go func() {
 		defer a.workers.Done()
 		defer a.finishActivation()
-		if err := a.handle(ctx, command); err != nil && ctx.Err() == nil {
+		if err := a.handleGuarded(ctx, command, valid, visibility); err != nil && ctx.Err() == nil {
 			fmt.Fprintln(os.Stderr, err)
 		}
 	}()
@@ -257,7 +270,7 @@ func (a *Adapter) RequestNavigation(valid, navigate func() bool) bool {
 	go func() {
 		defer a.workers.Done()
 		defer a.finishActivation()
-		if err := a.handleGuarded(ctx, "show", valid); err != nil {
+		if err := a.handleGuarded(ctx, "show", valid, nil); err != nil {
 			return
 		}
 		done := make(chan struct{}, 1)
@@ -300,7 +313,7 @@ type guiReply struct {
 	err     error
 }
 
-func (a *Adapter) gui(ctx context.Context, command string, valid func() bool) (bool, error) {
+func (a *Adapter) gui(ctx context.Context, command string, valid func() bool, visibility func(bool)) (bool, error) {
 	done := make(chan guiReply, 1)
 	mainthread.Start(func() {
 		if a.stopped.Load() || ctx.Err() != nil {
@@ -320,6 +333,9 @@ func (a *Adapter) gui(ctx context.Context, command string, valid func() bool) (b
 			if !wasVisible {
 				a.beforeShow()
 			}
+		}
+		if visibility != nil && (command == "show" || command == "hide") {
+			visibility(command == "show")
 		}
 		source := "window.visible"
 		switch command {
@@ -382,10 +398,12 @@ func isSettingsCommand(command string) bool {
 }
 
 func (a *Adapter) handle(parent context.Context, command string) error {
-	return a.handleGuarded(parent, command, nil)
+	return a.handleGuarded(parent, command, nil, nil)
 }
 
-func (a *Adapter) handleGuarded(parent context.Context, command string, valid func() bool) error {
+func (a *Adapter) handleGuarded(parent context.Context, command string,
+	valid func() bool, visibility func(bool),
+) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	stop := context.AfterFunc(a.ctx, cancel)
@@ -408,7 +426,7 @@ func (a *Adapter) handleGuarded(parent context.Context, command string, valid fu
 		}
 		return nil
 	}
-	visible, err := a.gui(ctx, "state", valid)
+	visible, err := a.gui(ctx, "state", valid, nil)
 	if err != nil {
 		return err
 	}
@@ -428,7 +446,7 @@ func (a *Adapter) handleGuarded(parent context.Context, command string, valid fu
 		a.previousMu.Lock()
 		a.previous = active
 		a.previousMu.Unlock()
-		if _, err = a.gui(ctx, "show", valid); err != nil {
+		if _, err = a.gui(ctx, "show", valid, visibility); err != nil {
 			return err
 		}
 		if a.hyprland {
@@ -436,7 +454,7 @@ func (a *Adapter) handleGuarded(parent context.Context, command string, valid fu
 		}
 		return nil
 	}
-	if _, err = a.gui(ctx, "hide", valid); err != nil {
+	if _, err = a.gui(ctx, "hide", valid, visibility); err != nil {
 		return err
 	}
 	a.previousMu.Lock()

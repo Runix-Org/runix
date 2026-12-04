@@ -5,6 +5,7 @@ package product
 #cgo pkg-config: Qt6Gui wayland-client xkbcommon
 #include <stdlib.h>
 #include "native_hotkey.h"
+#include "protocols/generated/xx-hotkey-v1-client-protocol.h"
 */
 import "C"
 
@@ -26,35 +27,154 @@ import (
 const nativeEventCapacity = 256
 
 type nativeHotkeys struct {
-	pointer   unsafe.Pointer
-	handle    cgo.Handle
-	ready     chan struct{}
-	readyOnce sync.Once
-	available bool
-	stopped   bool
-	next      uint64
-	bindings  map[uint64]*nativeBinding
-	events    chan hotkeysettings.Event
+	pointer        unsafe.Pointer
+	handle         cgo.Handle
+	ready          chan struct{}
+	readyOnce      sync.Once
+	available      bool
+	stopped        bool
+	next           uint64
+	activationNext uint64
+	bindings       map[uint64]*nativeBinding
+	activations    map[uint64]*nativeActivation
+	events         chan hotkeysettings.Event
 }
-
 type nativeBinding struct {
 	owner      *nativeHotkeys
 	id         uint64
 	assignment hotkeysettings.Assignment
 	reply      chan error
+	opMu       sync.Mutex
 	valid      atomic.Bool
 	selected   atomic.Bool
 	closed     atomic.Bool
+}
+type nativeActivation struct {
+	owner    *nativeHotkeys
+	id       uint64
+	current  func() bool
+	valid    atomic.Bool
+	targeted atomic.Bool
+	timer    *time.Timer
 }
 
 func newNativeHotkeys() *nativeHotkeys {
 	n := &nativeHotkeys{
 		ready: make(chan struct{}), bindings: make(map[uint64]*nativeBinding),
-		events: make(chan hotkeysettings.Event, nativeEventCapacity),
+		activations: make(map[uint64]*nativeActivation),
+		events:      make(chan hotkeysettings.Event, nativeEventCapacity),
 	}
 	n.handle = cgo.NewHandle(n)
 	n.pointer = C.runix_hotkey_new(C.uintptr_t(n.handle))
 	return n
+}
+
+func (n *nativeHotkeys) PrepareActivation(activation hotkeysettings.ActivationContext, appID string) *nativeActivation {
+	if opaque, handled := n.nativeActivationFromContext(activation.Opaque); handled {
+		return opaque
+	}
+	if token, ok := activation.Opaque.(string); ok {
+		return n.PrepareExternalActivation(token)
+	}
+	if activation.Serial == 0 || appID == "" || n.stopped || n.pointer == nil {
+		return nil
+	}
+	a := n.newActivation()
+	if a == nil {
+		return nil
+	}
+	app := C.CString(appID)
+	defer C.free(unsafe.Pointer(app))
+	if C.runix_hotkey_activation_prepare(n.pointer, C.uint64_t(a.id), C.uint32_t(activation.Serial), app) == 0 {
+		a.Cancel()
+		return nil
+	}
+	return a
+}
+
+func (n *nativeHotkeys) PrepareExternalActivation(token string) *nativeActivation {
+	if token == "" || n.stopped || n.pointer == nil {
+		return nil
+	}
+	a := n.newActivation()
+	if a == nil {
+		return nil
+	}
+	value := C.CString(token)
+	defer C.free(unsafe.Pointer(value))
+	if C.runix_hotkey_activation_external(n.pointer, C.uint64_t(a.id), value) == 0 {
+		a.Cancel()
+		return nil
+	}
+	return a
+}
+
+func (n *nativeHotkeys) nativeActivationFromContext(opaque any) (*nativeActivation, bool) {
+	a, ok := opaque.(*nativeActivation)
+	if !ok {
+		return nil, false
+	}
+	if a.owner != n || !a.valid.Load() {
+		return nil, true
+	}
+	return a, true
+}
+
+func (n *nativeHotkeys) newActivation() *nativeActivation {
+	for _, previous := range n.activations {
+		previous.Cancel()
+	}
+	n.activationNext++
+	a := &nativeActivation{owner: n, id: n.activationNext}
+	a.valid.Store(true)
+	n.activations[a.id] = a
+	a.timer = time.AfterFunc(2*time.Second, a.Cancel)
+	return a
+}
+
+func (a *nativeActivation) claimWindow(objectName string, current func() bool) bool {
+	if a == nil || a.owner == nil || !a.valid.Load() || objectName == "" ||
+		!a.targeted.CompareAndSwap(false, true) {
+		return false
+	}
+	a.current = current
+	if current != nil && !current() {
+		a.Cancel()
+		return false
+	}
+	return true
+}
+
+func (a *nativeActivation) ActivateWindow(objectName string, current func() bool) bool {
+	if !a.claimWindow(objectName, current) {
+		return false
+	}
+	name := C.CString(objectName)
+	defer C.free(unsafe.Pointer(name))
+	if C.runix_hotkey_activation_target(a.owner.pointer, C.uint64_t(a.id), name) == 0 {
+		a.Cancel()
+		return false
+	}
+	return true
+}
+
+func (a *nativeActivation) Cancel() {
+	if a == nil || !a.valid.CompareAndSwap(true, false) {
+		return
+	}
+	if a.timer != nil {
+		a.timer.Stop()
+	}
+	mainthread.Start(func() {
+		n := a.owner
+		if n.activations[a.id] != a {
+			return
+		}
+		if !n.stopped && n.pointer != nil {
+			C.runix_hotkey_activation_cancel(n.pointer, C.uint64_t(a.id))
+		}
+		delete(n.activations, a.id)
+	})
 }
 
 func (n *nativeHotkeys) Events() <-chan hotkeysettings.Event { return n.events }
@@ -62,7 +182,7 @@ func (n *nativeHotkeys) Events() <-chan hotkeysettings.Event { return n.events }
 func (n *nativeHotkeys) Capabilities() hotkeysettings.Capabilities {
 	return hotkeysettings.Capabilities{
 		Ownership: hotkeysettings.ApplicationManaged,
-		Keyboard:  true, PressRelease: true, StructuredConflict: true, RecorderSuspends: true,
+		Keyboard:  true, PressRelease: true, AtomicRebind: true, StructuredConflict: true, RecorderSuspends: true,
 	}
 }
 
@@ -78,6 +198,9 @@ func (n *nativeHotkeys) Request(
 	}
 	if err := assignment.Preferred.Validate(); err != nil {
 		return nil, err
+	}
+	if assignment.Preferred.Kind != "keyboard" {
+		return nil, errors.New("the native Wayland backend supports keyboard shortcuts only")
 	}
 	combination := assignment.Preferred.Keyboard
 	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -122,7 +245,8 @@ func (n *nativeHotkeys) Request(
 		return nil, bounded.Err()
 	}
 	if b == nil {
-		return nil, errors.New("global shortcuts are unavailable: this Wayland session must support vicinae-hotkey-v1")
+		return nil, errors.New("global shortcuts are unavailable: " +
+			"this Wayland session must support xx_hotkey_manager_v1")
 	}
 	select {
 	case err := <-b.reply:
@@ -137,6 +261,76 @@ func (n *nativeHotkeys) Request(
 	case <-bounded.Done():
 		b.Close()
 		return nil, fmt.Errorf("the compositor did not confirm the shortcut: %w", bounded.Err())
+	}
+}
+
+func (b *nativeBinding) Reconfigure(ctx context.Context, assignment hotkeysettings.Assignment) error {
+	if err := assignment.Validate(); err != nil {
+		return err
+	}
+	if assignment.Preferred == nil {
+		return errors.New("choose a keyboard shortcut before changing it")
+	}
+	if err := assignment.Preferred.Validate(); err != nil {
+		return err
+	}
+	if assignment.Preferred.Kind != "keyboard" {
+		return errors.New("the native Wayland backend supports keyboard shortcuts only")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+	if !b.Valid() {
+		return errors.New("the global shortcut is no longer active")
+	}
+	combo := assignment.Preferred.Keyboard
+	marshaled := false
+	var phaseMu sync.Mutex
+	phase := make(chan bool, 1)
+	mainthread.Start(func() {
+		phaseMu.Lock()
+		if ctx.Err() != nil || b.owner.stopped || b.owner.bindings[b.id] != b || !b.Valid() {
+			phaseMu.Unlock()
+			phase <- false
+			return
+		}
+		description := C.CString(nativeDescription(assignment))
+		ok := C.runix_hotkey_reconfigure(b.owner.pointer, C.uint64_t(b.id),
+			C.uint32_t(combo.Keysym), C.uint32_t(combo.Modifiers), description) != 0
+		C.free(unsafe.Pointer(description))
+		marshaled = ok
+		phaseMu.Unlock()
+		phase <- ok
+	})
+	select {
+	case ok := <-phase:
+		if !ok {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return errors.New("the global shortcut could not be reconfigured")
+		}
+	case <-ctx.Done():
+		phaseMu.Lock()
+		alreadyMarshaled := marshaled
+		phaseMu.Unlock()
+		if !alreadyMarshaled {
+			return ctx.Err()
+		}
+		if !<-phase {
+			return errors.New("the global shortcut could not be reconfigured")
+		}
+	}
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	select {
+	case err := <-b.reply:
+		return err
+	case <-timer.C:
+		b.Close()
+		return errors.New("the compositor did not acknowledge the shortcut change; the binding was retired")
 	}
 }
 
@@ -185,8 +379,15 @@ func (n *nativeHotkeys) stop() {
 		binding.valid.Store(false)
 		binding.selected.Store(false)
 	}
+	for _, activation := range n.activations {
+		activation.valid.Store(false)
+		if activation.timer != nil {
+			activation.timer.Stop()
+		}
+	}
 	C.runix_hotkey_delete(n.pointer)
 	n.pointer = nil
+	clear(n.activations)
 	clear(n.bindings)
 	n.readyOnce.Do(func() { close(n.ready) })
 	n.handle.Delete()
@@ -249,6 +450,19 @@ func runixHotkeyEvent(handle C.uintptr_t, id C.uint64_t, kind C.int,
 	nativeHotkeyEvent(n, uint64(id), int(kind), uint32(reason), C.GoString(message), uint32(timestamp))
 }
 
+//export runixHotkeyActivationCurrent
+func runixHotkeyActivationCurrent(handle C.uintptr_t, id C.uint64_t) C.int {
+	n, ok := cgo.Handle(handle).Value().(*nativeHotkeys)
+	if !ok || n.stopped {
+		return 0
+	}
+	a := n.activations[uint64(id)]
+	if a == nil || !a.valid.Load() || a.current != nil && !a.current() {
+		return 0
+	}
+	return 1
+}
+
 func nativeHotkeyEvent(n *nativeHotkeys, id uint64, kind int, reason uint32, message string, timestamp uint32) {
 	if n.stopped {
 		return
@@ -280,19 +494,15 @@ func nativeHotkeyEvent(n *nativeHotkeys, id uint64, kind int, reason uint32, mes
 		default:
 		}
 	case 2:
-		labels := []string{"Already in use", "Not allowed by the compositor", "Unsupported key combination"}
 		label := "Unknown denial reason"
-		if int(reason) < len(labels) {
-			label = labels[int(reason)]
-		}
 		result := hotkeysettings.ResultError
 		switch reason {
-		case 0:
+		case uint32(C.XX_HOTKEY_V1_DENY_REASON_ALREADY_BOUND):
+			label = "Already in use"
 			result = hotkeysettings.ResultConflict
-		case 1:
+		case uint32(C.XX_HOTKEY_V1_DENY_REASON_NOT_PERMITTED):
+			label = "Not allowed by the compositor"
 			result = hotkeysettings.ResultDenied
-		case 2:
-			result = hotkeysettings.ResultUnsupported
 		}
 		select {
 		case b.reply <- &hotkeysettings.OperationError{
@@ -315,10 +525,13 @@ func nativeHotkeyEvent(n *nativeHotkeys, id uint64, kind int, reason uint32, mes
 		if kind == 5 {
 			phase = "released"
 		}
+		activation := hotkeysettings.ActivationContext{Serial: reason, Timestamp: uint64(timestamp)}
+		if kind == 4 {
+			activation.Opaque = n.PrepareActivation(activation, "runix")
+		}
 		n.enqueueEvent(hotkeysettings.Event{
 			Kind: "activation", BindingID: b.assignment.ID, Binding: b, Phase: phase,
-			Timestamp: uint64(timestamp),
-			Context:   hotkeysettings.ActivationContext{Serial: reason, Timestamp: uint64(timestamp)},
+			Timestamp: uint64(timestamp), Context: activation,
 		})
 	}
 }

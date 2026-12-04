@@ -10,7 +10,7 @@ import (
 // the captured catalog target through ordinary acknowledged command activation.
 func (a *launchAdapter) requestCommandHotkey(
 	lifecycle *launcher.Adapter, registry *launchable.Registry,
-	assignment hotkeysettings.Assignment, current func() bool,
+	assignment hotkeysettings.Assignment, current func() bool, activate func(string, func() bool),
 ) bool {
 	if a.stopped || a.value.Busy || assignment.Action != "command" || assignment.ValidateTarget() != nil {
 		return false
@@ -33,8 +33,12 @@ func (a *launchAdapter) requestCommandHotkey(
 		}
 		a.controller.SetCatalog(registry.Catalog())
 		a.commandGuard = valid
+		if activate != nil {
+			a.commandActivated = func(destination string) { activate(destination, valid) }
+		}
 		if !a.controller.Submit(id, captured.Generation, launchable.QueryContext{}) {
 			a.commandGuard = nil
+			a.commandActivated = nil
 			return false
 		}
 		return true
@@ -46,6 +50,12 @@ func (a *launchAdapter) setNavigationHandler(navigate func(string) bool) {
 		if a.commandGuard != nil && !a.commandGuard() {
 			return false
 		}
-		return navigate(destination)
+		if !navigate(destination) {
+			return false
+		}
+		if a.commandActivated != nil {
+			a.commandActivated(destination)
+		}
+		return true
 	})
 }

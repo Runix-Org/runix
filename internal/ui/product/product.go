@@ -520,27 +520,37 @@ func Run(args []string, options Options) error {
 	)
 	hiddenShortcutStartup := options.StartHidden && options.InitialOperation == ""
 	shortcutSetup = installShortcuts(ctx, app, engine, hiddenShortcutStartup,
-		func(assignment hotkeysettings.Assignment, serial uint32, current func() bool) {
+		func(assignment hotkeysettings.Assignment, context hotkeysettings.ActivationContext, current func() bool) {
 			if stopped || shortcutSetup.recording || shortcutSetup.draining || !current() {
 				return
 			}
+			activation := shortcutSetup.native.PrepareActivation(context, "runix")
 			if assignment.Action == "command" {
-				if launches.requestCommandHotkey(lifecycle, registry, assignment, current) {
-					shortcutSetup.activate(serial)
+				if !launches.requestCommandHotkey(lifecycle, registry, assignment, current,
+					func(destination string, valid func() bool) {
+						window := "runix-policy-window"
+						if destination == "settings" {
+							window = "runix-settings-window"
+						}
+						activation.ActivateWindow(window, valid)
+					}) {
+					activation.Cancel()
 				}
 				return
 			}
 			if assignment.Action != "toggle" || assignment.ValidateTarget() != nil {
+				activation.Cancel()
 				return
 			}
-			if toggleErr := lifecycle.Enqueue("toggle"); toggleErr != nil {
-				notificationService.Create(notifications.Message{
-					Source: "shortcut", Group: "toggle", Severity: notifications.Error,
-					Title: "Could not toggle runix", SessionDetails: toggleErr.Error(),
-				})
-				return
+			if !lifecycle.RequestGuarded("toggle", current, func(show bool) {
+				if show {
+					activation.ActivateWindow("runix-policy-window", current)
+				} else {
+					activation.Cancel()
+				}
+			}) {
+				activation.Cancel()
 			}
-			shortcutSetup.activate(serial)
 		}, notificationService, confirmationService, registry.Catalog)
 	browserPreferences = installBrowserSettings(engine, desktopProvider.Browsers(), notificationService)
 	calculatorUI.help = &calculatorHelp{

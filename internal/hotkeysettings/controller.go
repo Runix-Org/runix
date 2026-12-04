@@ -71,12 +71,14 @@ type Capabilities struct {
 }
 
 type Completion struct {
-	RequestID   uint64
-	Binding     Binding
-	Effective   *waylandhotkey.Trigger
-	Description string
-	Results     []BindingResult
-	Err         error
+	RequestID    uint64
+	Binding      Binding
+	Effective    *waylandhotkey.Trigger
+	Description  string
+	Results      []BindingResult
+	Err          error
+	Reconfigured bool
+	Compensation bool
 }
 
 type TargetStatus struct {
@@ -120,27 +122,31 @@ type UISnapshot struct {
 	RepairRequired  bool                       `json:"repair_required"`
 }
 
-type (
-	Binding interface {
-		ID() uint64
-		Valid() bool
-		Activate()
-		Close()
-	}
-	Event struct {
-		Kind       string
-		BindingID  string
-		Binding    Binding
-		Phase      string
-		Timestamp  uint64
-		Context    ActivationContext
-		Reason     uint32
-		Message    string
-		Available  bool
-		Generation uint64
-		Results    []BindingResult
-	}
-)
+type Binding interface {
+	ID() uint64
+	Valid() bool
+	Activate()
+	Close()
+}
+
+type ReconfigurableBinding interface {
+	Binding
+	Reconfigure(context.Context, Assignment) error
+}
+
+type Event struct {
+	Kind       string
+	BindingID  string
+	Binding    Binding
+	Phase      string
+	Timestamp  uint64
+	Context    ActivationContext
+	Reason     uint32
+	Message    string
+	Available  bool
+	Generation uint64
+	Results    []BindingResult
+}
 
 type Backend interface {
 	Capabilities() Capabilities
@@ -190,18 +196,23 @@ type targetRuntime struct {
 }
 
 type pendingRequest struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	a          Assignment
-	action     string
-	proposed   []Assignment
-	old        Assignment
-	found      bool
-	revision   uint64
-	collection uint64
-	generation uint64
-	system     bool
-	baseError  string
+	ctx          context.Context
+	cancel       context.CancelFunc
+	a            Assignment
+	action       string
+	proposed     []Assignment
+	old          Assignment
+	found        bool
+	revision     uint64
+	collection   uint64
+	generation   uint64
+	system       bool
+	baseError    string
+	reconfigure  bool
+	release      chan struct{}
+	rebind       ReconfigurableBinding
+	compensation bool
+	oldEffective *waylandhotkey.Trigger
 }
 
 // Controller and its state are owned by one serial worker. Only immutable

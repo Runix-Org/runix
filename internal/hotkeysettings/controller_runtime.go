@@ -64,7 +64,9 @@ func (c *Controller) cancelPending(target *Assignment, consent bool) {
 		if target != nil && !sameTarget(request.a, *target) && !request.system {
 			continue
 		}
-		delete(c.pending, id)
+		if !request.reconfigure && !request.compensation {
+			delete(c.pending, id)
+		}
 		request.cancel()
 		if consent && request.system && request.action != "configure" {
 			c.gateSet(request, ResultCancelled)
@@ -95,10 +97,19 @@ func (c *Controller) begin(ctx context.Context, a Assignment, action string,
 	c.nextRequest++
 	id := c.nextRequest
 	requestCtx, cancel := context.WithCancel(ctx)
+	runtime := c.state(a)
+	reconfigurable, canReconfigure := runtime.binding.(ReconfigurableBinding)
+	reconfigure := !system && action == "apply" && c.Capabilities().AtomicRebind &&
+		canReconfigure && runtime.binding.Valid()
 	request := pendingRequest{
 		ctx: requestCtx, cancel: cancel, a: a, action: action,
-		proposed: proposed, old: old, found: found, revision: c.state(a).revision,
-		generation: c.generation, collection: c.revision, system: system, baseError: c.snapshot.Error,
+		proposed: proposed, old: old, found: found, revision: runtime.revision,
+		generation: c.generation, collection: c.revision, system: system,
+		baseError: c.snapshot.Error, reconfigure: reconfigure, rebind: reconfigurable,
+		oldEffective: runtime.effective,
+	}
+	if reconfigure {
+		c.terminate(a, runtime)
 	}
 	var desired []Assignment
 	if system && action != "configure" {
@@ -117,9 +128,10 @@ func (c *Controller) begin(ctx context.Context, a Assignment, action string,
 		// Reconciliation may replace the whole session. Stop local dispatch before it.
 		c.closeBindings()
 	}
-	c.pending[id] = request
 	previous, next := c.tail, make(chan struct{})
 	c.tail = next
+	request.release = next
+	c.pending[id] = request
 	backend := c.backend
 	done, completions := c.done, c.completions
 	var once sync.Once
@@ -136,24 +148,40 @@ func (c *Controller) begin(ctx context.Context, a Assignment, action string,
 			completion.Binding.Close()
 		}
 	}
+	if !reconfigure {
+		go func() {
+			select {
+			case <-requestCtx.Done():
+				deliver(Completion{RequestID: id, Err: requestCtx.Err()})
+			case <-done:
+			}
+		}()
+	}
 	go func() {
-		select {
-		case <-requestCtx.Done():
-			deliver(Completion{RequestID: id, Err: requestCtx.Err()})
-		case <-done:
+		if !reconfigure {
+			defer close(next)
 		}
-	}()
-	go func() {
-		defer close(next)
-		select {
-		case <-previous:
-		case <-requestCtx.Done():
-			return
-		case <-done:
-			return
-		}
-		if requestCtx.Err() != nil {
-			return
+		if reconfigure {
+			select {
+			case <-previous:
+			case <-done:
+				return
+			}
+			if requestCtx.Err() != nil {
+				deliver(Completion{RequestID: id, Err: requestCtx.Err()})
+				return
+			}
+		} else {
+			select {
+			case <-previous:
+			case <-requestCtx.Done():
+				return
+			case <-done:
+				return
+			}
+			if requestCtx.Err() != nil {
+				return
+			}
 		}
 		completion := Completion{RequestID: id}
 		if system {
@@ -173,6 +201,9 @@ func (c *Controller) begin(ctx context.Context, a Assignment, action string,
 				completion.Err = &OperationError{
 					Result: ResultUnsupported, Message: "Application shortcut management is unavailable.",
 				}
+			} else if reconfigure {
+				completion.Reconfigured = true
+				completion.Err = reconfigurable.Reconfigure(requestCtx, a)
 			} else {
 				completion.Binding, completion.Err = manager.Request(requestCtx, a)
 			}
@@ -239,6 +270,143 @@ func (c *Controller) failed(request pendingRequest, err error) {
 	c.fail(message)
 }
 
+func (c *Controller) completeReconfigured(request pendingRequest, completion Completion, stale bool) UISnapshot {
+	runtime := c.state(request.a)
+	binding := request.rebind
+	if binding == nil {
+		close(request.release)
+		return c.view()
+	}
+	defer request.cancel()
+	asyncRelease := false
+	defer func() {
+		if !asyncRelease {
+			close(request.release)
+		}
+	}()
+	compensate := func(message string) {
+		if runtime.binding == binding {
+			c.terminate(request.a, runtime)
+			runtime.effective = nil
+			runtime.state, runtime.lastResult = ResultError, ResultError
+		}
+		c.fail(message + " The saved assignment remains unchanged until the binding is restored.")
+		if request.found && request.old.Preferred != nil && binding.Valid() {
+			asyncRelease = true
+			c.nextRequest++
+			compensationID := c.nextRequest
+			c.pending[compensationID] = pendingRequest{
+				ctx: context.Background(), cancel: func() {}, a: request.a,
+				old: request.old, generation: request.generation, revision: request.revision,
+				rebind: binding, release: request.release, compensation: true,
+				oldEffective: request.oldEffective,
+			}
+			completions, done := c.completions, c.done
+			go func() {
+				err := binding.Reconfigure(context.Background(), request.old)
+				compensationCompletion := Completion{RequestID: compensationID, Compensation: true, Err: err}
+				select {
+				case completions <- compensationCompletion:
+				case <-done:
+					binding.Close()
+					close(request.release)
+				}
+			}()
+		} else {
+			binding.Close()
+		}
+	}
+	if completion.Err != nil {
+		c.failed(request, completion.Err)
+		if !stale && !c.suspended && !runtime.revoked && runtime.binding == binding && binding.Valid() {
+			runtime.effective = request.oldEffective
+			runtime.lease = newActivationLease()
+			binding.Activate()
+		}
+		return c.view()
+	}
+	if !completion.Reconfigured || !binding.Valid() {
+		c.retire(request.a, runtime)
+		runtime.retry, runtime.state, runtime.lastResult = true, ResultRevoked, ResultRevoked
+		c.fail("The shortcut binding was lost while changing its trigger.")
+		return c.view()
+	}
+	if stale || request.ctx.Err() != nil || c.suspended || !c.unchangedFile() {
+		compensate("The shortcut changed, but its saved assignment is no longer current.")
+		return c.view()
+	}
+	proposed := c.withAssignment(request.a)
+	if owner, conflict := c.ownerFor(request.a); conflict {
+		compensate("The shortcut conflicts with " + targetName(owner) + ".")
+		return c.view()
+	}
+	committed, err := c.save(proposed)
+	if !committed {
+		if err == nil {
+			err = errors.New("assignment was not committed")
+		}
+		compensate("Could not save shortcut; restoring the previous trigger: " + err.Error())
+		return c.view()
+	}
+	if c.invalid {
+		compensate("The saved shortcut changed unexpectedly; restoring the previous trigger.")
+		return c.view()
+	}
+	runtime.effective = request.a.Preferred
+	runtime.state, runtime.lastResult, runtime.err = ResultActive, ResultActive, ""
+	runtime.lease = newActivationLease()
+	if !c.suspended {
+		binding.Activate()
+	}
+	c.snapshot.Completed, c.snapshot.CandidateStatus = true, "active"
+	c.snapshot.Onboarding, c.snapshot.CanSave = false, false
+	if err != nil {
+		c.fail("Shortcut was saved, but durability could not be confirmed: " + err.Error())
+	}
+	return c.view()
+}
+
+func (c *Controller) completeCompensation(request pendingRequest, completion Completion) UISnapshot {
+	binding := request.rebind
+	runtime := c.state(request.a)
+	if completion.Err != nil || binding == nil || !binding.Valid() {
+		if binding != nil {
+			binding.Close()
+		}
+		if runtime.binding == binding && runtime.revision == request.revision &&
+			request.generation == c.generation && !runtime.revoked {
+			runtime.binding = nil
+			runtime.effective, runtime.description, runtime.lease = nil, "", nil
+			runtime.retry, runtime.state, runtime.lastResult = true, ResultError, ResultError
+			runtime.err = "The saved shortcut could not be restored; the active binding was disabled."
+		}
+		reason := "the binding was not restored"
+		if completion.Err != nil {
+			reason = completion.Err.Error()
+		}
+		c.fail("The saved shortcut remains unchanged, but its active trigger could not be restored. " +
+			"The binding was disabled: " + reason)
+		close(request.release)
+		return c.view()
+	}
+	if request.generation != c.generation || request.revision != runtime.revision ||
+		runtime.revoked || runtime.retry || c.suspended || runtime.binding != binding {
+		c.fail("The previous trigger was restored, but activation remains gated by the current shortcut state.")
+		close(request.release)
+		return c.view()
+	}
+	runtime.effective = request.oldEffective
+	if runtime.effective == nil {
+		runtime.effective = request.old.Preferred
+	}
+	runtime.state, runtime.lastResult, runtime.err = ResultActive, ResultActive, ""
+	runtime.lease = newActivationLease()
+	binding.Activate()
+	c.fail("The saved shortcut was not changed. The previous trigger was restored.")
+	close(request.release)
+	return c.view()
+}
+
 func (c *Controller) Complete(completion Completion) UISnapshot {
 	request, ok := c.pending[completion.RequestID]
 	if !ok {
@@ -248,10 +416,16 @@ func (c *Controller) Complete(completion Completion) UISnapshot {
 		return c.view()
 	}
 	delete(c.pending, completion.RequestID)
+	if request.compensation {
+		return c.completeCompensation(request, completion)
+	}
 	defer request.cancel()
 	stale := request.generation != c.generation || request.revision != c.state(request.a).revision ||
 		request.system && request.collection != c.revision ||
 		request.action == "apply" && !sameTarget(request.a, c.selectedTarget)
+	if request.reconfigure {
+		return c.completeReconfigured(request, completion, stale)
+	}
 	if stale {
 		if completion.Binding != nil {
 			completion.Binding.Close()

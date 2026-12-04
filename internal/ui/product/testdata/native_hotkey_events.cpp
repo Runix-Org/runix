@@ -14,10 +14,13 @@ extern "C" void runixHotkeyEvent(uintptr_t, uint64_t id, int kind, uint32_t reas
     observed.push_back({id, kind, reason, timestamp});
 }
 
+extern "C" int runixHotkeyActivationCurrent(uintptr_t, uint64_t) { return 1; }
+
 #include "../native_hotkey.cpp"
 
 int main() {
-    Native native{7};
+    Native native{};
+    native.handle = 7;
     Binding first{&native, 1, nullptr};
     Binding second{&native, 2, nullptr};
     native.bindings.emplace(first.id, &first);
@@ -44,7 +47,7 @@ int main() {
     pressed(&first, nullptr, 102, 0);
     assert(observed.size() == 6 && observed.back().id == first.id && observed.back().reason == 102);
     // Revoking one selected registration cannot disable another.
-    revoked(&second, nullptr, 3, "mock revoke");
+	revoked(&second, nullptr, "mock revoke");
     assert(observed.back().id == second.id && observed.back().kind == 3);
     released(&second, nullptr, 0, 0);
     pressed(&second, nullptr, 203, 0);

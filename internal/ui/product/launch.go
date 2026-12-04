@@ -16,12 +16,13 @@ import (
 
 // launchAdapter keeps Qt presentation and window policy outside the launch controller.
 type launchAdapter struct {
-	controller    *launchable.LaunchController
-	model         *qt.QAbstractListModel
-	notifications notifications.Publisher
-	commandGuard  func() bool
-	stopped       bool
-	value         struct {
+	controller       *launchable.LaunchController
+	model            *qt.QAbstractListModel
+	notifications    notifications.Publisher
+	commandGuard     func() bool
+	commandActivated func(string)
+	stopped          bool
+	value            struct {
 		Busy bool `json:"busy"`
 	}
 }
@@ -88,6 +89,7 @@ func installLaunch(
 		}
 		if !outcome.State.Busy {
 			a.commandGuard = nil
+			a.commandActivated = nil
 		}
 		a.value.Busy = outcome.State.Busy
 		if outcome.State.Phase == "failed" {

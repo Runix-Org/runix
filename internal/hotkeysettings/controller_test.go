@@ -17,16 +17,36 @@ type controllerSuite struct{ suite.Suite }
 func TestControllerSuite(t *testing.T) { suite.Run(t, new(controllerSuite)) }
 
 type testBinding struct {
-	id        uint64
-	valid     bool
-	closed    int
-	activated int
+	id                uint64
+	valid             bool
+	closed            int
+	activated         int
+	reconfigures      []Assignment
+	reconfigureErr    error
+	reconfigureErrors []error
+	afterReconfigure  func()
 }
 
 func (b *testBinding) ID() uint64  { return b.id }
 func (b *testBinding) Valid() bool { return b.valid }
 func (b *testBinding) Activate()   { b.activated++ }
 func (b *testBinding) Close()      { b.closed++; b.valid = false }
+
+func (b *testBinding) Reconfigure(ctx context.Context, assignment Assignment) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b.reconfigures = append(b.reconfigures, assignment)
+	if b.afterReconfigure != nil {
+		b.afterReconfigure()
+	}
+	if len(b.reconfigureErrors) > 0 {
+		err := b.reconfigureErrors[0]
+		b.reconfigureErrors = b.reconfigureErrors[1:]
+		return err
+	}
+	return b.reconfigureErr
+}
 
 type requestResult struct {
 	binding Binding
@@ -40,6 +60,7 @@ type testBackend struct {
 	requestAssignments []Assignment
 	afterRequest       func()
 	events             chan Event
+	atomicRebind       bool
 }
 
 func (b *testBackend) Request(ctx context.Context, assignment Assignment) (Binding, error) {
@@ -66,7 +87,7 @@ func (b *testBackend) Request(ctx context.Context, assignment Assignment) (Bindi
 func (b *testBackend) Capabilities() Capabilities {
 	return Capabilities{
 		Ownership: ApplicationManaged, Keyboard: true, PressRelease: true,
-		StructuredConflict: true, RecorderSuspends: true,
+		StructuredConflict: true, RecorderSuspends: true, AtomicRebind: b.atomicRebind,
 	}
 }
 
@@ -154,6 +175,110 @@ func (s *controllerSuite) TestBoundReplacementActivatesOnlyAfterCommit() {
 	s.Equal(1, old.closed)
 	s.Equal(1, replacement.activated)
 	s.Same(replacement, c.state(Assignment{Action: "toggle"}).binding)
+}
+
+func (s *controllerSuite) TestAtomicRebindUsesSameBindingAndDeniedKeepsOldState() {
+	c, backend := newTestController(s.T())
+	binding := &testBinding{id: 1, valid: true}
+	backend.atomicRebind = true
+	backend.results = append(backend.results, requestResult{binding: binding})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	runtime := c.state(Assignment{Action: "toggle"})
+	oldLease := runtime.lease
+	binding.reconfigureErr = errors.New("shortcut denied")
+	denied := saveCandidate(c, context.Background(), 'q')
+	s.False(denied.Completed)
+	s.Same(binding, c.state(Assignment{Action: "toggle"}).binding)
+	s.Equal(uint32('p'), denied.Saved.Preferred.Keyboard.Keysym)
+	s.Equal(1, len(binding.reconfigures))
+	s.Zero(binding.closed)
+	s.False(oldLease.valid.Load())
+	s.NotSame(oldLease, runtime.lease)
+	s.True(runtime.lease.valid.Load())
+	s.Equal(uint32('p'), runtime.effective.Keyboard.Keysym)
+	binding.reconfigureErr = nil
+	accepted := saveCandidate(c, context.Background(), 'q')
+	s.True(accepted.Completed)
+	s.Same(binding, c.state(Assignment{Action: "toggle"}).binding)
+	s.Equal(uint32('q'), accepted.Saved.Preferred.Keyboard.Keysym)
+	s.Equal(2, len(binding.reconfigures))
+	s.Equal(3, binding.activated)
+}
+
+func (s *controllerSuite) TestAtomicRebindCancellationCompensatesAcknowledgedChange() {
+	c, backend := newTestController(s.T())
+	binding := &testBinding{id: 1, valid: true}
+	backend.atomicRebind = true
+	backend.results = append(backend.results, requestResult{binding: binding})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	ctx, cancel := context.WithCancel(context.Background())
+	binding.afterReconfigure = cancel
+	result := saveCandidate(c, ctx, 'q')
+	s.False(result.Completed)
+	s.Equal(uint32('p'), result.Saved.Preferred.Keyboard.Keysym)
+	s.Same(binding, c.state(Assignment{Action: "toggle"}).binding)
+	s.Equal(uint32('q'), binding.reconfigures[0].Preferred.Keyboard.Keysym)
+	s.Contains(result.Error, "previous trigger was restored")
+	s.Equal(ResultActive, result.Targets[0].State)
+	s.Equal(uint32('p'), binding.reconfigures[1].Preferred.Keyboard.Keysym)
+	s.Zero(binding.closed)
+}
+
+func (s *controllerSuite) TestAtomicRebindCommittedDurabilityFailureKeepsNewTrigger() {
+	c, backend := newTestController(s.T())
+	binding := &testBinding{id: 1, valid: true}
+	backend.atomicRebind = true
+	backend.results = append(backend.results, requestResult{binding: binding})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	write := c.store.write
+	c.store.write = func(path string, data []byte) (bool, error) {
+		committed, err := write(path, data)
+		s.Require().NoError(err)
+		return committed, errors.New("directory sync failed")
+	}
+	result := saveCandidate(c, context.Background(), 'q')
+	s.True(result.Completed)
+	s.Equal(uint32('q'), result.Saved.Preferred.Keyboard.Keysym)
+	s.Equal(uint32('q'), c.state(Assignment{Action: "toggle"}).effective.Keyboard.Keysym)
+	s.Contains(result.Error, "saved, but durability")
+	s.Equal(1, len(binding.reconfigures))
+}
+
+func (s *controllerSuite) TestAtomicRebindSaveFailureCompensatesOldTrigger() {
+	c, backend := newTestController(s.T())
+	binding := &testBinding{id: 1, valid: true}
+	backend.atomicRebind = true
+	backend.results = append(backend.results, requestResult{binding: binding})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	c.store.write = func(string, []byte) (bool, error) { return false, errors.New("disk full") }
+	result := saveCandidate(c, context.Background(), 'q')
+	s.False(result.Completed)
+	s.Equal(uint32('p'), result.Saved.Preferred.Keyboard.Keysym)
+	s.Same(binding, c.state(Assignment{Action: "toggle"}).binding)
+	s.Equal(uint32('q'), binding.reconfigures[0].Preferred.Keyboard.Keysym)
+	s.Contains(result.Error, "previous trigger was restored")
+	s.Equal(ResultActive, result.Targets[0].State)
+	s.Equal(uint32('p'), binding.reconfigures[1].Preferred.Keyboard.Keysym)
+	s.Zero(binding.closed)
+}
+
+func (s *controllerSuite) TestAtomicRebindCompensationFailureDisablesBinding() {
+	c, backend := newTestController(s.T())
+	binding := &testBinding{id: 1, valid: true}
+	backend.atomicRebind = true
+	backend.results = append(backend.results, requestResult{binding: binding})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	c.store.write = func(string, []byte) (bool, error) { return false, errors.New("disk full") }
+	binding.reconfigureErrors = []error{nil, errors.New("restore denied")}
+	result := saveCandidate(c, context.Background(), 'q')
+	s.False(result.Completed)
+	s.Contains(result.Error, "active trigger could not be restored")
+	s.Contains(result.Error, "restore denied")
+	s.False(binding.Valid())
+	s.Equal(1, binding.closed)
+	s.True(c.state(Assignment{Action: "toggle"}).retry)
+	s.Equal(ResultError, result.Targets[0].State)
+	s.Equal(uint32('p'), result.Saved.Preferred.Keyboard.Keysym)
 }
 
 func (s *controllerSuite) TestDeniedAndStaleBindingsPreserveSavedIntent() {

@@ -1,4 +1,8 @@
 #include "native_hotkey.h"
+#include <QtCore/QEvent>
+#include <QtCore/QTimer>
+#include <QtCore/QPointer>
+#include "protocols/generated/xx-hotkey-v1-client-protocol.h"
 #include <QtGui/QGuiApplication>
 #include <QtGui/QWindow>
 #include <QtGui/qguiapplication_platform.h>
@@ -13,17 +17,6 @@
 extern "C" void runixHotkeyEvent(uintptr_t, uint64_t, int, uint32_t, const char *, uint32_t);
 
 namespace {
-// Minimal vicinae-hotkey-v1 wire definitions, wire-compatible with upstream and
-// Hyprland eb8bf9d6c7a105432829c8ed4d312368ac3b0ad0. See
-// data/licenses/notices/hotkey-protocol.txt for the vendored protocol notices.
-const wl_message hotkeyRequests[] = {{"destroy", "", nullptr}};
-const wl_message hotkeyEvents[] = {{"bound", "", nullptr}, {"denied", "us", nullptr},
-    {"revoked", "us", nullptr}, {"pressed", "uu", nullptr}, {"released", "uu", nullptr}};
-const wl_interface hotkeyInterface = {"vicinae_hotkey_v1", 1, 1, hotkeyRequests, 5, hotkeyEvents};
-const wl_interface *bindTypes[] = {&hotkeyInterface, nullptr, nullptr, &wl_seat_interface, nullptr, nullptr};
-const wl_message managerRequests[] = {{"destroy", "", nullptr}, {"bind", "nuu?oss", bindTypes}};
-const wl_interface managerInterface = {"vicinae_hotkey_manager_v1", 1, 2, managerRequests, 0, nullptr};
-
 const wl_interface *serialTypes[] = {nullptr, &wl_seat_interface};
 const wl_interface *surfaceTypes[] = {&wl_surface_interface};
 const wl_interface *activateTypes[] = {nullptr, &wl_surface_interface};
@@ -36,74 +29,102 @@ const wl_message activationRequests[] = {{"destroy", "", nullptr},
     {"get_activation_token", "n", tokenTypes}, {"activate", "so", activateTypes}};
 const wl_interface activationInterface = {"xdg_activation_v1", 1, 3, activationRequests, 0, nullptr};
 
+
+struct Activation;
 struct Native;
 struct Binding {
     Native *owner;
     uint64_t id;
-    wl_proxy *proxy;
+    xx_hotkey_v1 *proxy;
+    wl_seat *seat = nullptr;
     bool bound = false;
     bool pressed = false;
     bool selected = false;
 };
 struct Native {
+    QObject *lifetime = new QObject;
     uintptr_t handle;
     wl_display *display = nullptr;
     wl_registry *registry = nullptr;
     wl_callback *sync = nullptr;
-    wl_proxy *manager = nullptr;
+    xx_hotkey_manager_v1 *manager = nullptr;
     uint32_t managerName = 0;
     wl_seat *seat = nullptr;
     uint32_t seatName = 0;
+    std::unordered_map<uint32_t, uint32_t> seats;
     wl_keyboard *keyboard = nullptr;
     xkb_context *context = nullptr;
     xkb_keymap *keymap = nullptr;
     xkb_state *state = nullptr;
     wl_proxy *activation = nullptr;
-    wl_proxy *token = nullptr;
-    QMetaObject::Connection visibility;
-    std::string activationToken;
+    uint32_t activationName = 0;
+    std::unordered_map<uint64_t, Activation *> activations;
     std::unordered_map<uint64_t, Binding *> bindings;
 };
+struct Activation {
+    Native *owner;
+    uint64_t id;
+    bool serialBound = false;
+    wl_proxy *request = nullptr;
+    std::string token;
+    std::string objectName;
+    QPointer<QWindow> window;
+    QObject *exposureWatcher = nullptr;
+};
+void tryActivate(Activation *activation);
+struct ExposureWatcher final : QObject {
+    explicit ExposureWatcher(Activation *value, QObject *parent) : QObject(parent), activation(value) {}
+    bool eventFilter(QObject *, QEvent *event) override {
+        if (event->type() == QEvent::Expose || event->type() == QEvent::PlatformSurface)
+            tryActivate(activation);
+        return false;
+    }
+    Activation *activation;
+};
+void removeExposureWatcher(Activation *activation) {
+	if (!activation->exposureWatcher) return;
+	if (activation->window) activation->window->removeEventFilter(activation->exposureWatcher);
+	activation->exposureWatcher->deleteLater();
+	activation->exposureWatcher = nullptr;
+}
+void cancelActivation(Native *n, uint64_t id);
+void cancelSerialActivations(Native *n);
 void event(Native *n, uint64_t id, int kind, uint32_t reason = 0, const char *message = "", uint32_t timestamp = 0) {
     runixHotkeyEvent(n->handle, id, kind, reason, message, timestamp);
 }
-void bound(void *data, wl_proxy *) {
+void bound(void *data, xx_hotkey_v1 *) {
     auto *b = static_cast<Binding *>(data);
     b->bound = true;
+    b->pressed = false;
     event(b->owner, b->id, 1);
 }
-void denied(void *data, wl_proxy *, uint32_t reason, const char *message) {
+void denied(void *data, xx_hotkey_v1 *, uint32_t reason, const char *message) {
     auto *b = static_cast<Binding *>(data);
+    event(b->owner, b->id, 2, reason, message ? message : "");
+}
+void revoked(void *data, xx_hotkey_v1 *, const char *message) {
+    auto *b = static_cast<Binding *>(data);
+    Native *owner = b->owner;
+    uint64_t id = b->id;
     b->bound = false;
     b->selected = false;
-    event(b->owner, b->id, 2, reason, message);
+    b->pressed = false;
+    event(owner, id, 3, 0, message ? message : "");
+    if (b->proxy) runix_hotkey_close(owner, id);
 }
-void revoked(void *data, wl_proxy *, uint32_t reason, const char *message) {
-    auto *b = static_cast<Binding *>(data);
-    b->bound = false;
-    b->selected = false;
-    event(b->owner, b->id, 3, reason, message);
-}
-void pressed(void *data, wl_proxy *, uint32_t serial, uint32_t timestamp) {
+void pressed(void *data, xx_hotkey_v1 *, uint32_t serial, uint32_t timestamp) {
     auto *b = static_cast<Binding *>(data);
     if (!b->bound || b->pressed) return;
     b->pressed = true;
     if (b->selected) event(b->owner, b->id, 4, serial, "", timestamp);
 }
-void released(void *data, wl_proxy *, uint32_t serial, uint32_t timestamp) {
+void released(void *data, xx_hotkey_v1 *, uint32_t serial, uint32_t timestamp) {
     auto *b = static_cast<Binding *>(data);
     const bool held = b->pressed;
     b->pressed = false;
     if (held && b->bound && b->selected) event(b->owner, b->id, 5, serial, "", timestamp);
 }
-struct HotkeyListener {
-    void (*bound)(void *, wl_proxy *);
-    void (*denied)(void *, wl_proxy *, uint32_t, const char *);
-    void (*revoked)(void *, wl_proxy *, uint32_t, const char *);
-    void (*pressed)(void *, wl_proxy *, uint32_t, uint32_t);
-    void (*released)(void *, wl_proxy *, uint32_t, uint32_t);
-};
-const HotkeyListener hotkeyListener = {bound, denied, revoked, pressed, released};
+const xx_hotkey_v1_listener hotkeyListener = {bound, denied, revoked, pressed, released};
 
 void keymap(void *data, wl_keyboard *, uint32_t format, int32_t fd, uint32_t size) {
     auto *n = static_cast<Native *>(data);
@@ -151,40 +172,71 @@ void seatName(void *, wl_seat *, const char *) {}
 const wl_seat_listener seatListener = {capabilities, seatName};
 void global(void *data, wl_registry *registry, uint32_t name, const char *interface, uint32_t version) {
     auto *n = static_cast<Native *>(data);
-    if (!n->manager && std::strcmp(interface, managerInterface.name) == 0) {
-        n->manager = static_cast<wl_proxy *>(wl_registry_bind(registry, name, &managerInterface, 1));
+    if (!n->manager && std::strcmp(interface, "xx_hotkey_manager_v1") == 0) {
+        n->manager = static_cast<xx_hotkey_manager_v1 *>(wl_registry_bind(
+            registry, name, &xx_hotkey_manager_v1_interface, 1));
         n->managerName = name;
-        if (!n->sync) event(n, 0, 0, 1);
-    } else if (!n->seat && std::strcmp(interface, "wl_seat") == 0 && version >= 5) {
-        n->seat = static_cast<wl_seat *>(wl_registry_bind(registry, name, &wl_seat_interface, 5));
-        n->seatName = name;
-        wl_seat_add_listener(n->seat, &seatListener, n);
+        xx_hotkey_manager_v1_set_app_id(n->manager, "runix");
+        if (!n->sync) event(n, 0, 0, n->seat ? 1 : 0);
+    } else if (std::strcmp(interface, "wl_seat") == 0) {
+        const auto inserted = n->seats.emplace(name, version).second;
+        if (inserted && n->seats.size() != 1) cancelSerialActivations(n);
+        if (!n->seat && version >= 5) {
+            n->seat = static_cast<wl_seat *>(wl_registry_bind(registry, name, &wl_seat_interface, 5));
+            n->seatName = name;
+            wl_seat_add_listener(n->seat, &seatListener, n);
+        }
+        if (!n->sync) event(n, 0, 0, n->manager && n->seat ? 1 : 0);
     } else if (!n->activation && std::strcmp(interface, activationInterface.name) == 0) {
         n->activation = static_cast<wl_proxy *>(wl_registry_bind(registry, name, &activationInterface, 1));
-    }
+        n->activationName = name;
+}
 }
 void globalRemove(void *data, wl_registry *, uint32_t name) {
     auto *n = static_cast<Native *>(data);
     if (name == n->managerName) {
-        for (auto &item : n->bindings) {
-            item.second->bound = false;
-            item.second->selected = false;
-        }
-        wl_proxy_marshal_flags(n->manager, 0, nullptr, 1, WL_MARSHAL_FLAG_DESTROY);
+        while (!n->bindings.empty()) runix_hotkey_close(n, n->bindings.begin()->first);
+        xx_hotkey_manager_v1_destroy(n->manager);
         n->manager = nullptr;
         n->managerName = 0;
         event(n, 0, 0, 0);
     }
-    if (name == n->seatName) {
-        if (n->keyboard) wl_keyboard_release(n->keyboard);
-        n->keyboard = nullptr;
-        wl_seat_release(n->seat);
-        n->seat = nullptr;
-        n->seatName = 0;
-        if (n->state) xkb_state_unref(n->state);
-        if (n->keymap) xkb_keymap_unref(n->keymap);
-        n->state = nullptr;
-        n->keymap = nullptr;
+    auto seat = n->seats.find(name);
+    if (seat != n->seats.end()) {
+        n->seats.erase(seat);
+        cancelSerialActivations(n);
+        if (name == n->seatName) {
+            while (!n->bindings.empty()) {
+                auto *b = n->bindings.begin()->second;
+                event(n, b->id, 3, 0, "The keyboard seat was removed.");
+                runix_hotkey_close(n, b->id);
+            }
+            if (n->keyboard) wl_keyboard_release(n->keyboard);
+            n->keyboard = nullptr;
+            wl_seat_release(n->seat);
+            n->seat = nullptr;
+            n->seatName = 0;
+            if (n->state) xkb_state_unref(n->state);
+            if (n->keymap) xkb_keymap_unref(n->keymap);
+            n->state = nullptr;
+            n->keymap = nullptr;
+            if (n->seats.size() == 1) {
+                const auto remaining = *n->seats.begin();
+                if (remaining.second >= 5) {
+                    n->seat = static_cast<wl_seat *>(wl_registry_bind(
+                        n->registry, remaining.first, &wl_seat_interface, 5));
+                    n->seatName = remaining.first;
+                    wl_seat_add_listener(n->seat, &seatListener, n);
+                }
+            }
+            event(n, 0, 0, n->manager && n->seat ? 1 : 0);
+        }
+    }
+    if (name == n->activationName) {
+        while (!n->activations.empty()) cancelActivation(n, n->activations.begin()->first);
+        if (n->activation) wl_proxy_marshal_flags(n->activation, 0, nullptr, 1, WL_MARSHAL_FLAG_DESTROY);
+        n->activation = nullptr;
+        n->activationName = 0;
     }
 }
 const wl_registry_listener registryListener = {global, globalRemove};
@@ -192,38 +244,81 @@ void ready(void *data, wl_callback *callback, uint32_t) {
     auto *n = static_cast<Native *>(data);
     wl_callback_destroy(callback);
     n->sync = nullptr;
-    event(n, 0, 0, n->manager ? 1 : 0);
+    event(n, 0, 0, n->manager && n->seat ? 1 : 0);
 }
 const wl_callback_listener syncListener = {ready};
-void activateWindow(Native *n, QWindow *window) {
-    if (!n->activation || n->activationToken.empty() || !window->isVisible()) return;
+void cancelActivation(Native *n, uint64_t id) {
+    auto it = n->activations.find(id);
+    if (it == n->activations.end()) return;
+    auto *activation = it->second;
+    removeExposureWatcher(activation);
+    if (activation->request)
+        wl_proxy_marshal_flags(activation->request, 4, nullptr, 1, WL_MARSHAL_FLAG_DESTROY);
+    n->activations.erase(it);
+    delete activation;
+}
+void cancelSerialActivations(Native *n) {
+    for (auto item = n->activations.begin(); item != n->activations.end();) {
+        const uint64_t id = item->first;
+        if (item->second->serialBound) {
+            ++item;
+            cancelActivation(n, id);
+        } else {
+            ++item;
+        }
+    }
+}
+void tryActivate(Activation *activation) {
+    auto *n = activation->owner;
+    if (!runixHotkeyActivationCurrent(n->handle, activation->id)) {
+        cancelActivation(n, activation->id);
+        return;
+    }
+    if (activation->token.empty() || activation->objectName.empty()) return;
+    QWindow *window = activation->window;
+    if (!window) {
+        for (QWindow *candidate : QGuiApplication::topLevelWindows()) {
+            if (candidate->objectName() == QString::fromUtf8(activation->objectName.c_str())) {
+                window = candidate;
+                activation->window = candidate;
+                break;
+            }
+        }
+    }
+    if (!window) return;
+    if (!window->isExposed()) {
+        if (!activation->exposureWatcher) {
+            auto *watcher = new ExposureWatcher(activation, n->lifetime);
+            activation->exposureWatcher = watcher;
+            window->installEventFilter(watcher);
+        }
+        return;
+    }
+    removeExposureWatcher(activation);
     auto *surface = reinterpret_cast<wl_surface *>(window->winId());
     if (!surface) return;
-    wl_proxy_marshal_flags(n->activation, 2, nullptr, 1, 0, n->activationToken.c_str(), surface);
-    n->activationToken.clear();
-    QObject::disconnect(n->visibility);
+    if (!runixHotkeyActivationCurrent(n->handle, activation->id)) {
+        cancelActivation(n, activation->id);
+        return;
+    }
+    wl_proxy_marshal_flags(n->activation, 2, nullptr, 1, 0, activation->token.c_str(), surface);
     wl_display_flush(n->display);
+    cancelActivation(n, activation->id);
 }
 void tokenDone(void *data, wl_proxy *token, const char *value) {
-    auto *n = static_cast<Native *>(data);
-    n->activationToken = value;
+    auto *activation = static_cast<Activation *>(data);
+    activation->token = value ? value : "";
     wl_proxy_marshal_flags(token, 4, nullptr, 1, WL_MARSHAL_FLAG_DESTROY);
-    n->token = nullptr;
-    QObject::disconnect(n->visibility);
-    for (QWindow *window : QGuiApplication::topLevelWindows()) {
-        if (window->type() != Qt::Window || window->objectName() != QStringLiteral("runix-policy-window")) continue;
-        if (window->isVisible()) activateWindow(n, window);
-        else n->visibility = QObject::connect(window, &QWindow::visibleChanged, window,
-            [n, window](bool visible) { if (visible) activateWindow(n, window); });
-        break;
-    }
+    activation->request = nullptr;
+    tryActivate(activation);
 }
 struct TokenListener { void (*done)(void *, wl_proxy *, const char *); };
 const TokenListener tokenListener = {tokenDone};
 } // namespace
 
 void *runix_hotkey_new(uintptr_t handle) {
-    auto *n = new Native{handle};
+    auto *n = new Native{};
+    n->handle = handle;
     auto *native = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();
     if (!native) { event(n, 0, 0, 0); return n; }
     n->display = native->display();
@@ -237,13 +332,28 @@ void *runix_hotkey_new(uintptr_t handle) {
 }
 int runix_hotkey_bind(void *value, uint64_t id, uint32_t keysym, uint32_t modifiers, const char *description) {
     auto *n = static_cast<Native *>(value);
-    if (!n->manager || n->bindings.count(id)) return 0;
-    auto *proxy = wl_proxy_marshal_flags(n->manager, 1, &hotkeyInterface, 1, 0,
-        nullptr, keysym, modifiers, nullptr, "runix", description);
+    if (!n->manager || !n->seat || !keysym || (modifiers & ~15u) || n->bindings.count(id)) return 0;
+    auto *proxy = xx_hotkey_manager_v1_create_hotkey(n->manager);
     if (!proxy) return 0;
-    auto *b = new Binding{n, id, proxy};
+    auto *b = new Binding{n, id, proxy, n->seat};
     n->bindings.emplace(id, b);
-    wl_proxy_add_listener(proxy, reinterpret_cast<void (**)(void)>(const_cast<HotkeyListener *>(&hotkeyListener)), b);
+    xx_hotkey_v1_add_listener(proxy, &hotkeyListener, b);
+    xx_hotkey_v1_set_description(proxy, description);
+    xx_hotkey_v1_set_seat(proxy, n->seat);
+    xx_hotkey_v1_set_key_trigger(proxy, keysym, modifiers);
+    xx_hotkey_v1_commit(proxy);
+    wl_display_flush(n->display);
+    return 1;
+}
+int runix_hotkey_reconfigure(void *value, uint64_t id, uint32_t keysym, uint32_t modifiers, const char *description) {
+    auto *n = static_cast<Native *>(value);
+    auto item = n->bindings.find(id);
+    if (item == n->bindings.end() || !item->second->bound || !keysym || (modifiers & ~15u)) return 0;
+    auto *b = item->second;
+    xx_hotkey_v1_set_description(b->proxy, description);
+    xx_hotkey_v1_set_seat(b->proxy, b->seat);
+    xx_hotkey_v1_set_key_trigger(b->proxy, keysym, modifiers);
+    xx_hotkey_v1_commit(b->proxy);
     wl_display_flush(n->display);
     return 1;
 }
@@ -254,7 +364,7 @@ void runix_hotkey_close(void *value, uint64_t id) {
     auto *b = item->second;
     b->selected = false;
     b->bound = false;
-    wl_proxy_marshal_flags(b->proxy, 0, nullptr, 1, WL_MARSHAL_FLAG_DESTROY);
+    xx_hotkey_v1_destroy(b->proxy);
     n->bindings.erase(item);
     delete b;
     wl_display_flush(n->display);
@@ -273,33 +383,55 @@ uint32_t runix_hotkey_symbol(void *value, uint32_t scan) {
     int count = xkb_keymap_key_get_syms_by_level(n->keymap, scan, layout, 0, &symbols);
     return count == 1 ? symbols[0] : XKB_KEY_NoSymbol;
 }
-void runix_hotkey_activate(void *value, uint32_t serial) {
+int runix_hotkey_activation_prepare(void *value, uint64_t id, uint32_t serial, const char *app_id) {
     auto *n = static_cast<Native *>(value);
-    auto *native = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();
-    if (!n->activation || !native || !native->seat()) return;
-    if (n->token) wl_proxy_marshal_flags(n->token, 4, nullptr, 1, WL_MARSHAL_FLAG_DESTROY);
-    n->token = nullptr;
-    QObject::disconnect(n->visibility);
-    n->activationToken.clear();
-    // The serialized launcher toggle is queued but has not run on Qt yet. Only
-    // its window may consume this token; an open Settings window is independent.
-    for (QWindow *window : QGuiApplication::topLevelWindows())
-        if (window->objectName() == QStringLiteral("runix-policy-window") && window->isVisible()) return;
-    n->token = wl_proxy_marshal_flags(n->activation, 1, &tokenInterface, 1, 0, nullptr);
-    wl_proxy_add_listener(n->token, reinterpret_cast<void (**)(void)>(const_cast<TokenListener *>(&tokenListener)), n);
-    wl_proxy_marshal_flags(n->token, 0, nullptr, 1, 0, serial, native->seat());
-    wl_proxy_marshal_flags(n->token, 1, nullptr, 1, 0, "runix");
-    wl_proxy_marshal_flags(n->token, 3, nullptr, 1, 0);
+    if (!n->activation || !n->seat || n->seats.size() != 1 || !id || !app_id || !*app_id || n->activations.count(id)) return 0;
+    auto *activation = new Activation{n, id};
+    activation->serialBound = true;
+    activation->request = wl_proxy_marshal_flags(n->activation, 1, &tokenInterface, 1, 0, nullptr);
+    if (!activation->request) { delete activation; return 0; }
+    n->activations.emplace(id, activation);
+    QTimer::singleShot(2000, n->lifetime, [n, id]() { cancelActivation(n, id); });
+    wl_proxy_add_listener(activation->request,
+        reinterpret_cast<void (**)(void)>(const_cast<TokenListener *>(&tokenListener)), activation);
+    wl_proxy_marshal_flags(activation->request, 0, nullptr, 1, 0, serial, n->seat);
+    wl_proxy_marshal_flags(activation->request, 1, nullptr, 1, 0, app_id);
+    wl_proxy_marshal_flags(activation->request, 3, nullptr, 1, 0);
     wl_display_flush(n->display);
+    return 1;
+}
+int runix_hotkey_activation_external(void *value, uint64_t id, const char *token) {
+    auto *n = static_cast<Native *>(value);
+    if (!n->activation || !id || !token || !*token || n->activations.count(id)) return 0;
+    auto *activation = new Activation{n, id};
+    activation->token = token;
+    n->activations.emplace(id, activation);
+    QTimer::singleShot(2000, n->lifetime, [n, id]() { cancelActivation(n, id); });
+    return 1;
+}
+int runix_hotkey_activation_target(void *value, uint64_t id, const char *object_name) {
+    auto *n = static_cast<Native *>(value);
+    auto item = n->activations.find(id);
+    if (item == n->activations.end() || !object_name || !*object_name) return 0;
+    auto *activation = item->second;
+    removeExposureWatcher(activation);
+    activation->window.clear();
+    activation->objectName = object_name;
+    tryActivate(item->second);
+    return 1;
+}
+void runix_hotkey_activation_cancel(void *value, uint64_t id) {
+    cancelActivation(static_cast<Native *>(value), id);
 }
 void runix_hotkey_delete(void *value) {
     auto *n = static_cast<Native *>(value);
-    QObject::disconnect(n->visibility);
+    while (!n->activations.empty()) cancelActivation(n, n->activations.begin()->first);
+    delete n->lifetime;
+    n->lifetime = nullptr;
     while (!n->bindings.empty()) runix_hotkey_close(n, n->bindings.begin()->first);
     if (n->sync) wl_callback_destroy(n->sync);
-    if (n->token) wl_proxy_marshal_flags(n->token, 4, nullptr, 1, WL_MARSHAL_FLAG_DESTROY);
     if (n->activation) wl_proxy_marshal_flags(n->activation, 0, nullptr, 1, WL_MARSHAL_FLAG_DESTROY);
-    if (n->manager) wl_proxy_marshal_flags(n->manager, 0, nullptr, 1, WL_MARSHAL_FLAG_DESTROY);
+    if (n->manager) xx_hotkey_manager_v1_destroy(n->manager);
     if (n->keyboard) wl_keyboard_release(n->keyboard);
     if (n->seat) wl_seat_release(n->seat);
     if (n->state) xkb_state_unref(n->state);

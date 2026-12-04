@@ -62,7 +62,7 @@ type shortcutAdapter struct {
 }
 
 func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQmlApplicationEngine,
-	hidden bool, dispatch func(hotkeysettings.Assignment, uint32, func() bool),
+	hidden bool, dispatch func(hotkeysettings.Assignment, hotkeysettings.ActivationContext, func() bool),
 	publisher notifications.Publisher, decisions *confirmation.Service, catalog func() *launchable.Catalog,
 ) *shortcutAdapter {
 	a := &shortcutAdapter{
@@ -176,7 +176,7 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 			}
 			mainthread.Start(func() {
 				if !a.stopped && current() {
-					dispatch(assignment, activation.Serial, current)
+					dispatch(assignment, activation, current)
 				}
 			})
 		})
@@ -589,10 +589,4 @@ func (a *shortcutAdapter) stop(app *qt.QApplication) {
 	a.native.stop()
 	a.handle.Delete()
 	<-a.done
-}
-
-func (a *shortcutAdapter) activate(serial uint32) {
-	if !a.stopped {
-		C.runix_hotkey_activate(a.native.pointer, C.uint32_t(serial))
-	}
 }
