@@ -31,6 +31,41 @@ ScrollView {
     readonly property var selectedControl: controls[selectedID]
     property int activationCount: 0
     property var activeChoice: null
+    property string markdownLink: ""
+    readonly property string markdownSample: "# Markdown — Заметка 👋\n\n"
+        + "A **bold** word, *emphasis*, ~~removed~~ and `inline code`.\n\n"
+        + "This paragraph checks wrapping in a narrow editor and preview without changing the source; "
+        + "русский текст and emoji 👋 remain readable when the available line width changes.\n\n"
+        + "> A quote with a [safe link](https://example.com/markdown).\n\n"
+        + "- [x] Finished task\n- [ ] Next task\n\n"
+        + "| Name | Value |\n| --- | --- |\n| Русский | Emoji 👋 |\n\n"
+        + "```go\n// Source stays unchanged\nfmt.Println(\"hello\")\n"
+        + "// This deliberately long code line checks that narrow previews wrap readable code "
+        + "without losing the end of the line or changing the authoritative Markdown source.\n```\n\n"
+        + "![Private image](file:///private/image.png)\n\n<script>blocked()</script>"
+    function openMarkdownLink(url) {
+        gallery.markdownLink = url
+        const bridge = markdownLinks.objectAt(0)
+        if (bridge) bridge.open(url)
+    }
+    Instantiator {
+        id: markdownLinks
+        model: detailState
+        delegate: QtObject {
+            required property var model
+            function open(url) { model.command = JSON.stringify({op: "link", url: url}) }
+        }
+    }
+    function markdownLinkBounds() {
+        const editor = markdownEditor.item
+        if (!editor || !editor.preview || !editor.previewView) return null
+        const field = editor.previewView.document
+        const position = field.getText(0, field.length).indexOf("safe link")
+        if (position < 0) return null
+        const rect = field.positionToRectangle(position)
+        const origin = field.mapToItem(gallery.Window.window.contentItem, rect.x, rect.y)
+        return {x: origin.x, y: origin.y, width: 40, height: rect.height}
+    }
     function choiceIsComposing() {
         return activeChoice && activeChoice.opened && activeChoice.searchFieldItem.inputMethodComposing
     }
@@ -84,6 +119,7 @@ ScrollView {
     onVisibleChanged: if (!visible) clearPassword()
     function reveal(item) {
         if (item === sourceEditor.item) item = sourceScroll
+        if (markdownEditor.item && item === markdownEditor.item.sourceEditor) item = markdownEditor
         const view = contentItem
         const y = item.mapToItem(galleryContent, 0, 0).y + galleryContent.y
         const maximum = Math.max(0, contentHeight - availableHeight)
@@ -143,6 +179,42 @@ ScrollView {
         y: 4
         width: Math.max(0, gallery.availableWidth - 8)
         spacing: runixControlStyle.spacing
+        Label { text: "Shared Markdown source and safe preview"; font.bold: true }
+        Loader {
+            id: markdownEditor
+            Layout.fillWidth: true
+            Layout.preferredHeight: 300
+            sourceComponent: runixMarkdownEditorComponent
+            onLoaded: {
+                item.text = gallery.markdownSample
+                item.sourceEditor.Accessible.name = "Markdown source"
+                item.linkActivated.connect(gallery.openMarkdownLink)
+            }
+        }
+        Loader {
+            id: markdownMode
+            sourceComponent: runixButtonComponent
+            onLoaded: {
+                item.text = Qt.binding(function() {
+                    return markdownEditor.item && markdownEditor.item.preview ? "Edit source" : "Preview"
+                })
+                item.focusPolicy = Qt.TabFocus
+                item.clicked.connect(function() {
+                    markdownEditor.item.preview = !markdownEditor.item.preview
+                })
+            }
+        }
+        Label { text: "Independent read-only Markdown view" }
+        Loader {
+            id: markdownView
+            Layout.fillWidth: true
+            Layout.preferredHeight: 260
+            sourceComponent: runixMarkdownViewComponent
+            onLoaded: {
+                item.text = gallery.markdownSample
+                item.linkActivated.connect(gallery.openMarkdownLink)
+            }
+        }
         Label { text: "Translation choice laboratory"; font.bold: true }
         Label {
             Layout.fillWidth: true
@@ -883,6 +955,8 @@ ScrollView {
     }
     Component.onCompleted: {
         const entries = [
+            ["gallery-markdown", markdownEditor.item.sourceEditor, "multiline", "Markdown source", false],
+            ["gallery-markdown-preview", markdownEditor.item.previewView, "status", "Markdown editor preview", false],
             ["gallery-search", searchField, "textbox", "Search", false],
             ["gallery-text", plainField, "textbox", "Text", false],
             ["gallery-password", passwordField, "password", "Password", true],
@@ -961,6 +1035,27 @@ ScrollView {
                         return {focused: control.activeFocus}
                 }
                 return typeof control.inspect === "function" ? control.inspect() : gallery.inspect(control)
+            }
+            if (entry[0] === "gallery-markdown") {
+                semanticDebug.controls[entry[0]].readValue = function() {
+                    return gallery.visible ? control.text.slice(0, 2048) : ""
+                }
+                semanticDebug.controls[entry[0]].inspect = function() {
+                    if (!gallery.visible) return {focused: control.activeFocus}
+                    return {text: control.text.slice(0, 2048), text_length: control.length, focused: control.activeFocus,
+                        selection_start: control.selectionStart, selection_end: control.selectionEnd,
+                        cursor_position: control.cursorPosition, can_undo: control.canUndo,
+                        can_redo: control.canRedo, preview: markdownEditor.item.preview,
+                        last_link: gallery.markdownLink, link_bounds: gallery.markdownLinkBounds()}
+                }
+            }
+            if (entry[0] === "gallery-markdown-preview") {
+                semanticDebug.controls[entry[0]].actions = ["scroll"]
+                semanticDebug.controls[entry[0]].scroll = function(value) {
+                    if (value !== "top" && value !== "bottom") return false
+                    control.contentY = value === "top" ? 0 : Math.max(0, control.contentHeight - control.height)
+                    return true
+                }
             }
             if (entry[0] === "gallery-translation-source") {
                 semanticDebug.controls[entry[0]].inspect = function() {

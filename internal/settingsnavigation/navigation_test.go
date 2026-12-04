@@ -25,6 +25,7 @@ func (s *NavigationSuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonym
 	s.Equal(Route{Page: General, Anchor: "formatting-locale"}, Search("format locale")[0].Route)
 	s.Equal(Route{Page: General, Anchor: "formatting-locale"}, Search("локаль формат")[0].Route)
 	s.Equal(Route{Page: Appearance, Anchor: "interface-scale"}, Search("restart required")[0].Route)
+	s.Equal(Route{Page: Appearance, Anchor: "tray-icon-color"}, Search("tray icon color")[0].Route)
 	s.Equal(Route{Page: Shortcut, Anchor: "toggle-shortcut"}, Search("check again")[0].Route)
 	s.Equal(Route{Page: Shortcut, Anchor: "toggle-shortcut"}, Search("remove shortcut")[0].Route)
 	s.Contains(Search("check secret storage"), SearchResult{

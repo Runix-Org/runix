@@ -3,6 +3,7 @@ Type=Application
 Name=runix
 Comment=Search and open installed applications
 Exec=runix
+Icon=runix
 Terminal=false
 Categories=Utility;
 StartupWMClass=runix

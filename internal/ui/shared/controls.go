@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"runtime"
 
+	"runix/data/branding"
 	"runix/data/icons"
+	markdownui "runix/internal/ui/markdown"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
@@ -16,7 +18,11 @@ var controls embed.FS
 
 // Install exposes the shared native controls to one engine. The engine owns all Qt resources.
 func Install(engine *qml.QQmlApplicationEngine) error {
+	if err := markdownui.Install(engine); err != nil {
+		return err
+	}
 	assets := icons.Assets()
+	assets["runix"] = branding.Symbol
 	values := make(map[string]qt.QVariant, len(assets))
 	for name, svg := range assets {
 		value := qt.NewQVariant14(svg)
@@ -61,6 +67,8 @@ func Install(engine *qml.QQmlApplicationEngine) error {
 		{"CalculatorCard", "runixCalculatorCardComponent"},
 		{"ConfirmationDialog", "runixConfirmationDialogComponent"},
 		{"EmptyState", "runixEmptyStateComponent"},
+		{"MarkdownView", "runixMarkdownViewComponent"},
+		{"MarkdownEditor", "runixMarkdownEditorComponent"},
 	}
 	for _, resource := range resources {
 		document, err := controls.ReadFile(resource.name + ".qml")

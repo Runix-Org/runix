@@ -53,6 +53,9 @@ install: build-release
     set -eu
     install -Dm755 runix "$HOME/.config/bin/runix"
     install -Dm644 data/runix.desktop "$HOME/.local/share/applications/runix.desktop"
+    install -Dm644 data/branding/runix.svg "$HOME/.local/share/icons/hicolor/scalable/apps/runix.svg"
+    # Standalone SVG does not inherit the application's theme foreground.
+    sed 's/currentColor/#168D7D/g' data/branding/runix.svg > "$HOME/.local/share/icons/hicolor/scalable/apps/runix.svg"
     awk '
         /^Exec=/ {
             path = ENVIRON["HOME"] "/.config/bin/runix"

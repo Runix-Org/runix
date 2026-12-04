@@ -62,8 +62,10 @@ QtObject {
         if (!window)
             return fail("destroyed", "The laboratory window is unavailable")
         if (request.op === "snapshot") {
+            if (request.target && !Object.prototype.hasOwnProperty.call(controls, request.target))
+                return fail("unknown_id", "No control has this semantic ID")
             const items = []
-            for (const id of Object.keys(controls))
+            for (const id of request.target ? [request.target] : Object.keys(controls))
                 items.push(describe(id, controls[id]))
             const snapshot = {window: {id: windowID, title: window.title, visible: window.visible,
                                      active: window.active, width: window.width, height: window.height,

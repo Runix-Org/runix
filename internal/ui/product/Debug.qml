@@ -159,6 +159,8 @@ Item {
         if (!control("settings-interface-scale")) return
         const scale = register("settings-interface-scale", "combobox", "Interface scale", ["focus"])
         scale.readValue = function() { return control("settings-interface-scale").displayText }
+        const tray = register("settings-tray-icon-color", "combobox", "Tray icon color", ["focus"])
+        tray.readValue = function() { return control("settings-tray-icon-color").displayText }
         registerFooterControls()
         register("appearance-import-json", "textbox", "Original JSON", ["focus", "replace", "select"])
         register("appearance-import-file", "textbox", "Local JSON file path", ["focus", "replace", "select"])
@@ -303,6 +305,7 @@ Item {
         function onItemChanged() {
             if (!appearanceChanges.target.item) {
                 delete semanticDebug.controls["settings-interface-scale"]
+                delete semanticDebug.controls["settings-tray-icon-color"]
                 delete semanticDebug.controls["settings-scale-restart"]
                 delete semanticDebug.controls["appearance-import-json"]
                 delete semanticDebug.controls["appearance-import-file"]

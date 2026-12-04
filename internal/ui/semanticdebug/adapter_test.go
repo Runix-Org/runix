@@ -37,9 +37,11 @@ Window {
     width: 400
     height: 200
     TextInput { id: query; width: 200; height: 40; text: "initial" }
+    TextInput { id: bulk; text: "private".repeat(12000) }
     Component.onCompleted: {
         semanticDebug.window = window
         semanticDebug.registerControl("query", query, "textbox", "Query", ["replace"], null, false)
+        semanticDebug.registerControl("bulk", bulk, "textbox", "Unrelated large field", [], null, false)
     }
 }`))
 	s.Require().Len(engine.RootObjects(), 1)
@@ -64,7 +66,7 @@ func exerciseGarbageCollection(ctx context.Context, adapter *Adapter) error {
 			return fmt.Errorf("replace query: %s", failure.Message)
 		}
 		runtime.GC() // Previously, MIQT's finalizer deleted an already freed QVariant here.
-		data, failure := adapter.Handle(ctx, uidebug.Request{Version: 1, Op: "snapshot"})
+		data, failure := adapter.Handle(ctx, uidebug.Request{Version: 1, Op: "snapshot", Target: "query"})
 		if failure != nil {
 			return fmt.Errorf("snapshot after GC: %s", failure.Message)
 		}

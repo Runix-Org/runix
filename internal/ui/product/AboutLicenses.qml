@@ -151,6 +151,25 @@ Item {
             id: content
             width: scroller.availableWidth
             spacing: runixControlStyle.formRowSpacing
+            RowLayout {
+                visible: !root.route.object
+                Layout.fillWidth: true
+                spacing: runixControlStyle.spacing
+                Loader {
+                    sourceComponent: runixIconComponent
+                    onLoaded: {
+                        item.source = "runix-icon:runix"
+                        item.size = runixControlStyle.headingSize * 2
+                        item.color = runixControlStyle.icon
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: "Runix"
+                    font.pixelSize: runixControlStyle.headingSize
+                    color: runixControlStyle.text
+                }
+            }
             NavigationRow {
                 visible: !root.route.object
                 label: "Third-party licenses"

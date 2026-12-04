@@ -131,6 +131,13 @@ var settings = []Setting{
 		Keywords: []string{"contrast", "контраст"}, Route: Route{Page: Appearance, Anchor: "improve-contrast"},
 	},
 	{
+		ID: "tray-icon-color", Label: "Tray icon color",
+		Description: "Choose the color style for the runix tray icon",
+		Category:    "Appearance",
+		Keywords:    []string{"tray", "icon", "color", "monochrome", "system tray", "панель", "значок", "цвет"},
+		Route:       Route{Page: Appearance, Anchor: "tray-icon-color"},
+	},
+	{
 		ID: "import-theme", Label: "Import theme",
 		Description: "Add original theme JSON to the theme library", Category: "Appearance",
 		Keywords: []string{"import", "импорт"}, Route: Route{Page: Appearance, Anchor: "import-theme"},

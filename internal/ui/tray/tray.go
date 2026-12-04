@@ -4,9 +4,8 @@ package tray
 import (
 	"fmt"
 	"os"
-	"runtime"
 
-	icondata "runix/data/icons"
+	"runix/internal/ui/branding"
 
 	qt "github.com/mappu/miqt/qt6"
 )
@@ -15,31 +14,53 @@ import (
 // Request must submit launcher work without blocking the GUI thread.
 // Call the returned cleanup on the GUI thread before destroying the application.
 func Install(request func(string) bool) func() {
-	return install(request, "runix UI lab", "toggle", []menuAction{
+	return register(request, "runix UI lab", "toggle", []menuAction{
 		{"Show", "show"}, {"Hide", "hide"}, {"Show / Hide", "toggle"},
-	})
+	}, "#65D8BF").Close
 }
 
-// InstallProduct installs the product's Show/Quit menu with click-to-show activation.
-// It has the same GUI-thread and cleanup requirements as Install.
-func InstallProduct(request func(string) bool) func() {
-	return install(request, "runix", "show", []menuAction{{"Show", "show"}})
+// Registration owns a native tray entry and its menu on the GUI thread.
+type Registration struct {
+	entry *qt.QSystemTrayIcon
+	menu  *qt.QMenu
+	color string
+}
+
+// NewProduct installs the product tray with its persisted fixed icon color.
+func NewProduct(request func(string) bool, color string) *Registration {
+	return register(request, "runix", "show", []menuAction{{"Show", "show"}}, color)
+}
+
+// SetColor updates the existing tray registration without replacing its menu.
+func (r *Registration) SetColor(color string) {
+	if r.entry == nil || r.color == color {
+		return
+	}
+	icon := branding.NewIcon(color)
+	r.entry.SetIcon(icon)
+	icon.Delete()
+	r.color = color
+}
+
+// Close unregisters the tray. Repeated calls are harmless.
+func (r *Registration) Close() {
+	if r.entry == nil {
+		return
+	}
+	r.entry.Hide()
+	r.entry.Delete()
+	r.menu.Delete()
+	r.entry = nil
 }
 
 type menuAction struct{ label, command string }
 
-func install(request func(string) bool, tooltip, clickCommand string, actions []menuAction) func() {
-	// This transparent raster is derived from the bundled Lucide app-window SVG.
-	pixmap := qt.NewQPixmap()
-	runtime.SetFinalizer(pixmap, nil)
-	if !pixmap.LoadFromData4(icondata.AppWindowPNG(), "PNG") {
-		pixmap.Delete()
-		panic("bundled tray icon could not be decoded")
-	}
-	icon := qt.NewQIcon2(pixmap)
+func register(request func(string) bool, tooltip, clickCommand string, actions []menuAction,
+	color string,
+) *Registration {
+	icon := branding.NewIcon(color)
 	entry := qt.NewQSystemTrayIcon2(icon)
 	icon.Delete()
-	pixmap.Delete()
 	menu := qt.NewQMenu2()
 	for _, action := range actions {
 		menu.AddActionWithText(action.label).OnTriggered(func() {
@@ -63,13 +84,5 @@ func install(request func(string) bool, tooltip, clickCommand string, actions []
 		fmt.Fprintln(os.Stderr, "The system tray is not available. Use the activation socket to show the window.")
 	}
 	entry.Show()
-	return func() {
-		if entry == nil {
-			return
-		}
-		entry.Hide()
-		entry.Delete()
-		menu.Delete()
-		entry = nil
-	}
+	return &Registration{entry: entry, menu: menu, color: color}
 }

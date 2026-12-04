@@ -174,7 +174,7 @@ func (s *StoreSuite) TestInvalidAliasDataRemainsUnchanged() {
 			case "data":
 				_, err = db.ExecContext(ctx, `INSERT INTO alias_preferences VALUES('desktop','item','invalid','wrong')`)
 			case "version":
-				_, err = db.ExecContext(ctx, "PRAGMA user_version=4")
+				_, err = db.ExecContext(ctx, "PRAGMA user_version=999")
 			}
 			s.Require().NoError(err)
 			s.Require().NoError(db.Close())

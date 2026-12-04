@@ -34,7 +34,9 @@ import (
 	"runix/internal/settingsnavigation"
 	"runix/internal/shortcuts"
 	"runix/internal/translation"
+	"runix/internal/traycolor"
 	"runix/internal/ui/appearanceview"
+	"runix/internal/ui/branding"
 	"runix/internal/ui/historyview"
 	"runix/internal/ui/icons"
 	"runix/internal/ui/launcher"
@@ -45,6 +47,7 @@ import (
 	"runix/internal/ui/translationsettings"
 	"runix/internal/ui/translationview"
 	"runix/internal/ui/tray"
+	"runix/internal/ui/traycolorview"
 	"runix/internal/ui/windowpolicy"
 	"runix/internal/usage"
 )
@@ -142,6 +145,7 @@ func Run(args []string, options Options) error {
 		app.Delete()
 	}()
 	qt.QCoreApplication_SetApplicationName("runix")
+	branding.InstallApplicationIcon()
 	qt.QGuiApplication_SetDesktopFileName("runix")
 	qt.QGuiApplication_SetQuitOnLastWindowClosed(false)
 	currencyService := startCurrencyService(calculatorRuntime, networkManager.Client(), notificationService,
@@ -247,6 +251,17 @@ func Run(args []string, options Options) error {
 			}
 		}()
 	}
+	var trayStore *traycolor.Store
+	if data != nil {
+		trayStore = traycolor.NewStore(data)
+	}
+	var trayRegistration *tray.Registration
+	trayColorUI := traycolorview.Install(engine, trayStore, notificationService, func(color string) {
+		if trayRegistration != nil {
+			trayRegistration.SetColor(color)
+		}
+	})
+	defer trayColorUI.Stop()
 	stateEnv := usage.Environment{StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME")}
 	var preferenceStore *usage.PreferenceStore
 	preferenceErr := dataErr
@@ -445,6 +460,7 @@ func Run(args []string, options Options) error {
 		stopDesktopActions()
 		desktopNotifications.Stop()
 		stopDebug()
+		trayColorUI.Stop()
 		stopNotificationUI()
 		stopTray()
 		stopWindowRules()
@@ -690,7 +706,8 @@ func Run(args []string, options Options) error {
 		return err
 	}
 	stopSocket = socketCleanup
-	stopTray = tray.InstallProduct(lifecycle.Request)
+	trayRegistration = tray.NewProduct(lifecycle.Request, trayColorUI.Color())
+	stopTray = trayRegistration.Close
 	err = registry.Start(ctx, func(update launchable.Update) {
 		previous := catalog.Load()
 		current := update.Catalog

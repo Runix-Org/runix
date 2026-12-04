@@ -8,9 +8,9 @@ local semantic identities are the original kebab-case icon names. No SVG artwork
 was modified. `app-window.png` is a generated raster derivative of the original
 `app-window.svg`: `currentColor` was replaced with neutral `#8b9099`, and
 `rsvg-convert --width 128 --height 128` rendered it as a 128×128 transparent PNG.
-The raster is used for missing/corrupt icon fallback and native tray artwork so
-those paths do not depend on Qt's SVG plugin. The derived color/size are the only
-modifications; source vector geometry is unchanged.
+The raster is used for missing/corrupt icon fallback so that path does not depend
+on Qt's SVG plugin. The derived color/size are the only modifications; source
+vector geometry is unchanged. Runix-owned branding lives separately in ../branding.
 
 `source.go` embeds the used SVGs, generated raster, provenance and notices.
 Applicable notices are included in LICENSE. Lucide is ISC-licensed and its

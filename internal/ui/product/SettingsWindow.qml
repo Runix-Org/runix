@@ -460,6 +460,7 @@ ApplicationWindow {
             "formatting-locale": "settings-formatting-locale",
             "reset-search-ranking": "settings-ranking-reset",
             "interface-scale": "settings-interface-scale", "toggle-shortcut": "shortcut-record",
+            "tray-icon-color": "settings-tray-icon-color",
             "command-settings": "shortcut-record", "command-create-shortcut": "shortcut-record",
             "command-notifications-history": "shortcut-record", "command-translate": "shortcut-record",
             "default-browser": "settings-default-browser", "proxy-mode": "network-proxy-mode",

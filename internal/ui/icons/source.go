@@ -142,7 +142,7 @@ func ownedSemantic(name string) string {
 	case "runix-translate":
 		return "languages"
 	case "runix-search":
-		return "search"
+		return "runix"
 	}
 	return ""
 }

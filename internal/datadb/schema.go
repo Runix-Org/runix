@@ -43,6 +43,11 @@ const BrowserPreferenceTable = `CREATE TABLE browser_preference (
 	desktop_id TEXT NOT NULL CHECK(length(desktop_id) > 0)
 ) STRICT`
 
+const TrayColorPreferenceTable = `CREATE TABLE tray_color_preference (
+	id INTEGER PRIMARY KEY CHECK(id = 1),
+	mode TEXT NOT NULL CHECK(length(mode) > 0)
+) STRICT`
+
 func initialize(ctx context.Context, db *sql.DB, path string) error {
 	var version, objects int
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
@@ -90,25 +95,32 @@ func initialize(ctx context.Context, db *sql.DB, path string) error {
 			return err
 		}
 		for _, definition := range []string{
-			importsTable, FavoritePreferencesTable, AliasPreferencesTable, BrowserPreferenceTable,
+			importsTable, FavoritePreferencesTable, AliasPreferencesTable,
+			BrowserPreferenceTable, TrayColorPreferenceTable,
 		} {
 			if _, err = tx.ExecContext(ctx, definition); err != nil {
 				return err
 			}
 		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=3"); err != nil {
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=4"); err != nil {
 			return err
 		}
 	case 2:
-		for _, definition := range []string{FavoritePreferencesTable, AliasPreferencesTable, BrowserPreferenceTable} {
+		for _, definition := range []string{
+			FavoritePreferencesTable, AliasPreferencesTable, BrowserPreferenceTable, TrayColorPreferenceTable,
+		} {
 			if _, err = tx.ExecContext(ctx, definition); err != nil {
 				return err
 			}
 		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=3"); err != nil {
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=4"); err != nil {
 			return err
 		}
 	case 3:
+		if _, err = tx.ExecContext(ctx, TrayColorPreferenceTable+"; PRAGMA user_version=4"); err != nil {
+			return err
+		}
+	case 4:
 	default:
 		return fmt.Errorf("unsupported data schema version %d", version)
 	}
@@ -127,6 +139,9 @@ func initialize(ctx context.Context, db *sql.DB, path string) error {
 		return err
 	}
 	if err = validateTable(ctx, tx, "browser_preference", BrowserPreferenceTable); err != nil {
+		return err
+	}
+	if err = validateTable(ctx, tx, "tray_color_preference", TrayColorPreferenceTable); err != nil {
 		return err
 	}
 	return tx.Commit()

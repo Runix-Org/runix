@@ -23,6 +23,7 @@ ScrollView {
     property int actionRevision: 0
     property int draftRevision: 0
     property int screenInstance: 0
+	property var trayColorInfo: ({mode: "colored-dark", index: 1, ready: false, busy: false, error: ""})
     property int importInstance: 0
     property bool jsonTouched: false
     property bool pathTouched: false
@@ -47,12 +48,12 @@ ScrollView {
         {id: "appearance-import-open", label: "Import theme", enabled: true, busy: false}
     ]
     function inspect() {
-        return {scale: scaleInfo, editor_open: editorOpen, dirty: dirty, source: importSource, submitting: submitting,
+		return {scale: scaleInfo, tray_color: trayColorInfo, editor_open: editorOpen, dirty: dirty, source: importSource, submitting: submitting,
             json_error: jsonError, path_error: pathError, feedback: importFeedback,
             preferences: appearance.preferences, active_id: appearance.activeID, scheme: appearance.scheme,
             mutation_busy: appearance.mutationBusy, scroll: contentItem.contentY,
-            light_themes: appearance.lightThemes.map(value => ({id: value.id, name: value.name})),
-            dark_themes: appearance.darkThemes.map(value => ({id: value.id, name: value.name})),
+            light_theme_count: appearance.lightThemes.length,
+            dark_theme_count: appearance.darkThemes.length,
             light_popup: lightControl ? lightControl.popup.visible : false,
             dark_popup: darkControl ? darkControl.popup.visible : false,
             light_filter: lightControl ? lightControl.filterText : "",
@@ -161,6 +162,15 @@ ScrollView {
             function send(value) { model.command = JSON.stringify(value) }
         }
     }
+	Repeater {
+		id: trayCommands
+		model: trayColorState
+		delegate: Item {
+			readonly property var info: JSON.parse(model.snapshot)
+			onInfoChanged: root.trayColorInfo = info
+			function send(mode) { model.command = mode }
+		}
+	}
     function focusScale() { if (scaleControl) scaleControl.forceActiveFocus() }
     function save(prefs, target) {
         if (appearance.mutationBusy) { refresh(); return }
@@ -462,6 +472,30 @@ ScrollView {
                             item.enabled = Qt.binding(() => !root.scaleInfo.busy)
                             item.Accessible.name = "Interface scale"
                             item.activated.connect(index => scaleCommands.itemAt(0).send({action: "save", percent: root.scaleChoices[index]}))
+                        }
+                    }
+                }
+            }
+            SettingRow {
+                label: "Tray icon color"
+                description: "Choose colored or monochrome artwork for your panel background."
+                anchorId: "tray-icon-color"
+				pending: root.trayColorInfo.busy
+				errorText: root.trayColorInfo.error
+                editor: Component {
+                    Loader {
+                        objectName: "settings-tray-icon-color"
+                        sourceComponent: runixComboBoxComponent
+                        onLoaded: {
+                            item.Accessible.name = "Tray icon color"
+                            item.model = ["Universal colored", "Colored for dark backgrounds",
+                                "Colored for light backgrounds", "Monochrome for dark backgrounds",
+                                "Monochrome for light backgrounds"]
+							item.currentIndex = Qt.binding(() => root.trayColorInfo.index)
+							item.enabled = Qt.binding(() => root.trayColorInfo.ready && !root.trayColorInfo.busy)
+                            item.activated.connect(index => trayCommands.itemAt(0).send([
+                                "universal-colored", "colored-dark", "colored-light",
+                                "monochrome-dark", "monochrome-light"][index]))
                         }
                     }
                 }
