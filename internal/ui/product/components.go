@@ -11,6 +11,9 @@ import (
 //go:embed AppearanceSettings.qml
 var appearanceDocument []byte
 
+//go:embed ThemePreview.qml
+var themePreviewDocument []byte
+
 //go:embed BrowserSettings.qml
 var browserDocument []byte
 
@@ -54,6 +57,7 @@ func (r productResource) install(engine *qml.QQmlApplicationEngine) error {
 
 func installProductComponents(engine *qml.QQmlApplicationEngine) error {
 	for _, resource := range [...]productResource{
+		{"runixThemePreviewComponent", "ThemePreview.qml", "theme preview", themePreviewDocument},
 		{"runixAppearanceSettingsComponent", "AppearanceSettings.qml", "appearance settings", appearanceDocument},
 		{"runixBrowserSettingsComponent", "BrowserSettings.qml", "browser settings", browserDocument},
 		{

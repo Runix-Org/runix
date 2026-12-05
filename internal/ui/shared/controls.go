@@ -59,6 +59,7 @@ func Install(engine *qml.QQmlApplicationEngine) error {
 		{"ToolTip", "runixToolTipComponent"},
 		{"Supporting", "runixSupportingComponent"},
 		{"TextBadge", "runixTextBadgeComponent"},
+		{"ResultRow", "runixResultRowComponent"},
 		{"ScrollBar", "runixScrollBarComponent"},
 		{"ActionHost", "runixActionHostComponent"},
 		{"ActionPanel", "runixActionPanelComponent"},
@@ -90,6 +91,7 @@ func Install(engine *qml.QQmlApplicationEngine) error {
 			}
 			style.SetParent(engine.QObject)
 			engine.RootContext().SetContextProperty(resource.context, style)
+			engine.RootContext().SetContextProperty("runixControlStyleComponent", component.QObject)
 		} else {
 			engine.RootContext().SetContextProperty(resource.context, component.QObject)
 		}

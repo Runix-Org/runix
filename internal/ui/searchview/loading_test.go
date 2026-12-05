@@ -11,9 +11,9 @@ import (
 	"github.com/mappu/miqt/qt6/qml"
 	"github.com/stretchr/testify/suite"
 	"runix/internal/search"
-	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/icons"
 	"runix/internal/ui/shared"
+	"runix/internal/uitest"
 )
 
 type LoadingSuite struct{ suite.Suite }
@@ -29,7 +29,7 @@ func (s *LoadingSuite) TestDelayedFeedbackRetainsPresentationAndRejectsStaleActi
 	app := qt.NewQApplication([]string{"search-loading-test", "-platform", "offscreen"})
 	defer app.Delete()
 	engine := qml.NewQQmlApplicationEngine()
-	appearance, err := appearanceview.Install(engine)
+	appearance, err := uitest.InstallAppearance(s.T(), engine)
 	s.Require().NoError(err)
 	s.Require().NoError(shared.Install(engine))
 	activations := 0

@@ -10,6 +10,7 @@ Item {
         percentage.implicitHeight, notificationButton.implicitHeight)
     implicitHeight: footerHeight + statusHeight
     property var actions: []
+    property var controlStyle: runixControlStyle
     property var actionHost: null
     property bool allowed: true
     property bool toggleAllowed: true
@@ -66,21 +67,21 @@ Item {
         Layout.alignment: Qt.AlignVCenter
         topPadding: 0
         bottomPadding: 0
-        leftPadding: runixControlStyle.spacing
-        rightPadding: runixControlStyle.spacing
+        leftPadding: root.controlStyle.spacing
+        rightPadding: root.controlStyle.spacing
         focusPolicy: Qt.NoFocus
         autoRepeat: false
         Accessible.name: text
         Accessible.description: shortcut
         contentItem: RowLayout {
-            spacing: runixControlStyle.spacing
+            spacing: root.controlStyle.spacing
             Loader {
                 Layout.alignment: Qt.AlignVCenter
                 Layout.preferredWidth: control.busy ? 18 : 0
                 Layout.preferredHeight: 18
                 visible: control.busy
                 sourceComponent: runixIconComponent
-                onLoaded: { item.name = "loader-circle"; item.size = 18; item.color = Qt.binding(() => runixControlStyle.loader) }
+                onLoaded: { item.name = "loader-circle"; item.size = 18; item.color = Qt.binding(() => root.controlStyle.loader) }
                 RotationAnimator on rotation { from: 0; to: 360; duration: 900; loops: Animation.Infinite; running: control.busy && control.visible && !root.reducedMotion }
             }
             Label {
@@ -92,8 +93,8 @@ Item {
                 text: control.text
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                color: !control.available ? runixControlStyle.disabled
-                    : control.destructive ? runixControlStyle.error : runixControlStyle.text
+                color: !control.available ? root.controlStyle.disabled
+                    : control.destructive ? root.controlStyle.error : root.controlStyle.text
             }
             Loader {
                 id: keycap
@@ -102,6 +103,7 @@ Item {
                 visible: control.shortcut.length > 0
                 sourceComponent: runixKeycapsComponent
                 onLoaded: {
+                    item.controlStyle = Qt.binding(() => root.controlStyle)
                     item.compact = true
                     item.presentationEnabled = Qt.binding(() => control.available)
                     item.text = Qt.binding(() => control.shortcut)
@@ -109,11 +111,11 @@ Item {
             }
         }
         background: Rectangle {
-            radius: runixControlStyle.radius
-            color: !control.available ? "transparent" : pointer.pressed ? runixControlStyle.press
-                : pointer.containsMouse ? runixControlStyle.hover : "transparent"
+            radius: root.controlStyle.radius
+            color: !control.available ? "transparent" : pointer.pressed ? root.controlStyle.press
+                : pointer.containsMouse ? root.controlStyle.hover : "transparent"
             border.width: control.visualFocus ? 2 : 0
-            border.color: runixControlStyle.focus
+            border.color: root.controlStyle.focus
         }
         onClicked: invoked(captureTarget())
         Keys.onPressed: function(event) {
@@ -147,7 +149,7 @@ Item {
         anchors.right: parent.right
         y: root.statusHeight
         height: 1
-        color: runixControlStyle.separator
+        color: root.controlStyle.separator
     }
     Item {
         id: leading
@@ -163,7 +165,7 @@ Item {
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
                 anchors.right: notificationButton.visible ? notificationButton.left : parent.right
-                anchors.rightMargin: notificationButton.visible ? runixControlStyle.spacing : 0
+                anchors.rightMargin: notificationButton.visible ? root.controlStyle.spacing : 0
                 property var displayed: null
                 property bool contentTransition: false
                 property real reveal: 0
@@ -209,9 +211,9 @@ Item {
                 Component.onCompleted: update()
                 Rectangle {
                     anchors.fill: parent
-                    radius: runixControlStyle.radius
-                    color: pointer.pressed ? runixControlStyle.press
-                        : pointer.containsMouse ? runixControlStyle.hover : "transparent"
+                    radius: root.controlStyle.radius
+                    color: pointer.pressed ? root.controlStyle.press
+                        : pointer.containsMouse ? root.controlStyle.hover : "transparent"
                 }
                 Loader {
                     id: statusIcon
@@ -225,8 +227,8 @@ Item {
                         item.name = Qt.binding(() => ({error: "circle-x", warning: "triangle-alert",
                             success: "circle-check", progress: "loader-circle"})[statusIcon.severity] || "info")
                         item.size = 16
-                        item.color = Qt.binding(() => statusIcon.severity === "progress" ? runixControlStyle.loader
-                            : runixControlStyle.hueIcon(({error: "red", warning: "yellow", success: "green"})[statusIcon.severity] || "blue"))
+                        item.color = Qt.binding(() => statusIcon.severity === "progress" ? root.controlStyle.loader
+                            : root.controlStyle.hueIcon(({error: "red", warning: "yellow", success: "green"})[statusIcon.severity] || "blue"))
                     }
                     RotationAnimator on rotation {
                         from: 0; to: 360; duration: 900; loops: Animation.Infinite
@@ -244,7 +246,7 @@ Item {
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     maximumLineCount: 1
-                    color: runixControlStyle.text
+                    color: root.controlStyle.text
                     opacity: toast.reveal
                 }
                 Label {
@@ -258,7 +260,7 @@ Item {
                     textFormat: Text.PlainText
                     maximumLineCount: 1
                     elide: Text.ElideRight
-                    color: runixControlStyle.secondary
+                    color: root.controlStyle.secondary
                     opacity: toast.reveal
                 }
                 Label {
@@ -267,8 +269,8 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     visible: statusIcon.severity === "progress" && root.notificationProgress >= 0
                         && leading.width >= 80
-                    text: runixControlStyle.percent(Math.max(0, Math.min(1, root.notificationProgress)), 0)
-                    color: runixControlStyle.secondary
+                    text: root.controlStyle.percent(Math.max(0, Math.min(1, root.notificationProgress)), 0)
+                    color: root.controlStyle.secondary
                     opacity: toast.reveal
                 }
                 MouseArea {
@@ -297,7 +299,7 @@ Item {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 visible: !!root.shownNotification && !!root.notificationAction
-                    && leading.width >= implicitWidth + 96 + runixControlStyle.spacing
+                    && leading.width >= implicitWidth + 96 + root.controlStyle.spacing
                 text: root.notificationAction ? root.notificationAction.label : ""
                 shortcut: ""
                 busy: !!root.notificationAction && !!root.notificationAction.busy
@@ -313,7 +315,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: root.footerHeight
-        spacing: runixControlStyle.spacing
+        spacing: root.controlStyle.spacing
         Target {
             id: backButton
             objectName: "screen-back"
@@ -333,7 +335,7 @@ Item {
                 onLoaded: {
                     item.name = "chevron-left"
                     item.size = 16
-                    item.color = Qt.binding(() => backButton.available ? runixControlStyle.icon : runixControlStyle.disabled)
+                    item.color = Qt.binding(() => backButton.available ? root.controlStyle.icon : root.controlStyle.disabled)
                 }
             }
             captureTarget: function() { return root.screenIdentity }
@@ -344,13 +346,13 @@ Item {
             Layout.preferredWidth: 1
             Layout.preferredHeight: 16
             Layout.alignment: Qt.AlignVCenter
-            color: runixControlStyle.separator
+            color: root.controlStyle.separator
         }
         RowLayout {
             id: identity
             Layout.fillWidth: true
             Layout.minimumWidth: 0
-            spacing: runixControlStyle.spacing
+            spacing: root.controlStyle.spacing
             Accessible.role: Accessible.StaticText
             Accessible.name: root.contextLabel
             Accessible.description: root.contextLabel
@@ -363,7 +365,7 @@ Item {
                 onLoaded: {
                     item.source = Qt.binding(() => root.contextIcon)
                     item.size = 20
-                    item.color = Qt.binding(() => activeAppearance.foregrounds["secondary-icon"])
+                    item.color = Qt.binding(() => root.controlStyle.appearance.foregrounds["secondary-icon"])
                 }
                 Accessible.ignored: true
             }
@@ -373,7 +375,7 @@ Item {
                 Layout.minimumWidth: 0
                 text: root.contextLabel
                 textFormat: Text.PlainText
-                color: runixControlStyle.secondary
+                color: root.controlStyle.secondary
                 elide: Text.ElideRight
                 Accessible.ignored: true
             }
@@ -386,7 +388,7 @@ Item {
                     tooltip.parent = identity
                     tooltip.text = root.contextLabel
                     tooltip.x = 0
-                    tooltip.y = Qt.binding(function() { return -tooltip.height - runixControlStyle.spacing })
+                    tooltip.y = Qt.binding(function() { return -tooltip.height - root.controlStyle.spacing })
                     tooltip.width = Qt.binding(function() { return Math.min(tooltip.implicitWidth, root.width) })
                     tooltip.open()
                 }

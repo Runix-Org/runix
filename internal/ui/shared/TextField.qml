@@ -4,6 +4,8 @@ import QtQuick.Controls
 TextField {
     id: control
     property bool search: false
+    property bool launcherSearch: false
+    property var controlStyle: runixControlStyle
     property string errorText: ""
     property var editLifecycle: null
     Keys.onShortcutOverride: function(event) {
@@ -11,47 +13,61 @@ TextField {
             event.accepted = true
     }
     Accessible.description: errorText
-    color: runixControlStyle.foreground(control)
-    placeholderTextColor: enabled ? runixControlStyle.placeholder : runixControlStyle.disabled
+    color: controlStyle.foreground(control)
+    placeholderTextColor: enabled ? controlStyle.placeholder : controlStyle.disabled
     selectByMouse: true
     cursorDelegate: Rectangle {
         width: 1
         height: control.cursorRectangle.height
-        color: runixControlStyle.caret
+        color: controlStyle.caret
         visible: control.cursorVisible && control.enabled && !control.readOnly
     }
-    selectionColor: activeAppearance.surfaces.selection
-    selectedTextColor: runixControlStyle.selectedText
-    palette.highlight: activeAppearance.surfaces.selection
-    palette.highlightedText: runixControlStyle.selectedText
-    implicitHeight: Math.max(runixControlStyle.fieldHeight, contentHeight + topPadding + bottomPadding)
-    padding: search ? 9 : 6
-    leftPadding: search ? 11 : runixControlStyle.spacing
-    rightPadding: leftPadding
+    selectionColor: controlStyle.appearance.surfaces.selection
+    selectedTextColor: controlStyle.selectedText
+    palette.highlight: controlStyle.appearance.surfaces.selection
+    palette.highlightedText: controlStyle.selectedText
+    implicitHeight: Math.max(controlStyle.fieldHeight, contentHeight + topPadding + bottomPadding)
+    padding: launcherSearch ? 12 : search ? 9 : 6
+    leftPadding: launcherSearch ? 44 : search ? 11 : controlStyle.spacing
+    rightPadding: launcherSearch ? controlStyle.contentInset : leftPadding
     background: Item {
         Rectangle {
             anchors.fill: parent
             anchors.margins: -2
-            radius: runixControlStyle.radius + 2
+            radius: controlStyle.radius + 2
             color: "transparent"
-            border.width: control.activeFocus ? 2 : 0
-            border.color: runixControlStyle.focus
+            border.width: control.activeFocus && !control.launcherSearch ? 2 : 0
+            border.color: controlStyle.focus
         }
         Rectangle {
             anchors.fill: parent
-            radius: runixControlStyle.radius
-            color: control.readOnly || control.search ? "transparent" : runixControlStyle.surface
-            border.width: control.search ? 0 : 1
-            border.color: !control.enabled ? runixControlStyle.disabledBorder
-                : control.errorText.length > 0 ? runixControlStyle.error
+            radius: controlStyle.radius
+            color: control.readOnly || control.search || control.launcherSearch ? "transparent" : controlStyle.surface
+            border.width: control.search || control.launcherSearch ? 0 : 1
+            border.color: !control.enabled ? controlStyle.disabledBorder
+                : control.errorText.length > 0 ? controlStyle.error
                     : control.hovered && !control.readOnly
-                        ? runixControlStyle.hoverBorder : runixControlStyle.fieldBorder
+                        ? controlStyle.hoverBorder : controlStyle.fieldBorder
             Rectangle {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 height: 1
-                color: control.search ? runixControlStyle.separator : "transparent"
+                color: control.search || control.launcherSearch ? controlStyle.separator : "transparent"
+            }
+        }
+        Loader {
+            anchors.left: parent.left
+            anchors.leftMargin: controlStyle.contentInset
+            anchors.verticalCenter: parent.verticalCenter
+            width: 20
+            height: 20
+            active: control.launcherSearch
+            sourceComponent: runixIconComponent
+            onLoaded: {
+                item.name = "search"
+                item.size = 20
+                item.color = Qt.binding(() => controlStyle.secondary)
             }
         }
     }

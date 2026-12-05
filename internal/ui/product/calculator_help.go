@@ -5,32 +5,39 @@ import (
 	"sync"
 
 	"runix/internal/browserpreference"
-	"runix/internal/calculatormanual"
 	"runix/internal/desktop"
 	"runix/internal/notifications"
 )
 
-// calculatorHelp owns only help delivery, never calculator/query or launch usage state.
-// open is called on the GUI thread; the worker reads only captured browser intent.
-type calculatorHelp struct {
-	server     calculatormanual.Server
-	browsers   *desktop.Browsers
-	preference *browserpreference.Preference
-	publisher  notifications.Publisher
-	mu         sync.Mutex
-	pending    bool
-	closed     bool
-	cancel     context.CancelFunc
-	worker     sync.WaitGroup
+type helpServer interface {
+	URL() (string, error)
+	Close() error
 }
 
-func (h *calculatorHelp) open() bool {
+// manualHelp owns help delivery through the committed browser route.
+type manualHelp struct {
+	server          helpServer
+	browsers        *desktop.Browsers
+	preference      *browserpreference.Preference
+	publisher       notifications.Publisher
+	topic           string
+	source          string
+	retryMessage    string
+	settingsMessage string
+	mu              sync.Mutex
+	pending         bool
+	closed          bool
+	cancel          context.CancelFunc
+	worker          sync.WaitGroup
+}
+
+func (h *manualHelp) open() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed || h.pending {
 		return false
 	}
-	if h.browsers == nil || h.preference == nil {
+	if h.browsers == nil || h.preference == nil || h.server == nil {
 		h.failed("Open Browser Settings and choose an available default browser.", nil)
 		return false
 	}
@@ -45,11 +52,19 @@ func (h *calculatorHelp) open() bool {
 		defer cancel()
 		address, err := h.server.URL()
 		if err != nil {
-			h.failed("Click Calculator help to try again. Ordinary calculations still work.", err)
+			message := h.retryMessage
+			if message == "" {
+				message = "Click Calculator help to try again. Ordinary calculations still work."
+			}
+			h.failed(message, err)
 		} else {
 			request.URL = address
 			if _, err = h.browsers.Open(ctx, request); err != nil && ctx.Err() != context.Canceled {
-				h.failed("Check Browser Settings, then click Calculator help to try again.", err)
+				message := h.settingsMessage
+				if message == "" {
+					message = "Check Browser Settings, then click Calculator help to try again."
+				}
+				h.failed(message, err)
 			}
 		}
 		h.mu.Lock()
@@ -59,7 +74,7 @@ func (h *calculatorHelp) open() bool {
 	return true
 }
 
-func (h *calculatorHelp) failed(message string, err error) {
+func (h *manualHelp) failed(message string, err error) {
 	if h.publisher == nil {
 		return
 	}
@@ -67,9 +82,16 @@ func (h *calculatorHelp) failed(message string, err error) {
 	if err != nil {
 		details = err.Error()
 	}
+	source, topic := h.source, h.topic
+	if source == "" {
+		source = "calculator"
+	}
+	if topic == "" {
+		topic = "Calculator"
+	}
 	h.publisher.Create(notifications.Message{
-		Source: "calculator", Group: "help", Severity: notifications.Error,
-		Title: "Could not open Calculator help", Message: message, SessionDetails: details,
+		Source: source, Group: "help", Severity: notifications.Error,
+		Title: "Could not open " + topic + " help", Message: message, SessionDetails: details,
 		Actions: []notifications.Action{{
 			ID: "open-browser-settings", Label: "Open Browser Settings",
 			Kind: "settings", Section: "browser", Enabled: true,
@@ -77,7 +99,7 @@ func (h *calculatorHelp) failed(message string, err error) {
 	})
 }
 
-func (h *calculatorHelp) stop() {
+func (h *manualHelp) stop() {
 	h.mu.Lock()
 	h.closed = true
 	if h.cancel != nil {
@@ -85,5 +107,7 @@ func (h *calculatorHelp) stop() {
 	}
 	h.mu.Unlock()
 	h.worker.Wait()
-	_ = h.server.Close()
+	if h.server != nil {
+		_ = h.server.Close()
+	}
 }

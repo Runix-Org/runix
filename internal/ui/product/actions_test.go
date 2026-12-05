@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/suite"
 	"runix/internal/datadb"
 	"runix/internal/shortcuts"
+	"runix/internal/uiscale"
 )
 
 type actionsSuite struct{ suite.Suite }
@@ -50,7 +51,10 @@ func (s *actionsSuite) TestRootDispatchPreservesInputPriority() {
 	document = append(append([]byte(nil), body[:len(body)-1]...), []byte(driver)...)
 	err = Run([]string{"actions-test", "-platform", "offscreen"}, Options{
 		ActivationSocket: filepath.Join(root, "activation.sock"),
-		Scale:            ScaleOptions{Percent: 100, EffectivePercent: 100},
+		Scale: ScaleOptions{
+			Percent: 100, EffectivePercent: 100,
+			Save: func(percent int) error { return uiscale.Save(filepath.Join(root, "CONFIG"), percent) },
+		},
 	})
 	s.Require().NoError(err, "the QML driver asserts rejected dispatch and unchanged context before quitting")
 }
@@ -141,19 +145,22 @@ const actionsDriver = `
                 if (captured.enabled || settings.dispatchContextAction(captured, captured.context)) {
                     fail("disabled restart action executed"); return
                 }
-                if (!settings.requestNavigation({action: "route", route: {page: "appearance", object: "import"}})) {
-                    fail("import editor route was rejected"); return
-                }
-                settings.currentPanel.importSource = "path"
-                settings.find("appearance-import-file", settings.contentItem).text = "/tmp/runix-action-fixture.json"
-                captured = settings.contextActions.find(value => value.id === "appearance-import-submit")
-                if (!captured.enabled) { fail("Submit is not available for guard checks"); return }
+                const panel = settings.currentPanel
+                if (!panel.scaleControl || !panel.scaleChoices.length) return
+                const selected = panel.scaleChoices.indexOf(panel.scaleInfo.percent)
+                panel.scaleControl.activated((selected + 1) % panel.scaleChoices.length)
+                stage = 49
+                break
+            case 49:
+                if (!settings.currentPanel.scaleInfo.restart_required) return
+                captured = settings.contextActions.find(value => value.id === "settings-scale-restart")
+                if (!captured || !captured.enabled) return
                 settings.actionsPanel.open()
                 dialog = runixPopupComponent.createObject(settings.contentItem,
                     {parent: settings.Overlay.overlay, modalScrim: true, width: 200, height: 100})
                 if (!dialog) { fail("could not create the real modal popup"); return }
                 dialog.open()
-                stage++
+                stage = 2
                 break
             case 2:
                 if (!dialog.opened) return
@@ -199,7 +206,6 @@ const actionsDriver = `
                 window.shortcutInfo = previousInfo
                 if (!settings.visible) { fail("launcher dismissal hid Settings"); return }
                 dialog.destroy()
-                settings.find("appearance-import-file", settings.contentItem).text = ""
                 settings.requestNavigation({action: "close"})
                 stage++
                 break
@@ -458,70 +464,7 @@ const actionsDriver = `
                 }
                 formField("shortcut-form-name").text = ""
                 window.requestScreenExit(window.currentScreen.id)
-                activeAppearance.importFile("MISSING_THEME_FIXTURE")
-                stage++
-                break
-            case 38:
-                if (!notifications.item.currentEntry || window.searchInfo.loading) return
-                if (notifications.item.currentEntry.title !== "Could not import the appearance") {
-                    notifications.item.request("dismiss", notifications.item.currentEntry.id)
-                    return
-                }
-                if (window.contextActions[0].id !== "primary" || contextFooter.item.primaryAction.id !== "primary") {
-                    fail("notification replaced the selected result primary action"); return
-                }
-                captured = window.contextActions.find(value => value.notificationAction
-                    && value.notificationAction.sourceActionID)
-                if (!captured) { fail("real appearance failure has no Settings action"); return }
-                previousInfo = {key: window.actionContextKey}
-                window.toggleActions()
-                activeAppearance.importFile("MISSING_THEME_FIXTURE")
-                stage++
-                break
-            case 39:
-                const latest = window.contextActions.find(value => value.id === captured.id)
-                if (!latest || latest.notificationAction.revision === captured.notificationAction.revision) return
-                if (!actionPanel.item.opened || window.actionContextKey !== previousInfo.key
-                        || window.dispatchContextAction(captured, captured.context)) {
-                    fail("notification update closed unrelated Actions or executed a stale action"); return
-                }
-                if (!actionPanel.item.invoke(latest) || actionPanel.item.opened) {
-                    fail("Settings action did not close Actions before dispatch"); return
-                }
-                stage++
-                break
-            case 40:
-                if (!window.settingsOpen || window.settingsWindow.page !== "appearance") return
-                window.useFeedbackHost(window.settingsWindow)
-                const settingsHost = window.settingsWindow
-                const source = settingsHost.contextActions.find(value => value.notificationAction
-                    && value.notificationAction.sourceActionID)
-                if (!source || settingsHost.actionFooter.notificationAction.id !== source.id
-                        || source.context !== settingsHost.actionContextKey) {
-                    fail("Settings status lost its own captured source action"); return
-                }
-                if (settingsHost.dispatchContextAction(captured, captured.context)) {
-                    fail("Settings accepted the launcher's captured notification action"); return
-                }
-                if (!settingsHost.dispatchContextAction(source, source.context)) {
-                    fail("Settings rejected its current notification source action"); return
-                }
-                settings.requestNavigation({action: "close"})
-                notifications.item.openDetails(notifications.item.currentEntry, window.searchContext.queryControl)
-                stage++
-                break
-            case 41:
-                if (!notifications.item.expanded || !notifications.item.expanded.metadata) return
-                window.toggleActions()
-                if (!actionPanel.item.opened || window.actionInputAllowed
-                        || window.contextActions.some(value => !value.notificationAction)) {
-                    fail("Details Actions lost input priority or exposed background actions"); return
-                }
-                captured = window.contextActions.find(value => value.notificationAction.id === "close")
-                if (!actionPanel.item.invoke(captured) || notifications.item.expanded || actionPanel.item.opened) {
-                    fail("Details close did not use shared Actions"); return
-                }
-                stage++
+                stage = 42
                 break
             case 42:
                 if (!window.searchContext.queryControl.activeFocus) return

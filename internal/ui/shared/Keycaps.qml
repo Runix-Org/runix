@@ -5,10 +5,11 @@ import QtQuick.Layouts
 Item {
     id: root
     property string text: ""
+    property var controlStyle: runixControlStyle
     property string accessibleText: text
     property bool compact: false
     property bool presentationEnabled: enabled
-    property real spacing: runixControlStyle.spacing / 2
+    property real spacing: controlStyle.spacing / 2
     implicitHeight: content.implicitHeight
     implicitWidth: {
         let total = 0
@@ -59,16 +60,16 @@ Item {
                 implicitHeight: label.implicitHeight + 6
                 width: implicitWidth
                 height: implicitHeight
-                radius: runixControlStyle.radius
-                color: modelData.separator ? "transparent" : runixControlStyle.button
+                radius: root.controlStyle.radius
+                color: modelData.separator ? "transparent" : root.controlStyle.button
                 border.width: modelData.separator ? 0 : 1
-                border.color: runixControlStyle.separator
+                border.color: root.controlStyle.separator
                 Text {
                     id: label
                     anchors.centerIn: parent
                     text: modelData.key
                     textFormat: Text.PlainText
-                    color: root.presentationEnabled ? runixControlStyle.text : runixControlStyle.disabled
+                    color: root.presentationEnabled ? root.controlStyle.text : root.controlStyle.disabled
                     font.bold: true
                 }
             }

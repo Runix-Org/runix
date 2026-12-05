@@ -4,8 +4,8 @@ import (
 	"runtime"
 	"testing"
 
-	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/shared"
+	"runix/internal/uitest"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
@@ -23,7 +23,7 @@ func (s *AdapterSuite) TestClearingSelectedResultRemovesOldDetail() {
 	defer app.Delete()
 	engine := qml.NewQQmlApplicationEngine()
 	s.T().Setenv("XDG_CONFIG_HOME", s.T().TempDir())
-	appearance, appearanceErr := appearanceview.Install(engine)
+	appearance, appearanceErr := uitest.InstallAppearance(s.T(), engine)
 	s.Require().NoError(appearanceErr)
 	defer appearance.Delete()
 	seen := false

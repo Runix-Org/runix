@@ -15,7 +15,9 @@ import (
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
 	"runix/internal/activation"
+	"runix/internal/appearance"
 	"runix/internal/calculator"
+	"runix/internal/calculatormanual"
 	"runix/internal/commands"
 	"runix/internal/confirmation"
 	"runix/internal/contentlanguage"
@@ -33,6 +35,8 @@ import (
 	"runix/internal/search"
 	"runix/internal/settingsnavigation"
 	"runix/internal/shortcuts"
+	"runix/internal/theme"
+	"runix/internal/thememanual"
 	"runix/internal/translation"
 	"runix/internal/traycolor"
 	"runix/internal/ui/appearanceview"
@@ -120,6 +124,7 @@ func Run(args []string, options Options) error {
 		return fmt.Errorf("configure calculator formatting: %w", formatErr)
 	}
 	var calculatorUI *calculatorView
+	var themeHelp *manualHelp
 	stopped := false
 	var currencyDelivery atomic.Bool
 	geometry := newGeometryState(options.WindowControl, notificationService)
@@ -194,36 +199,6 @@ func Run(args []string, options Options) error {
 	numberLocale := qt.NewQVariant14(formattingPolicy.Effective().Numeric)
 	engine.RootContext().SetContextProperty2("runixNumberLocale", numberLocale)
 	numberLocale.Delete()
-	appearance, appearanceErr := appearanceview.Install(engine)
-	if appearanceErr != nil {
-		deleteEngine()
-		return appearanceErr
-	}
-	stopAppearance = appearance.Stop
-	defer appearance.Delete()
-	appearance.SetNotifications(notificationService)
-	if controlsErr := shared.Install(engine); controlsErr != nil {
-		deleteEngine()
-		return controlsErr
-	}
-	notificationUI, notificationErr := notificationview.Install(engine, notificationService, displayFormat)
-	if notificationErr != nil {
-		deleteEngine()
-		return notificationErr
-	}
-	notificationUIStopped := false
-	stopNotificationUI := func() {
-		if !notificationUIStopped {
-			notificationUIStopped = true
-			notificationUI.Stop()
-		}
-	}
-	defer stopNotificationUI()
-	if componentErr := installProductComponents(engine); componentErr != nil {
-		stopNotificationUI()
-		deleteEngine()
-		return componentErr
-	}
 
 	var catalog atomic.Pointer[launchable.Catalog]
 	var deliveryMu sync.Mutex
@@ -267,6 +242,45 @@ func Run(args []string, options Options) error {
 	preferenceErr := dataErr
 	if preferenceErr == nil {
 		preferenceStore, preferenceErr = usage.OpenPreferences(ctx, data, stateEnv)
+	}
+	themeCatalog, themeCatalogErr := theme.Bundled()
+	if themeCatalogErr != nil {
+		deleteEngine()
+		return fmt.Errorf("load theme catalog: %w", themeCatalogErr)
+	}
+	themeEnv := appearance.Environment{
+		ConfigHome: os.Getenv("XDG_CONFIG_HOME"), DataHome: os.Getenv("XDG_DATA_HOME"),
+		StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME"),
+	}
+	appearance, appearanceErr := appearanceview.Install(engine, themeEnv, themeCatalog, data)
+	if appearanceErr != nil {
+		deleteEngine()
+		return appearanceErr
+	}
+	stopAppearance = appearance.Stop
+	defer appearance.Delete()
+	appearance.SetNotifications(notificationService)
+	if controlsErr := shared.Install(engine); controlsErr != nil {
+		deleteEngine()
+		return controlsErr
+	}
+	notificationUI, notificationErr := notificationview.Install(engine, notificationService, displayFormat)
+	if notificationErr != nil {
+		deleteEngine()
+		return notificationErr
+	}
+	notificationUIStopped := false
+	stopNotificationUI := func() {
+		if !notificationUIStopped {
+			notificationUIStopped = true
+			notificationUI.Stop()
+		}
+	}
+	defer stopNotificationUI()
+	if componentErr := installProductComponents(engine); componentErr != nil {
+		stopNotificationUI()
+		deleteEngine()
+		return componentErr
 	}
 	shortcutProvider := shortcuts.NewProvider(data, dataErr,
 		desktopProvider.Browsers(), defaultBrowserID, func(id launchable.Identity) {
@@ -421,6 +435,7 @@ func Run(args []string, options Options) error {
 	stopSocket := func() {}
 	stopDebug := func() {}
 	stopTray := func() {}
+	stopThemeHelp := func() {}
 	var lifecycle *launcher.Adapter
 	stop := func() {
 		if stopped {
@@ -435,6 +450,7 @@ func Run(args []string, options Options) error {
 		}
 		translationService.Close()
 		stopAppearance()
+		stopThemeHelp()
 		stopScale()
 		stopContentLanguage()
 		stopFormattingLocale()
@@ -586,9 +602,19 @@ func Run(args []string, options Options) error {
 		}, notificationService, confirmationService, registry.Catalog)
 	browserPreferences = installBrowserSettings(engine, desktopProvider.Browsers(), notificationService,
 		preferenceStore, preferenceErr)
-	calculatorUI.help = &calculatorHelp{
-		browsers: desktopProvider.Browsers(), preference: browserPreferences.preference, publisher: notificationService,
+	calculatorUI.help = &manualHelp{
+		server: &calculatormanual.Server{}, browsers: desktopProvider.Browsers(),
+		preference: browserPreferences.preference, publisher: notificationService,
 	}
+	themeHelp = &manualHelp{
+		server: &thememanual.Server{}, browsers: desktopProvider.Browsers(),
+		preference: browserPreferences.preference, publisher: notificationService,
+		topic: "Theme", source: "appearance",
+		retryMessage:    "Click Theme help again to retry.",
+		settingsMessage: "Check Browser Settings, then click Theme help again to retry.",
+	}
+	appearance.SetHelpOpener(themeHelp.open)
+	stopThemeHelp = themeHelp.stop
 	shortcutForm = installShortcutForm(engine, shortcutProvider, desktopProvider.Browsers(),
 		defaultBrowserID, func() bool { return browserPreferences.preference != nil },
 		notificationService, confirmationService)

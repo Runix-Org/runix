@@ -14,7 +14,6 @@ import (
 	"runix/data/licenses"
 	"runix/internal/desktop"
 	"runix/internal/notifications"
-	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/shared"
 	"runix/internal/usage"
 )
@@ -65,7 +64,7 @@ func (s *browserRowSuite) TestRefreshPendingFailureAndUnavailableChoice() {
 	app := qt.NewQApplication([]string{"browser-row-test", "-platform", "offscreen"})
 	defer app.Delete()
 	engine := qml.NewQQmlApplicationEngine()
-	appearance, err := appearanceview.Install(engine)
+	appearance, err := installAppearanceTest(s.T(), engine)
 	s.Require().NoError(err)
 	defer appearance.Delete()
 	defer engine.Delete()

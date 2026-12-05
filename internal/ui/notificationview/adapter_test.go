@@ -10,10 +10,10 @@ import (
 	"github.com/stretchr/testify/suite"
 	"runix/internal/formattinglocale"
 	"runix/internal/notifications"
-	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/localeformat"
 	"runix/internal/ui/notificationview"
 	"runix/internal/ui/shared"
+	"runix/internal/uitest"
 )
 
 type NotificationsSuite struct{ suite.Suite }
@@ -29,7 +29,7 @@ func (s *NotificationsSuite) TestReadingCopyAndFocusRoundTrip() {
 	app := qt.NewQApplication([]string{"notification-test", "-platform", "offscreen"})
 	defer app.Delete()
 	engine := qml.NewQQmlApplicationEngine()
-	appearance, err := appearanceview.Install(engine)
+	appearance, err := uitest.InstallAppearance(s.T(), engine)
 	s.Require().NoError(err)
 	defer appearance.Delete()
 	defer engine.Delete()

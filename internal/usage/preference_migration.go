@@ -191,7 +191,7 @@ func migratePreferences(ctx context.Context, data *datadb.Store, env Environment
 		if integrity != "ok" {
 			return fmt.Errorf("STATE integrity check failed: %s", integrity)
 		}
-		if version == 13 {
+		if version == 13 || version == 14 {
 			token, _, markerErr := sourcePreferenceMarker(ctx, tx)
 			if errors.Is(markerErr, sql.ErrNoRows) && receipt == "" {
 				return claimPreferenceOwnership(ctx, target)
@@ -406,7 +406,7 @@ func retirePreferenceSource(ctx context.Context, source *sql.DB, token string) e
 	if saved != token {
 		return errors.New("STATE preference migration marker changed")
 	}
-	if version == 13 {
+	if version == 13 || version == 14 {
 		return tx.Commit()
 	}
 	if version != 12 {

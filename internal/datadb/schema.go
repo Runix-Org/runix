@@ -21,6 +21,23 @@ const ShortcutsTable = `CREATE TABLE shortcuts (
  private INTEGER NOT NULL CHECK(private IN (0,1))
 ) STRICT`
 
+const NotesTable = `CREATE TABLE notes (
+ id TEXT PRIMARY KEY NOT NULL,
+ content TEXT NOT NULL,
+ title TEXT NOT NULL,
+ created_ms INTEGER NOT NULL,
+ updated_ms INTEGER NOT NULL,
+ deleted_ms INTEGER,
+ revision INTEGER NOT NULL CHECK(revision>0)
+) STRICT`
+
+const (
+	notesActiveUpdatedIndex = `CREATE INDEX notes_active_updated ON notes(updated_ms DESC, id) ` +
+		`WHERE deleted_ms IS NULL`
+	notesDeletedUpdatedIndex = `CREATE INDEX notes_deleted_updated ON notes(deleted_ms DESC, id) ` +
+		`WHERE deleted_ms IS NOT NULL`
+)
+
 const importsTable = `CREATE TABLE data_imports(source TEXT PRIMARY KEY NOT NULL, token TEXT NOT NULL) STRICT`
 
 const FavoritePreferencesTable = `CREATE TABLE favorite_preferences (
@@ -41,6 +58,11 @@ const AliasPreferencesTable = `CREATE TABLE alias_preferences (
 const BrowserPreferenceTable = `CREATE TABLE browser_preference (
 	id INTEGER PRIMARY KEY CHECK(id = 1),
 	desktop_id TEXT NOT NULL CHECK(length(desktop_id) > 0)
+) STRICT`
+
+const AppearancePreferenceTable = `CREATE TABLE appearance_preference (
+	id INTEGER PRIMARY KEY CHECK(id = 1),
+	value TEXT NOT NULL
 ) STRICT`
 
 const TrayColorPreferenceTable = `CREATE TABLE tray_color_preference (
@@ -121,8 +143,36 @@ func initialize(ctx context.Context, db *sql.DB, path string) error {
 			return err
 		}
 	case 4:
+		break
+	case 5:
+		if _, err = tx.ExecContext(ctx, AppearancePreferenceTable+"; PRAGMA user_version=6"); err != nil {
+			return err
+		}
+	case 6:
 	default:
 		return fmt.Errorf("unsupported data schema version %d", version)
+	}
+	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version == 4 {
+		if _, err = tx.ExecContext(ctx,
+			NotesTable+"; "+notesActiveUpdatedIndex+"; "+notesDeletedUpdatedIndex); err != nil {
+			return err
+		}
+		if err = createNotesSearch(ctx, tx); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=5"); err != nil {
+			return err
+		}
+		version = 5
+	}
+	if version == 5 {
+		if _, err = tx.ExecContext(ctx, AppearancePreferenceTable+"; PRAGMA user_version=6"); err != nil {
+			return err
+		}
+		version = 6
 	}
 	// Validate owned objects, not a shortcuts-only object allowlist. Future migrations
 	// can add their tables, indexes and FTS shadow objects without rejecting them here.
@@ -142,6 +192,15 @@ func initialize(ctx context.Context, db *sql.DB, path string) error {
 		return err
 	}
 	if err = validateTable(ctx, tx, "tray_color_preference", TrayColorPreferenceTable); err != nil {
+		return err
+	}
+	if err = validateTable(ctx, tx, "appearance_preference", AppearancePreferenceTable); err != nil {
+		return err
+	}
+	if err = validateTable(ctx, tx, "notes", NotesTable); err != nil {
+		return err
+	}
+	if err = validateNotesSearch(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit()

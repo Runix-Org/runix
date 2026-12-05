@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/shared"
+	"runix/internal/uitest"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
@@ -50,7 +50,7 @@ func (s *SharedMarkdownComponentsSuite) TestSharedMarkdownComponents() {
 	app := qt.NewQApplication([]string{"markdown-components-test", "-platform", "offscreen"})
 	defer app.Delete()
 	engine := qml.NewQQmlApplicationEngine()
-	appearance, err := appearanceview.Install(engine)
+	appearance, err := uitest.InstallAppearance(t, engine)
 	require.NoError(t, err)
 	require.NoError(t, shared.Install(engine))
 	defer func() {

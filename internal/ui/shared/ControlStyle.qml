@@ -2,55 +2,57 @@ import QtQuick
 
 QtObject {
     // Per-engine startup policy; laboratory fixtures use the deterministic neutral locale.
+    property var appearance: activeAppearance
     readonly property var numberLocale: Qt.locale(typeof runixNumberLocale !== "undefined" ? runixNumberLocale : "C")
     function number(value, precision) { return Number(value).toLocaleString(numberLocale, "f", precision) }
     function integer(value) { return number(value, 0) }
     function percent(ratio, precision) {
         return number(ratio * 100, precision) + numberLocale.percent
     }
-    readonly property color text: activeAppearance.foregrounds.primary
-    readonly property color secondary: activeAppearance.foregrounds.secondary
-    readonly property color placeholder: activeAppearance.foregrounds.placeholder
-    readonly property color disabled: activeAppearance.foregrounds.disabled
-    readonly property color focus: activeAppearance.foregrounds.focus
-    readonly property color selectionMarker: activeAppearance.foregrounds["selection-marker"]
-    readonly property color error: activeAppearance.foregrounds["red-text"]
-    readonly property color icon: activeAppearance.foregrounds["monochrome-icon"]
-    readonly property color errorIcon: activeAppearance.foregrounds["red-icon"]
-    readonly property color selectedText: activeAppearance.foregrounds["selected-text"]
-    readonly property color onChecked: activeAppearance.foregrounds["on-checked"]
-    readonly property color unchecked: activeAppearance.foregrounds["unchecked-outline"]
-    readonly property color caret: activeAppearance.foregrounds.caret
-    readonly property color loader: activeAppearance.foregrounds.loader
-    readonly property color sliderFill: activeAppearance.foregrounds["slider-fill"]
-    readonly property color sliderThumb: activeAppearance.foregrounds["slider-thumb"]
-    readonly property color switchThumb: activeAppearance.foregrounds["switch-thumb"]
-    readonly property color surface: activeAppearance.surfaces.field
-    readonly property color fieldBorder: activeAppearance.surfaces.border
-    readonly property color hoverBorder: activeAppearance.surfaces.hover_border
-    readonly property color separator: activeAppearance.surfaces.separator
-    readonly property color disabledBorder: activeAppearance.surfaces.disabled_border
-    readonly property color button: activeAppearance.surfaces.button
-    readonly property color selectedFill: activeAppearance.surfaces.checked
-    readonly property color selectedRow: activeAppearance.surfaces.selected
-    readonly property color track: activeAppearance.surfaces.track
-    readonly property color disabledTrack: activeAppearance.surfaces.disabled_track
-    readonly property color hover: activeAppearance.surfaces.hover
-    readonly property color press: activeAppearance.surfaces.press
-    readonly property color scrim: activeAppearance.surfaces.scrim
-    readonly property color popup: activeAppearance.surfaces.b1
-    readonly property color popupBorder: activeAppearance.surfaces.border
-    readonly property color scrollThumb: activeAppearance.surfaces.scrollbar
-    readonly property color scrollHover: activeAppearance.surfaces.scrollbar_hover
-    readonly property color scrollPressed: activeAppearance.surfaces.scrollbar_pressed
+    readonly property color text: appearance.foregrounds.primary
+    readonly property color secondary: appearance.foregrounds.secondary
+    readonly property color placeholder: appearance.foregrounds.placeholder
+    readonly property color disabled: appearance.foregrounds.disabled
+    readonly property color focus: appearance.foregrounds.focus
+    readonly property color selectionMarker: appearance.foregrounds["selection-marker"]
+    readonly property color error: appearance.foregrounds["red-text"]
+    readonly property color icon: appearance.foregrounds["monochrome-icon"]
+    readonly property color errorIcon: appearance.foregrounds["red-icon"]
+    readonly property color selectedText: appearance.foregrounds["selected-text"]
+    readonly property color onChecked: appearance.foregrounds["on-checked"]
+    readonly property color unchecked: appearance.foregrounds["unchecked-outline"]
+    readonly property color caret: appearance.foregrounds.caret
+    readonly property color loader: appearance.foregrounds.loader
+    readonly property color sliderFill: appearance.foregrounds["slider-fill"]
+    readonly property color sliderThumb: appearance.foregrounds["slider-thumb"]
+    readonly property color switchThumb: appearance.foregrounds["switch-thumb"]
+    readonly property color surface: appearance.surfaces.field
+    readonly property color fieldBorder: appearance.surfaces.border
+    readonly property color hoverBorder: appearance.surfaces.hover_border
+    readonly property color separator: appearance.surfaces.separator
+    readonly property color disabledBorder: appearance.surfaces.disabled_border
+    readonly property color button: appearance.surfaces.button
+    readonly property color selectedFill: appearance.surfaces.checked
+    readonly property color selectedRow: appearance.surfaces.selected
+    readonly property color track: appearance.surfaces.track
+    readonly property color disabledTrack: appearance.surfaces.disabled_track
+    readonly property color hover: appearance.surfaces.hover
+    readonly property color press: appearance.surfaces.press
+    readonly property color scrim: appearance.surfaces.scrim
+    readonly property color popup: appearance.surfaces.b1
+    readonly property color popupBorder: appearance.surfaces.border
+    readonly property color scrollThumb: appearance.surfaces.scrollbar
+    readonly property color scrollHover: appearance.surfaces.scrollbar_hover
+    readonly property color scrollPressed: appearance.surfaces.scrollbar_pressed
     function hueIndex(hue) {
         const names = ["red", "orange", "yellow", "green", "blue", "purple", "magenta"]
         const index = names.indexOf(hue)
         return index < 0 ? 4 : index
     }
-    function hueText(hue) { return activeAppearance.foregrounds[hue + "-text"] || text }
-    function hueIcon(hue) { return activeAppearance.foregrounds[hue + "-icon"] || icon }
-    function tagFill(hue) { return activeAppearance.surfaces["tag_" + hueIndex(hue)] || button }
+    function hueText(hue) { return appearance.foregrounds[hue + "-text"] || text }
+    function hueIcon(hue) { return appearance.foregrounds[hue + "-icon"] || icon }
+    function tagFill(hue) { return appearance.surfaces["tag_" + hueIndex(hue)] || button }
+
 
     readonly property int radius: 5
     readonly property int spacing: 8
@@ -66,6 +68,11 @@ QtObject {
     readonly property int headingSize: 18
     readonly property int titleSize: 20
     readonly property int sectionSpacing: 24
+    readonly property int resultIconSize: 32
+    readonly property int resultRowSpacing: 10
+    readonly property int resultTextSpacing: 8
+    readonly property int resultRowPadding: 8
+    readonly property int resultHorizontalPadding: 12
     readonly property int resultTitleSize: 14
     readonly property int resultSectionSize: 12
     readonly property int resultSectionSpacing: 8

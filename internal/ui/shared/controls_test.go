@@ -7,8 +7,8 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
 	"github.com/stretchr/testify/suite"
-	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/shared"
+	"runix/internal/uitest"
 )
 
 type ControlsSuite struct{ suite.Suite }
@@ -27,7 +27,7 @@ func (s *ControlsSuite) TestPopupAndActionPanelFocusAndDispatch() {
 	app := qt.NewQApplication([]string{"combobox-test", "-platform", "offscreen"})
 	defer app.Delete()
 	engine := qml.NewQQmlApplicationEngine()
-	appearance, err := appearanceview.Install(engine)
+	appearance, err := uitest.InstallAppearance(s.T(), engine)
 	s.Require().NoError(err)
 	defer appearance.Delete()
 	defer engine.Delete()
@@ -353,7 +353,7 @@ func (s *ControlsSuite) TestExplicitRolesNeverPromoteDestructiveActions() {
 	app := qt.NewQApplication([]string{"action-host-test", "-platform", "offscreen"})
 	defer app.Delete()
 	engine := qml.NewQQmlApplicationEngine()
-	appearance, err := appearanceview.Install(engine)
+	appearance, err := uitest.InstallAppearance(s.T(), engine)
 	s.Require().NoError(err)
 	defer appearance.Delete()
 	defer engine.Delete()
@@ -448,7 +448,7 @@ func (s *ControlsSuite) TestFooterPointerPreservesEditorAndSkipsTab() {
 	app := qt.NewQApplication([]string{"footer-test", "-platform", "offscreen"})
 	defer app.Delete()
 	engine := qml.NewQQmlApplicationEngine()
-	appearance, err := appearanceview.Install(engine)
+	appearance, err := uitest.InstallAppearance(s.T(), engine)
 	s.Require().NoError(err)
 	defer appearance.Delete()
 	defer engine.Delete()

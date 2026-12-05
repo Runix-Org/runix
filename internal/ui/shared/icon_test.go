@@ -12,8 +12,8 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
 	"github.com/stretchr/testify/suite"
-	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/shared"
+	"runix/internal/uitest"
 )
 
 type IconSuite struct{ suite.Suite }
@@ -48,7 +48,7 @@ func (s *IconSuite) TestRenderedTintAlphaResizeAndOriginalArtwork() {
 	app := qt.NewQApplication([]string{"icon-render-test", "-platform", "offscreen"})
 	defer app.Delete()
 	engine := qml.NewQQmlApplicationEngine()
-	appearance, installErr := appearanceview.Install(engine)
+	appearance, installErr := uitest.InstallAppearance(s.T(), engine)
 	s.Require().NoError(installErr)
 	defer appearance.Delete()
 	defer engine.Delete()

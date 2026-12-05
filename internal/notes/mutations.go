@@ -1,0 +1,100 @@
+package notes
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"runix/internal/markdown"
+)
+
+// Save inserts or replaces a note only when its revision matches. Blank new drafts remain unpersisted.
+func (s *Store) Save(ctx context.Context, n Note) (Note, error) {
+	if n.ID == "" {
+		var err error
+		n.ID, err = NewID()
+		if err != nil {
+			return Note{}, err
+		}
+	}
+	if !validID(n.ID) {
+		return Note{}, errors.New("invalid note ID")
+	}
+	if !utf8.ValidString(n.Content) {
+		return Note{}, errors.New("note content is not valid UTF-8")
+	}
+	if n.Revision < 0 {
+		return Note{}, errors.New("invalid note revision")
+	}
+	doc := markdown.Analyze(n.Content)
+	if doc.Error != nil {
+		return Note{}, fmt.Errorf("analyze note content: %w", doc.Error)
+	}
+	n.Title = doc.Title
+	blank := strings.TrimSpace(n.Content) == ""
+	var changed bool
+	err := s.data.Write(ctx, func(tx *sql.Tx) error {
+		var current Note
+		readErr := scanNote(tx.QueryRowContext(ctx,
+			`SELECT id,content,title,created_ms,updated_ms,deleted_ms,revision FROM notes WHERE id=?`, n.ID), &current)
+		if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
+			return readErr
+		}
+		if errors.Is(readErr, sql.ErrNoRows) {
+			if n.Revision != 0 {
+				return &ConflictError{ID: n.ID, Expected: n.Revision, Actual: 0}
+			}
+			if blank {
+				return nil
+			}
+			stamp := nowMS()
+			n.CreatedMS, n.UpdatedMS, n.Revision, n.DeletedMS = stamp, stamp, 1, sql.NullInt64{}
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO notes(id,content,title,created_ms,updated_ms,deleted_ms,revision)
+				VALUES(?,?,?,?,?,NULL,?)`, n.ID, n.Content, n.Title, n.CreatedMS, n.UpdatedMS, n.Revision); err != nil {
+				return err
+			}
+			if err := replaceIndexAnalyzed(ctx, tx, n, doc); err != nil {
+				return err
+			}
+			changed = true
+			return nil
+		}
+		if current.DeletedMS.Valid {
+			return ErrNotFound
+		}
+		if current.Revision != n.Revision {
+			return &ConflictError{ID: n.ID, Expected: n.Revision, Actual: current.Revision}
+		}
+		if current.Content == n.Content {
+			n = current
+			return nil
+		}
+		n.CreatedMS, n.UpdatedMS, n.Revision, n.DeletedMS =
+			current.CreatedMS, nowMS(), current.Revision+1, sql.NullInt64{}
+		if n.UpdatedMS <= current.UpdatedMS {
+			n.UpdatedMS = current.UpdatedMS + 1
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE notes SET content=?,title=?,updated_ms=?,revision=? `+
+				`WHERE id=? AND revision=? AND deleted_ms IS NULL`,
+			n.Content, n.Title, n.UpdatedMS, n.Revision, n.ID, current.Revision); err != nil {
+			return err
+		}
+		if err := replaceIndexAnalyzed(ctx, tx, n, doc); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	})
+	if err != nil {
+		return Note{}, err
+	}
+	if changed {
+		s.publish(n, "save")
+	}
+	return n, nil
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"html"
 	"io"
+	"io/fs"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/suite"
-	"runix/data/calculatormanual"
+	"runix/data/manual"
 	"runix/internal/preferences"
 )
 
@@ -79,7 +80,7 @@ func (s *manualSuite) loadCurrencyFixtures() {
 }
 
 func (s *manualSuite) TestPublishedExamplesAreEligibleAndMeaningful() {
-	page, err := calculatormanual.Assets.ReadFile("index.html")
+	page, err := fs.ReadFile(manual.Calculator, "index.html")
 	s.Require().NoError(err)
 	matches := manualExample.FindAllSubmatch(page, -1)
 	s.Require().NotEmpty(matches)

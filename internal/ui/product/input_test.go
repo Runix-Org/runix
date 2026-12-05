@@ -7,7 +7,6 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
 	"github.com/stretchr/testify/suite"
-	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/shared"
 )
 
@@ -29,7 +28,7 @@ func (s *inputSuite) TestHeldEscapeClosesOnlyDeepestNativePopup() {
 	stopInput := installInputGuard(app)
 	defer stopInput()
 	engine := qml.NewQQmlApplicationEngine()
-	appearance, err := appearanceview.Install(engine)
+	appearance, err := installAppearanceTest(s.T(), engine)
 	s.Require().NoError(err)
 	defer appearance.Delete()
 	defer engine.Delete()

@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"runix/internal/choices"
-	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/shared"
+	"runix/internal/uitest"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
@@ -55,7 +55,7 @@ func (s *AdapterSuite) TestSnapshotFilterAndValidatedChoose() {
 	app := qt.NewQApplication([]string{"choiceview-test", "-platform", "offscreen"})
 	defer app.Delete()
 	engine := qml.NewQQmlApplicationEngine()
-	appearance, err := appearanceview.Install(engine)
+	appearance, err := uitest.InstallAppearance(s.T(), engine)
 	s.Require().NoError(err)
 	s.Require().NoError(shared.Install(engine))
 	selected := ""

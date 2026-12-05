@@ -63,7 +63,7 @@ type calculatorView struct {
 	settingsActive  bool
 	settingsWorker  sync.WaitGroup
 	rateSources     []calculator.CurrencySource
-	help            *calculatorHelp
+	help            *manualHelp
 	settingsFailure string
 }
 

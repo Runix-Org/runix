@@ -34,7 +34,7 @@ func (s *NavigationSuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonym
 	})
 	s.Equal(Route{Page: Network, Anchor: "proxy-configure"}, Search("protocol host")[0].Route)
 	s.Equal(Route{Page: Network, Anchor: "proxy-configure"}, Search("host profile")[0].Route)
-	s.Equal(Route{Page: Appearance, Anchor: "light-theme"}, Search("theme")[0].Route)
+	s.Equal(Route{Page: Appearance, Object: "themes", Anchor: "appearance-mode"}, Search("theme mode")[0].Route)
 	s.Empty(Search(""))
 	s.Empty(Search("credential-password"))
 	s.Empty(Search("secret-endpoint-value"))
@@ -92,12 +92,23 @@ func (s *NavigationSuite) TestResolveRejectsUnavailableTargetsAndLegacyPage() {
 		s.Require().NoError(resolveErr)
 		s.Equal(page, resolved.Page)
 	}
-	for _, anchor := range []string{"", "import-source", "import-json", "import-file"} {
-		target := Route{Page: Appearance, Object: "import", Anchor: anchor}
-		resolved, resolveErr := Resolve(target)
+	target := Route{Page: Appearance, Object: "problems"}
+	resolved, resolveErr := Resolve(target)
+	s.Require().NoError(resolveErr)
+	s.Equal(target, resolved)
+	themes := Route{Page: Appearance, Object: "themes"}
+	resolved, resolveErr = Resolve(themes)
+	s.Require().NoError(resolveErr)
+	s.Equal(themes, resolved)
+	for _, anchor := range []string{
+		"appearance-mode", "light-theme", "dark-theme", "improve-contrast", "theme-directory",
+	} {
+		resolved, resolveErr = ParseDestination("appearance#" + anchor)
 		s.Require().NoError(resolveErr)
-		s.Equal(target, resolved)
+		s.Equal(Route{Page: Appearance, Object: "themes", Anchor: anchor}, resolved)
 	}
+	_, err = Resolve(Route{Page: Appearance, Object: "themes", Anchor: "interface-scale"})
+	s.ErrorIs(err, ErrUnknownTarget)
 	for _, anchor := range []string{"proxy-mode", "proxy-configure", "proxy-status"} {
 		target := Route{Page: Network, Anchor: anchor}
 		resolved, resolveErr := Resolve(target)
@@ -110,7 +121,7 @@ func (s *NavigationSuite) TestResolveRejectsUnavailableTargetsAndLegacyPage() {
 		s.Require().NoError(resolveErr)
 		s.Equal(target, resolved)
 	}
-	_, err = Resolve(Route{Page: Appearance, Object: "stale-import"})
+	_, err = Resolve(Route{Page: Appearance, Object: "stale-theme-object"})
 	s.ErrorIs(err, ErrUnknownTarget)
 	_, err = Resolve(Route{Page: General, Anchor: "not-installed"})
 	s.ErrorIs(err, ErrUnknownTarget)
@@ -173,14 +184,14 @@ func (s *NavigationSuite) TestCategoryViewsRestoreAndObjectViewIsSeparate() {
 	_, err = state.Navigate(Route{Page: Appearance, Anchor: "interface-scale"})
 	s.Require().NoError(err)
 	s.Equal(appearanceView, state.Current().View)
-	_, err = state.Navigate(Route{Page: Appearance, Object: "import", Anchor: "import-json"})
+	_, err = state.Navigate(Route{Page: Appearance, Object: "problems"})
 	s.Require().NoError(err)
-	objectView := View{Scroll: 0.2, FocusID: "import-json"}
+	objectView := View{Scroll: 0.2, FocusID: "theme-problems"}
 	state.SaveView(objectView)
 	_, err = state.Navigate(Route{Page: General})
 	s.Require().NoError(err)
 	s.Equal(generalView, state.Current().View)
-	_, err = state.Navigate(Route{Page: Appearance, Object: "import"})
+	_, err = state.Navigate(Route{Page: Appearance, Object: "problems"})
 	s.Require().NoError(err)
 	s.Equal(objectView, state.Current().View)
 }

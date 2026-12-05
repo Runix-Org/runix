@@ -13,9 +13,9 @@ import (
 	"runix/internal/confirmation"
 	"runix/internal/formattinglocale"
 	"runix/internal/notifications"
-	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/localeformat"
 	"runix/internal/ui/shared"
+	"runix/internal/uitest"
 	"runix/internal/usage"
 )
 
@@ -47,7 +47,7 @@ func (s *HistoryConfirmationSuite) TestCancelHideAndConfirmClearUseFreshRequests
 	defer app.Delete()
 	engine := qml.NewQQmlApplicationEngine()
 	defer engine.Delete()
-	appearance, err := appearanceview.Install(engine)
+	appearance, err := uitest.InstallAppearance(s.T(), engine)
 	s.Require().NoError(err)
 	defer appearance.Delete()
 	s.Require().NoError(shared.Install(engine))

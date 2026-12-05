@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>User themes — runix</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><p>runix help</p><h1>User themes</h1><p>Add a JSON file. Choose the theme. Edit it while runix is running.</p></header>
+<nav aria-label="On this page"><a href="#add">Add a theme</a> · <a href="#format">File format</a> · <a href="#colors">Colors</a> · <a href="#changes">Changes and errors</a> · <a href="#export">Export</a></nav>
+<main>
+<section id="add">
+<h2>Add a theme</h2>
+<ol>
+<li>Open Settings → Appearance. Copy the path shown in <strong>Theme directory</strong>.</li>
+<li>Put a <code>.json</code> file in that directory. You can use folders inside it.</li>
+<li>Choose the new theme in the Light theme or Dark theme list.</li>
+</ol>
+<p>runix reads the files on start and watches for changes while it runs. Adding a file does not select it. You do not need to restart.</p>
+<p>The default path is <code>~/.local/share/runix/themes/</code>. If you set <code>XDG_DATA_HOME</code>, the path is <code>$XDG_DATA_HOME/runix/themes/</code>. Use the full path shown in Settings.</p>
+<p>runix does not follow symbolic links to files or folders. Each theme file must be a regular file, no larger than 1 MiB.</p>
+</section>
+<section id="format">
+<h2>File format</h2>
+<p>runix supports <strong>Raycast JSON v1</strong>. Not all newer Raycast exports use this format. Theme links, CSS colors and other theme formats are not supported.</p>
+<p>Copy this full example into a file such as <code>my-dark.json</code>:</p>
+<pre><code id="theme-example">{
+  "version": 1,
+  "name": "My Dark Theme",
+  "appearance": "dark",
+  "author": "Your name",
+  "colors": {
+    "background": "#182020",
+    "backgroundSecondary": "#202C2C",
+    "text": "#F0F4F4",
+    "selection": "#507878",
+    "loader": "#80D0C0",
+    "red": "#F08080",
+    "orange": "#F0B070",
+    "yellow": "#E0D080",
+    "green": "#90D090",
+    "blue": "#90B8F0",
+    "purple": "#C0A0E0",
+    "magenta": "#E0A0D0"
+  }
+}</code></pre>
+<ul>
+<li><code>version</code> must be <code>1</code> or <code>"1"</code>.</li>
+<li><code>name</code> must be a non-empty string.</li>
+<li><code>appearance</code> must be <code>"light"</code> or <code>"dark"</code>. runix uses this field to choose the list. It does not guess from the colors.</li>
+<li><code>author</code> and <code>authorUsername</code> are optional strings.</li>
+<li><code>colors</code> must contain all 12 colors in the example. Each value must use <code>#RRGGBB</code>: a hash and six hex digits.</li>
+</ul>
+<p>JSON does not allow comments or a comma after the last item. Use double quotes. Color names, alpha values such as <code>#112233CC</code>, and functions such as <code>rgb()</code> are not supported.</p>
+</section>
+<section id="colors">
+<h2>What the colors do</h2>
+<dl>
+<dt><code>background</code> and <code>backgroundSecondary</code></dt>
+<dd>The window background fades from the first color at the top to the second color lower down. Use the same color for both to get a flat background. The window stays opaque.</dd>
+<dt><code>text</code></dt>
+<dd>The main text color. runix also uses it to make softer text, borders and controls.</dd>
+<dt><code>selection</code></dt>
+<dd>The color used for selected rows and some focus and selection marks. It is not the selected row's text color.</dd>
+<dt><code>loader</code></dt>
+<dd>The loading indicator color. It is not a color for all buttons or controls.</dd>
+<dt><code>red</code>, <code>orange</code>, <code>yellow</code>, <code>green</code>, <code>blue</code>, <code>purple</code>, <code>magenta</code></dt>
+<dd>Colors for status icons, tags and other marks. Use colors that are easy to see on your backgrounds.</dd>
+</dl>
+<p><strong>Improve contrast</strong> can change text and icon colors in the window. It does not change your JSON file or background colors. Some themes may still have colors that are hard to read.</p>
+</section>
+<section id="changes">
+<h2>Changes and errors</h2>
+<p>When you save a valid change to a selected theme, runix applies it at once. The light and dark choices are separate, including in System mode.</p>
+<p>If a file has an error, <strong>Theme problems</strong> appears in Appearance. Open it to see the file path and what to fix. Other valid themes still work.</p>
+<p>If the selected file is broken, missing or cannot be read, runix keeps its last valid copy. That copy is stored in STATE, not in the theme directory. It can survive a restart, but it is not a backup. If STATE has been cleared and the source file is still not valid, runix uses a built-in theme. Your saved choice stays unchanged. Fix the file or put it back at the same path to use it again.</p>
+<p>If you change <code>appearance</code> from dark to light, the file moves to the light list. It does not replace your selected light theme. The old dark choice uses its saved copy, or a built-in dark theme if there is no copy.</p>
+<p>Two themes can have the same name. The list also shows their author and file path. A user theme does not replace a built-in theme just because their names match.</p>
+<p>A user theme is identified by its path inside the theme directory. Changing its colors or name keeps that identity. Renaming or moving its file changes the identity. If it was selected, choose it again at its new path.</p>
+</section>
+<section id="export">
+<h2>Export a theme</h2>
+<p>Use the export icon next to Light theme or Dark theme. Choose a file path in the save dialog. Cancel leaves your files and choices unchanged.</p>
+<p>The export contains the original JSON for that choice, without changes from Improve contrast. If runix is using its last valid copy of your theme, it exports that copy. If neither the source file nor a saved copy is available, export is not available for that choice.</p>
+<p>Export a built-in theme to get a starting file for your own theme. Save it in the theme directory, change its name and colors, then choose it in Appearance. Saving a file elsewhere does not add it to runix.</p>
+</section>
+</main>
+<footer>This page works offline. It does not read your theme files or change your settings.</footer>
+</body>
+</html>

@@ -1226,31 +1226,6 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.leftMargin: -runixControlStyle.contentInset
                             Layout.rightMargin: -runixControlStyle.contentInset
-                            Component {
-                                id: queryBackground
-                                Item {
-                                    Loader {
-                                        anchors.left: parent.left
-                                        anchors.leftMargin: runixControlStyle.contentInset
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: 20
-                                        height: 20
-                                        sourceComponent: runixIconComponent
-                                        onLoaded: {
-                                            item.name = "search"
-                                            item.size = 20
-                                            item.color = Qt.binding(function() { return runixControlStyle.secondary })
-                                        }
-                                    }
-                                    Rectangle {
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.bottom: parent.bottom
-                                        height: 1
-                                        color: runixControlStyle.separator
-                                    }
-                                }
-                            }
                             // Keep drag targets above the editor and outside its text region.
                             MouseArea {
                                 z: 1
@@ -1270,12 +1245,7 @@ ApplicationWindow {
                             }
                             sourceComponent: runixTextFieldComponent
                             onLoaded: {
-                                item.search = true
-                                item.background = queryBackground.createObject(item)
-                                item.topPadding = 12
-                                item.bottomPadding = 12
-                                item.leftPadding = 44
-                                item.rightPadding = runixControlStyle.contentInset
+                                item.launcherSearch = true
                                 item.placeholderText = "Search applications, shortcuts and commands…"
                                 item.Accessible.name = "Search applications, shortcuts and commands"
                                 item.text = Qt.binding(function() { return search.info.query || "" })

@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 	"runix/internal/browserpreference"
+	"runix/internal/calculatormanual"
 	"runix/internal/desktop"
 	"runix/internal/notifications"
 	"runix/internal/usage"
@@ -62,7 +63,7 @@ type calculatorHelpSuite struct{ suite.Suite }
 
 func TestCalculatorHelpSuite(t *testing.T) { suite.Run(t, new(calculatorHelpSuite)) }
 
-func (s *calculatorHelpSuite) fixture(blockLookup, brokenDefault bool) (*calculatorHelp, string, string, string) {
+func (s *calculatorHelpSuite) fixture(blockLookup, brokenDefault bool) (*manualHelp, string, string, string) {
 	s.T().Helper()
 	root := s.T().TempDir()
 	binary, err := os.Executable()
@@ -98,7 +99,9 @@ func (s *calculatorHelpSuite) fixture(blockLookup, brokenDefault bool) (*calcula
 	s.Require().NoError(err)
 	publisher := notifications.New()
 	s.T().Cleanup(publisher.Close)
-	h := &calculatorHelp{browsers: browsers, preference: preference, publisher: publisher}
+	h := &manualHelp{
+		server: &calculatormanual.Server{}, browsers: browsers, preference: preference, publisher: publisher,
+	}
 	s.T().Cleanup(h.stop)
 	return h, report, lookup, release
 }
@@ -124,7 +127,7 @@ func (s *calculatorHelpSuite) handoffs(path string, count int) [][]string {
 	return rows
 }
 
-func (s *calculatorHelpSuite) idle(h *calculatorHelp) {
+func (s *calculatorHelpSuite) idle(h *manualHelp) {
 	s.T().Helper()
 	s.Require().Eventually(func() bool {
 		h.mu.Lock()

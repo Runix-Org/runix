@@ -26,11 +26,12 @@ ApplicationWindow {
     property var screenStack: [{id: 1, type: "settings", state: null}]
     property int nextScreenInstance: 2
     readonly property var currentScreen: screenStack[screenStack.length - 1]
-    readonly property string screenTitle: currentScreen.type === "appearance-import" ? "Import theme"
-        : currentScreen.type === "network-profile" ? "Proxy profile"
-        : currentScreen.type === "translator-languages" ? "Default languages"
-        : currentScreen.type === "third-party-licenses" ? "Third-party licenses"
-        : currentScreen.type === "third-party-license" ? "Third-party license" : "Settings"
+	readonly property string screenTitle: currentScreen.type === "appearance-problems" ? "Theme problems"
+	    : currentScreen.type === "appearance-themes" ? "Choose theme"
+	    : currentScreen.type === "network-profile" ? "Proxy profile"
+	    : currentScreen.type === "translator-languages" ? "Default languages"
+	    : currentScreen.type === "third-party-licenses" ? "Third-party licenses"
+	    : currentScreen.type === "third-party-license" ? "Third-party license" : "Settings"
     property bool applyingNavigation: false
     function captureScreenState() {
         if (actionPanel.item && actionPanel.item.opened) actionPanel.item.close()
@@ -97,6 +98,7 @@ ApplicationWindow {
     readonly property bool narrow: width < 800
     readonly property bool nativePopupActive: {
         if (page === "translator" && currentPanel && currentPanel.choicePopupActive) return true
+        if (page === "appearance" && currentPanel && currentPanel.nativeDialogActive) return true
         const children = Overlay.overlay ? Overlay.overlay.children : []
         for (const child of children)
             if (child.visible && !(child.children || []).some(item => item.runixTooltipContent)) return true
@@ -326,7 +328,11 @@ ApplicationWindow {
                 return true
             }
         }
-        if (dirty) {
+        const retainsThemeDraft = page === "appearance" && currentPanel && currentPanel.editorOpen
+            && (command.action === "pop" && currentScreen.type === "appearance-problems"
+                || command.action === "route" && command.route.page === "appearance"
+                    && ["themes", "problems"].includes(command.route.object))
+        if (dirty && !retainsThemeDraft) {
             if (pendingNavigation) return false
             pendingNavigation = {command: command, revision: draftRevision, token: ++leaveToken,
                 instance: currentScreen.id, editState: focusedEditState}
@@ -386,6 +392,40 @@ ApplicationWindow {
             }
             return true
         }
+		if (command.route.page === "appearance" && command.route.object === "themes") {
+			if (currentScreen.type === "appearance-problems") popScreen(currentScreen.id)
+			if (screenStack.length > 1 && currentScreen.type !== "appearance-themes")
+				screenStack = screenStack.slice(0, 1)
+			if (currentScreen.type !== "appearance-themes" && !pushScreen("appearance-themes")) {
+				applyingNavigation = false
+				return false
+			}
+			const accepted = routeBridge.itemAt(0).send(command)
+			if (accepted) { clearSearch(false); Qt.callLater(restoreView) }
+			applyingNavigation = false
+			return accepted
+		}
+		if (command.route.page === "appearance" && command.route.object === "problems") {
+			if (screenStack.length > 1 && currentScreen.type !== "appearance-themes"
+					&& currentScreen.type !== "appearance-problems")
+				screenStack = screenStack.slice(0, 1)
+			if (currentScreen.type !== "appearance-problems") {
+				if (currentScreen.type !== "appearance-themes" && !pushScreen("appearance-themes")) {
+					applyingNavigation = false
+					return false
+				}
+				if (!navigation.current || navigation.current.route.object !== "themes")
+					routeBridge.itemAt(0).send({action: "route", route: {page: "appearance", object: "themes"}})
+				if (!pushScreen("appearance-problems")) {
+					applyingNavigation = false
+					return false
+				}
+			}
+			const accepted = routeBridge.itemAt(0).send(command)
+			if (accepted) { clearSearch(false); Qt.callLater(restoreView) }
+			applyingNavigation = false
+			return accepted
+		}
         const licenseRoute = command.route.page === "about" &&
             (command.route.object === "licenses" || (command.route.object || "").indexOf("licenses/") === 0)
         if (licenseRoute) {
@@ -406,11 +446,7 @@ ApplicationWindow {
             applyingNavigation = false
             return accepted
         }
-        const revealImport = command.route.object === "import" && currentScreen.type === "appearance-import"
-        if (screenStack.length > 1 && !revealImport) screenStack = screenStack.slice(0, 1)
-        if (command.route.object === "import" && !revealImport) {
-            pushScreen("appearance-import")
-        }
+        if (screenStack.length > 1) screenStack = screenStack.slice(0, 1)
         const accepted = routeBridge.itemAt(0).send(command)
         if (accepted) {
             clearSearch(false)
@@ -451,10 +487,7 @@ ApplicationWindow {
     function revealRoute() {
         if (searching || !navigation.current || !navigation.current.route.anchor) return
         const anchor = navigation.current.route.anchor
-        if (page === "appearance" && currentPanel && navigation.current.route.object === "import") {
-            if (anchor === "import-json") currentPanel.importSource = "json"
-            else if (anchor === "import-file") currentPanel.importSource = "path"
-        }
+        // Appearance parameters are revealed directly on the stable settings page.
         const names = {login: "shortcut-autostart", "launcher-layout": "settings-window-reset",
             "content-language": "settings-content-language",
             "formatting-locale": "settings-formatting-locale",
@@ -468,9 +501,9 @@ ApplicationWindow {
             "rate-updates": "settings-calculator-interval", "appearance-mode": "settings-appearance-mode",
             "calculator-runtime": "settings-calculator-probe", "refresh-rates": "settings-calculator-refresh",
             "light-theme": "settings-light-theme", "dark-theme": "settings-dark-theme",
-            "improve-contrast": "settings-improve-contrast", "import-theme": "settings-import-theme",
-            "import-source": "appearance-import-source", "import-json": "appearance-import-json",
-            "import-file": "appearance-import-file", "translator-providers": "translator-provider-yandex"}
+            "improve-contrast": "settings-improve-contrast", "theme-problems": "settings-theme-problems",
+            "light-theme-export": "settings-light-theme-export", "dark-theme-export": "settings-dark-theme-export",
+            "translator-providers": "translator-provider-yandex"}
         const target = find(names[anchor] || anchor, contentItem)
         if (!target || !target.visible) return
         if (currentPanel && currentPanel.reveal) currentPanel.reveal(target)
@@ -1080,20 +1113,22 @@ ApplicationWindow {
                     objectName: "settings-appearance-panel"
                     sourceComponent: settings.page === "appearance" ? runixAppearanceSettingsComponent : null
                     onLoaded: {
+						item.problemsOpen = Qt.binding(function() {
+							return settings.navigation.current && settings.navigation.current.route.object === "problems"
+						})
+						item.themesOpen = Qt.binding(function() {
+							return settings.currentScreen.type === "appearance-themes"
+						})
                         item.editorOpen = Qt.binding(function() {
-                            return settings.navigation.current && settings.navigation.current.route.object === "import"
+                            return settings.screenStack.some(entry => entry.type === "appearance-themes")
                         })
-                        item.screenInstance = Qt.binding(function() { return settings.currentScreen.id })
-                        item.submitSucceeded.connect(function(instance) {
-                            if (settings.currentScreen.id === instance
-                                    && settings.currentScreen.type === "appearance-import") {
-                                item.discardDraft()
-                                settings.popScreen(instance)
-                            }
+                        item.saved.connect(function() {
+                            if (settings.currentScreen.type === "appearance-themes")
+                                settings.popScreen(settings.currentScreen.id)
                         })
-                        item.navigate.connect(function(route) {
-                            settings.requestNavigation({action: "route", route: route})
-                        })
+						item.navigate.connect(function(route) {
+							settings.requestNavigation({action: "route", route: route})
+						})
                         Qt.callLater(settings.restoreView)
                     }
                 }

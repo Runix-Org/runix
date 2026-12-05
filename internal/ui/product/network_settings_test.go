@@ -16,7 +16,6 @@ import (
 	"runix/internal/networksettings"
 	"runix/internal/notifications"
 	"runix/internal/preferences"
-	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/shared"
 )
 
@@ -44,14 +43,12 @@ func (s *proxyFormSuite) TestLocalErrorsFocusCorrectionAndFailedSaveRetainDraft(
 	s.Require().NoError(err)
 	unavailableURL := "http://" + unavailable.Addr().String()
 	s.Require().NoError(unavailable.Close())
-	// Fail only persistence, after the manager has loaded its valid initial policy.
-	s.Require().NoError(os.MkdirAll(filepath.Join(root, "runix", "config.json"), 0o700))
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	app := qt.NewQApplication([]string{"proxy-form-test", "-platform", "offscreen"})
 	defer app.Delete()
 	engine := qml.NewQQmlApplicationEngine()
-	appearance, err := appearanceview.Install(engine)
+	appearance, err := installAppearanceTest(s.T(), engine)
 	s.Require().NoError(err)
 	defer appearance.Delete()
 	defer engine.Delete()
@@ -60,6 +57,8 @@ func (s *proxyFormSuite) TestLocalErrorsFocusCorrectionAndFailedSaveRetainDraft(
 	defer service.Close()
 	owner := installNetworkSettings(engine, manager, service)
 	defer owner.delete()
+	// Fail only persistence, after the manager has loaded its valid initial policy.
+	s.Require().NoError(os.MkdirAll(filepath.Join(root, "runix", "config.json"), 0o700))
 	component := qml.NewQQmlComponent2(engine.QQmlEngine)
 	component.SetParent(engine.QObject)
 	url := qt.NewQUrl3("qrc:/runix/product/NetworkSettings.qml")

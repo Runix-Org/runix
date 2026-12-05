@@ -6,11 +6,8 @@ FocusScope {
     property var state: null
     readonly property var info: state ? JSON.parse(state.snapshot)
         : ({loading: true, selected_index: -1, query_revision: 0, rows_revision: 0, reveal_revision: 0})
-    property int iconSize: 32
-    readonly property int rowSpacing: 10
-    readonly property int textSpacing: 8
-    readonly property int rowPadding: 8
-    readonly property int rowHorizontalPadding: 12
+    property int iconSize: runixControlStyle.resultIconSize
+    readonly property int rowHorizontalPadding: runixControlStyle.resultHorizontalPadding
     readonly property int rowHeight: Math.max(44, iconSize + 12)
     readonly property int keyboardContextRows: 2
     property int delegateCount: 0
@@ -292,21 +289,16 @@ FocusScope {
             readonly property string aliasText: userAlias.replace(/ /g, "␣")
             readonly property string renderedAlias: aliasMatches.length ? root.highlightedText(aliasText, aliasMatches) : ""
             readonly property string accessibleTitle: title
-            readonly property real titleWidth: titleLabel.width
-            readonly property var badgeGeometry: ({x: aliasBadge.x, width: aliasBadge.width,
-                height: aliasBadge.height, text: aliasBadge.item ? aliasBadge.item.text : "",
-                styled_text: aliasBadge.item ? aliasBadge.item.styledText : "",
-                title_width: titleLabel.width, region_width: textRegion.width})
-            readonly property int iconStatus: rowImage.item ? rowImage.item.status : Image.Null
-            readonly property int iconWidth: rowImage.item ? rowImage.item.sourceWidth : 0
+            readonly property real titleWidth: presentation.item ? presentation.item.titleWidth : 0
+            readonly property var badgeGeometry: presentation.item ? presentation.item.badgeGeometry : ({})
+            readonly property int iconStatus: presentation.item ? presentation.item.iconStatus : Image.Null
+            readonly property int iconWidth: presentation.item ? presentation.item.iconWidth : 0
             readonly property string recordKey: recordID
             readonly property string rowTitle: title
             readonly property int rowIndex: index
             width: list.width
             height: root.rowHeight
-            padding: root.rowPadding
-            leftPadding: root.rowHorizontalPadding
-            rightPadding: root.rowHorizontalPadding
+            padding: 0
             Accessible.name: title
             Accessible.description: (subtitle ? subtitle + ", " : "") + type
                 + (userAlias ? ", Alias: " + userAlias : "") + (pinned ? ", Pinned to Favorites" : "")
@@ -315,98 +307,25 @@ FocusScope {
             // would flash every label into its disabled color on each keystroke.
             focusPolicy: Qt.NoFocus
             hoverEnabled: true
-            background: Item {
-                Rectangle {
-                    anchors.fill: parent
-                    color: row.highlighted ? activeAppearance.surfaces.selected
-                        : runixControlStyle.wash(pointer)
-                }
-            }
-            contentItem: Row {
-                spacing: root.rowSpacing
-                Item {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: root.iconSize
-                    height: root.iconSize
-                    Loader {
-                        id: rowImage
-                        anchors.centerIn: parent
-                        width: row.iconSource.startsWith("runix-icon:") ? root.iconSize * 0.75 : root.iconSize
-                        height: width
-                        sourceComponent: runixIconComponent
-                        onLoaded: {
-                            item.source = Qt.binding(function() { return row.iconSource })
-                            item.size = Qt.binding(function() { return rowImage.width })
-                            item.color = Qt.binding(function() { return runixControlStyle.icon })
-                        }
-                    }
-                }
-                Item {
-                    id: textRegion
-                    readonly property real aliasGap: aliasBadge.visible ? root.textSpacing : 0
-                    width: Math.max(0, parent.width - root.iconSize - typeLabel.width
-                        - (row.pinned ? pinImage.width + parent.spacing : 0) - 2 * parent.spacing)
-                    height: parent.height
-                    Label {
-                        id: titleLabel
-                        width: Math.min(implicitWidth, Math.max(0, parent.width - aliasBadge.width - parent.aliasGap))
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: row.renderedTitle
-                        textFormat: row.titleMatches.length ? Text.StyledText : Text.PlainText
-                        font.pixelSize: runixControlStyle.resultTitleSize
-                        font.weight: Font.Medium
-                        color: row.enabled ? runixControlStyle.text : runixControlStyle.disabled
-                        elide: Text.ElideRight
-                        maximumLineCount: 1
-                    }
-                    Loader {
-                        id: aliasBadge
-                        active: row.userAlias.length > 0
-                        visible: active && width > 0
-                        x: titleLabel.width + (active ? root.textSpacing : 0)
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: active ? Math.min(implicitWidth,
-                            Math.max(0, (parent.width - root.textSpacing) / 3)) : 0
-                        sourceComponent: runixTextBadgeComponent
-                        onLoaded: {
-                            item.text = Qt.binding(function() { return row.aliasText })
-                            item.styledText = Qt.binding(function() { return row.renderedAlias })
-                        }
-                    }
-                    Label {
-                        x: aliasBadge.visible ? aliasBadge.x + aliasBadge.width + root.textSpacing
-                            : titleLabel.width + root.textSpacing
-                        width: Math.max(0, parent.width - x)
-                        anchors.verticalCenter: parent.verticalCenter
-                        visible: row.subtitle.length > 0 && width > 0
-                        text: row.subtitle
-                        textFormat: Text.PlainText
-                        font.pixelSize: 12
-                        color: row.enabled ? runixControlStyle.secondary : runixControlStyle.disabled
-                        elide: Text.ElideRight
-                        maximumLineCount: 1
-                    }
-                }
-                Loader {
-                    id: pinImage
-                    visible: row.pinned
-                    width: 16
-                    height: 16
-                    anchors.verticalCenter: parent.verticalCenter
-                    sourceComponent: runixIconComponent
-                    onLoaded: {
-                        item.name = "pin"
-                        item.color = Qt.binding(function() { return activeAppearance.foregrounds["secondary-icon"] })
-                    }
-                    Accessible.ignored: true
-                }
-                Label {
-                    id: typeLabel
-                    text: row.type
-                    textFormat: Text.PlainText
-                    font.pixelSize: 12
-                    color: row.enabled ? runixControlStyle.secondary : runixControlStyle.disabled
-                    anchors.verticalCenter: parent.verticalCenter
+            background: Item {}
+            contentItem: Loader {
+                id: presentation
+                sourceComponent: runixResultRowComponent
+                onLoaded: {
+                    item.title = Qt.binding(() => row.title)
+                    item.subtitle = Qt.binding(() => row.subtitle)
+                    item.type = Qt.binding(() => row.type)
+                    item.iconSource = Qt.binding(() => row.iconSource)
+                    item.pinned = Qt.binding(() => row.pinned)
+                    item.userAlias = Qt.binding(() => row.userAlias)
+                    item.renderedTitle = Qt.binding(() => row.renderedTitle)
+                    item.titleHighlighted = Qt.binding(() => row.titleMatches.length > 0)
+                    item.renderedAlias = Qt.binding(() => row.renderedAlias)
+                    item.iconSize = Qt.binding(() => root.iconSize)
+                    item.selected = Qt.binding(() => row.highlighted)
+                    item.hovered = Qt.binding(() => row.hovered)
+                    item.pressed = Qt.binding(() => pointer.pressed)
+                    item.presentationEnabled = Qt.binding(() => row.enabled)
                 }
             }
             onClicked: {

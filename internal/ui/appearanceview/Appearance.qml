@@ -16,52 +16,67 @@ QtObject {
     readonly property string activeID: snapshot.active_id || ""
     readonly property string name: snapshot.name || ""
     readonly property string scheme: snapshot.scheme || "unknown"
+    readonly property string effectiveAppearance: snapshot.appearance || "dark"
     readonly property string fallbackReason: snapshot.fallback_reason || ""
     readonly property string error: snapshot.error || ""
     readonly property var roles: snapshot.roles || ({})
-    readonly property string importStatus: snapshot.import_status || ""
-    readonly property bool importValidation: !!snapshot.import_validation
     readonly property bool mutationBusy: !!snapshot.mutation_busy
     readonly property int operationID: snapshot.operation_id || 0
     readonly property int completedOperationID: snapshot.completed_operation_id || 0
     readonly property bool operationSuccess: !!snapshot.operation_success
     readonly property string operationError: snapshot.operation_error || ""
-    readonly property var foregrounds: {
-        const result = ({})
-        const list = roles.foregrounds || []
-        for (let i = 0; i < list.length; ++i) {
-            const item = list[i], c = item.effective
+    readonly property string directory: snapshot.directory || ""
+    readonly property bool exportDialogVisible: !!snapshot.export_dialog_visible
+    readonly property string exportAppearance: snapshot.export_appearance || ""
+    readonly property string exportID: snapshot.export_id || ""
+    readonly property string exportDirectory: snapshot.export_directory || ""
+    readonly property string exportFile: snapshot.export_file || ""
+    readonly property var problems: snapshot.problems || []
+    readonly property var lightSelected: snapshot.light_selected || null
+    readonly property var darkSelected: snapshot.dark_selected || null
+    readonly property string lightStatus: snapshot.light_status || ""
+    readonly property string darkStatus: snapshot.dark_status || ""
+    function foregroundColors(value, original) {
+        const result = ({}), list = value.foregrounds || []
+        for (const item of list) {
+            const c = original ? item.original : item.effective
             result[item.name] = Qt.rgba(c.r, c.g, c.b, c.a)
         }
         return result
     }
-    readonly property var originalForegrounds: {
-        const result = ({})
-        const list = roles.foregrounds || []
-        for (let i = 0; i < list.length; ++i) {
-            const item = list[i], c = item.original
-            result[item.name] = Qt.rgba(c.r, c.g, c.b, c.a)
-        }
-        return result
-    }
-    readonly property var surfaces: {
-        const source = roles.surfaces || ({}), result = ({})
+    function surfaceColors(value) {
+        const result = ({}), source = value.surfaces || ({})
         for (const key in source) {
             const c = source[key]
-            if (c && c.r !== undefined)
-                result[key] = Qt.rgba(c.r, c.g, c.b, c.a)
+            if (c && c.r !== undefined) result[key] = Qt.rgba(c.r, c.g, c.b, c.a)
         }
         return result
     }
+    readonly property var foregrounds: foregroundColors(roles, false)
+    readonly property var originalForegrounds: foregroundColors(roles, true)
+    readonly property var surfaces: surfaceColors(roles)
     readonly property var diagnostics: roles.foregrounds || []
     readonly property var lightThemes: snapshot.light_themes || []
     readonly property var darkThemes: snapshot.dark_themes || []
+    readonly property var preview: {
+        const raw = snapshot.preview
+        if (!raw) return null
+        return {preferences: raw.preferences, activeID: raw.active_id, name: raw.name,
+            effectiveAppearance: raw.appearance, fallbackReason: raw.fallback_reason, error: raw.error,
+            roles: raw.roles, foregrounds: foregroundColors(raw.roles, false),
+            originalForegrounds: foregroundColors(raw.roles, true), surfaces: surfaceColors(raw.roles),
+            diagnostics: raw.roles.foregrounds || [], lightSelected: raw.light_selected,
+            darkSelected: raw.dark_selected, lightStatus: raw.light_status, darkStatus: raw.dark_status}
+    }
     function setPreferences(value) { return command({op: "preferences", preferences: value}) }
+    function previewPreferences(value) { return command({op: "preview_preferences", preferences: value}) }
+    function clearPreview() { return command({op: "clear_preview"}) }
     function setScheme(value) { return command({op: "scheme", scheme: value}) }
-    function importJSON(text) { return command({op: "import_json", json: text}) }
-    function validateJSON(text) { return command({op: "validate_json", json: text}) }
-    function validatePath(path) { return command({op: "validate_path", path: path}) }
-    function importFile(path) { return command({op: "import_file", path: path}) }
+    function exportTheme(appearance, id) {
+        return command({op: "export", appearance: appearance, theme_id: id || ""})
+    }
+    function copyDirectory() { return command({op: "copy_directory"}) }
+    function openHelp() { return command({op: "help"}) }
     function observeScheme(scheme) {
         if (scheme === Qt.ColorScheme.Light)
             setScheme("light")

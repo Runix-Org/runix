@@ -4,13 +4,17 @@ package qmlbridge
 import (
 	"context"
 	"fmt"
+	"os"
 	"runtime"
 
 	"runix/internal/activation"
+	"runix/internal/appearance"
 	"runix/internal/choices"
 	"runix/internal/commands"
+	"runix/internal/datadb"
 	"runix/internal/search"
 	"runix/internal/table"
+	"runix/internal/theme"
 	"runix/internal/translation"
 	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/choiceview"
@@ -65,8 +69,29 @@ func Run(
 	qt.QCoreApplication_SetApplicationName("runix-ui-lab")
 	qt.QGuiApplication_SetDesktopFileName("runix-ui-lab")
 
+	home, homeErr := os.UserHomeDir()
+	if homeErr != nil {
+		return fmt.Errorf("read laboratory home directory: %w", homeErr)
+	}
 	engine := qml.NewQQmlApplicationEngine()
-	appearance, appearanceErr := appearanceview.Install(engine)
+	appearanceEnv := appearance.Environment{
+		ConfigHome: os.Getenv("XDG_CONFIG_HOME"), DataHome: os.Getenv("XDG_DATA_HOME"),
+		StateHome: os.Getenv("XDG_STATE_HOME"), Home: home,
+	}
+	data, dataErr := datadb.Open(context.Background(), datadb.Environment{
+		DataHome: appearanceEnv.DataHome, Home: appearanceEnv.Home,
+	})
+	if dataErr != nil {
+		engine.Delete()
+		return dataErr
+	}
+	defer func() { _ = data.Close(context.Background()) }()
+	catalog, catalogErr := theme.Bundled()
+	if catalogErr != nil {
+		engine.Delete()
+		return catalogErr
+	}
+	appearance, appearanceErr := appearanceview.Install(engine, appearanceEnv, catalog, data)
 	if appearanceErr != nil {
 		engine.Delete()
 		return appearanceErr

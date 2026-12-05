@@ -112,23 +112,25 @@ var settings = []Setting{
 		Route: Route{Page: Appearance, Anchor: "interface-scale"},
 	},
 	{
-		ID: "appearance-mode", Label: "Appearance mode",
+		ID: "appearance-mode", Label: "Theme mode",
 		Description: "Use System, Light or Dark appearance", Category: "Appearance",
 		Keywords: []string{"theme", "color", "тема", "цвет"},
-		Route:    Route{Page: Appearance, Anchor: "appearance-mode"},
+		Route:    Route{Page: Appearance, Object: "themes", Anchor: "appearance-mode"},
 	},
 	{
 		ID: "light-theme", Label: "Light theme", Description: "Choose the saved light theme", Category: "Appearance",
-		Keywords: []string{"тема", "светлая"}, Route: Route{Page: Appearance, Anchor: "light-theme"},
+		Keywords: []string{"тема", "светлая"}, Route: Route{Page: Appearance, Object: "themes", Anchor: "light-theme"},
 	},
 	{
 		ID: "dark-theme", Label: "Dark theme", Description: "Choose the saved dark theme", Category: "Appearance",
-		Keywords: []string{"тема", "тёмная", "темная"}, Route: Route{Page: Appearance, Anchor: "dark-theme"},
+		Keywords: []string{"тема", "тёмная", "темная"},
+		Route:    Route{Page: Appearance, Object: "themes", Anchor: "dark-theme"},
 	},
 	{
 		ID: "improve-contrast", Label: "Improve contrast",
-		Description: "Adjust text without changing backgrounds", Category: "Appearance",
-		Keywords: []string{"contrast", "контраст"}, Route: Route{Page: Appearance, Anchor: "improve-contrast"},
+		Description: "Make text and indicators easier to see without changing backgrounds", Category: "Appearance",
+		Keywords: []string{"contrast", "контраст"},
+		Route:    Route{Page: Appearance, Object: "themes", Anchor: "improve-contrast"},
 	},
 	{
 		ID: "tray-icon-color", Label: "Tray icon color",
@@ -138,26 +140,10 @@ var settings = []Setting{
 		Route:       Route{Page: Appearance, Anchor: "tray-icon-color"},
 	},
 	{
-		ID: "import-theme", Label: "Import theme",
-		Description: "Add original theme JSON to the theme library", Category: "Appearance",
-		Keywords: []string{"import", "импорт"}, Route: Route{Page: Appearance, Anchor: "import-theme"},
-	},
-	{
-		ID: "import-source", Label: "Import source",
-		Description: "Choose original JSON or a local JSON file", Category: "Appearance",
-		Keywords: []string{"импорт", "источник"},
-		Route:    Route{Page: Appearance, Object: "import", Anchor: "import-source"},
-	},
-	{
-		ID: "import-json", Label: "Original JSON", Description: "Paste original theme JSON", Category: "Appearance",
-		Keywords: []string{"json", "импорт", "вставить"},
-		Route:    Route{Page: Appearance, Object: "import", Anchor: "import-json"},
-	},
-	{
-		ID: "import-file", Label: "Local JSON file",
-		Description: "Import a theme from an absolute local path", Category: "Appearance",
-		Keywords: []string{"file", "файл", "импорт"},
-		Route:    Route{Page: Appearance, Object: "import", Anchor: "import-file"},
+		ID: "theme-directory", Label: "Theme files", Category: "Appearance",
+		Description: "Open the folder for original theme JSON files",
+		Keywords:    []string{"theme", "folder", "file", "json", "тема", "папка", "файл"},
+		Route:       Route{Page: Appearance, Object: "themes", Anchor: "theme-directory"},
 	},
 	{
 		ID: "toggle-shortcut", Label: "Keyboard shortcut",
@@ -305,6 +291,12 @@ var settings = []Setting{
 		},
 		Route: Route{Page: About, Object: "licenses"},
 	},
+	{
+		ID: "theme-problems", Label: "Theme problems", Category: "Appearance",
+		Description: "Show files that runix could not load from your theme folder",
+		Keywords:    []string{"theme", "file", "invalid", "problem", "ошибка", "тема"},
+		Route:       Route{Page: Appearance, Object: "problems"},
+	},
 }
 
 // Search matches every query word across safe metadata, prioritizing visible labels.
@@ -397,7 +389,7 @@ var (
 	ErrUnknownTarget = errors.New("unknown settings target")
 )
 
-// Resolve accepts only canonical settings routes.
+// Resolve validates settings routes and resolves setting anchors to their owning screen.
 func Resolve(route Route) (Route, error) {
 	known := false
 	for _, p := range pages {
@@ -409,7 +401,7 @@ func Resolve(route Route) (Route, error) {
 	if !known {
 		return Route{}, fmt.Errorf("%w: %q", ErrUnknownPage, route.Page)
 	}
-	validObject := route.Page == Appearance && route.Object == "import"
+	validObject := route.Page == Appearance && (route.Object == "problems" || route.Object == "themes")
 	if route.Page == About {
 		id, detail := strings.CutPrefix(route.Object, "licenses/")
 		validObject = route.Object == "licenses" || detail && licenses.Contains(id)
@@ -419,8 +411,9 @@ func Resolve(route Route) (Route, error) {
 	}
 	if route.Anchor != "" {
 		for _, setting := range settings {
-			if setting.Route == route {
-				return route, nil
+			if setting.Route.Page == route.Page && setting.Route.Anchor == route.Anchor &&
+				(route.Object == "" || route.Object == setting.Route.Object) {
+				return setting.Route, nil
 			}
 		}
 		return Route{}, fmt.Errorf("%w: anchor %q", ErrUnknownTarget, route.Anchor)

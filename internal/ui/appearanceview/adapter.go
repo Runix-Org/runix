@@ -2,22 +2,25 @@
 package appearanceview
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
-
-	"runix/internal/appearance"
-	"runix/internal/notifications"
-	"runix/internal/theme"
-	"runix/internal/themeimports"
+	"syscall"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
+	"runix/internal/appearance"
+	"runix/internal/datadb"
+	"runix/internal/notifications"
+	"runix/internal/theme"
 )
 
 //go:embed Appearance.qml
@@ -40,28 +43,50 @@ type themeOption struct {
 	Selection           string           `json:"selection"`
 }
 
+type problemValue struct {
+	Path    string `json:"path"`
+	Message string `json:"message"`
+}
+
 // Adapter owns the appearance model; Delete must follow destruction of its QML engine.
 type Adapter struct {
-	model            *qt.QAbstractListModel
-	root             *qt.QModelIndex
-	state            *appearance.State
-	lightThemes      []themeOption
-	darkThemes       []themeOption
-	stopped          bool
-	encoded          string
-	importStatus     string
-	importValidation bool
-	notifications    notifications.Publisher
-	lastEvent        string
-	mutationBusy     bool
-	operationID      uint64
-	completedID      uint64
-	operationSuccess bool
-	operationError   string
-	worker           sync.WaitGroup
-	confirmed        appearance.Snapshot
-	pendingScheme    appearance.Scheme
-	hasPendingScheme bool
+	model                 *qt.QAbstractListModel
+	root                  *qt.QModelIndex
+	state                 *appearance.State
+	lightThemes           []themeOption
+	darkThemes            []themeOption
+	lightSelected         *themeOption
+	darkSelected          *themeOption
+	problems              []problemValue
+	directory             string
+	exportDialog          *qt.QFileDialog
+	exportDialogVisible   bool
+	exportAppearance      theme.Appearance
+	exportID              string
+	exportDirectory       string
+	exportFile            string
+	stopped               bool
+	encoded               string
+	notifications         notifications.Publisher
+	lastEvent             string
+	mutationBusy          bool
+	operationID           uint64
+	completedID           uint64
+	operationSuccess      bool
+	operationError        string
+	worker                sync.WaitGroup
+	watchStop             chan struct{}
+	helpOpener            func() bool
+	confirmed             appearance.Snapshot
+	pendingScheme         appearance.Scheme
+	hasPendingScheme      bool
+	qtScheme              appearance.Scheme
+	portalScheme          appearance.Scheme
+	portalReady           bool
+	schemeCancel          context.CancelFunc
+	previewPreferences    *appearance.Preferences
+	previewSnapshot       appearance.Snapshot
+	pendingCatalogRefresh bool
 }
 type colorValue struct {
 	R float64 `json:"r"`
@@ -99,50 +124,73 @@ type rolesValue struct {
 	Foregrounds     []foregroundValue     `json:"foregrounds"`
 }
 
+type paletteValue struct {
+	Preferences    appearance.Preferences `json:"preferences"`
+	ActiveID       string                 `json:"active_id"`
+	Name           string                 `json:"name"`
+	Appearance     theme.Appearance       `json:"appearance"`
+	FallbackReason string                 `json:"fallback_reason"`
+	Error          string                 `json:"error"`
+	Roles          rolesValue             `json:"roles"`
+	LightSelected  *themeOption           `json:"light_selected"`
+	DarkSelected   *themeOption           `json:"dark_selected"`
+	LightStatus    string                 `json:"light_status"`
+	DarkStatus     string                 `json:"dark_status"`
+}
 type payload struct {
-	Preferences      appearance.Preferences `json:"preferences"`
-	Scheme           appearance.Scheme      `json:"scheme"`
-	ActiveID         string                 `json:"active_id"`
-	Name             string                 `json:"name"`
-	Appearance       theme.Appearance       `json:"appearance"`
-	FallbackReason   string                 `json:"fallback_reason"`
-	Error            string                 `json:"error"`
-	Roles            rolesValue             `json:"roles"`
-	LightThemes      []themeOption          `json:"light_themes"`
-	DarkThemes       []themeOption          `json:"dark_themes"`
-	ImportStatus     string                 `json:"import_status"`
-	ImportValidation bool                   `json:"import_validation"`
-	MutationBusy     bool                   `json:"mutation_busy"`
-	OperationID      uint64                 `json:"operation_id"`
-	CompletedID      uint64                 `json:"completed_operation_id"`
-	OperationSuccess bool                   `json:"operation_success"`
-	OperationError   string                 `json:"operation_error"`
+	Preview             *paletteValue          `json:"preview"`
+	Preferences         appearance.Preferences `json:"preferences"`
+	Scheme              appearance.Scheme      `json:"scheme"`
+	ActiveID            string                 `json:"active_id"`
+	Name                string                 `json:"name"`
+	Appearance          theme.Appearance       `json:"appearance"`
+	FallbackReason      string                 `json:"fallback_reason"`
+	Error               string                 `json:"error"`
+	Roles               rolesValue             `json:"roles"`
+	LightThemes         []themeOption          `json:"light_themes"`
+	DarkThemes          []themeOption          `json:"dark_themes"`
+	LightSelected       *themeOption           `json:"light_selected"`
+	DarkSelected        *themeOption           `json:"dark_selected"`
+	LightStatus         string                 `json:"light_status"`
+	DarkStatus          string                 `json:"dark_status"`
+	Problems            []problemValue         `json:"problems"`
+	Directory           string                 `json:"directory"`
+	ExportDialogVisible bool                   `json:"export_dialog_visible"`
+	ExportAppearance    theme.Appearance       `json:"export_appearance"`
+	ExportID            string                 `json:"export_id"`
+	ExportDirectory     string                 `json:"export_directory"`
+	ExportFile          string                 `json:"export_file"`
+	MutationBusy        bool                   `json:"mutation_busy"`
+	OperationID         uint64                 `json:"operation_id"`
+	CompletedID         uint64                 `json:"completed_operation_id"`
+	OperationSuccess    bool                   `json:"operation_success"`
+	OperationError      string                 `json:"operation_error"`
 }
 
-// Install exposes activeAppearance and appearanceStateModel. Qt.styleHints.colorScheme
-// and its colorSchemeChanged notification drive the system scheme directly in QML.
-func Install(engine *qml.QQmlApplicationEngine) (*Adapter, error) {
-	root, err := os.UserConfigDir()
-	if err != nil {
-		return nil, fmt.Errorf("locate user config directory: %w", err)
-	}
-	catalog, err := theme.Bundled()
-	if err != nil {
-		return nil, fmt.Errorf("load theme catalog: %w", err)
-	}
+// Install exposes activeAppearance and appearanceStateModel. Qt supplies the primary
+// system scheme; the XDG Settings portal supplies it when Qt reports Unknown.
+func Install(
+	engine *qml.QQmlApplicationEngine, env appearance.Environment, catalog *theme.Catalog, data *datadb.Store,
+) (*Adapter, error) {
 	component := qml.NewQQmlComponent2(engine.QQmlEngine)
 	component.SetParent(engine.QObject)
-	url := qt.NewQUrl3("qrc:/runix/appearanceview/Appearance.qml")
-	defer url.Delete()
-	component.SetData(document, url)
+	componentURL := qt.NewQUrl3("qrc:/runix/appearanceview/Appearance.qml")
+	defer componentURL.Delete()
+	component.SetData(document, componentURL)
 	if !component.IsReady() {
 		return nil, fmt.Errorf("load appearance component: %s", component.ErrorString())
 	}
+	state, err := appearance.NewWithData(env, catalog, data)
+	if err != nil {
+		return nil, fmt.Errorf("load appearance state: %w", err)
+	}
 	a := &Adapter{
-		model: qt.NewQAbstractListModel(), root: qt.NewQModelIndex(), state: appearance.New(root, catalog),
+		model: qt.NewQAbstractListModel(), root: qt.NewQModelIndex(), state: state,
+		directory: state.Directory(), watchStop: make(chan struct{}),
 	}
 	a.confirmed = a.state.Snapshot()
 	a.refreshThemes()
+	a.refreshProblems()
 	a.encode()
 	a.model.OnRowCount(func(parent *qt.QModelIndex) int {
 		if parent.IsValid() {
@@ -171,54 +219,52 @@ func Install(engine *qml.QQmlApplicationEngine) (*Adapter, error) {
 		var command struct {
 			Op          string                 `json:"op"`
 			Preferences appearance.Preferences `json:"preferences"`
-			JSON        string                 `json:"json"`
-			Path        string                 `json:"path"`
 			Scheme      appearance.Scheme      `json:"scheme"`
+			Appearance  theme.Appearance       `json:"appearance"`
+			ThemeID     string                 `json:"theme_id"`
 		}
 		if json.Unmarshal([]byte(value.ToString()), &command) != nil {
 			return false
 		}
-		accepted := true
-		a.importValidation = false
 		switch command.Op {
-		case "validate_json":
-			_, importErr := themeimports.ParseOriginal([]byte(command.JSON))
-			a.importStatus = ""
-			if importErr != nil {
-				a.importStatus = importErr.Error()
-				accepted = false
-			}
-			a.importValidation = importErr != nil
-		case "validate_path":
-			a.importStatus = ""
-			if err := themeimports.ValidatePath(command.Path); err != nil {
-				a.importStatus = err.Error()
-				a.importValidation = true
-				accepted = false
-			}
 		case "scheme":
-			if a.mutationBusy {
-				a.pendingScheme = command.Scheme
-				a.hasPendingScheme = true
-			} else {
-				a.state.SetScheme(command.Scheme)
-				a.confirmed = a.state.Snapshot()
+			a.qtScheme = command.Scheme
+			a.applySystemScheme()
+		case "export":
+			return a.openExportDialog(command.Appearance, command.ThemeID)
+		case "preview_preferences":
+			if command.Preferences.Mode != appearance.System &&
+				command.Preferences.Mode != appearance.Light &&
+				command.Preferences.Mode != appearance.Dark {
+				return false
 			}
-		case "preferences", "import_json", "import_file":
-			if a.mutationBusy {
+			if a.previewPreferences == nil || *a.previewPreferences != command.Preferences {
+				p := command.Preferences
+				a.previewSnapshot = a.state.Preview(p)
+				a.previewPreferences = &p
+			}
+		case "clear_preview":
+			a.previewPreferences = nil
+			a.previewSnapshot = appearance.Snapshot{}
+		case "preferences":
+			if a.mutationBusy || a.exportDialogVisible {
 				return false
 			}
 			a.mutationBusy = true
 			a.operationID++
 			a.operationError = ""
 			a.publish()
-			a.startMutation(a.operationID, command.Op, command.Preferences, command.JSON, command.Path)
+			a.startMutation(a.operationID, command.Op, command.Preferences, "", "", "")
 			return true
+		case "copy_directory":
+			qt.QGuiApplication_Clipboard().SetText(a.directory)
+		case "help":
+			return a.helpOpener != nil && a.helpOpener()
 		default:
 			return false
 		}
 		a.publish()
-		return accepted
+		return true
 	})
 
 	engine.RootContext().SetContextProperty("appearanceStateModel", a.model.QObject)
@@ -229,23 +275,33 @@ func Install(engine *qml.QQmlApplicationEngine) (*Adapter, error) {
 	}
 	object.SetParent(engine.QObject)
 	engine.RootContext().SetContextProperty("activeAppearance", object)
+	a.watchChanges()
+	a.watchSystemScheme()
 	return a, nil
 }
 
-func (a *Adapter) startMutation(id uint64, op string, prefs appearance.Preferences, source, path string) {
+func (a *Adapter) startMutation(
+	id uint64, op string, prefs appearance.Preferences,
+	selectedAppearance theme.Appearance, selectedID, targetPath string,
+) {
 	a.worker.Add(1)
 	go func() {
 		defer a.worker.Done()
 		var err error
-		var entry theme.Entry
 		switch op {
 		case "preferences":
 			err = a.state.SetPreferences(prefs)
-		case "import_json":
-			entry, err = a.state.Import([]byte(source))
-		case "import_file":
-			if err = themeimports.ValidatePath(path); err == nil {
-				entry, err = a.state.ImportFile(path)
+		case "prepare_export":
+			err = a.state.EnsureDirectory()
+		case "export":
+			entry, ok := a.state.SelectedTheme(selectedAppearance, selectedID)
+			if !ok || entry.ID != selectedID {
+				err = errors.New("the selected theme changed; open Export again")
+			} else {
+				err = a.state.EnsureDirectory()
+				if err == nil {
+					err = writeOriginal(targetPath, entry.Original)
+				}
 			}
 		}
 		mainthread.Start(func() {
@@ -256,34 +312,98 @@ func (a *Adapter) startMutation(id uint64, op string, prefs appearance.Preferenc
 			a.completedID = id
 			a.operationSuccess = err == nil
 			a.operationError = ""
-			if op == "import_json" || op == "import_file" {
-				a.importValidation = errors.Is(err, themeimports.ErrValidation)
-				if err == nil {
-					a.refreshThemes()
-					a.importStatus = fmt.Sprintf(
-						"Imported %s. Select it in the %s theme list.", entry.Name, entry.Appearance,
-					)
-				} else {
-					a.operationError = err.Error()
-					if a.importValidation {
-						a.importStatus = err.Error()
-					} else {
-						a.importStatus = "The theme was not saved. Open notification details, then try again."
-						a.publishImportFailure(err)
-					}
-				}
-			} else if err != nil {
+			if err != nil {
 				a.operationError = err.Error()
+				if op == "export" || op == "prepare_export" {
+					a.publishExportFailure(err)
+				}
 			}
 			if a.hasPendingScheme {
 				a.state.SetScheme(a.pendingScheme)
+				a.invalidatePreview()
 				a.hasPendingScheme = false
 			}
 			a.confirmed = a.state.Snapshot()
+			a.refreshThemes()
+			a.refreshProblems()
+			if a.pendingCatalogRefresh {
+				a.invalidatePreview()
+				a.pendingCatalogRefresh = false
+			}
 			a.publish()
+			if err == nil && op == "prepare_export" {
+				a.showExportDialog(selectedAppearance, selectedID)
+			}
 		})
 	}()
 }
+
+func writeOriginal(path, original string) error {
+	if path == "" {
+		return errors.New("choose a file to export the theme")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create theme export directory: %w", err)
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	if err != nil {
+		return fmt.Errorf("open theme export file: %w", err)
+	}
+	info, statErr := file.Stat()
+	if statErr == nil && !info.Mode().IsRegular() {
+		statErr = errors.New("theme export target is not a regular file")
+	}
+	if statErr == nil {
+		_, statErr = io.WriteString(file, original)
+	}
+	if statErr == nil {
+		statErr = file.Sync()
+	}
+	closeErr := file.Close()
+	return errors.Join(statErr, closeErr)
+}
+
+func (a *Adapter) watchChanges() {
+	changes := a.state.Changes()
+	a.worker.Add(1)
+	go func() {
+		defer a.worker.Done()
+		for {
+			select {
+			case <-a.watchStop:
+				return
+			case _, ok := <-changes:
+				if !ok {
+					return
+				}
+				mainthread.Start(func() {
+					if a.stopped {
+						return
+					}
+					if a.mutationBusy {
+						a.pendingCatalogRefresh = true
+						return
+					}
+					a.confirmed = a.state.Snapshot()
+					a.refreshThemes()
+					a.refreshProblems()
+					a.invalidatePreview()
+					a.publish()
+				})
+			}
+		}
+	}()
+}
+
+func (a *Adapter) invalidatePreview() {
+	if a.previewPreferences == nil {
+		return
+	}
+	a.previewSnapshot = a.state.Preview(*a.previewPreferences)
+}
+
+// SetHelpOpener connects the theme help control to the product browser owner.
+func (a *Adapter) SetHelpOpener(open func() bool) { a.helpOpener = open }
 
 // SetNotifications supplies the application event publisher and reports the
 // current appearance fallback/error once, followed by later state transitions.
@@ -294,6 +414,10 @@ func (a *Adapter) SetNotifications(p notifications.Publisher) {
 
 func (a *Adapter) publishAppearanceState() {
 	snapshot := a.confirmed
+	if a.hasPendingScheme || snapshot.Error == "" && snapshot.Preferences.Mode == appearance.System &&
+		snapshot.Scheme == appearance.UnknownScheme && !a.portalReady {
+		return
+	}
 	identity := snapshot.Error + "\x00" + snapshot.FallbackReason
 	if identity == a.lastEvent {
 		return
@@ -324,13 +448,13 @@ func (a *Adapter) publishAppearanceState() {
 	}
 }
 
-func (a *Adapter) publishImportFailure(err error) {
+func (a *Adapter) publishExportFailure(err error) {
 	if err == nil || a.notifications == nil {
 		return
 	}
 	a.notifications.Create(notifications.Message{
-		Source: "appearance", Group: "import", Severity: notifications.Error,
-		Title: "Could not import the appearance", SessionDetails: err.Error(),
+		Source: "appearance", Group: "export", Severity: notifications.Error,
+		Title: "Could not export the theme", SessionDetails: err.Error(),
 		Actions: []notifications.Action{{
 			ID: "appearance-settings", Label: "Open Appearance Settings",
 			Kind: "settings", Section: "appearance", Enabled: true,
@@ -338,45 +462,79 @@ func (a *Adapter) publishImportFailure(err error) {
 	})
 }
 
-func (a *Adapter) snapshot() payload {
-	s := a.confirmed
-	roles := rolesValue{
-		Original: s.Roles.Original, ImproveContrast: s.Roles.ImproveContrast,
-		Surfaces:    make(map[string]colorValue, 30),
-		Foregrounds: make([]foregroundValue, 0, len(s.Roles.Foregrounds)),
+func (a *Adapter) palette(s appearance.Snapshot) paletteValue {
+	return paletteValue{
+		Preferences: s.Preferences, ActiveID: s.ActiveID, Name: s.Name, Appearance: s.Appearance,
+		FallbackReason: s.FallbackReason, Error: s.Error, Roles: rolesFor(s.Roles),
+		LightSelected: optionByID(a.lightThemes, s.Preferences.LightID, a.lightSelected),
+		DarkSelected:  optionByID(a.darkThemes, s.Preferences.DarkID, a.darkSelected),
+		LightStatus:   s.LightStatus, DarkStatus: s.DarkStatus,
 	}
-	surfaces := s.Roles.Surfaces
+}
+
+func optionByID(options []themeOption, id string, retained *themeOption) *themeOption {
+	for i := range options {
+		if options[i].ID == id {
+			return &options[i]
+		}
+	}
+	if retained != nil && retained.ID == id {
+		return retained
+	}
+	return nil
+}
+
+func rolesFor(source theme.Roles) rolesValue {
+	s := source
+	roles := rolesValue{
+		Original: s.Original, ImproveContrast: s.ImproveContrast,
+		Surfaces: make(map[string]colorValue, 30), Foregrounds: make([]foregroundValue, 0, len(s.Foregrounds)),
+	}
+	surfaces := s.Surfaces
 	for name, color := range map[string]theme.Color{
 		"b0": surfaces.B0, "b1": surfaces.B1, "selected": surfaces.Selected,
-		"hover": surfaces.Hover, "press": surfaces.Press,
-		"field": surfaces.Field, "button": surfaces.Button, "separator": surfaces.Separator, "border": surfaces.Border,
-		"hover_border": surfaces.HoverBorder, "disabled_border": surfaces.DisabledBorder,
-		"disabled_track": surfaces.DisabledTrack,
-		"track":          surfaces.Track, "scrollbar": surfaces.Scrollbar, "scrollbar_hover": surfaces.ScrollbarHover,
-		"scrollbar_pressed": surfaces.ScrollbarPressed, "scrim": surfaces.Scrim,
-		"selection": surfaces.Selection, "checked": surfaces.Checked,
+		"hover": surfaces.Hover, "press": surfaces.Press, "field": surfaces.Field, "button": surfaces.Button,
+		"separator": surfaces.Separator, "border": surfaces.Border, "hover_border": surfaces.HoverBorder,
+		"disabled_border": surfaces.DisabledBorder, "disabled_track": surfaces.DisabledTrack, "track": surfaces.Track,
+		"scrollbar": surfaces.Scrollbar, "scrollbar_hover": surfaces.ScrollbarHover,
+		"scrollbar_pressed": surfaces.ScrollbarPressed,
+		"scrim":             surfaces.Scrim, "selection": surfaces.Selection, "checked": surfaces.Checked,
 	} {
 		roles.Surfaces[name] = colorJSON(color)
 	}
 	for i, color := range surfaces.Tags {
 		roles.Surfaces[fmt.Sprintf("tag_%d", i)] = colorJSON(color)
 	}
-	for _, foreground := range s.Roles.Foregrounds {
-		d := foreground.Diagnostic
+	for _, f := range s.Foregrounds {
+		d := f.Diagnostic
 		roles.Foregrounds = append(roles.Foregrounds, foregroundValue{
-			Name: foreground.Name, Original: colorJSON(foreground.Original),
-			Effective: colorJSON(foreground.Effective), Contexts: foreground.Contexts,
+			Name: f.Name, Original: colorJSON(f.Original), Effective: colorJSON(f.Effective), Contexts: f.Contexts,
 			Diagnostic: diagnosticValue{
 				Minimum: d.Minimum, Target: d.Target, Passing: d.Passing, Changed: d.Changed,
 				Worst: sampleValue{Context: d.Worst.Context, Y: d.Worst.Y, Color: colorJSON(d.Worst.Color)},
 			},
 		})
 	}
+	return roles
+}
+
+func (a *Adapter) snapshot() payload {
+	s := a.confirmed
+	roles := rolesFor(s.Roles)
+	var preview *paletteValue
+	if a.previewPreferences != nil {
+		value := a.palette(a.previewSnapshot)
+		preview = &value
+	}
 	return payload{
-		Preferences: s.Preferences, Scheme: s.Scheme, ActiveID: s.ActiveID, Name: s.Name,
+		Preview: preview, Preferences: s.Preferences, Scheme: s.Scheme, ActiveID: s.ActiveID, Name: s.Name,
 		Appearance: s.Appearance, FallbackReason: s.FallbackReason, Error: s.Error, Roles: roles,
 		LightThemes: a.lightThemes, DarkThemes: a.darkThemes,
-		ImportStatus: a.importStatus, ImportValidation: a.importValidation,
+		LightSelected: a.lightSelected, DarkSelected: a.darkSelected,
+		LightStatus: s.LightStatus, DarkStatus: s.DarkStatus,
+		Problems: a.problems, Directory: a.directory,
+		ExportDialogVisible: a.exportDialogVisible, ExportAppearance: a.exportAppearance,
+		ExportID: a.exportID, ExportDirectory: a.exportDirectory, ExportFile: a.exportFile,
 		MutationBusy: a.mutationBusy, OperationID: a.operationID, CompletedID: a.completedID,
 		OperationSuccess: a.operationSuccess, OperationError: a.operationError,
 	}
@@ -387,14 +545,27 @@ func colorJSON(c theme.Color) colorValue { return colorValue{R: c.R, G: c.G, B: 
 func themeOptions(entries []theme.Entry) []themeOption {
 	options := make([]themeOption, 0, len(entries))
 	for _, entry := range entries {
-		options = append(options, themeOption{
-			ID: entry.ID, Name: entry.Name, Author: entry.Author, AuthorUsername: entry.AuthorUsername,
-			Appearance: entry.Appearance,
-			Background: rgbHex(entry.Colors.Background), BackgroundSecondary: rgbHex(entry.Colors.BackgroundSecondary),
-			Text: rgbHex(entry.Colors.Text), Selection: rgbHex(entry.Colors.Selection),
-		})
+		options = append(options, themeOptionFor(entry))
 	}
 	return options
+}
+
+func selectedThemeOption(state *appearance.State, slot theme.Appearance) *themeOption {
+	entry, ok := state.Selected(slot)
+	if !ok {
+		return nil
+	}
+	option := themeOptionFor(entry)
+	return &option
+}
+
+func themeOptionFor(entry theme.Entry) themeOption {
+	return themeOption{
+		ID: entry.ID, Name: entry.Name, Author: entry.Author, AuthorUsername: entry.AuthorUsername,
+		Appearance: entry.Appearance,
+		Background: rgbHex(entry.Colors.Background), BackgroundSecondary: rgbHex(entry.Colors.BackgroundSecondary),
+		Text: rgbHex(entry.Colors.Text), Selection: rgbHex(entry.Colors.Selection),
+	}
 }
 
 func rgbHex(c theme.RGB) string { return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B) }
@@ -402,6 +573,35 @@ func rgbHex(c theme.RGB) string { return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, 
 func (a *Adapter) refreshThemes() {
 	a.lightThemes = themeOptions(a.state.Themes(theme.Light))
 	a.darkThemes = themeOptions(a.state.Themes(theme.Dark))
+	a.lightSelected = selectedThemeOption(a.state, theme.Light)
+	a.darkSelected = selectedThemeOption(a.state, theme.Dark)
+}
+
+func (a *Adapter) refreshProblems() {
+	problems := a.state.Problems()
+	a.problems = make([]problemValue, 0, len(problems))
+	for _, problem := range problems {
+		a.problems = append(a.problems, problemValue{Path: problem.Path, Message: problem.Message})
+	}
+}
+
+// Stop joins storage and change delivery before closing the domain state.
+func (a *Adapter) Stop() {
+	if a.stopped {
+		return
+	}
+	a.stopped = true
+	if a.exportDialog != nil {
+		a.exportDialog.Reject()
+	}
+	close(a.watchStop)
+	if a.schemeCancel != nil {
+		a.schemeCancel()
+	}
+	a.worker.Wait()
+	if err := a.state.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "Could not close appearance state: %s\n", err)
+	}
 }
 
 func (a *Adapter) encode() {
@@ -418,18 +618,13 @@ func (a *Adapter) publish() {
 	a.model.DataChanged(index, index)
 }
 
-// Stop joins storage work and makes queued GUI deliveries inert.
-func (a *Adapter) Stop() {
-	if a.stopped {
-		return
-	}
-	a.stopped = true
-	a.worker.Wait()
-}
-
 // Delete releases Qt model resources after the engine and its consumers are gone.
 func (a *Adapter) Delete() {
 	a.Stop()
+	if a.exportDialog != nil {
+		runtime.SetFinalizer(a.exportDialog, nil)
+		a.exportDialog.Delete()
+	}
 	runtime.SetFinalizer(a.model, nil)
 	runtime.SetFinalizer(a.root, nil)
 	a.model.Delete()

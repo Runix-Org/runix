@@ -98,7 +98,7 @@ func (s *storeSuite) TestFreshReopenSchemaPragmasAndIntegrity() {
 	check := func() {
 		s.Require().NoError(store.Read(ctx, func(tx *sql.Tx) error {
 			for pragma, expected := range map[string]int{
-				"user_version": 4, "foreign_keys": 1,
+				"user_version": 6, "foreign_keys": 1,
 				"synchronous": 2, "auto_vacuum": 2,
 			} {
 				var got int
@@ -156,6 +156,33 @@ func (s *storeSuite) TestFreshReopenSchemaPragmasAndIntegrity() {
 	store = s.open()
 	check()
 	s.Require().NoError(store.Close(ctx))
+}
+
+func (s *storeSuite) TestSchemaFourUpgradeAddsNotesAtomically() {
+	path := s.target()
+	s.Require().NoError(os.MkdirAll(filepath.Dir(path), 0o700))
+	db := s.raw(path)
+	_, err := db.ExecContext(s.T().Context(), ShortcutsTable+"; "+importsTable+"; "+
+		FavoritePreferencesTable+"; "+AliasPreferencesTable+"; "+BrowserPreferenceTable+"; "+
+		TrayColorPreferenceTable+"; PRAGMA user_version=4")
+	s.Require().NoError(err)
+	s.Require().NoError(db.Close())
+	store := s.open()
+	s.Require().NoError(store.Read(s.T().Context(), func(tx *sql.Tx) error {
+		var version, tables int
+		if err := tx.QueryRowContext(s.T().Context(), "PRAGMA user_version").Scan(&version); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(s.T().Context(), `SELECT count(*) FROM sqlite_schema WHERE type='table'
+			AND name IN ('notes','notes_search')`).Scan(&tables); err != nil {
+			return err
+		}
+		if version != 6 || tables != 2 {
+			return fmt.Errorf("version=%d, Notes tables=%d", version, tables)
+		}
+		return nil
+	}))
+	s.Require().NoError(store.Close(s.T().Context()))
 }
 
 func (s *storeSuite) TestSchemaOneMigrationPreservesShortcutAndDoesNotReplay() {

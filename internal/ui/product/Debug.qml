@@ -162,14 +162,15 @@ Item {
         const tray = register("settings-tray-icon-color", "combobox", "Tray icon color", ["focus"])
         tray.readValue = function() { return control("settings-tray-icon-color").displayText }
         registerFooterControls()
-        register("appearance-import-json", "textbox", "Original JSON", ["focus", "replace", "select"])
-        register("appearance-import-file", "textbox", "Local JSON file path", ["focus", "replace", "select"])
-        for (const id of ["settings-appearance-mode", "settings-light-theme", "settings-dark-theme",
-                          "appearance-import-source"])
+        for (const id of ["settings-appearance-mode", "settings-light-theme", "settings-dark-theme"])
             register(id, "combobox", id, ["focus"])
         register("settings-improve-contrast", "switch", "Improve contrast", ["focus"])
-        register("settings-import-theme", "button", "Import theme", ["focus"])
-    }
+        register("settings-theme-folder", "textbox", "Theme folder path", ["focus", "select"])
+        for (const id of ["settings-theme-directory-copy", "settings-theme-help", "settings-theme-problems",
+                          "settings-light-theme-export", "settings-dark-theme-export"])
+            register(id, "button", id, ["focus"])
+		register("settings-theme-choose", "button", "Choose theme", ["focus"])
+	}
     function registerBrowserControls() {
         if (!control("settings-default-browser")) return
         const browser = register("settings-default-browser", "combobox", "Default browser", ["focus"])
@@ -307,10 +308,10 @@ Item {
                 delete semanticDebug.controls["settings-interface-scale"]
                 delete semanticDebug.controls["settings-tray-icon-color"]
                 delete semanticDebug.controls["settings-scale-restart"]
-                delete semanticDebug.controls["appearance-import-json"]
-                delete semanticDebug.controls["appearance-import-file"]
                 for (const id of ["settings-appearance-mode", "settings-light-theme", "settings-dark-theme",
-                                  "appearance-import-source", "settings-improve-contrast", "settings-import-theme"])
+                                  "settings-improve-contrast", "settings-theme-folder",
+                                  "settings-theme-directory-copy", "settings-theme-help", "settings-theme-problems",
+                                  "settings-light-theme-export", "settings-dark-theme-export", "settings-theme-choose"])
                     delete semanticDebug.controls[id]
             }
         }

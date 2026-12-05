@@ -129,7 +129,7 @@ func (s *StoreSuite) TestPersistenceNamespacesAndOwnedSnapshot() {
 	a := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
 	var version int
 	s.Require().NoError(store.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-	s.Equal(13, version)
+	s.Equal(14, version)
 	b := launchable.Identity{ProviderID: "links", ItemID: a.ItemID}
 	for i, id := range []launchable.Identity{a, a, b} {
 		s.Require().NoError(store.Increment(ctx, SuccessEvent{Identity: id, UnixMS: int64(i)}))
@@ -188,14 +188,15 @@ func (s *StoreSuite) TestGeometryRoundTripResetAndCounts() {
 func (s *StoreSuite) TestRejectedDatabasesRemainUnchanged() {
 	for _, kind := range []string{
 		"newer", "negative version", "version 1", "version 2", "version 3", "version 4", "version 5",
-		"version 6", "version 7", "version 8", "version 9", "version 10", "populated unversioned", "foreign", "corrupt",
+		"version 6", "version 7", "version 8", "version 9", "version 10", "version 15",
+		"populated unversioned", "foreign", "corrupt",
 	} {
 		s.Run(kind, func() {
 			env := s.env()
 			db := s.raw(env)
 			switch kind {
 			case "newer":
-				s.exec(db, createUsageV11+`; PRAGMA user_version=14`)
+				s.exec(db, createUsageV11+`; PRAGMA user_version=15`)
 			case "negative version":
 				s.exec(db, "PRAGMA user_version=-1")
 			case "populated unversioned":
