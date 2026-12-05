@@ -45,8 +45,10 @@ func (s *searchSessionSuite) TestQueryResetAndRetainedBrowsing() {
 	}
 	store, err := usage.Open(context.Background(), usage.Environment{StateHome: filepath.Join(root, "STATE")})
 	s.Require().NoError(err)
+	durable := testPreferenceStore(s.T(), filepath.Join(root, "DATA"),
+		usage.Environment{StateHome: filepath.Join(root, "STATE")})
 	for _, index := range []int{239, 0} {
-		_, err = store.SetFavorite(context.Background(), launchable.Identity{
+		_, err = durable.SetFavorite(context.Background(), launchable.Identity{
 			ProviderID: "desktop", ItemID: fmt.Sprintf("session-%02d.desktop", index),
 		}, true)
 		s.Require().NoError(err)
@@ -58,7 +60,7 @@ func (s *searchSessionSuite) TestQueryResetAndRetainedBrowsing() {
 		}))
 	}
 	for index, text := range map[int]string{239: strings.Repeat("界", 64), 238: "two words", 235: "x"} {
-		_, err = store.SetAlias(context.Background(), launchable.Identity{
+		_, err = durable.SetAlias(context.Background(), launchable.Identity{
 			ProviderID: "desktop", ItemID: fmt.Sprintf("session-%02d.desktop", index),
 		}, text)
 		s.Require().NoError(err)

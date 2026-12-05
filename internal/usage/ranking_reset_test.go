@@ -25,6 +25,7 @@ func (s *RankingResetSuite) openStore() (*Store, Environment) {
 
 func (s *RankingResetSuite) TestItemResetMissingRowPersistsZeroAndPreservesOtherState() {
 	store, env := s.openStore()
+	preferences := openTestPreferences(s.T(), env)
 	ctx := context.Background()
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "missing"}
 	other := launchable.Identity{ProviderID: "links", ItemID: "other"}
@@ -32,9 +33,9 @@ func (s *RankingResetSuite) TestItemResetMissingRowPersistsZeroAndPreservesOther
 	s.Require().True(ok)
 	err := store.Increment(ctx, SuccessEvent{Identity: other, UnixMS: 100})
 	s.Require().NoError(err)
-	_, err = store.SetFavorite(ctx, id, true)
+	_, err = preferences.SetFavorite(ctx, id, true)
 	s.Require().NoError(err)
-	_, err = store.SetAlias(ctx, id, "saved alias")
+	_, err = preferences.SetAlias(ctx, id, "saved alias")
 	s.Require().NoError(err)
 	_, err = store.SelectQueryPreference(ctx, QuerySelection{Key: key, Identity: id, TimeMS: 200})
 	s.Require().NoError(err)
@@ -60,10 +61,11 @@ func (s *RankingResetSuite) TestItemResetMissingRowPersistsZeroAndPreservesOther
 	s.Require().NoError(err)
 	s.Equal(int64(1), loaded[id].Count)
 	s.Equal(frecency.Value{}, loaded[id].Frecency)
-	favorites, err := reopened.LoadFavorites(ctx)
+	preferences = openTestPreferences(s.T(), env)
+	favorites, err := preferences.LoadFavorites(ctx)
 	s.Require().NoError(err)
 	s.Contains(favorites, id)
-	aliases, err := reopened.LoadAliases(ctx)
+	aliases, err := preferences.LoadAliases(ctx)
 	s.Require().NoError(err)
 	s.Equal("saved alias", aliases[id].Text)
 }
@@ -119,12 +121,13 @@ func (s *RankingResetSuite) TestFailedResetRollsBackRankingAndPreferences() {
 }
 
 func (s *RankingResetSuite) TestGlobalResetPreservesCountsDatesAndDoesNotTouchOtherTables() {
-	store, _ := s.openStore()
+	store, env := s.openStore()
+	preferences := openTestPreferences(s.T(), env)
 	ctx := context.Background()
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "history"}
 	err := store.Increment(ctx, SuccessEvent{Identity: id, UnixMS: 100})
 	s.Require().NoError(err)
-	_, err = store.SetFavorite(ctx, id, true)
+	_, err = preferences.SetFavorite(ctx, id, true)
 	s.Require().NoError(err)
 	result, err := store.ResetRanking(ctx, launchable.Identity{}, 999)
 	s.Require().NoError(err)
@@ -132,7 +135,7 @@ func (s *RankingResetSuite) TestGlobalResetPreservesCountsDatesAndDoesNotTouchOt
 	s.Equal(int64(1), stats.Count)
 	s.Equal(sql.NullInt64{Int64: 100, Valid: true}, stats.LastSuccess)
 	s.Equal(frecency.Value{}, stats.Frecency)
-	favorites, err := store.LoadFavorites(ctx)
+	favorites, err := preferences.LoadFavorites(ctx)
 	s.Require().NoError(err)
 	s.Contains(favorites, id)
 }

@@ -127,7 +127,7 @@ func (s *activationLearningSuite) TestUsageAndLearningCommitsFailIndependently()
 func (s *activationLearningSuite) TestExcludedOriginsKeepUsageWithoutSavingQueryPreferences() {
 	ctx := context.Background()
 	env := Environment{StateHome: s.T().TempDir()}
-	session := NewSession(env, nil)
+	session := NewSession(env, openTestPreferenceOpener(s.T(), env), nil)
 	defer session.Close()
 	s.Require().Eventually(func() bool { return session.QueryPreferences().Known() }, time.Second, time.Millisecond)
 	key, eligible := querykey.Prepare("code")

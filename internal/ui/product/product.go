@@ -237,13 +237,28 @@ func Run(args []string, options Options) error {
 		}
 		return browserPreferences.preference.ID()
 	}
-	shortcutProvider := shortcuts.NewProvider(datadb.Environment{
+	data, dataErr := datadb.Open(ctx, datadb.Environment{
 		DataHome: os.Getenv("XDG_DATA_HOME"), Home: os.Getenv("HOME"),
-	}, desktopProvider.Browsers(), defaultBrowserID, func(id launchable.Identity) {
-		if _, forgetErr := history.ForgetQueryPreferences(id); forgetErr != nil {
-			fmt.Fprintf(os.Stderr, "Could not forget shortcut query preferences: %s\n", forgetErr)
-		}
 	})
+	if data != nil {
+		defer func() {
+			if closeErr := data.Close(context.Background()); closeErr != nil {
+				fmt.Fprintf(os.Stderr, "Could not close data storage: %s\n", closeErr)
+			}
+		}()
+	}
+	stateEnv := usage.Environment{StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME")}
+	var preferenceStore *usage.PreferenceStore
+	preferenceErr := dataErr
+	if preferenceErr == nil {
+		preferenceStore, preferenceErr = usage.OpenPreferences(ctx, data, stateEnv)
+	}
+	shortcutProvider := shortcuts.NewProvider(data, dataErr,
+		desktopProvider.Browsers(), defaultBrowserID, func(id launchable.Identity) {
+			if _, forgetErr := history.ForgetQueryPreferences(id); forgetErr != nil {
+				fmt.Fprintf(os.Stderr, "Could not forget shortcut query preferences: %s\n", forgetErr)
+			}
+		})
 	registry, registryErr := launchable.NewRegistry(
 		desktopProvider,
 		runixcommands.NewProvider(),
@@ -286,8 +301,8 @@ func Run(args []string, options Options) error {
 			close(homeReady)
 		}
 	}
-	history = usage.NewSession(usage.Environment{
-		StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME"),
+	history = usage.NewSession(stateEnv, func(context.Context) (usage.PreferenceStorage, error) {
+		return preferenceStore, preferenceErr
 	}, func() {
 		historyDeliveryMu.Lock()
 		if historyDeliveryScheduled {
@@ -553,7 +568,8 @@ func Run(args []string, options Options) error {
 				activation.Cancel()
 			}
 		}, notificationService, confirmationService, registry.Catalog)
-	browserPreferences = installBrowserSettings(engine, desktopProvider.Browsers(), notificationService)
+	browserPreferences = installBrowserSettings(engine, desktopProvider.Browsers(), notificationService,
+		preferenceStore, preferenceErr)
 	calculatorUI.help = &calculatorHelp{
 		browsers: desktopProvider.Browsers(), preference: browserPreferences.preference, publisher: notificationService,
 	}

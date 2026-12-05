@@ -14,7 +14,7 @@ type rankingResetSuite struct{ suite.Suite }
 func TestRankingResetSuite(t *testing.T) { suite.Run(t, new(rankingResetSuite)) }
 
 func (s *rankingResetSuite) TestGlobalResetConfirmationStartsOnCancelAndCancellationChangesNothing() {
-	history := usage.NewSession(usage.Environment{StateHome: s.T().TempDir()}, nil)
+	history := testPreferenceSession(s.T(), usage.Environment{StateHome: s.T().TempDir()})
 	defer history.Close()
 	s.Require().Eventually(func() bool { return history.RankingReset().Known() }, 2*time.Second, time.Millisecond)
 

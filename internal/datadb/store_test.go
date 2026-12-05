@@ -98,7 +98,7 @@ func (s *storeSuite) TestFreshReopenSchemaPragmasAndIntegrity() {
 	check := func() {
 		s.Require().NoError(store.Read(ctx, func(tx *sql.Tx) error {
 			for pragma, expected := range map[string]int{
-				"user_version": 2, "foreign_keys": 1,
+				"user_version": 3, "foreign_keys": 1,
 				"synchronous": 2, "auto_vacuum": 2,
 			} {
 				var got int

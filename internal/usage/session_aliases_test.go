@@ -18,7 +18,7 @@ func TestAliasSessionSuite(t *testing.T) { suite.Run(t, new(AliasSessionSuite)) 
 func (s *AliasSessionSuite) TestCommittedAliasesRestartWithoutChangingCountsOrFavorites() {
 	env := Environment{StateHome: s.T().TempDir()}
 	owner := launchable.Identity{ProviderID: "desktop", ItemID: "unavailable.desktop"}
-	first := NewSession(env, nil)
+	first := NewSession(env, openTestPreferenceOpener(s.T(), env), nil)
 	s.T().Cleanup(first.Close)
 	s.Require().Eventually(func() bool { return first.Favorites().Known() && first.Aliases().Known() },
 		time.Second, time.Millisecond)
@@ -38,7 +38,7 @@ func (s *AliasSessionSuite) TestCommittedAliasesRestartWithoutChangingCountsOrFa
 	s.Zero(before.Len())
 	s.Equal([]launchable.Identity{owner}, snapshotOrder(first.Favorites()))
 	first.Close()
-	second := NewSession(env, nil)
+	second := NewSession(env, openTestPreferenceOpener(s.T(), env), nil)
 	s.T().Cleanup(second.Close)
 	s.Require().Eventually(func() bool { return second.Aliases().Known() && second.Favorites().Known() },
 		time.Second, time.Millisecond)
@@ -53,7 +53,7 @@ func (s *AliasSessionSuite) TestCommittedAliasesRestartWithoutChangingCountsOrFa
 	s.Equal(1, loaded.Len())
 	s.True(second.Favorites().Contains(owner))
 	second.Close()
-	third := NewSession(env, nil)
+	third := NewSession(env, openTestPreferenceOpener(s.T(), env), nil)
 	s.T().Cleanup(third.Close)
 	s.Require().Eventually(func() bool { return third.Aliases().Known() && third.Favorites().Known() },
 		time.Second, time.Millisecond)

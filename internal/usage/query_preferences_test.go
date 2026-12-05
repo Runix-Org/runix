@@ -74,7 +74,9 @@ func (s *QueryPreferenceSuite) TestSelectionDecayCompetitorsAndPersistencePrivac
 }
 
 func (s *QueryPreferenceSuite) TestRetentionAndScopedDeletionPreserveOtherState() {
-	store := s.open(s.env())
+	env := s.env()
+	store := s.open(env)
+	preferences := openTestPreferences(s.T(), env)
 	ctx := context.Background()
 	key, ok := querykey.Prepare("editor")
 	s.Require().True(ok)
@@ -90,11 +92,11 @@ func (s *QueryPreferenceSuite) TestRetentionAndScopedDeletionPreserveOtherState(
 	s.Require().NoError(err)
 	s.Equal(1, loaded.Len())
 	s.False(loadedContains(loaded, key, old))
-	_, err = store.SetFavorite(ctx, keep, true)
+	_, err = preferences.SetFavorite(ctx, keep, true)
 	s.Require().NoError(err)
 	_, err = store.DeleteQueryPreferences(ctx, keep)
 	s.Require().NoError(err)
-	favorites, err := store.LoadFavorites(ctx)
+	favorites, err := preferences.LoadFavorites(ctx)
 	s.Require().NoError(err)
 	s.Equal([]launchable.Identity{keep}, favorites)
 	otherKey, ok := querykey.Prepare("unrelated")
@@ -110,7 +112,7 @@ func (s *QueryPreferenceSuite) TestRetentionAndScopedDeletionPreserveOtherState(
 	cleared, err := store.LoadQueryPreferences(ctx, now)
 	s.Require().NoError(err)
 	s.Zero(cleared.Len())
-	favorites, err = store.LoadFavorites(ctx)
+	favorites, err = preferences.LoadFavorites(ctx)
 	s.Require().NoError(err)
 	s.Equal([]launchable.Identity{keep}, favorites)
 	statistics, err := store.Load(ctx)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/datadb"
 	"runix/internal/usage"
 )
 
@@ -18,11 +19,16 @@ func TestPreferenceSuite(t *testing.T) { suite.Run(t, new(PreferenceSuite)) }
 func (s *PreferenceSuite) TestFailedAndPendingWritesKeepCommittedChoice() {
 	ctx := context.Background()
 	env := usage.Environment{StateHome: s.T().TempDir()}
-	p, err := Open(ctx, env)
+	dataEnv := datadb.Environment{DataHome: s.T().TempDir()}
+	data, err := datadb.Open(ctx, dataEnv)
 	s.Require().NoError(err)
-	s.T().Cleanup(func() { s.NoError(p.Close(ctx)) })
+	s.T().Cleanup(func() { s.NoError(data.Close(ctx)) })
+	store, err := usage.OpenPreferences(ctx, data, env)
+	s.Require().NoError(err)
+	p, err := Open(ctx, store)
+	s.Require().NoError(err)
 	s.Require().NoError(p.Save(ctx, "kept.desktop"))
-	db, err := sql.Open("sqlite", filepath.Join(env.StateHome, "runix/db.sqlite"))
+	db, err := sql.Open("sqlite", filepath.Join(dataEnv.DataHome, "runix/db.sqlite"))
 	s.Require().NoError(err)
 	defer db.Close()
 	_, err = db.ExecContext(ctx, "BEGIN IMMEDIATE")
@@ -40,8 +46,7 @@ func (s *PreferenceSuite) TestFailedAndPendingWritesKeepCommittedChoice() {
 	s.Require().NoError(err)
 	s.Require().NoError(p.Save(ctx, ""))
 	s.Empty(p.ID())
-	reopened, err := Open(ctx, env)
+	reopened, err := Open(ctx, store)
 	s.Require().NoError(err)
-	defer reopened.Close(ctx)
 	s.Empty(reopened.ID())
 }

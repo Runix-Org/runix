@@ -48,15 +48,14 @@ func (s *aliasSelectionSuite) TestExactAliasKeepsCalculatorAvailableAndLaunchesO
 		s.Require().NoError(os.WriteFile(filepath.Join(applications, id+".desktop"), []byte(entry), 0o600))
 	}
 	ctx := context.Background()
-	store, err := usage.Open(ctx, usage.Environment{StateHome: filepath.Join(root, "STATE")})
-	s.Require().NoError(err)
+	durable := testPreferenceStore(s.T(), filepath.Join(root, "DATA"),
+		usage.Environment{StateHome: filepath.Join(root, "STATE")})
 	for id, alias := range map[string]string{
 		"owner": "1 to hex", "prefix": "1 to hex extended", "prefix-only": "1 to bin extended",
 	} {
-		_, err = store.SetAlias(ctx, launchable.Identity{ProviderID: "desktop", ItemID: id + ".desktop"}, alias)
+		_, err = durable.SetAlias(ctx, launchable.Identity{ProviderID: "desktop", ItemID: id + ".desktop"}, alias)
 		s.Require().NoError(err)
 	}
-	s.Require().NoError(store.Close(ctx))
 	original := document
 	defer func() { document = original }()
 	body := bytes.TrimSpace(original)
@@ -68,7 +67,7 @@ func (s *aliasSelectionSuite) TestExactAliasKeepsCalculatorAvailableAndLaunchesO
 		contents, readErr := os.ReadFile(launches)
 		return readErr == nil && string(contents) == "owner\n"
 	}, time.Second, time.Millisecond)
-	store, err = usage.Open(ctx, usage.Environment{StateHome: filepath.Join(root, "STATE")})
+	store, err := usage.Open(ctx, usage.Environment{StateHome: filepath.Join(root, "STATE")})
 	s.Require().NoError(err)
 	defer func() { s.NoError(store.Close(ctx)) }()
 	statistics, err := store.Load(ctx)

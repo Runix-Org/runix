@@ -26,7 +26,7 @@ func (s *aliasAdapterSuite) TestAliasDirtyTracksNormalizedDisplayText() {
 }
 
 func (s *aliasAdapterSuite) TestTerminalOperationStillBlocksRawEditorCommands() {
-	history := usage.NewSession(usage.Environment{StateHome: s.T().TempDir()}, nil)
+	history := testPreferenceSession(s.T(), usage.Environment{StateHome: s.T().TempDir()})
 	s.T().Cleanup(history.Close)
 	s.Require().Eventually(func() bool { return history.Aliases().Known() }, 2*time.Second, time.Millisecond)
 	adapter := &aliasAdapter{history: history, editor: aliasEditor{
@@ -53,7 +53,7 @@ func (s *aliasAdapterSuite) TestStaleAliasDecisionCannotCloseReplacement() {
 
 func (s *aliasAdapterSuite) TestTerminalWriteFailureKeepsDraftAndCommittedAlias() {
 	root := s.T().TempDir()
-	history := usage.NewSession(usage.Environment{StateHome: root}, nil)
+	history := testPreferenceSession(s.T(), usage.Environment{StateHome: root})
 	s.T().Cleanup(history.Close)
 	s.Require().Eventually(func() bool { return history.Aliases().Known() }, 2*time.Second, time.Millisecond)
 	owner := launchable.Identity{ProviderID: "desktop", ItemID: "fixture.desktop"}
@@ -65,7 +65,7 @@ func (s *aliasAdapterSuite) TestTerminalWriteFailureKeepsDraftAndCommittedAlias(
 	}, 2*time.Second, time.Millisecond)
 	s.Require().NoError(history.Aliases().Operation().Err)
 
-	db, err := sql.Open("sqlite", filepath.Join(root, "runix", "db.sqlite"))
+	db, err := sql.Open("sqlite", filepath.Join(root, "data", "runix", "db.sqlite"))
 	s.Require().NoError(err)
 	defer db.Close()
 	_, err = db.ExecContext(s.T().Context(), `CREATE TRIGGER alias_write_failure BEFORE UPDATE ON alias_preferences

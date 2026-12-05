@@ -1,7 +1,6 @@
 package product
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -94,9 +93,9 @@ func (s *calculatorHelpSuite) fixture(blockLookup, brokenDefault bool) (*calcula
 	snapshot, err := desktop.Discover(s.T().Context(), desktop.CatalogConfig{Roots: []string{catalog}, Path: root}, 1)
 	s.Require().NoError(err)
 	browsers.Update(snapshot)
-	preference, err := browserpreference.Open(s.T().Context(), usage.Environment{StateHome: root, Home: root})
+	durable := testPreferenceStore(s.T(), filepath.Join(root, "data"), usage.Environment{StateHome: root})
+	preference, err := browserpreference.Open(s.T().Context(), durable)
 	s.Require().NoError(err)
-	s.T().Cleanup(func() { s.NoError(preference.Close(context.Background())) })
 	publisher := notifications.New()
 	s.T().Cleanup(publisher.Close)
 	h := &calculatorHelp{browsers: browsers, preference: preference, publisher: publisher}

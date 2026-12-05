@@ -42,7 +42,11 @@ type Store struct {
 	db     *sql.DB
 	gate   chan struct{}
 	closed bool
+	path   string
 }
+
+// FilePath returns the file backing this owner for safe cross-owner migration checks.
+func (s *Store) FilePath() string { return s.path }
 
 func Open(ctx context.Context, env Environment) (*Store, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
@@ -58,7 +62,7 @@ func Open(ctx context.Context, env Environment) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open data storage: %w", err)
 	}
-	store := &Store{db: db, gate: make(chan struct{}, 1)}
+	store := &Store{db: db, gate: make(chan struct{}, 1), path: path}
 	if err = initialize(ctx, db, path); err == nil {
 		err = configure(ctx, db)
 	}

@@ -3,8 +3,6 @@ package shortcuts
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -23,11 +21,11 @@ const (
 	deleteMutation
 )
 
-// Provider owns the content store and publishes only committed shortcuts.
+// Provider borrows the shared DATA owner and publishes only committed shortcuts.
 // Call mutations off the GUI thread. Publication callbacks must only enqueue updates.
 type Provider struct {
 	mu              sync.Mutex
-	env             datadb.Environment
+	dataErr         error
 	browsers        *desktop.Browsers
 	defaultBrowser  func() string
 	deleted         func(launchable.Identity)
@@ -46,9 +44,10 @@ type Provider struct {
 // NewProvider captures a committed-deletion callback. It must not block or call back into the provider.
 // The callback runs only after a successful content delete; cleanup failures cannot undo that commit.
 func NewProvider(
-	env datadb.Environment, browsers *desktop.Browsers, defaultBrowser func() string, deleted func(launchable.Identity),
+	data *datadb.Store, dataErr error, browsers *desktop.Browsers,
+	defaultBrowser func() string, deleted func(launchable.Identity),
 ) *Provider {
-	return &Provider{env: env, browsers: browsers, defaultBrowser: defaultBrowser, deleted: deleted}
+	return &Provider{data: data, dataErr: dataErr, browsers: browsers, defaultBrowser: defaultBrowser, deleted: deleted}
 }
 
 func (p *Provider) ID() string { return "shortcut" }
@@ -72,7 +71,10 @@ func (p *Provider) Start(ctx context.Context, publish func(launchable.ProviderUp
 
 func (p *Provider) loadInitial() {
 	defer p.workers.Done()
-	data, err := datadb.Open(p.ctx, p.env)
+	data, err := p.data, p.dataErr
+	if data == nil && err == nil {
+		err = errors.New("data storage is unavailable; restart runix to retry")
+	}
 	var store *Store
 	if err == nil {
 		store = &Store{owner: data}
@@ -84,16 +86,12 @@ func (p *Provider) loadInitial() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed || err != nil {
-		if data != nil {
-			p.closeStore(data)
-		}
 		if !p.closed && p.ctx.Err() == nil {
 			p.publishLocked([]launchable.Diagnostic{{Code: "start", Message: err.Error()}})
 		}
 		return
 	}
 	p.store = store
-	p.data = data
 	p.current = make(map[string]Shortcut, len(items))
 	for _, item := range items {
 		p.current[item.ID] = item
@@ -228,12 +226,6 @@ func (p *Provider) Delete(ctx context.Context, id string, revision int64) error 
 	return err
 }
 
-func (p *Provider) closeStore(data *datadb.Store) {
-	if err := data.Close(context.Background()); err != nil {
-		fmt.Fprintf(os.Stderr, "Could not close shortcut storage: %s\n", err)
-	}
-}
-
 func (p *Provider) Close() {
 	p.closeOnce.Do(func() {
 		p.mu.Lock()
@@ -241,11 +233,7 @@ func (p *Provider) Close() {
 		if p.cancel != nil {
 			p.cancel()
 		}
-		data := p.data
 		p.mu.Unlock()
 		p.workers.Wait()
-		if data != nil {
-			p.closeStore(data)
-		}
 	})
 }

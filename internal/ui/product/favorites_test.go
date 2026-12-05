@@ -48,8 +48,9 @@ func (s *favoritesSuite) TestCommittedActionsPreserveTargetAndUsage() {
 	env := usage.Environment{StateHome: filepath.Join(root, "STATE")}
 	store, err := usage.Open(ctx, env)
 	s.Require().NoError(err)
+	durable := testPreferenceStore(s.T(), filepath.Join(root, "DATA"), env)
 	for _, index := range []int{99, 7} {
-		_, err = store.SetFavorite(ctx, identity(index), true)
+		_, err = durable.SetFavorite(ctx, identity(index), true)
 		s.Require().NoError(err)
 	}
 	for index := range 6 {
@@ -68,7 +69,7 @@ func (s *favoritesSuite) TestCommittedActionsPreserveTargetAndUsage() {
 	store, err = usage.Open(ctx, env)
 	s.Require().NoError(err)
 	defer store.Close(ctx)
-	order, err := store.LoadFavorites(ctx)
+	order, err := durable.LoadFavorites(ctx)
 	s.Require().NoError(err)
 	s.Equal([]launchable.Identity{identity(99), identity(7), identity(0)}, order)
 	after, err := store.Load(ctx)

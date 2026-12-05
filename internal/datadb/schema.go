@@ -23,6 +23,26 @@ const ShortcutsTable = `CREATE TABLE shortcuts (
 
 const importsTable = `CREATE TABLE data_imports(source TEXT PRIMARY KEY NOT NULL, token TEXT NOT NULL) STRICT`
 
+const FavoritePreferencesTable = `CREATE TABLE favorite_preferences (
+	provider_id TEXT NOT NULL CHECK(length(provider_id) > 0),
+	item_id TEXT NOT NULL CHECK(length(item_id) > 0),
+	position INTEGER NOT NULL UNIQUE CHECK(position >= 0),
+	PRIMARY KEY(provider_id, item_id)
+) STRICT`
+
+const AliasPreferencesTable = `CREATE TABLE alias_preferences (
+	provider_id TEXT NOT NULL CHECK(length(provider_id) > 0),
+	item_id TEXT NOT NULL CHECK(length(item_id) > 0),
+	alias_text TEXT NOT NULL,
+	alias_key TEXT NOT NULL UNIQUE,
+	PRIMARY KEY(provider_id, item_id)
+) STRICT`
+
+const BrowserPreferenceTable = `CREATE TABLE browser_preference (
+	id INTEGER PRIMARY KEY CHECK(id = 1),
+	desktop_id TEXT NOT NULL CHECK(length(desktop_id) > 0)
+) STRICT`
+
 func initialize(ctx context.Context, db *sql.DB, path string) error {
 	var version, objects int
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
@@ -69,10 +89,26 @@ func initialize(ctx context.Context, db *sql.DB, path string) error {
 		if err = validateLegacy(ctx, tx); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, importsTable+"; PRAGMA user_version=2"); err != nil {
+		for _, definition := range []string{
+			importsTable, FavoritePreferencesTable, AliasPreferencesTable, BrowserPreferenceTable,
+		} {
+			if _, err = tx.ExecContext(ctx, definition); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=3"); err != nil {
 			return err
 		}
 	case 2:
+		for _, definition := range []string{FavoritePreferencesTable, AliasPreferencesTable, BrowserPreferenceTable} {
+			if _, err = tx.ExecContext(ctx, definition); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=3"); err != nil {
+			return err
+		}
+	case 3:
 	default:
 		return fmt.Errorf("unsupported data schema version %d", version)
 	}
@@ -82,6 +118,15 @@ func initialize(ctx context.Context, db *sql.DB, path string) error {
 		return err
 	}
 	if err = validateTable(ctx, tx, "data_imports", importsTable); err != nil {
+		return err
+	}
+	if err = validateTable(ctx, tx, "favorite_preferences", FavoritePreferencesTable); err != nil {
+		return err
+	}
+	if err = validateTable(ctx, tx, "alias_preferences", AliasPreferencesTable); err != nil {
+		return err
+	}
+	if err = validateTable(ctx, tx, "browser_preference", BrowserPreferenceTable); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"sync"
 
+	"runix/internal/datadb"
 	"runix/internal/launchable"
 )
 
@@ -12,6 +13,7 @@ func (s *StoreSuite) TestOrderedMutationsPersistAndDoNotChangeUsage() {
 	ctx := context.Background()
 	env := s.env()
 	store := s.open(env)
+	prefs := s.openPreferences(env)
 	first := launchable.Identity{ProviderID: "desktop", ItemID: "shared"}
 	missing := launchable.Identity{ProviderID: "removed-provider", ItemID: "missing-app"}
 	structural := launchable.Identity{ProviderID: "plugin", ItemID: "shared"}
@@ -21,23 +23,22 @@ func (s *StoreSuite) TestOrderedMutationsPersistAndDoNotChangeUsage() {
 		s.Require().NoError(store.Increment(ctx, SuccessEvent{Identity: id, UnixMS: 77}))
 	}
 	for i, id := range want {
-		order, err := store.SetFavorite(ctx, id, true)
+		order, err := prefs.SetFavorite(ctx, id, true)
 		s.Require().NoError(err)
 		s.Equal(want[:i+1], order)
 	}
-	order, err := store.SetFavorite(ctx, missing, false)
+	order, err := prefs.SetFavorite(ctx, missing, false)
 	s.Require().NoError(err)
 	s.Equal([]launchable.Identity{first, structural, last}, order)
 	want = []launchable.Identity{first, structural, last, missing}
-	order, err = store.SetFavorite(ctx, missing, true)
+	order, err = prefs.SetFavorite(ctx, missing, true)
 	s.Require().NoError(err)
 	s.Equal(want, order)
-	order, err = store.SetFavorite(ctx, structural, true)
+	order, err = prefs.SetFavorite(ctx, structural, true)
 	s.Require().NoError(err)
 	s.Equal(want, order, "pinning an existing item must not move it")
-	s.Require().NoError(store.Close(ctx))
-	store = s.open(env)
-	order, err = store.LoadFavorites(ctx)
+	prefs = s.openPreferences(env)
+	order, err = prefs.LoadFavorites(ctx)
 	s.Require().NoError(err)
 	s.Equal(want, order)
 	stats, err := store.Load(ctx)
@@ -51,7 +52,7 @@ func (s *StoreSuite) TestOrderedMutationsPersistAndDoNotChangeUsage() {
 func (s *StoreSuite) TestConcurrentAppendAndStaleUnpinPreserveOtherChanges() {
 	ctx := context.Background()
 	env := s.env()
-	a, b := s.open(env), s.open(env)
+	a, b := s.openPreferences(env), s.openPreferences(env)
 	stale := launchable.Identity{ProviderID: "desktop", ItemID: "stale"}
 	other := launchable.Identity{ProviderID: "desktop", ItemID: "other"}
 	_, err := a.SetFavorite(ctx, stale, true)
@@ -59,7 +60,7 @@ func (s *StoreSuite) TestConcurrentAppendAndStaleUnpinPreserveOtherChanges() {
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	for _, item := range []struct {
-		store *Store
+		store *PreferenceStore
 		id    launchable.Identity
 	}{
 		{a, launchable.Identity{ProviderID: "p", ItemID: "a"}},
@@ -90,32 +91,35 @@ func (s *StoreSuite) TestConcurrentAppendAndStaleUnpinPreserveOtherChanges() {
 	s.Len(persisted, 3)
 }
 
-func (s *StoreSuite) TestRollbackCancellationAndClosedStore() {
+func (s *StoreSuite) TestRollbackCancellationAndClosedOwner() {
 	ctx := context.Background()
-	store := s.open(s.env())
+	preferences := s.openPreferences(s.env())
 	a := launchable.Identity{ProviderID: "desktop", ItemID: "a"}
 	b := launchable.Identity{ProviderID: "desktop", ItemID: "b"}
-	_, err := store.SetFavorite(ctx, a, true)
+	_, err := preferences.SetFavorite(ctx, a, true)
 	s.Require().NoError(err)
-	s.exec(store.db, `CREATE TRIGGER reject_favorite AFTER INSERT ON favorite_preferences
-		WHEN NEW.item_id='b' BEGIN SELECT RAISE(ABORT,'blocked'); END`)
-	order, err := store.SetFavorite(ctx, b, true)
+	s.Require().NoError(preferences.data.Write(ctx, func(tx *sql.Tx) error {
+		_, triggerErr := tx.ExecContext(ctx, `CREATE TRIGGER reject_favorite AFTER INSERT ON favorite_preferences
+			WHEN NEW.item_id='b' BEGIN SELECT RAISE(ABORT,'blocked'); END`)
+		return triggerErr
+	}))
+	order, err := preferences.SetFavorite(ctx, b, true)
 	s.Error(err)
 	s.Nil(order, "a rolled-back transaction must not publish its tentative order")
-	order, err = store.LoadFavorites(ctx)
+	order, err = preferences.LoadFavorites(ctx)
 	s.Require().NoError(err)
 	s.Equal([]launchable.Identity{a}, order)
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	order, err = store.SetFavorite(canceled, a, false)
+	order, err = preferences.SetFavorite(canceled, a, false)
 	s.ErrorIs(err, context.Canceled)
 	s.Nil(order)
-	order, err = store.LoadFavorites(ctx)
+	order, err = preferences.LoadFavorites(ctx)
 	s.Require().NoError(err)
 	s.Equal([]launchable.Identity{a}, order)
-	s.Require().NoError(store.Close(ctx))
-	_, err = store.SetFavorite(ctx, a, false)
-	s.ErrorIs(err, ErrClosed)
-	_, err = store.LoadFavorites(ctx)
-	s.ErrorIs(err, ErrClosed)
+	s.Require().NoError(preferences.data.Close(ctx))
+	_, err = preferences.SetFavorite(ctx, a, false)
+	s.ErrorIs(err, datadb.ErrClosed)
+	_, err = preferences.LoadFavorites(ctx)
+	s.ErrorIs(err, datadb.ErrClosed)
 }

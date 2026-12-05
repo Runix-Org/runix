@@ -53,7 +53,8 @@ func (s *PreferenceSnapshot) setOrder(order []launchable.Identity) {
 	}
 }
 
-type preferenceStore interface {
+// PreferenceStorage is the durable backend borrowed by the preference worker.
+type PreferenceStorage interface {
 	LoadFavorites(context.Context) ([]launchable.Identity, error)
 	SetFavorite(context.Context, launchable.Identity, bool) ([]launchable.Identity, error)
 	aliasStore
@@ -65,8 +66,8 @@ type preferenceRequest struct {
 	isAlias  bool
 }
 
-// Preferences borrows the existing state store; it never opens or closes a database.
-// Stop and join this worker before closing the shared Store. Callbacks run outside locks
+// Preferences borrows its storage; it never opens or closes the database.
+// Stop and join this worker before closing the borrowed storage. Callbacks run outside locks
 // on the publishing goroutine and must not block or call Close.
 type Preferences struct {
 	mu      sync.Mutex
@@ -81,11 +82,11 @@ type Preferences struct {
 
 // NewPreferences loads saved pins in background. At most one mutation may be pending.
 // A failed initial load leaves mutations disabled without affecting other Store consumers.
-func NewPreferences(store *Store, changed func()) *Preferences {
+func NewPreferences(store PreferenceStorage, changed func()) *Preferences {
 	return newPreferences(store, changed)
 }
 
-func newPreferences(store preferenceStore, changed func()) *Preferences {
+func newPreferences(store PreferenceStorage, changed func()) *Preferences {
 	root, cancel := context.WithCancel(context.Background())
 	p := &Preferences{
 		queue: make(chan preferenceRequest, 1), done: make(chan struct{}), cancel: cancel, changed: changed,
@@ -134,7 +135,7 @@ func (p *Preferences) notify() {
 	}
 }
 
-func (p *Preferences) run(root context.Context, store preferenceStore) {
+func (p *Preferences) run(root context.Context, store PreferenceStorage) {
 	defer close(p.done)
 	defer p.cancel()
 	ctx, cancel := context.WithTimeout(root, operationTimeout)
@@ -182,7 +183,7 @@ func (p *Preferences) finish(op FavoriteOperation, order []launchable.Identity, 
 
 // Close rejects new requests and cancels outstanding work without replaying it.
 // A commit that wins the cancellation race is published as committed. If waiting
-// times out, call Close again to join before closing the borrowed state store.
+// times out, call Close again to join before closing the borrowed DATA owner.
 func (p *Preferences) Close(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()

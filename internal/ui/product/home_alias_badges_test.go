@@ -34,12 +34,10 @@ func TestAliasBadgeProjectionSuite(t *testing.T) { suite.Run(t, new(aliasBadgePr
 
 func (s *aliasBadgeProjectionSuite) TestAllTypesKeepIdentityMetadataAcrossRenameAndAvailability() {
 	ctx := context.Background()
-	store, err := usage.Open(ctx, usage.Environment{StateHome: s.T().TempDir()})
-	s.Require().NoError(err)
-	defer func() { s.NoError(store.Close(ctx)) }()
+	store := testPreferenceStore(s.T(), s.T().TempDir(), usage.Environment{StateHome: s.T().TempDir()})
 	types := []string{"Application", "Command", "Shortcut"}
 	for _, kind := range types {
-		_, err = store.SetAlias(ctx, launchable.Identity{ProviderID: "fixture", ItemID: kind}, "alias "+kind)
+		_, err := store.SetAlias(ctx, launchable.Identity{ProviderID: "fixture", ItemID: kind}, "alias "+kind)
 		s.Require().NoError(err)
 	}
 	preferences := usage.NewPreferences(store, nil)

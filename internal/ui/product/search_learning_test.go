@@ -93,7 +93,7 @@ func (s *searchLearningSuite) TestSuccessfulRootChoicesCommitExactIndependentRan
 	defer registry.Close()
 	s.Require().NoError(registry.Start(ctx, func(launchable.Update) {}))
 	s.Require().Eventually(func() bool { return registry.Catalog().Count() == 4 }, time.Second, time.Millisecond)
-	history := usage.NewSession(env, nil)
+	history := testPreferenceSession(s.T(), env)
 	defer history.Close()
 	s.Require().Eventually(func() bool {
 		return history.QueryPreferences().Known() && history.Favorites().Aliases().Known() &&

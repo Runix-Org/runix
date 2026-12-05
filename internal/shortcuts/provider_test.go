@@ -32,7 +32,11 @@ func TestProviderSuite(t *testing.T) { suite.Run(t, new(ProviderSuite)) }
 func (s *ProviderSuite) start(env datadb.Environment) (*Provider, <-chan launchable.ProviderUpdate) {
 	s.T().Helper()
 	updates := make(chan launchable.ProviderUpdate, 8)
-	provider := NewProvider(env, nil, nil, nil)
+	data, err := datadb.Open(context.Background(), env)
+	if data != nil {
+		s.T().Cleanup(func() { s.NoError(data.Close(context.Background())) })
+	}
+	provider := NewProvider(data, err, nil, nil, nil)
 	s.Require().NoError(provider.Start(context.Background(), func(update launchable.ProviderUpdate) {
 		updates <- update
 	}))
@@ -188,7 +192,8 @@ func (s *ProviderSuite) TestLoadFailurePublishesIsolatedDiagnostic() {
 }
 
 func (s *ProviderSuite) TestLoadFailureDoesNotDisableOtherProviders() {
-	shortcuts := NewProvider(datadb.Environment{DataHome: "relative", Home: "relative"}, nil, nil, nil)
+	data, dataErr := datadb.Open(context.Background(), datadb.Environment{DataHome: "relative", Home: "relative"})
+	shortcuts := NewProvider(data, dataErr, nil, nil, nil)
 	registry, err := launchable.NewRegistry(runixcommands.NewProvider(), shortcuts)
 	s.Require().NoError(err)
 	updates := make(chan launchable.Update, 8)
@@ -241,8 +246,10 @@ func (s *ProviderSuite) TestExecuteUsesCurrentDefaultAndPrivateMode() {
 	s.Require().NoError(err)
 	browsers.Update(desktopSnapshot)
 	defaultID := "b.desktop"
-	provider := NewProvider(datadb.Environment{DataHome: filepath.Join(directory, "data")}, browsers,
-		func() string { return defaultID }, nil)
+	data, err := datadb.Open(context.Background(), datadb.Environment{DataHome: filepath.Join(directory, "data")})
+	s.Require().NoError(err)
+	defer data.Close(context.Background())
+	provider := NewProvider(data, nil, browsers, func() string { return defaultID }, nil)
 	updates := make(chan launchable.ProviderUpdate, 8)
 	s.Require().NoError(provider.Start(context.Background(), func(update launchable.ProviderUpdate) {
 		updates <- update

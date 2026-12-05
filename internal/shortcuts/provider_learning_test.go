@@ -22,7 +22,9 @@ func (s *ProviderSuite) TestCommittedDeletionForgetsOnlyQueryPreferences() {
 	s.Require().NoError(err)
 	item, err := content.Create(ctx, Shortcut{Name: "Saved", URL: "https://saved.invalid/"})
 	s.Require().NoError(err)
-	s.Require().NoError(owner.Close(ctx))
+	defer owner.Close(ctx)
+	durable, err := usage.OpenPreferences(ctx, owner, stateEnv)
+	s.Require().NoError(err)
 	id := launchable.Identity{ProviderID: "shortcut", ItemID: item.ID}
 	other := launchable.Identity{ProviderID: "desktop", ItemID: item.ID}
 	key, ok := querykey.Prepare("saved")
@@ -41,17 +43,19 @@ func (s *ProviderSuite) TestCommittedDeletionForgetsOnlyQueryPreferences() {
 		s.Require().NoError(err)
 	}
 	s.Require().NoError(store.Increment(ctx, usage.SuccessEvent{Identity: id, UnixMS: now}))
-	_, err = store.SetFavorite(ctx, id, true)
+	_, err = durable.SetFavorite(ctx, id, true)
 	s.Require().NoError(err)
-	_, err = store.SetAlias(ctx, id, "saved link")
+	_, err = durable.SetAlias(ctx, id, "saved link")
 	s.Require().NoError(err)
 	s.Require().NoError(store.Close(ctx))
 
-	session := usage.NewSession(stateEnv, nil)
+	session := usage.NewSession(stateEnv, func(context.Context) (usage.PreferenceStorage, error) {
+		return durable, nil
+	}, nil)
 	defer session.Close()
 	s.Require().Eventually(func() bool { return session.QueryPreferences().Known() }, time.Second, time.Millisecond)
 	var admissionErr error
-	provider := NewProvider(contentEnv, nil, nil, func(deleted launchable.Identity) {
+	provider := NewProvider(owner, nil, nil, nil, func(deleted launchable.Identity) {
 		_, admissionErr = session.ForgetQueryPreferences(deleted)
 	})
 	updates := make(chan launchable.ProviderUpdate, 8)
@@ -81,10 +85,10 @@ func (s *ProviderSuite) TestCommittedDeletionForgetsOnlyQueryPreferences() {
 	statistics, err := reopened.Load(ctx)
 	s.Require().NoError(err)
 	s.Equal(int64(1), statistics[id].Count)
-	favorites, err := reopened.LoadFavorites(ctx)
+	favorites, err := durable.LoadFavorites(ctx)
 	s.Require().NoError(err)
 	s.Equal([]launchable.Identity{id}, favorites)
-	aliases, err := reopened.LoadAliases(ctx)
+	aliases, err := durable.LoadAliases(ctx)
 	s.Require().NoError(err)
 	s.Equal("saved link", aliases[id].Text)
 }

@@ -16,6 +16,7 @@ import (
 	"runix/internal/notifications"
 	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/shared"
+	"runix/internal/usage"
 )
 
 type browserRowSuite struct{ suite.Suite }
@@ -71,11 +72,12 @@ func (s *browserRowSuite) TestRefreshPendingFailureAndUnavailableChoice() {
 	s.Require().NoError(shared.Install(engine))
 	service := notifications.New()
 	defer service.Close()
-	owner := installBrowserSettings(engine, browsers, service)
+	durable := testPreferenceStore(s.T(), filepath.Join(root, "data"), usage.Environment{StateHome: root})
+	owner := installBrowserSettings(engine, browsers, service, durable, nil)
 	defer owner.stop()
 	s.Require().NotNil(owner.preference)
 	s.Require().NoError(owner.preference.Save(ctx, "missing.desktop"))
-	db, err := sql.Open("sqlite", filepath.Join(root, "runix/db.sqlite"))
+	db, err := sql.Open("sqlite", filepath.Join(root, "data", "runix/db.sqlite"))
 	s.Require().NoError(err)
 	defer db.Close()
 	_, err = db.ExecContext(ctx, `CREATE TABLE browser_audit (value TEXT);

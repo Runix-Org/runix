@@ -35,7 +35,7 @@ const createSettingsWindowGeometry = `CREATE TABLE settings_window_geometry (
  	positioned INTEGER NOT NULL CHECK(positioned IN (0, 1))
  ) STRICT`
 
-// initialize creates the current schema in an empty database or validates an existing version 11.
+// initialize creates STATE13 in an empty database or validates a supported STATE schema.
 func initialize(ctx context.Context, db *sql.DB) (err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -53,80 +53,101 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version != 0 && version != 11 {
-		return fmt.Errorf("unsupported history schema version %d; this build supports version 11", version)
-	}
-	var unexpected, tables int
-	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema
-		WHERE name NOT LIKE 'sqlite_%'
-		AND (name NOT IN ('launch_usage', 'window_geometry', 'settings_window_geometry', 'browser_preference',
-		'notification_meta', 'notification_history', 'notification_owners', 'notification_tombstones',
-		'favorite_preferences', 'alias_preferences', 'query_preferences')
-		OR type != 'table')`).Scan(&unexpected)
-	if err != nil {
-		return err
-	}
-	if unexpected != 0 {
-		return errors.New("history database contains unsupported schema objects")
+	if version != 0 && version != 11 && version != 12 && version != 13 {
+		return fmt.Errorf("unsupported history schema version %d; this build supports versions 11, 12, and 13", version)
 	}
 	if version == 0 {
-		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema
-			WHERE name NOT LIKE 'sqlite_%'`).Scan(&tables); err != nil {
+		var objects int
+		if err = tx.QueryRowContext(ctx,
+			"SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
+		).Scan(&objects); err != nil {
 			return err
 		}
-		if tables != 0 {
+		if objects != 0 {
 			return errors.New("unversioned history schema is not supported")
 		}
 		for _, definition := range []string{
-			createUsageV11,
-			createWindowGeometry,
-			createSettingsWindowGeometry,
-			createBrowserPreference,
-			createNotificationOwners,
-			createNotificationMeta,
-			createNotificationHistory,
-			createNotificationTombstones,
-			createFavoritePreferences,
-			createAliasPreferences,
-			createQueryPreferences,
+			createUsageV11, createWindowGeometry, createSettingsWindowGeometry,
+			createNotificationOwners, createNotificationMeta, createNotificationHistory, createNotificationTombstones,
+			createQueryPreferences, preferenceCutoverTable,
 		} {
 			if _, err = tx.ExecContext(ctx, definition); err != nil {
 				return err
 			}
 		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version = 11"); err != nil {
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=13"); err != nil {
 			return err
 		}
+		version = 13
 	}
-
-	if err = validateFavoriteSchema(ctx, tx); err != nil {
-		return err
-	}
-	if err = validateAliasSchema(ctx, tx); err != nil {
-		return err
-	}
-	if err = validateQuerySchema(ctx, tx); err != nil {
-		return err
-	}
-	if err = validateSchema(ctx, tx); err != nil {
-		return err
-	}
-	if _, err = loadV9(ctx, tx); err != nil {
-		return err
-	}
-	if err = validateGeometrySchema(ctx, tx); err != nil {
-		return err
-	}
-	if err = validateGeometryTable(ctx, tx, "settings_window_geometry"); err != nil {
-		return err
-	}
-	if err = validateBrowserSchema(ctx, tx); err != nil {
-		return err
-	}
-	if err = validateNotificationSchema(ctx, tx); err != nil {
+	if err = validateState(ctx, tx, version); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// validateState validates an existing STATE transaction without changing its schema.
+// Migration callers use it under the same immediate transaction that freezes or retires preferences.
+func validateState(ctx context.Context, tx *sql.Tx, version int) error {
+	if version != 11 && version != 12 && version != 13 {
+		return fmt.Errorf("unsupported history schema version %d", version)
+	}
+	var unexpected int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'
+		AND NOT (? AND type='trigger' AND name GLOB 'runix_preferences_retired_*')
+		AND (name NOT IN ('launch_usage','window_geometry','settings_window_geometry','browser_preference',
+		'notification_meta','notification_history','notification_owners','notification_tombstones',
+		'favorite_preferences','alias_preferences','query_preferences','preference_cutover') `+
+		`OR type!='table' OR (name='preference_cutover' AND ?=11))`,
+		version == 12, version).Scan(&unexpected); err != nil {
+		return err
+	}
+	if unexpected != 0 {
+		return errors.New("history database contains unsupported schema objects")
+	}
+	if version == 11 || version == 12 {
+		if err := validateFavoriteSchema(ctx, tx); err != nil {
+			return err
+		}
+		if err := validateAliasSchema(ctx, tx); err != nil {
+			return err
+		}
+		if err := validateBrowserSchema(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if version == 12 || version == 13 {
+		if err := validatePreferenceCutover(ctx, tx, version); err != nil {
+			return err
+		}
+	}
+	if version == 13 {
+		var preferences int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE type='table'
+			AND name IN ('favorite_preferences','alias_preferences','browser_preference')`,
+		).Scan(&preferences); err != nil {
+			return err
+		}
+		if preferences != 0 {
+			return errors.New("retired STATE still contains preference tables")
+		}
+	}
+	if err := validateQuerySchema(ctx, tx); err != nil {
+		return err
+	}
+	if err := validateSchema(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := loadV9(ctx, tx); err != nil {
+		return err
+	}
+	if err := validateGeometrySchema(ctx, tx); err != nil {
+		return err
+	}
+	if err := validateGeometryTable(ctx, tx, "settings_window_geometry"); err != nil {
+		return err
+	}
+	return validateNotificationSchema(ctx, tx)
 }
 
 const createNotificationOwners = `CREATE TABLE notification_owners (

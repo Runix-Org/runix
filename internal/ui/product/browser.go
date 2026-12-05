@@ -39,14 +39,14 @@ type browserSettings struct {
 }
 
 func installBrowserSettings(engine *qml.QQmlApplicationEngine, browsers *desktop.Browsers,
-	publisher notifications.Publisher,
+	publisher notifications.Publisher, store *usage.PreferenceStore, loadErr error,
 ) *browserSettings {
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &browserSettings{browsers: browsers, publisher: publisher, cancel: cancel, ctx: ctx}
-	var err error
-	b.preference, err = browserpreference.Open(ctx, usage.Environment{
-		StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME"),
-	})
+	err := loadErr
+	if err == nil {
+		b.preference, err = browserpreference.Open(ctx, store)
+	}
 	state := struct {
 		ID      string          `json:"id"`
 		Choices []browserChoice `json:"choices"`
@@ -234,12 +234,4 @@ func (b *browserSettings) stop() {
 	b.stopped = true
 	b.cancel()
 	b.worker.Wait()
-	if b.preference != nil {
-		if err := b.preference.Close(context.Background()); err != nil {
-			b.publisher.Create(notifications.Message{
-				Source: "browser", Group: "close", Severity: notifications.Error,
-				Title: "Could not close browser settings", SessionDetails: err.Error(),
-			})
-		}
-	}
 }

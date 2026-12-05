@@ -38,13 +38,12 @@ func (s *highlightsSuite) TestChosenEvidenceRendersSafelyAndClearsOnReplacement(
 	s.Require().NoError(os.MkdirAll(applications, 0o700))
 	s.Require().NoError(os.WriteFile(filepath.Join(applications, "evidence.desktop"),
 		[]byte("[Desktop Entry]\nType=Application\nName=界 😀 Literal <b>Alpha & Omega</b>\nExec=/bin/true\n"), 0o600))
-	store, err := usage.Open(context.Background(), usage.Environment{StateHome: filepath.Join(root, "STATE")})
-	s.Require().NoError(err)
+	store := testPreferenceStore(s.T(), filepath.Join(root, "DATA"),
+		usage.Environment{StateHome: filepath.Join(root, "STATE")})
 	_, err = store.SetAlias(context.Background(), launchable.Identity{
 		ProviderID: "desktop", ItemID: "evidence.desktop",
 	}, "Alpha saved alias")
 	s.Require().NoError(err)
-	s.Require().NoError(store.Close(context.Background()))
 	original := document
 	defer func() { document = original }()
 	trimmed := bytes.TrimSpace(original)

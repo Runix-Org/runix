@@ -42,7 +42,6 @@ func (s *durableHistorySuite) TestRestartKeepsSafeFeedbackAndExistingState() {
 	geometry := usage.WindowGeometry{X: 10, Y: 20, Width: 640, Height: 420, Positioned: true}
 	s.Require().NoError(store.Increment(ctx, usage.SuccessEvent{Identity: identity, UnixMS: 1234}))
 	s.Require().NoError(store.SaveWindowGeometry(ctx, geometry))
-	s.Require().NoError(store.SaveDefaultBrowser(ctx, "browser.desktop"))
 	id, accepted := service.Create(notifications.Message{
 		Source: "proxy", Severity: notifications.Error, Title: "Could not connect",
 		Message: "Check your proxy settings.", Code: "connection-failed", Details: "Connection refused.",
@@ -87,9 +86,6 @@ func (s *durableHistorySuite) TestRestartKeepsSafeFeedbackAndExistingState() {
 	loadedGeometry, err := reopened.LoadWindowGeometry(ctx)
 	s.Require().NoError(err)
 	s.Equal(&geometry, loadedGeometry)
-	browser, err := reopened.LoadDefaultBrowser(ctx)
-	s.Require().NoError(err)
-	s.Equal("browser.desktop", browser)
 	newID, accepted := restored.Create(notifications.Message{Severity: notifications.Info, Title: "New event"})
 	s.True(accepted)
 	s.NotEqual(id, newID)

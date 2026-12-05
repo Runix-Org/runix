@@ -36,10 +36,10 @@ func (s *Session) RemoveAlias(id launchable.Identity) (uint64, error) {
 
 func aliasPreferenceWarning(snapshot *AliasSnapshot) string {
 	if err := snapshot.Operation().Err; err != nil {
-		return "Aliases could not be saved. Check the state database and try again. " + err.Error()
+		return "Aliases could not be saved. Check preference storage and try again. " + err.Error()
 	}
 	if err := snapshot.Err(); !snapshot.Known() && err != nil {
-		return "Aliases could not be loaded. Check the state database and restart runix. " + err.Error()
+		return "Aliases could not be loaded. Check preference storage and restart runix. " + err.Error()
 	}
 	return ""
 }

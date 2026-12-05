@@ -17,6 +17,7 @@ type preferenceCall struct {
 
 type gatedPreferenceStore struct {
 	*Store
+	*PreferenceStore
 	loadStarted chan struct{}
 	loadGate    chan struct{}
 	loadResult  []launchable.Identity
@@ -29,7 +30,9 @@ type gatedPreferenceStore struct {
 
 func newGatedPreferenceStore(t *testing.T) *gatedPreferenceStore {
 	return &gatedPreferenceStore{
-		Store: openTestStore(t), loadStarted: make(chan struct{}), loadGate: make(chan struct{}),
+		Store:           openTestStore(t),
+		PreferenceStore: openTestPreferences(t, Environment{StateHome: t.TempDir()}),
+		loadStarted:     make(chan struct{}), loadGate: make(chan struct{}),
 		writeStart: make(chan preferenceCall, 1), writeGate: make(chan struct{}),
 	}
 }

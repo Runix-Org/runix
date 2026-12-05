@@ -2,6 +2,7 @@ package usage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -31,7 +32,6 @@ type sessionStore interface {
 	Load(context.Context) (map[launchable.Identity]Statistics, error)
 	Increment(context.Context, SuccessEvent) error
 	Close(context.Context) error
-	preferenceStore
 	learningStore
 }
 
@@ -69,6 +69,8 @@ type Session struct {
 	changed                  func()
 	cancel                   context.CancelFunc
 	now                      func() time.Time
+	preferencesDone          chan struct{}
+	preferencesOpened        chan struct{}
 }
 
 type pendingLearningDelete struct {
@@ -77,29 +79,110 @@ type pendingLearningDelete struct {
 }
 
 // NewSession starts one background owner for loading and serialized writes.
-func NewSession(env Environment, changed func()) *Session {
-	return newSession(changed, func(ctx context.Context) (sessionStore, error) { return Open(ctx, env) })
+func NewSession(
+	env Environment,
+	openPreferences func(context.Context) (PreferenceStorage, error),
+	changed func(),
+) *Session {
+	return newSessionWorkers(changed,
+		func(ctx context.Context) (sessionStore, error) { return Open(ctx, env) }, openPreferences)
 }
 
-func newSession(changed func(), open func(context.Context) (sessionStore, error)) *Session {
-	return newSessionAt(changed, open, time.Now)
+func newSessionWorkers(changed func(), open func(context.Context) (sessionStore, error),
+	openPreferences func(context.Context) (PreferenceStorage, error),
+) *Session {
+	return newSessionWorkersAt(changed, open, openPreferences, time.Now)
 }
 
-func newSessionAt(changed func(), open func(context.Context) (sessionStore, error), now func() time.Time) *Session {
+func newSessionWorkersAt(changed func(), open func(context.Context) (sessionStore, error),
+	openPreferences func(context.Context) (PreferenceStorage, error), now func() time.Time,
+) *Session {
 	root, cancel := context.WithCancel(context.Background())
 	s := &Session{
 		counts: make(map[string]int64), lastSuccess: make(map[string]int64),
-		frecencyValues: make(map[string]frecency.Value),
-		loading:        true,
-		queue:          make(chan SuccessEvent, sessionQueueSize),
-		stop:           make(chan struct{}), done: make(chan struct{}), changed: changed, cancel: cancel, now: now,
+		frecencyValues: make(map[string]frecency.Value), loading: true,
+		queue: make(chan SuccessEvent, sessionQueueSize), stop: make(chan struct{}),
+		done: make(chan struct{}), preferencesDone: make(chan struct{}),
+		preferencesOpened: make(chan struct{}), changed: changed,
+		cancel: cancel, now: now, preferencesLoading: true,
 	}
 	s.publishLocked()
 	s.preferencesView.Store(&PreferenceSnapshot{})
 	s.learningView.Store(&LearningSnapshot{preferences: &QueryPreferences{}})
 	s.rankingView.Store(&RankingResetSnapshot{})
+	go s.runPreferences(root, openPreferences)
 	go s.run(root, open)
 	return s
+}
+
+func (s *Session) runPreferences(root context.Context,
+	open func(context.Context) (PreferenceStorage, error),
+) {
+	defer close(s.preferencesDone)
+	if open == nil {
+		close(s.preferencesOpened)
+		s.publishPreferenceError(errors.New("preference storage opener is unavailable"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(root, operationTimeout)
+	storage, err := open(ctx)
+	close(s.preferencesOpened)
+	cancel()
+	if err != nil {
+		s.publishPreferenceError(err)
+		return
+	}
+	ready := make(chan struct{})
+	var preferences *Preferences
+	preferences = NewPreferences(storage, func() {
+		<-ready
+		s.publishPreferences(preferences.Snapshot())
+	})
+	s.mu.Lock()
+	if !s.closed {
+		s.preferences = preferences
+	}
+	s.mu.Unlock()
+	close(ready)
+	<-s.stop
+	if closeErr := preferences.Close(context.Background()); closeErr != nil {
+		<-preferences.done
+	}
+}
+
+func (s *Session) publishPreferenceError(err error) {
+	snapshot := &PreferenceSnapshot{err: err, aliases: &AliasSnapshot{err: err}}
+	s.publishPreferences(snapshot)
+}
+
+func (s *Session) publishPreferences(snapshot *PreferenceSnapshot) {
+	s.preferencesView.Store(snapshot)
+	s.mu.Lock()
+	if (snapshot.Known() || snapshot.Err() != nil) &&
+		(snapshot.Aliases().Known() || snapshot.Aliases().Err() != nil) {
+		s.preferencesLoading = false
+	}
+	if snapshot.Operation().Err != nil {
+		s.preferenceWarning = "Favorites could not be saved. Check preference storage and try again. " +
+			snapshot.Operation().Err.Error()
+	} else if snapshot.Err() != nil {
+		s.preferenceWarning = "Favorites could not be loaded. Check preference storage and restart runix. " +
+			snapshot.Err().Error()
+	} else {
+		s.preferenceWarning = ""
+	}
+	if warning := aliasPreferenceWarning(snapshot.Aliases()); warning != "" {
+		if s.preferenceWarning != "" {
+			s.preferenceWarning += " "
+		}
+		s.preferenceWarning += warning
+	}
+	s.publishLocked()
+	cb := s.changed
+	s.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 }
 
 // NextLearningRevision orders captured choices and future ranking reset barriers.
@@ -199,7 +282,7 @@ func (s *Session) setWarningLocked(text string) { s.warning = text }
 
 func (s *Session) run(root context.Context, open func(context.Context) (sessionStore, error)) {
 	defer close(s.done)
-	defer s.cancel()
+	<-s.preferencesOpened
 	ctx, cancel := context.WithTimeout(root, operationTimeout)
 	store, err := open(ctx)
 	cancel()
@@ -219,51 +302,9 @@ func (s *Session) run(root context.Context, open func(context.Context) (sessionS
 	s.attachLearning(store)
 	s.mu.Lock()
 	learning := s.learning
-	s.preferencesLoading = true
 	s.mu.Unlock()
-	preferencesReady := make(chan struct{})
-	var preferences *Preferences
-	preferences = newPreferences(store, func() {
-		<-preferencesReady
-		snapshot := preferences.Snapshot()
-		s.preferencesView.Store(snapshot)
-		s.mu.Lock()
-		if snapshot.Known() || snapshot.Err() != nil {
-			s.preferencesLoading = false
-		}
-		if snapshot.Operation().Err != nil {
-			s.preferenceWarning = "Favorites could not be saved. Check the state database and try again. " +
-				snapshot.Operation().Err.Error()
-		} else if snapshot.Err() != nil {
-			s.preferenceWarning = "Favorites could not be loaded. Check the state database and restart runix. " +
-				snapshot.Err().Error()
-		} else {
-			s.preferenceWarning = ""
-		}
-		if aliasWarning := aliasPreferenceWarning(snapshot.Aliases()); aliasWarning != "" {
-			if s.preferenceWarning != "" {
-				s.preferenceWarning += " "
-			}
-			s.preferenceWarning += aliasWarning
-		}
-		s.publishLocked()
-		cb := s.changed
-		s.mu.Unlock()
-		if cb != nil {
-			cb()
-		}
-	})
-	s.mu.Lock()
-	if !s.closed {
-		s.preferences = preferences
-	}
-	s.mu.Unlock()
-	close(preferencesReady)
 	defer func() {
 		closeLearning(learning)
-		if closeErr := preferences.Close(context.Background()); closeErr != nil {
-			<-preferences.done
-		}
 		if closeErr := store.Close(context.Background()); closeErr != nil {
 			s.setWarning("Launch statistics could not be closed. Some statistics may remain unsaved.", closeErr)
 		}
@@ -381,12 +422,21 @@ func (s *Session) Close() {
 	s.mu.Unlock()
 	timer := time.NewTimer(operationTimeout)
 	defer timer.Stop()
-	select {
-	case <-s.done:
-	case <-timer.C:
-		s.setWarning("Launch statistics could not be fully saved during shutdown. Some statistics remain unsaved.",
-			context.DeadlineExceeded)
-		s.cancel()
-		<-s.done
+	stateDone, preferencesDone := s.done, s.preferencesDone
+	for stateDone != nil || preferencesDone != nil {
+		select {
+		case <-stateDone:
+			stateDone = nil
+		case <-preferencesDone:
+			preferencesDone = nil
+		case <-timer.C:
+			s.setWarning("Launch statistics could not be fully saved during shutdown. Some statistics remain unsaved.",
+				context.DeadlineExceeded)
+			s.cancel()
+			<-s.done
+			<-s.preferencesDone
+			return
+		}
 	}
+	s.cancel()
 }

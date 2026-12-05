@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +16,31 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
+func newSession(changed func(), open func(context.Context) (sessionStore, error)) *Session {
+	return newSessionAt(changed, open, time.Now)
+}
+
+func newSessionAt(changed func(), open func(context.Context) (sessionStore, error), now func() time.Time) *Session {
+	var once sync.Once
+	var openedStore sessionStore
+	var openErr error
+	openOnce := func(ctx context.Context) (sessionStore, error) {
+		once.Do(func() { openedStore, openErr = open(ctx) })
+		return openedStore, openErr
+	}
+	return newSessionWorkersAt(changed, openOnce, func(ctx context.Context) (PreferenceStorage, error) {
+		store, err := openOnce(ctx)
+		if err != nil {
+			return nil, err
+		}
+		storage, ok := store.(PreferenceStorage)
+		if !ok {
+			return nil, errors.New("test session store has no preference storage")
+		}
+		return storage, nil
+	}, now)
+}
+
 type SessionSuite struct{ suite.Suite }
 
 func TestSessionSuite(t *testing.T) { suite.Run(t, new(SessionSuite)) }
@@ -22,13 +48,13 @@ func TestSessionSuite(t *testing.T) { suite.Run(t, new(SessionSuite)) }
 func (s *SessionSuite) TestCountsAndLastSuccessPersistAcrossRestart() {
 	env := Environment{StateHome: filepath.Join(s.T().TempDir(), "state")}
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
-	first := NewSession(env, nil)
+	first := NewSession(env, openTestPreferenceOpener(s.T(), env), nil)
 	s.False(first.Favorites().Known())
 	first.Success(launchable.Activation{Target: launchable.Target{Identity: id}})
 	first.Close()
 	firstSnapshot := first.Snapshot()
 
-	second := NewSession(env, nil)
+	second := NewSession(env, openTestPreferenceOpener(s.T(), env), nil)
 	defer second.Close()
 	s.Eventually(func() bool { return second.Snapshot().Counts[id.String()] == 1 }, time.Second, time.Millisecond)
 	s.Eventually(func() bool { return second.Favorites().Known() }, time.Second, time.Millisecond)
@@ -36,7 +62,8 @@ func (s *SessionSuite) TestCountsAndLastSuccessPersistAcrossRestart() {
 }
 
 func (s *SessionSuite) TestSnapshotOwnsAllMaps() {
-	session := NewSession(Environment{StateHome: filepath.Join(s.T().TempDir(), "state")}, nil)
+	testEnv := Environment{StateHome: filepath.Join(s.T().TempDir(), "state")}
+	session := NewSession(testEnv, openTestPreferenceOpener(s.T(), testEnv), nil)
 	defer session.Close()
 	id := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
 	session.Success(launchable.Activation{Target: launchable.Target{Identity: id}})

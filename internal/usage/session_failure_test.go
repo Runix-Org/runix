@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -94,6 +95,24 @@ func (s *SessionSuite) TestOpenFailureKeepsSessionLaunches() {
 	session.Close()
 	s.Equal(int64(1), session.Snapshot().Counts[id.String()])
 	s.Contains(session.Snapshot().Warning, "unsaved")
+}
+
+func (s *SessionSuite) TestPreferencesRemainAvailableWhenStateOpenFails() {
+	env := Environment{StateHome: s.T().TempDir()}
+	openPreferences := openTestPreferenceOpener(s.T(), env)
+	session := newSessionWorkers(nil, func(context.Context) (sessionStore, error) {
+		return nil, errors.New("cannot open history")
+	}, openPreferences)
+	defer session.Close()
+	s.Require().Eventually(func() bool { return session.Favorites().Known() && session.Aliases().Known() },
+		time.Second, time.Millisecond)
+	favorite := launchable.Identity{ProviderID: "desktop", ItemID: "portable.desktop"}
+	_, err := session.SetFavorite(favorite, true)
+	s.Require().NoError(err)
+	s.Require().Eventually(func() bool { return session.Favorites().Contains(favorite) }, time.Second, time.Millisecond)
+	s.Require().Eventually(func() bool {
+		return strings.Contains(session.Snapshot().Warning, "Launch statistics could not be opened")
+	}, time.Second, time.Millisecond)
 }
 
 func (s *SessionSuite) TestShutdownCancelsActiveWriteAndClosesAfterJoin() {

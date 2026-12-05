@@ -157,7 +157,7 @@ func (p *Preferences) loadAliases(root context.Context, store aliasStore) {
 	p.notify()
 }
 
-func (p *Preferences) apply(root context.Context, store preferenceStore, request preferenceRequest) {
+func (p *Preferences) apply(root context.Context, store PreferenceStorage, request preferenceRequest) {
 	ctx, cancel := context.WithTimeout(root, operationTimeout)
 	defer cancel()
 	if !request.isAlias {

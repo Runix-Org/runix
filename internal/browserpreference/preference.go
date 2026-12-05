@@ -3,6 +3,7 @@ package browserpreference
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 
 	"runix/internal/usage"
@@ -10,18 +11,17 @@ import (
 
 // Preference publishes only durable choices. Readers include inheriting shortcut forms and dispatch.
 type Preference struct {
-	store *usage.Store
+	store *usage.PreferenceStore
 	id    atomic.Pointer[string]
 }
 
-func Open(ctx context.Context, environment usage.Environment) (*Preference, error) {
-	store, err := usage.Open(ctx, environment)
-	if err != nil {
-		return nil, err
+// Open loads the committed choice from borrowed DATA storage.
+func Open(ctx context.Context, store *usage.PreferenceStore) (*Preference, error) {
+	if store == nil {
+		return nil, errors.New("browser preferences are unavailable; restart runix to retry")
 	}
 	id, err := store.LoadDefaultBrowser(ctx)
 	if err != nil {
-		_ = store.Close(context.Background())
 		return nil, err
 	}
 	p := &Preference{store: store}
@@ -32,7 +32,7 @@ func Open(ctx context.Context, environment usage.Environment) (*Preference, erro
 // ID is safe to read from forms and launch workers while a save is pending.
 func (p *Preference) ID() string { return *p.id.Load() }
 
-// Save runs off the GUI thread. The caller serializes saves and joins them before Close.
+// Save runs off the GUI thread. Join saves before closing the shared DATA owner.
 func (p *Preference) Save(ctx context.Context, id string) error {
 	if err := p.store.SaveDefaultBrowser(ctx, id); err != nil {
 		return err
@@ -40,5 +40,3 @@ func (p *Preference) Save(ctx context.Context, id string) error {
 	p.id.Store(&id)
 	return nil
 }
-
-func (p *Preference) Close(ctx context.Context) error { return p.store.Close(ctx) }

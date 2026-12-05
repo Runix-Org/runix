@@ -2,27 +2,32 @@ package usage
 
 import (
 	"context"
+	"database/sql"
+
+	"runix/internal/datadb"
 )
 
 func (s *StoreSuite) TestBrowserFailedWritesKeepCommittedPreference() {
 	ctx := context.Background()
-	store := s.open(s.env())
-	s.Require().NoError(store.SaveDefaultBrowser(ctx, "original.desktop"))
+	preferences := s.openPreferences(s.env())
+	s.Require().NoError(preferences.SaveDefaultBrowser(ctx, "original.desktop"))
 	for _, id := range []string{" ", " leading.desktop", "bad\n.desktop", "bad\u2028.desktop", "\xff"} {
-		s.Error(store.SaveDefaultBrowser(ctx, id))
+		s.Error(preferences.SaveDefaultBrowser(ctx, id))
 	}
-	s.exec(store.db, "PRAGMA query_only=ON")
-	s.Error(store.SaveDefaultBrowser(ctx, "replacement.desktop"))
-	s.Error(store.SaveDefaultBrowser(ctx, ""))
-	s.exec(store.db, "PRAGMA query_only=OFF")
-	id, err := store.LoadDefaultBrowser(ctx)
+	s.Require().NoError(preferences.data.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `CREATE TRIGGER reject_browser BEFORE UPDATE ON browser_preference
+			BEGIN SELECT RAISE(ABORT, 'rejected'); END`)
+		return err
+	}))
+	s.Error(preferences.SaveDefaultBrowser(ctx, "replacement.desktop"))
+	id, err := preferences.LoadDefaultBrowser(ctx)
 	s.Require().NoError(err)
 	s.Equal("original.desktop", id)
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	s.ErrorIs(store.SaveDefaultBrowser(canceled, "canceled.desktop"), context.Canceled)
-	s.Require().NoError(store.Close(ctx))
-	s.ErrorIs(store.SaveDefaultBrowser(ctx, "closed.desktop"), ErrClosed)
-	_, err = store.LoadDefaultBrowser(ctx)
-	s.ErrorIs(err, ErrClosed)
+	s.ErrorIs(preferences.SaveDefaultBrowser(canceled, "canceled.desktop"), context.Canceled)
+	s.Require().NoError(preferences.data.Close(ctx))
+	s.ErrorIs(preferences.SaveDefaultBrowser(ctx, "closed.desktop"), datadb.ErrClosed)
+	_, err = preferences.LoadDefaultBrowser(ctx)
+	s.ErrorIs(err, datadb.ErrClosed)
 }

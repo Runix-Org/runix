@@ -129,7 +129,7 @@ func (s *StoreSuite) TestPersistenceNamespacesAndOwnedSnapshot() {
 	a := launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}
 	var version int
 	s.Require().NoError(store.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-	s.Equal(11, version)
+	s.Equal(13, version)
 	b := launchable.Identity{ProviderID: "links", ItemID: a.ItemID}
 	for i, id := range []launchable.Identity{a, a, b} {
 		s.Require().NoError(store.Increment(ctx, SuccessEvent{Identity: id, UnixMS: int64(i)}))
@@ -195,7 +195,7 @@ func (s *StoreSuite) TestRejectedDatabasesRemainUnchanged() {
 			db := s.raw(env)
 			switch kind {
 			case "newer":
-				s.exec(db, createUsageV11+`; PRAGMA user_version=12`)
+				s.exec(db, createUsageV11+`; PRAGMA user_version=14`)
 			case "negative version":
 				s.exec(db, "PRAGMA user_version=-1")
 			case "populated unversioned":

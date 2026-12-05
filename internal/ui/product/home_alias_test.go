@@ -21,12 +21,10 @@ func TestAliasProjectionSuite(t *testing.T) { suite.Run(t, new(aliasProjectionSu
 
 func (s *aliasProjectionSuite) TestCommittedChangesPreserveCapturedSearchAndHome() {
 	ctx := context.Background()
-	store, err := usage.Open(ctx, usage.Environment{StateHome: s.T().TempDir()})
-	s.Require().NoError(err)
-	defer func() { s.NoError(store.Close(ctx)) }()
+	store := testPreferenceStore(s.T(), s.T().TempDir(), usage.Environment{StateHome: s.T().TempDir()})
 	settings := launchable.Identity{ProviderID: "runix", ItemID: "settings"}
 	historyID := launchable.Identity{ProviderID: "runix", ItemID: "notifications-history"}
-	_, err = store.SetAlias(ctx, settings, "Straße")
+	_, err := store.SetAlias(ctx, settings, "Straße")
 	s.Require().NoError(err)
 	_, err = store.SetFavorite(ctx, historyID, true)
 	s.Require().NoError(err)
