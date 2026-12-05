@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sync"
 	"time"
 
 	"runix/internal/datadb"
@@ -31,9 +32,11 @@ type Note struct {
 
 // Store borrows the common DATA owner.
 type Store struct {
-	data    *datadb.Store
-	media   *media.Store
-	changed func(Change)
+	data      *datadb.Store
+	media     *media.Store
+	changed   func(Change)
+	editorsMu sync.Mutex
+	editors   *Editors
 }
 
 var idPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)

@@ -38,20 +38,22 @@ func (e Environment) Path() (string, error) {
 
 // MediaRuntime is in-process admission shared by every Media borrower of this owner.
 type MediaRuntime struct {
-	Mu          sync.Mutex
-	StagedBytes int64
-	Staged      map[string]struct{}
-	Holds       map[string]int
-	HoldCount   int
-	NoteHolds   map[string]int
-	Recovered   bool
+	Mu              sync.Mutex
+	StagedBytes     int64
+	Staged          map[string]struct{}
+	Holds           map[string]int
+	HoldCount       int
+	NoteHolds       map[string]int
+	NoteReleaseGate chan struct{}
+	Recovered       bool
 }
 
 func NewMediaRuntime() *MediaRuntime {
 	return &MediaRuntime{
-		Staged:    make(map[string]struct{}),
-		Holds:     make(map[string]int),
-		NoteHolds: make(map[string]int),
+		Staged:          make(map[string]struct{}),
+		Holds:           make(map[string]int),
+		NoteHolds:       make(map[string]int),
+		NoteReleaseGate: make(chan struct{}, 1),
 	}
 }
 

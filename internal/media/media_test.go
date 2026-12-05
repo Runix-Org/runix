@@ -182,7 +182,17 @@ func (s *mediaSuite) TestSessionHoldGraceAndBoundedCollection() {
 	s.Require().NoError(err)
 	s.Zero(deleted)
 	s.Zero(objects)
-	release()
+	s.Require().NoError(s.data.Write(s.ctx, func(tx *sql.Tx) error {
+		_, createErr := tx.ExecContext(s.ctx, `CREATE TRIGGER fail_hold_release BEFORE UPDATE ON note_attachments `+
+			`WHEN OLD.id='attachment-a' BEGIN SELECT RAISE(ABORT,'release failed'); END`)
+		return createErr
+	}))
+	s.Error(release.Release())
+	s.Require().NoError(s.data.Write(s.ctx, func(tx *sql.Tx) error {
+		_, dropErr := tx.ExecContext(s.ctx, `DROP TRIGGER fail_hold_release`)
+		return dropErr
+	}))
+	s.Require().NoError(release.Release())
 	deleted, objects, err = s.store.CollectUnused(s.ctx, now+int64(48*time.Hour/time.Millisecond), 1, 1)
 	s.Require().NoError(err)
 	s.Zero(deleted)
@@ -198,6 +208,48 @@ func (s *mediaSuite) TestSessionHoldGraceAndBoundedCollection() {
 		s.Zero(n)
 		return err
 	}))
+}
+
+func (s *mediaSuite) TestBatchHoldReleaseIsAtomicAndRetryable() {
+	for _, noteID := range []string{"batch-a", "batch-b"} {
+		s.addNote(noteID)
+	}
+	prepared, err := Prepare([]byte("batch hold payload"), "png", 1, 1)
+	s.Require().NoError(err)
+	s.put("batch-a", "batch-attachment-a", prepared)
+	s.put("batch-b", "batch-attachment-b", prepared)
+	old := time.Now().Add(-48 * time.Hour).UnixMilli()
+	s.Require().NoError(s.data.Write(s.ctx, func(tx *sql.Tx) error {
+		_, detachErr := tx.ExecContext(s.ctx,
+			`UPDATE note_attachments SET detached_ms=? WHERE id IN ('batch-attachment-a','batch-attachment-b')`, old)
+		return detachErr
+	}))
+	holdA, err := s.store.HoldNote(s.ctx, "batch-a")
+	s.Require().NoError(err)
+	holdB, err := s.store.HoldNote(s.ctx, "batch-b")
+	s.Require().NoError(err)
+	s.Require().NoError(s.data.Write(s.ctx, func(tx *sql.Tx) error {
+		_, createErr := tx.ExecContext(s.ctx,
+			`CREATE TRIGGER fail_second_hold_release BEFORE UPDATE ON note_attachments `+
+				`WHEN OLD.id='batch-attachment-b' BEGIN SELECT RAISE(ABORT,'release failed'); END`)
+		return createErr
+	}))
+	s.Error(s.store.ReleaseNoteHolds(s.ctx, holdA, holdB))
+	s.Equal(2, s.store.runtime.HoldCount)
+	s.Equal(1, s.store.runtime.NoteHolds["batch-a"])
+	s.Equal(1, s.store.runtime.NoteHolds["batch-b"])
+	s.Require().NoError(s.data.Write(s.ctx, func(tx *sql.Tx) error {
+		_, dropErr := tx.ExecContext(s.ctx, `DROP TRIGGER fail_second_hold_release`)
+		return dropErr
+	}))
+	s.Require().NoError(s.store.ReleaseNoteHolds(s.ctx, holdA, holdB))
+	s.Zero(s.store.runtime.HoldCount)
+	s.Empty(s.store.runtime.NoteHolds)
+	s.Require().NoError(holdA.Release())
+	s.Require().NoError(holdB.Release())
+	deleted, _, err := s.store.CollectUnused(s.ctx, time.Now().Add(time.Hour).UnixMilli(), 128, 64)
+	s.Require().NoError(err)
+	s.Zero(deleted, "successful batch release starts a new detached grace period")
 }
 
 func (s *mediaSuite) TestGCFailsClosedForUnknownMediaForeignKey() {

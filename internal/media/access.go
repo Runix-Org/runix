@@ -111,8 +111,15 @@ func releaseMediaHold(r *datadb.MediaRuntime, id string) {
 	r.HoldCount--
 }
 
+// NoteHold retains every relation of a note, including links attached during the session.
+type NoteHold struct {
+	owner    *Store
+	noteID   string
+	released bool
+}
+
 // HoldNote retains every relation of this note, including links attached during the session.
-func (s *Store) HoldNote(ctx context.Context, noteID string) (func(), error) {
+func (s *Store) HoldNote(ctx context.Context, noteID string) (*NoteHold, error) {
 	r := s.runtime
 	held := false
 	err := s.data.Read(ctx, func(tx *sql.Tx) error {
@@ -135,34 +142,87 @@ func (s *Store) HoldNote(ctx context.Context, noteID string) (func(), error) {
 		}
 		return nil, err
 	}
-	var lock sync.Mutex
-	released := false
-	return func() {
-		lock.Lock()
-		defer lock.Unlock()
-		if released {
-			return
+	return &NoteHold{owner: s, noteID: noteID}, nil
+}
+
+// Release releases one hold through the same all-or-nothing transaction used for batches.
+func (h *NoteHold) Release() error {
+	if h == nil || h.owner == nil {
+		return errors.New("invalid media note hold")
+	}
+	return h.owner.ReleaseNoteHolds(context.Background(), h)
+}
+
+// ReleaseNoteHolds marks detached relations for every hold in one DATA transaction.
+func (s *Store) ReleaseNoteHolds(ctx context.Context, holds ...*NoteHold) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if len(holds) > MaxLiveHolds {
+		return ErrHoldLimit
+	}
+	for _, hold := range holds {
+		if hold == nil || hold.owner == nil || hold.owner.runtime != s.runtime {
+			return errors.New("invalid or foreign media note hold")
 		}
-		bg, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		err := s.data.Write(bg, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(bg,
+	}
+	select {
+	case s.runtime.NoteReleaseGate <- struct{}{}:
+		defer func() { <-s.runtime.NoteReleaseGate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for i, hold := range holds {
+		for _, prior := range holds[:i] {
+			if prior == hold {
+				return errors.New("duplicate media note hold")
+			}
+		}
+	}
+	active := false
+	for _, hold := range holds {
+		if !hold.released {
+			active = true
+			break
+		}
+	}
+	if !active {
+		return nil
+	}
+	stamp := time.Now().UnixMilli()
+	err := s.data.Write(ctx, func(tx *sql.Tx) error {
+		for _, hold := range holds {
+			if hold.released {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx,
 				`UPDATE note_attachments SET detached_ms=MAX(COALESCE(detached_ms,0),?) `+
-					`WHERE note_id=? AND detached_ms IS NOT NULL`, time.Now().UnixMilli(), noteID)
-			return err
-		})
-		if err != nil {
-			return
+					`WHERE note_id=? AND detached_ms IS NOT NULL`, stamp, hold.noteID); err != nil {
+				return err
+			}
 		}
-		r.Mu.Lock()
-		defer r.Mu.Unlock()
-		r.NoteHolds[noteID]--
-		if r.NoteHolds[noteID] <= 0 {
-			delete(r.NoteHolds, noteID)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	r := s.runtime
+	r.Mu.Lock()
+	defer r.Mu.Unlock()
+	for _, hold := range holds {
+		if hold.released {
+			continue
+		}
+		r.NoteHolds[hold.noteID]--
+		if r.NoteHolds[hold.noteID] <= 0 {
+			delete(r.NoteHolds, hold.noteID)
 		}
 		r.HoldCount--
-		released = true
-	}, nil
+		hold.released = true
+	}
+	return nil
 }
 
 func (s *Store) CollectUnused(ctx context.Context, nowMS int64, attachmentLimit, objectLimit int) (int, int, error) {

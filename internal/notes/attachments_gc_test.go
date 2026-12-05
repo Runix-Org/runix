@@ -17,7 +17,7 @@ func (s *lifecycleSuite) TestDraftSessionHoldCoversFutureImagesAndGraceAfterRele
 	draftID := s.newAttachment()
 	release, err := s.store.media.HoldNote(s.ctx, draftID)
 	s.Require().NoError(err)
-	defer release()
+	defer func() { s.Require().NoError(release.Release()) }()
 	id := s.newAttachment()
 	staged := s.stageImage()
 	note, err := s.store.SaveWithAttachments(s.ctx,
@@ -34,7 +34,7 @@ func (s *lifecycleSuite) TestDraftSessionHoldCoversFutureImagesAndGraceAfterRele
 	s.Require().NoError(err)
 	s.Zero(links)
 	s.Zero(objects)
-	release()
+	s.Require().NoError(release.Release())
 	links, objects, err = s.store.media.CollectUnused(s.ctx, now+time.Hour.Milliseconds(), 128, 64)
 	s.Require().NoError(err)
 	s.Zero(links, "24-hour grace starts after the last live Undo holder releases")
@@ -55,7 +55,7 @@ func (s *lifecycleSuite) TestUndoSaveRacingCollectorPreservesOwnedImageAndSource
 	staged.Release()
 	release, err := s.store.media.HoldNote(s.ctx, note.ID)
 	s.Require().NoError(err)
-	defer release()
+	defer func() { s.Require().NoError(release.Release()) }()
 	note.Content = "image removed"
 	note, err = s.store.Save(s.ctx, note)
 	s.Require().NoError(err)
