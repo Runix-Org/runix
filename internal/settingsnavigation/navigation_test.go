@@ -35,6 +35,12 @@ func (s *NavigationSuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonym
 	s.Equal(Route{Page: Network, Anchor: "proxy-configure"}, Search("protocol host")[0].Route)
 	s.Equal(Route{Page: Network, Anchor: "proxy-configure"}, Search("host profile")[0].Route)
 	s.Equal(Route{Page: Appearance, Object: "themes", Anchor: "appearance-mode"}, Search("theme mode")[0].Route)
+	s.Equal(Route{Page: Appearance, Object: "themes", Anchor: "background-mode"},
+		Search("simulated transparency")[0].Route)
+	s.Equal(Route{Page: Appearance, Object: "themes", Anchor: "background-mode"},
+		Search("прозрачность фона")[0].Route)
+	s.Equal(Route{Page: Appearance, Object: "themes", Anchor: "background-opacity"},
+		Search("background opacity")[0].Route)
 	s.Empty(Search(""))
 	s.Empty(Search("credential-password"))
 	s.Empty(Search("secret-endpoint-value"))

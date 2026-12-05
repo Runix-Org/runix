@@ -36,7 +36,7 @@ func install(engine *qml.QQmlApplicationEngine, property string, settings bool) 
 	if object == nil {
 		return fmt.Errorf("create window policy: %s", component.ErrorString())
 	}
-	object.SetParent(engine.QObject)
+	object.SetParent(engine.RootContext().QObject)
 	if settings {
 		value := qt.NewQVariant8(true)
 		object.SetProperty("settingsWindow", value)

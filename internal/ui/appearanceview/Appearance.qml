@@ -13,6 +13,8 @@ QtObject {
         return JSON.parse(appearanceState.data(rowIndex(), 257))
     }
     readonly property var preferences: snapshot.preferences || ({})
+    readonly property real rootOpacity: preferences.background_mode === "desktop"
+        ? preferences.background_opacity / 100 : 1
     readonly property string activeID: snapshot.active_id || ""
     readonly property string name: snapshot.name || ""
     readonly property string scheme: snapshot.scheme || "unknown"
@@ -62,6 +64,7 @@ QtObject {
         const raw = snapshot.preview
         if (!raw) return null
         return {preferences: raw.preferences, activeID: raw.active_id, name: raw.name,
+            rootOpacity: raw.preferences.background_mode === "desktop" ? raw.preferences.background_opacity / 100 : 1,
             effectiveAppearance: raw.appearance, fallbackReason: raw.fallback_reason, error: raw.error,
             roles: raw.roles, foregrounds: foregroundColors(raw.roles, false),
             originalForegrounds: foregroundColors(raw.roles, true), surfaces: surfaceColors(raw.roles),

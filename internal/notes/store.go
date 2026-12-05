@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"runix/internal/datadb"
+	"runix/internal/media"
 )
 
 // Change is a payload-free post-commit note publication.
@@ -31,6 +32,7 @@ type Note struct {
 // Store borrows the common DATA owner.
 type Store struct {
 	data    *datadb.Store
+	media   *media.Store
 	changed func(Change)
 }
 
@@ -71,7 +73,11 @@ func Open(ctx context.Context, data *datadb.Store, changed func(Change)) (*Store
 	}); err != nil {
 		return nil, fmt.Errorf("open notes storage: %w", err)
 	}
-	return &Store{data: data, changed: changed}, nil
+	resources, err := media.Open(data)
+	if err != nil {
+		return nil, fmt.Errorf("open note media: %w", err)
+	}
+	return &Store{data: data, media: resources, changed: changed}, nil
 }
 
 // Get returns an active note. Deleted records are intentionally unavailable.

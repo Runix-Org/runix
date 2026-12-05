@@ -109,6 +109,83 @@ func (s *liveStateSuite) TestSameIdentityByteChangesRecomputeRoles() {
 	s.NotEqual(before, after.Roles)
 }
 
+func (s *liveStateSuite) TestTransparencyPreferenceDraftPersistenceAndReload() {
+	p := s.state.Snapshot().Preferences
+	p.Mode, p.LightID = Light, theme.DefaultLightID
+	before := s.state.Preview(p)
+	p.BackgroundMode, p.BackgroundOpacity = DesktopBackground, 40
+	desktop := s.state.Preview(p)
+	s.Equal(before.Roles.Surfaces, desktop.Roles.Surfaces,
+		"desktop opacity must not replace the theme material with source RGB colors")
+	s.Equal(before.Roles.Foregrounds, desktop.Roles.Foregrounds)
+	p.BackgroundMode = SimulatedBackground
+	draft := s.state.Preview(p)
+	s.Equal(before.ActiveID, draft.ActiveID)
+	s.NotEqual(before.Roles.Surfaces, draft.Roles.Surfaces)
+	s.Equal(OpaqueBackground, s.state.Snapshot().Preferences.BackgroundMode)
+	s.Require().NoError(s.data.SaveAppearancePreference(
+		context.Background(), `{"future_option":7,"simulated_transparency":false}`,
+	))
+	s.Require().NoError(s.state.SetPreferences(p))
+	after := s.state.Snapshot()
+	s.Equal(before.ActiveID, after.ActiveID)
+	s.Equal(SimulatedBackground, after.Preferences.BackgroundMode)
+	s.NotEqual(before.Roles.Surfaces, after.Roles.Surfaces,
+		"same active theme must recompute when background mode changes")
+	text, found, err := s.data.LoadAppearancePreference(context.Background())
+	s.Require().NoError(err)
+	s.True(found)
+	var stored map[string]json.RawMessage
+	s.Require().NoError(json.Unmarshal([]byte(text), &stored))
+	s.NotContains(stored, "simulated_transparency")
+	s.Equal(json.RawMessage(`"simulated"`), stored["background_mode"])
+	s.Equal(json.RawMessage("7"), stored["future_option"])
+	s.Require().NoError(s.state.Close())
+	s.state = nil
+	reloaded, err := NewWithData(s.env, s.catalog, s.data)
+	s.Require().NoError(err)
+	s.state = reloaded
+	s.Equal(SimulatedBackground, reloaded.Snapshot().Preferences.BackgroundMode)
+	s.Equal(after.Roles.Surfaces, reloaded.Snapshot().Roles.Surfaces)
+}
+
+func (s *liveStateSuite) TestBackgroundPreferenceDecodingAndBounds() {
+	cases := []struct {
+		name    string
+		raw     string
+		mode    BackgroundMode
+		wantErr bool
+	}{
+		{name: "legacy true", raw: `{"simulated_transparency":true}`, mode: SimulatedBackground},
+		{name: "legacy false", raw: `{"simulated_transparency":false}`, mode: OpaqueBackground},
+		{
+			name: "new mode wins", raw: `{"simulated_transparency":true,"background_mode":"desktop"}`,
+			mode: DesktopBackground,
+		},
+		{name: "default", raw: `{}`, mode: OpaqueBackground},
+		{name: "invalid mode", raw: `{"background_mode":"unknown"}`, wantErr: true},
+		{name: "low opacity", raw: `{"background_opacity":-1}`, wantErr: true},
+		{name: "high opacity", raw: `{"background_opacity":101}`, wantErr: true},
+	}
+	for _, tc := range cases {
+		s.Run(tc.name, func() {
+			p, err := decodePreferences(json.RawMessage(tc.raw))
+			if tc.wantErr {
+				s.Error(err)
+				return
+			}
+			s.Require().NoError(err)
+			s.Equal(tc.mode, p.BackgroundMode)
+			s.Equal(80, p.BackgroundOpacity)
+		})
+	}
+	for _, opacity := range []int{-1, 101} {
+		p := s.state.Snapshot().Preferences
+		p.BackgroundOpacity = opacity
+		s.Error(s.state.SetPreferences(p))
+	}
+}
+
 func (s *liveStateSuite) TestBothSlotSnapshotsSurviveRestartAndFileRemoval() {
 	lightID, darkID := "user/pair/light.json", "user/pair/dark.json"
 	light := s.themeJSON("pair/light.json", theme.Light, "#123456")

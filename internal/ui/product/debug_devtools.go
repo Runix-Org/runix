@@ -51,7 +51,7 @@ func installDebug(engine *qml.QQmlApplicationEngine, root *qt.QObject, options D
 		adapter.Stop()
 		return nil, fmt.Errorf("create product debug controls: see Qt errors above")
 	}
-	object.SetParent(engine.QObject)
+	object.SetParent(engine.RootContext().QObject)
 	stopSocket, err := uidebug.Listen(options.DebugSocket, searchDiagnosticHandler(source, adapter.Handle))
 	if err != nil {
 		stopFixtures()

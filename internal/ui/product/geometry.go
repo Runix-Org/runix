@@ -17,10 +17,12 @@ import (
 )
 
 type geometryRequest struct {
-	Action  string `json:"action"`
-	Width   int    `json:"width"`
-	Height  int    `json:"height"`
-	Visible bool   `json:"visible"`
+	Action  string          `json:"action"`
+	Width   int             `json:"width"`
+	Height  int             `json:"height"`
+	Visible bool            `json:"visible"`
+	Context context.Context `json:"-"`
+	Reply   chan error      `json:"-"`
 }
 
 // geometryState owns its database connection and compositor work off the GUI thread.
@@ -40,8 +42,10 @@ type geometryState struct {
 	mu                          sync.Mutex
 	latest                      geometryRequest
 	stopped                     bool // GUI thread only
-	publish                     func()
+	publish                     func(string)
 	initialWidth, initialHeight int
+	scale                       float64
+	ruleInstalled               bool // Worker-owned; read after joining on close.
 }
 
 func newGeometryState(hyprland bool, publisher notifications.Publisher) *geometryState {
@@ -107,7 +111,8 @@ func (g *geometryState) install(engine *qml.QQmlApplicationEngine) {
 	model.OnRoleNames(func(_ func() map[int][]byte) map[int][]byte {
 		return map[int][]byte{snapshotRole: []byte("snapshot"), commandRole: []byte("command")}
 	})
-	resetRevision := 0
+	resetRevision, preparedRevision := 0, 0
+	prepareFailed := false
 	model.OnData(func(index *qt.QModelIndex, role int) *qt.QVariant {
 		if !index.IsValid() || index.Row() != 0 || role != snapshotRole {
 			return qt.NewQVariant()
@@ -116,16 +121,24 @@ func (g *geometryState) install(engine *qml.QQmlApplicationEngine) {
 			Width               int  `json:"width"`
 			Height              int  `json:"height"`
 			Reset               int  `json:"reset"`
+			Prepared            int  `json:"prepared"`
+			PrepareFailed       bool `json:"prepare_failed"`
 			CompositorPlacement bool `json:"compositor_placement"`
-		}{g.initialWidth, g.initialHeight, resetRevision, g.hyprland})
+		}{g.initialWidth, g.initialHeight, resetRevision, preparedRevision, prepareFailed, g.hyprland})
 		return qt.NewQVariant14(string(data))
 	})
-	g.publish = func() {
+	g.publish = func(action string) {
 		mainthread.Start(func() {
 			if g.stopped {
 				return
 			}
-			resetRevision++
+			switch action {
+			case "reset":
+				resetRevision++
+			case "prepare", "prepare-failed":
+				preparedRevision++
+				prepareFailed = action == "prepare-failed"
+			}
 			parent := qt.NewQModelIndex()
 			defer parent.Delete()
 			index := model.Index(0, 0, parent)
@@ -157,7 +170,7 @@ func (g *geometryState) install(engine *qml.QQmlApplicationEngine) {
 			default:
 			}
 			return true
-		case "place", "reset":
+		case "prepare", "place", "reset":
 			select {
 			case g.commands <- request:
 				return true
@@ -174,6 +187,31 @@ func (g *geometryState) install(engine *qml.QQmlApplicationEngine) {
 	}
 	engine.RootContext().SetContextProperty(property, model.QObject)
 	go g.run()
+}
+
+// prepare runs off the GUI thread; the worker serializes it with saved-layout updates.
+func (g *geometryState) prepare(ctx context.Context) error {
+	if !g.hyprland {
+		return nil
+	}
+	size, err := g.qtSize(ctx)
+	if err != nil {
+		return err
+	}
+	request := geometryRequest{
+		Action: "prepare", Width: size[0], Height: size[1], Context: ctx, Reply: make(chan error, 1),
+	}
+	select {
+	case g.commands <- request:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-request.Reply:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // The worker requests fresh GUI dimensions instead of relying on rounded Wayland DPR.
@@ -232,6 +270,26 @@ func (g *geometryState) run() {
 			g.mu.Unlock()
 			g.observe(request)
 		case request := <-g.commands:
+			if request.Action == "prepare" {
+				ctx := request.Context
+				if ctx == nil {
+					ctx = g.ctx
+				}
+				var err error
+				if g.hyprland {
+					err = prepareGeometryForTitle(ctx, request, g.saved, g.scale, g.windowTitle())
+					g.ruleInstalled = g.ruleInstalled || err == nil
+				}
+				if request.Reply != nil {
+					request.Reply <- err
+				} else if err != nil {
+					g.report("restore", "Could not prepare window layout", err)
+					g.publish("prepare-failed")
+				} else {
+					g.publish("prepare")
+				}
+				continue
+			}
 			if request.Action == "reset" {
 				if g.store != nil {
 					var err error
@@ -254,7 +312,7 @@ func (g *geometryState) run() {
 				}
 			}
 			if request.Action == "reset" {
-				g.publish()
+				g.publish("reset")
 			}
 			// Compositor acknowledgement precedes Qt's configure/size delivery.
 			settleUntil = time.Now().Add(500 * time.Millisecond)
@@ -322,6 +380,13 @@ func (g *geometryState) close() {
 	}
 	close(g.stop)
 	<-g.done
+	if g.ruleInstalled {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := disableGeometryRule(ctx, g.windowTitle()); err != nil {
+			g.report("close", "Could not remove window placement rule", err)
+		}
+	}
 }
 
 func (g *geometryState) objectName() string {

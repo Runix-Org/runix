@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"runix/internal/launchable"
+	"runix/internal/markdown"
 	"runix/internal/usage"
 )
 
@@ -44,7 +45,34 @@ func (s *Store) Duplicate(ctx context.Context, id string, revision int64) (Note,
 			copy.ID, copy.Content, copy.Title, copy.CreatedMS, copy.UpdatedMS); insertErr != nil {
 			return insertErr
 		}
-		return replaceIndex(ctx, tx, copy)
+		doc := markdown.Analyze(source.Content)
+		if doc.Error != nil {
+			return doc.Error
+		}
+		mapping, cloneErr := s.media.DuplicateNote(ctx, tx, source.ID, copy.ID, imageAttachmentIDs(doc), stamp)
+		if cloneErr != nil {
+			return cloneErr
+		}
+		replacements := make(map[string]string, len(mapping))
+		for _, image := range doc.Images {
+			if !markdown.AttachmentURI(image.Destination) {
+				continue
+			}
+			if replacement, ok := mapping[attachmentID(image.Destination)]; ok {
+				replacements[image.Destination] = "attachment://" + replacement
+			}
+		}
+		if len(replacements) != 0 {
+			copy.Content, cloneErr = markdown.RewriteImages(source.Content, replacements)
+			if cloneErr != nil {
+				return cloneErr
+			}
+			if _, cloneErr = tx.ExecContext(ctx, `UPDATE notes SET content=? WHERE id=?`,
+				copy.Content, copy.ID); cloneErr != nil {
+				return cloneErr
+			}
+		}
+		return replaceIndexAnalyzed(ctx, tx, copy, doc)
 	})
 	if err == nil {
 		s.publish(copy, "duplicate")

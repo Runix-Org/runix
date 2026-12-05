@@ -37,6 +37,7 @@ type geometryMonitor struct {
 	Transform int     `json:"transform"`
 	Reserved  [4]int  `json:"reserved"`
 	Disabled  bool    `json:"disabled"`
+	Focused   bool    `json:"focused"`
 }
 
 func ownGeometryForTitle(parent context.Context, title string) (*geometryClient, error) {
@@ -146,6 +147,9 @@ func placeGeometryForTitle(parent context.Context, request geometryRequest, save
 	width := int(math.Round(float64(request.Width) * scale))
 	height := int(math.Round(float64(request.Height) * scale))
 	x, y, width, height := restoredBounds(saved, monitors, *current, width, height)
+	if client.At == [2]int{x, y} && client.Size == [2]int{width, height} {
+		return nil
+	}
 	code := fmt.Sprintf(`local w=nil; for _,c in ipairs(hl.get_windows()) do `+
 		`if c.pid==%d and c.address=="%s" and c.title=="%s" and c.initial_title=="%s" `+
 		`and c.mapped then w=c; break end end; `+
@@ -172,19 +176,11 @@ func evaluateGeometry(ctx context.Context, code string) error {
 func restoredBounds(saved *usage.WindowGeometry, monitors []geometryMonitor,
 	current geometryMonitor, width, height int,
 ) (int, int, int, int) {
-	target := current
+	target := restoredMonitor(saved, monitors, current)
 	positioned := false
 	if saved != nil && saved.Positioned {
-		for _, monitor := range monitors {
-			if monitor.Disabled || monitor.Scale <= 0 {
-				continue
-			}
-			left, top, right, bottom := monitor.bounds()
-			if saved.X >= left && saved.X < right && saved.Y >= top && saved.Y < bottom {
-				target, positioned = monitor, true
-				break
-			}
-		}
+		left, top, right, bottom := target.bounds()
+		positioned = saved.X >= left && saved.X < right && saved.Y >= top && saved.Y < bottom
 	}
 	left, top, right, bottom := target.bounds()
 	width, height = max(1, min(width, right-left)), max(1, min(height, bottom-top))

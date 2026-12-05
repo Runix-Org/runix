@@ -9,10 +9,24 @@ import (
 	"unicode/utf8"
 
 	"runix/internal/markdown"
+	"runix/internal/media"
 )
+
+// PendingAttachment binds an admitted staged resource to one stable attachment identity.
+// Staging remains owned by the caller, including after failed or successful saves.
+type PendingAttachment struct {
+	ID, Filename string
+	Staged       *media.Staged
+}
 
 // Save inserts or replaces a note only when its revision matches. Blank new drafts remain unpersisted.
 func (s *Store) Save(ctx context.Context, n Note) (Note, error) {
+	return s.SaveWithAttachments(ctx, n, nil)
+}
+
+// SaveWithAttachments commits source, index, BLOBs and owned relations in one DATA transaction.
+// Failed saves retain staging for retry; callers release staging after commit acknowledgement.
+func (s *Store) SaveWithAttachments(ctx context.Context, n Note, pending []PendingAttachment) (Note, error) {
 	if n.ID == "" {
 		var err error
 		n.ID, err = NewID()
@@ -35,6 +49,10 @@ func (s *Store) Save(ctx context.Context, n Note) (Note, error) {
 	}
 	n.Title = doc.Title
 	blank := strings.TrimSpace(n.Content) == ""
+	ids := imageAttachmentIDs(doc)
+	if err := validatePendingAttachments(ids, pending); err != nil {
+		return Note{}, err
+	}
 	var changed bool
 	err := s.data.Write(ctx, func(tx *sql.Tx) error {
 		var current Note
@@ -57,6 +75,9 @@ func (s *Store) Save(ctx context.Context, n Note) (Note, error) {
 				VALUES(?,?,?,?,?,NULL,?)`, n.ID, n.Content, n.Title, n.CreatedMS, n.UpdatedMS, n.Revision); err != nil {
 				return err
 			}
+			if err := s.saveAttachments(ctx, tx, n.ID, ids, pending); err != nil {
+				return err
+			}
 			if err := replaceIndexAnalyzed(ctx, tx, n, doc); err != nil {
 				return err
 			}
@@ -69,14 +90,17 @@ func (s *Store) Save(ctx context.Context, n Note) (Note, error) {
 		if current.Revision != n.Revision {
 			return &ConflictError{ID: n.ID, Expected: n.Revision, Actual: current.Revision}
 		}
-		if current.Content == n.Content {
+		if current.Content == n.Content && len(pending) == 0 {
 			n = current
-			return nil
+			return s.saveAttachments(ctx, tx, n.ID, ids, pending)
 		}
 		n.CreatedMS, n.UpdatedMS, n.Revision, n.DeletedMS =
 			current.CreatedMS, nowMS(), current.Revision+1, sql.NullInt64{}
 		if n.UpdatedMS <= current.UpdatedMS {
 			n.UpdatedMS = current.UpdatedMS + 1
+		}
+		if err := s.saveAttachments(ctx, tx, n.ID, ids, pending); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE notes SET content=?,title=?,updated_ms=?,revision=? `+

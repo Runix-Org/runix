@@ -36,6 +36,7 @@ type Adapter struct {
 	previous     client
 	activeCancel context.CancelFunc
 	beforeShow   func()
+	prepareShow  func(context.Context) error
 	navigation   func(string) bool
 	operations   chan queuedOperation
 	onError      func(error)
@@ -51,6 +52,11 @@ type queuedOperation struct {
 // SetBeforeShow installs a GUI-thread hook called before a hidden window is shown.
 func (a *Adapter) SetBeforeShow(hook func()) {
 	a.beforeShow = hook
+}
+
+// SetPrepareShow installs a worker-thread hook called before a hidden window is shown.
+func (a *Adapter) SetPrepareShow(hook func(context.Context) error) {
+	a.prepareShow = hook
 }
 
 // SetNavigationHandler installs the GUI-thread settings navigation hook.
@@ -94,7 +100,7 @@ func Install(engine *qml.QQmlApplicationEngine, hyprland, hidden bool) (*Adapter
 	if object == nil {
 		return nil, errors.New("create launcher lifecycle: see Qt errors above")
 	}
-	object.SetParent(engine.QObject)
+	object.SetParent(engine.RootContext().QObject)
 	engine.RootContext().SetContextProperty("launcher", object)
 	value := qt.NewQVariant8(hidden)
 	engine.RootContext().SetContextProperty2("launcherStartHidden", value)
@@ -440,6 +446,17 @@ func (a *Adapter) handleGuarded(parent context.Context, command string,
 		active, focusErr = activeClient(ctx)
 		if focusErr != nil && show {
 			return focusErr
+		}
+	}
+	if show && !visible && a.prepareShow != nil {
+		if err = a.prepareShow(ctx); err != nil {
+			return err
+		}
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		if a.stopped.Load() || a.quitting.Load() || valid != nil && !valid() {
+			return errors.New("launcher activation is no longer active")
 		}
 	}
 	if show {

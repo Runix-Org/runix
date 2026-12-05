@@ -165,6 +165,10 @@ Item {
         for (const id of ["settings-appearance-mode", "settings-light-theme", "settings-dark-theme"])
             register(id, "combobox", id, ["focus"])
         register("settings-improve-contrast", "switch", "Improve contrast", ["focus"])
+        const background = register("settings-background-mode", "combobox", "Background", ["focus"])
+        background.readValue = function() { return control("settings-background-mode").displayText }
+        const opacity = register("settings-background-opacity", "slider", "Background opacity", ["focus"])
+        opacity.readValue = function() { return control("settings-background-opacity").value }
         register("settings-theme-folder", "textbox", "Theme folder path", ["focus", "select"])
         for (const id of ["settings-theme-directory-copy", "settings-theme-help", "settings-theme-problems",
                           "settings-light-theme-export", "settings-dark-theme-export"])
@@ -309,7 +313,8 @@ Item {
                 delete semanticDebug.controls["settings-tray-icon-color"]
                 delete semanticDebug.controls["settings-scale-restart"]
                 for (const id of ["settings-appearance-mode", "settings-light-theme", "settings-dark-theme",
-                                  "settings-improve-contrast", "settings-theme-folder",
+                                  "settings-improve-contrast", "settings-background-mode", "settings-background-opacity",
+                                  "settings-theme-folder",
                                   "settings-theme-directory-copy", "settings-theme-help", "settings-theme-problems",
                                   "settings-light-theme-export", "settings-dark-theme-export", "settings-theme-choose"])
                     delete semanticDebug.controls[id]

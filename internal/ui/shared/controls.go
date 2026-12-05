@@ -89,7 +89,8 @@ func Install(engine *qml.QQmlApplicationEngine) error {
 			if style == nil {
 				return fmt.Errorf("create shared control style: %s", component.ErrorString())
 			}
-			style.SetParent(engine.QObject)
+			// Destroy bound QML objects before the engine's QObject teardown.
+			style.SetParent(engine.RootContext().QObject)
 			engine.RootContext().SetContextProperty(resource.context, style)
 			engine.RootContext().SetContextProperty("runixControlStyleComponent", component.QObject)
 		} else {

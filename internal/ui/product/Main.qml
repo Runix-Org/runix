@@ -53,6 +53,7 @@ ApplicationWindow {
     visible: false
     title: "runix"
     flags: Qt.Window | Qt.FramelessWindowHint
+    color: "transparent"
     onClosing: function(close) {
         close.accepted = false
         requestScreenExit(currentScreen.id)
@@ -840,7 +841,7 @@ ApplicationWindow {
         if (accepted) {
             shortcutRequest("refresh", target)
             useFeedbackHost(settingsWindow)
-            requestVisibility("focus-settings")
+            if (settingsWindow.visible) requestVisibility("focus-settings")
         }
         return accepted
     }
@@ -901,10 +902,13 @@ ApplicationWindow {
     palette.highlight: activeAppearance.surfaces.selection
     palette.highlightedText: activeAppearance.foregrounds["selected-text"]
     background: Rectangle {
+        opacity: activeAppearance.rootOpacity
         gradient: Gradient {
-            GradientStop { position: 0; color: activeAppearance.surfaces.b0 }
-            GradientStop { position: 0.7; color: activeAppearance.surfaces.b1 }
-            GradientStop { position: 1; color: activeAppearance.surfaces.b1 }
+            GradientStop { position: 0; color: activeAppearance.surfaces.root_0 }
+            GradientStop { position: 0.25; color: activeAppearance.surfaces.root_25 }
+            GradientStop { position: 0.5; color: activeAppearance.surfaces.root_50 }
+            GradientStop { position: 0.7; color: activeAppearance.surfaces.root_70 }
+            GradientStop { position: 1; color: activeAppearance.surfaces.root_100 }
         }
     }
     Component.onCompleted: {
@@ -924,7 +928,7 @@ ApplicationWindow {
         windowPolicy.savedSize = Qt.size(geometry.width, geometry.height)
         windowPolicy.attach(window)
         launcher.window = window
-        if (!launcherStartHidden) window.show()
+        if (!launcherStartHidden) requestVisibility("show")
         Qt.callLater(window.startShortcutSetup)
     }
     function requestVisibility(command) { visibilityCommand.itemAt(0).request(command) }

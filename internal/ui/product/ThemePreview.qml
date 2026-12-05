@@ -13,10 +13,20 @@ Rectangle {
     border.width: 1
     border.color: previewStyle.fieldBorder
     clip: true
-    gradient: Gradient {
-        GradientStop { position: 0; color: root.appearance.surfaces.b0 }
-        GradientStop { position: 0.7; color: root.appearance.surfaces.b1 }
-        GradientStop { position: 1; color: root.appearance.surfaces.b1 }
+    // A neutral procedural sample, never a desktop capture or wallpaper file.
+    color: appearance.effectiveAppearance === "light" ? Qt.rgba(0.90, 0.90, 0.90, 1) : Qt.rgba(0.26, 0.26, 0.26, 1)
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: 1
+        radius: root.radius
+        opacity: root.appearance.rootOpacity
+        gradient: Gradient {
+            GradientStop { position: 0; color: root.appearance.surfaces.root_0 }
+            GradientStop { position: 0.25; color: root.appearance.surfaces.root_25 }
+            GradientStop { position: 0.5; color: root.appearance.surfaces.root_50 }
+            GradientStop { position: 0.7; color: root.appearance.surfaces.root_70 }
+            GradientStop { position: 1; color: root.appearance.surfaces.root_100 }
+        }
     }
     Accessible.role: Accessible.StaticText
     Accessible.name: "Theme preview"

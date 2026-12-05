@@ -11,6 +11,7 @@ ApplicationWindow {
     visible: false
     transientParent: null
     flags: Qt.Window
+    color: "transparent"
     width: 1000
     height: 700
     readonly property var navigation: routeBridge.count ? routeBridge.itemAt(0).info : ({})
@@ -188,10 +189,13 @@ ApplicationWindow {
     }
     palette: owner.palette
     background: Rectangle {
+        opacity: activeAppearance.rootOpacity
         gradient: Gradient {
-            GradientStop { position: 0; color: activeAppearance.surfaces.b0 }
-            GradientStop { position: 0.7; color: activeAppearance.surfaces.b1 }
-            GradientStop { position: 1; color: activeAppearance.surfaces.b1 }
+            GradientStop { position: 0; color: activeAppearance.surfaces.root_0 }
+            GradientStop { position: 0.25; color: activeAppearance.surfaces.root_25 }
+            GradientStop { position: 0.5; color: activeAppearance.surfaces.root_50 }
+            GradientStop { position: 0.7; color: activeAppearance.surfaces.root_70 }
+            GradientStop { position: 1; color: activeAppearance.surfaces.root_100 }
         }
     }
     Overlay.modal: Rectangle {
@@ -462,10 +466,24 @@ ApplicationWindow {
         if (visible) return requestNavigation({action: "route", route: route})
         const accepted = applyNavigation({action: "route", route: route})
         if (!accepted) return false
+        const geometry = geometryCommands.itemAt(0)
+        if (geometry.info.compositor_placement) {
+            if (!geometry.showPending) {
+                settingsWindowPolicy.savedSize = geometry.rememberedSize
+                settingsWindowPolicy.applySize()
+                geometry.showPending = true
+                geometry.request("prepare")
+            }
+        } else {
+            showPrepared()
+        }
+        return true
+    }
+    function showPrepared() {
         show()
+        owner.useFeedbackHost(settings)
         owner.requestVisibility("focus-settings")
         Qt.callLater(restoreView)
-        return true
     }
     function restoreView() {
         if (!visible || searching || !navigation.current || owner.confirmationActive) return
@@ -502,6 +520,7 @@ ApplicationWindow {
             "calculator-runtime": "settings-calculator-probe", "refresh-rates": "settings-calculator-refresh",
             "light-theme": "settings-light-theme", "dark-theme": "settings-dark-theme",
             "improve-contrast": "settings-improve-contrast", "theme-problems": "settings-theme-problems",
+            "background-mode": "settings-background-mode", "background-opacity": "settings-background-opacity",
             "light-theme-export": "settings-light-theme-export", "dark-theme-export": "settings-dark-theme-export",
             "translator-providers": "translator-provider-yandex"}
         const target = find(names[anchor] || anchor, contentItem)
@@ -594,6 +613,15 @@ ApplicationWindow {
             readonly property var info: JSON.parse(model.snapshot)
             property size rememberedSize: Qt.size(info.width, info.height)
             property bool placementPending: false
+            property bool showPending: false
+            property int preparedRevision: 0
+            onInfoChanged: {
+                if (info.prepared === preparedRevision) return
+                preparedRevision = info.prepared
+                if (!showPending) return
+                showPending = false
+                if (!info.prepare_failed) settings.showPrepared()
+            }
             function request(action) {
                 model.command = JSON.stringify({action: action,
                     width: action === "place" ? settingsWindowPolicy.constrainedSize.width : settings.width,

@@ -98,7 +98,7 @@ func (s *storeSuite) TestFreshReopenSchemaPragmasAndIntegrity() {
 	check := func() {
 		s.Require().NoError(store.Read(ctx, func(tx *sql.Tx) error {
 			for pragma, expected := range map[string]int{
-				"user_version": 6, "foreign_keys": 1,
+				"user_version": 7, "foreign_keys": 1,
 				"synchronous": 2, "auto_vacuum": 2,
 			} {
 				var got int
@@ -177,7 +177,7 @@ func (s *storeSuite) TestSchemaFourUpgradeAddsNotesAtomically() {
 			AND name IN ('notes','notes_search')`).Scan(&tables); err != nil {
 			return err
 		}
-		if version != 6 || tables != 2 {
+		if version != 7 || tables != 2 {
 			return fmt.Errorf("version=%d, Notes tables=%d", version, tables)
 		}
 		return nil

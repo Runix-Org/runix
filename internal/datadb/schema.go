@@ -31,6 +31,57 @@ const NotesTable = `CREATE TABLE notes (
  revision INTEGER NOT NULL CHECK(revision>0)
 ) STRICT`
 
+const MediaObjectsTable = `CREATE TABLE media_objects (
+ id TEXT PRIMARY KEY NOT NULL,
+ sha256 BLOB NOT NULL UNIQUE CHECK(length(sha256)=32),
+ format TEXT NOT NULL CHECK(length(format)>0),
+ width INTEGER NOT NULL CHECK(width>0),
+ height INTEGER NOT NULL CHECK(height>0),
+ size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 0 AND 10485760),
+ created_ms INTEGER NOT NULL
+) STRICT`
+
+const MediaBlobsTable = `CREATE TABLE media_blobs (
+ media_id TEXT PRIMARY KEY NOT NULL REFERENCES media_objects(id) ON DELETE CASCADE,
+ payload BLOB NOT NULL CHECK(length(payload)<=10485760)
+) STRICT`
+
+const NoteAttachmentsTable = `CREATE TABLE note_attachments (
+ id TEXT PRIMARY KEY NOT NULL,
+ note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+ media_id TEXT NOT NULL REFERENCES media_objects(id) ON DELETE RESTRICT,
+ filename TEXT,
+ created_ms INTEGER NOT NULL,
+ detached_ms INTEGER,
+ CHECK(filename IS NULL OR length(filename)>0)
+) STRICT`
+
+const mediaAttachmentIndexes = `CREATE INDEX note_attachments_owner_media ON note_attachments(note_id,media_id);
+CREATE INDEX note_attachments_media_owner ON note_attachments(media_id,note_id);
+CREATE INDEX note_attachments_detached ON note_attachments(detached_ms) WHERE detached_ms IS NOT NULL;`
+
+func createMediaSchema(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx,
+		MediaObjectsTable+"; "+MediaBlobsTable+"; "+NoteAttachmentsTable+"; "+mediaAttachmentIndexes); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "PRAGMA user_version=7")
+	return err
+}
+
+func validateMediaSchema(ctx context.Context, tx *sql.Tx) error {
+	for _, item := range []struct{ name, definition string }{
+		{"media_objects", MediaObjectsTable},
+		{"media_blobs", MediaBlobsTable},
+		{"note_attachments", NoteAttachmentsTable},
+	} {
+		if err := validateTable(ctx, tx, item.name, item.definition); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 const (
 	notesActiveUpdatedIndex = `CREATE INDEX notes_active_updated ON notes(updated_ms DESC, id) ` +
 		`WHERE deleted_ms IS NULL`
@@ -149,6 +200,7 @@ func initialize(ctx context.Context, db *sql.DB, path string) error {
 			return err
 		}
 	case 6:
+	case 7:
 	default:
 		return fmt.Errorf("unsupported data schema version %d", version)
 	}
@@ -174,8 +226,11 @@ func initialize(ctx context.Context, db *sql.DB, path string) error {
 		}
 		version = 6
 	}
-	// Validate owned objects, not a shortcuts-only object allowlist. Future migrations
-	// can add their tables, indexes and FTS shadow objects without rejecting them here.
+	if version == 6 {
+		if err = createMediaSchema(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if err = validateTable(ctx, tx, "shortcuts", ShortcutsTable); err != nil {
 		return err
 	}
@@ -201,6 +256,9 @@ func initialize(ctx context.Context, db *sql.DB, path string) error {
 		return err
 	}
 	if err = validateNotesSearch(ctx, tx); err != nil {
+		return err
+	}
+	if err = validateMediaSchema(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit()

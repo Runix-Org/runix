@@ -27,11 +27,21 @@ const (
 	DarkScheme    Scheme = "dark"
 )
 
+type BackgroundMode string
+
+const (
+	OpaqueBackground    BackgroundMode = "opaque"
+	SimulatedBackground BackgroundMode = "simulated"
+	DesktopBackground   BackgroundMode = "desktop"
+)
+
 type Preferences struct {
-	Mode            Mode   `json:"mode"`
-	LightID         string `json:"light_id"`
-	DarkID          string `json:"dark_id"`
-	ImproveContrast bool   `json:"improve_contrast"`
+	Mode              Mode           `json:"mode"`
+	LightID           string         `json:"light_id"`
+	DarkID            string         `json:"dark_id"`
+	ImproveContrast   bool           `json:"improve_contrast"`
+	BackgroundMode    BackgroundMode `json:"background_mode"`
+	BackgroundOpacity int            `json:"background_opacity"`
 }
 type Snapshot struct {
 	Preferences    Preferences
@@ -69,7 +79,10 @@ type State struct {
 }
 
 func defaults() Preferences {
-	return Preferences{Mode: System, LightID: theme.DefaultLightID, DarkID: theme.DefaultDarkID}
+	return Preferences{
+		Mode: System, LightID: theme.DefaultLightID, DarkID: theme.DefaultDarkID,
+		BackgroundMode: OpaqueBackground, BackgroundOpacity: 80,
+	}
 }
 
 // Themes returns catalog entries matching the declared appearance.
@@ -84,6 +97,10 @@ func (s *State) Themes(appearance theme.Appearance) []theme.Entry {
 }
 
 func validMode(m Mode) bool { return m == System || m == Light || m == Dark }
+
+func validBackgroundMode(mode BackgroundMode) bool {
+	return mode == OpaqueBackground || mode == SimulatedBackground || mode == DesktopBackground
+}
 
 func decodePreferences(raw json.RawMessage) (Preferences, error) {
 	var values map[string]json.RawMessage
@@ -104,8 +121,32 @@ func decodePreferences(raw json.RawMessage) (Preferences, error) {
 			}
 		}
 	}
+	if value, ok := values["background_mode"]; ok {
+		if string(value) == "null" || json.Unmarshal(value, &p.BackgroundMode) != nil {
+			return Preferences{}, fmt.Errorf("invalid background_mode appearance preference")
+		}
+	} else if value, ok := values["simulated_transparency"]; ok {
+		var simulated bool
+		if string(value) == "null" || json.Unmarshal(value, &simulated) != nil {
+			return Preferences{}, fmt.Errorf("invalid simulated_transparency appearance preference")
+		}
+		if simulated {
+			p.BackgroundMode = SimulatedBackground
+		}
+	}
+	if value, ok := values["background_opacity"]; ok {
+		if string(value) == "null" || json.Unmarshal(value, &p.BackgroundOpacity) != nil {
+			return Preferences{}, fmt.Errorf("invalid background_opacity appearance preference")
+		}
+	}
 	if !validMode(p.Mode) {
 		return Preferences{}, fmt.Errorf("unsupported appearance mode %q", p.Mode)
+	}
+	if !validBackgroundMode(p.BackgroundMode) {
+		return Preferences{}, fmt.Errorf("unsupported background mode %q", p.BackgroundMode)
+	}
+	if p.BackgroundOpacity < 0 || p.BackgroundOpacity > 100 {
+		return Preferences{}, fmt.Errorf("background opacity must be between 0 and 100")
 	}
 	return p, nil
 }
@@ -129,6 +170,12 @@ func (s *State) SetPreferences(p Preferences) error {
 		s.err = err.Error()
 		s.recompute()
 		return err
+	}
+	if !validBackgroundMode(p.BackgroundMode) {
+		return fmt.Errorf("unsupported background mode %q", p.BackgroundMode)
+	}
+	if p.BackgroundOpacity < 0 || p.BackgroundOpacity > 100 {
+		return fmt.Errorf("background opacity must be between 0 and 100")
 	}
 	if s.data == nil {
 		return fmt.Errorf("appearance DATA storage is unavailable")
@@ -160,7 +207,11 @@ func (s *State) recompute() {
 func (s *State) Preview(p Preferences) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	snapshot, _ := s.derive(p, Snapshot{}, "")
+	snapshot, _ := s.derive(p, s.snapshot, s.activeOriginal)
+	snapshot.Roles.Foregrounds = append([]theme.Foreground(nil), snapshot.Roles.Foregrounds...)
+	for i := range snapshot.Roles.Foregrounds {
+		snapshot.Roles.Foregrounds[i].Contexts = append([]theme.Context(nil), snapshot.Roles.Foregrounds[i].Contexts...)
+	}
 	return snapshot
 }
 
@@ -199,10 +250,13 @@ func (s *State) derive(p Preferences, previous Snapshot, previousOriginal string
 		original = entry.Original
 	}
 	roles := previous.Roles
-	if previous.ActiveID != id || previousOriginal != original || roles.ImproveContrast != p.ImproveContrast {
+	if previous.ActiveID != id || previousOriginal != original || roles.ImproveContrast != p.ImproveContrast ||
+		roles.Surfaces.SimulatedTransparency != (p.BackgroundMode == SimulatedBackground) {
 		roles = theme.Roles{}
 		if ok {
-			roles = theme.Derive(entry.Colors, p.ImproveContrast)
+			roles = theme.Derive(
+				entry.Colors, entry.Appearance, p.ImproveContrast, p.BackgroundMode == SimulatedBackground,
+			)
 		}
 	}
 	name := ""

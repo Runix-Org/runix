@@ -102,9 +102,11 @@ func (s *CatalogSuite) TestSuppressedEntriesRetainMetadataWithoutDiagnostics() {
 	s.write(filepath.Join(root, "service.desktop"), "[Desktop Entry]\nType=Service\n"+
 		"Name=Service\nName[x-test]=xxServicexx\nNoDisplay=true\nExec=service\n")
 	s.write(filepath.Join(root, "port.desktop"), application+"Terminal=False\n")
+	s.write(filepath.Join(root, "runix.desktop"), application)
+	s.write(filepath.Join(root, "other.desktop"), "[Desktop Entry]\nType=Application\nName=runix\nExec=other\n")
 	snapshot := s.discover(CatalogConfig{Roots: []string{root}})
 	s.Empty(snapshot.Diagnostics())
-	s.Equal([]string{"port.desktop"}, s.ids(snapshot))
+	s.Equal([]string{"port.desktop", "other.desktop"}, s.ids(snapshot))
 	helper, exists := snapshot.Lookup("helper.desktop")
 	s.Require().True(exists)
 	s.True(helper.Valid)
@@ -119,6 +121,10 @@ func (s *CatalogSuite) TestSuppressedEntriesRetainMetadataWithoutDiagnostics() {
 	s.False(service.Visible)
 	s.Equal("Service", service.Entry.Name.Selected)
 	s.Equal("service", service.Entry.Exec.Decoded)
+	self, exists := snapshot.Lookup("runix.desktop")
+	s.Require().True(exists)
+	s.True(self.Valid)
+	s.False(self.Visible)
 }
 
 func (s *CatalogSuite) TestLogicalOrderingCollisionsAndImmutableMetadata() {

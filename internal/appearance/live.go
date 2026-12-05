@@ -416,6 +416,7 @@ func (s *State) savePreferences(p Preferences) error {
 	if unmarshalErr := json.Unmarshal(updated, &known); unmarshalErr != nil {
 		return unmarshalErr
 	}
+	delete(values, "simulated_transparency")
 	for key, value := range known {
 		values[key] = value
 	}

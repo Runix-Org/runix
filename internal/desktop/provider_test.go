@@ -154,6 +154,8 @@ func (s *ProviderSuite) TestRegistryLaunchAndRejectsRemovedTarget() {
 			"[Desktop Entry]\nType=Application\nName=Visible\nExec="+exec+"\n"), 0o600))
 	}
 	write("/bin/true")
+	s.Require().NoError(os.WriteFile(filepath.Join(root, "runix.desktop"), []byte(
+		"[Desktop Entry]\nType=Application\nName=runix\nExec=/bin/true\n"), 0o600))
 	provider := NewProvider(CatalogConfig{Roots: []string{root}}, nil)
 	registry, err := launchable.NewRegistry(provider)
 	s.Require().NoError(err)
@@ -167,6 +169,8 @@ func (s *ProviderSuite) TestRegistryLaunchAndRejectsRemovedTarget() {
 	id := (launchable.Identity{ProviderID: "desktop", ItemID: "app.desktop"}).String()
 	_, target, ok := initial.Lookup(id)
 	s.Require().True(ok)
+	_, err = provider.Execute(context.Background(), "runix.desktop", target.Generation)
+	s.EqualError(err, "desktop application is no longer visible")
 	result, err := registry.Execute(context.Background(), target)
 	s.NoError(err)
 	s.Empty(result.Navigation)

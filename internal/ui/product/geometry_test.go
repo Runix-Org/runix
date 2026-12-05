@@ -2,6 +2,7 @@ package product
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -69,7 +70,7 @@ func (s *geometrySuite) TestHiddenLauncherResetClearsRememberedPositionOnly() {
 	s.Require().NoError(state.store.SaveSettingsWindowGeometry(ctx, settings))
 	state.saved = &launcher
 	completed := make(chan struct{}, 1)
-	state.publish = func() { completed <- struct{}{} }
+	state.publish = func(string) { completed <- struct{}{} }
 	go state.run()
 	defer func() {
 		state.cancel()
@@ -107,6 +108,62 @@ printf '[{"address":"0x1","pid":%d,"title":"runix","initialTitle":"runix","mappe
 	s.Require().NotNil(client)
 	s.Equal("0x2", client.Address)
 }
+
+func (s *geometrySuite) TestOpeningRulesRestoreBothHostsBeforeMapping() {
+	interpreter, err := exec.LookPath("lua")
+	if err != nil {
+		s.T().Skip("Lua interpreter is required for isolated Hyprland geometry tests")
+	}
+	for _, title := range []string{"runix", "runix Settings"} {
+		s.Run(title, func() {
+			directory := s.T().TempDir()
+			state := filepath.Join(directory, "rule.json")
+			s.T().Setenv("RUNIX_GEOMETRY_STATE", state)
+			s.T().Setenv("PATH", directory+string(os.PathListSeparator)+os.Getenv("PATH"))
+			// #nosec G306 -- isolated executable protocol fixture, never a user command.
+			s.Require().NoError(os.WriteFile(filepath.Join(directory, "hyprctl"),
+				[]byte("#!"+interpreter+"\n"+openingGeometryScenario), 0o700))
+			request := geometryRequest{Width: 608, Height: 448}
+			for _, positioned := range []bool{true, false} {
+				saved := &usage.WindowGeometry{X: -100, Y: 1000, Positioned: positioned}
+				s.Require().NoError(prepareGeometryForTitle(s.T().Context(), request, saved, 1.25, title))
+				data, readErr := os.ReadFile(state)
+				s.Require().NoError(readErr)
+				var actual struct {
+					Title   string `json:"title"`
+					Monitor string `json:"monitor"`
+					Bounds  [4]int `json:"bounds"`
+				}
+				s.Require().NoError(json.Unmarshal(data, &actual))
+				s.Equal("^"+title+"$", actual.Title)
+				if positioned {
+					s.Equal("2", actual.Monitor)
+					s.Equal([4]int{840, 640, 760, 560}, actual.Bounds)
+				} else {
+					s.Equal("1", actual.Monitor)
+					s.Equal([4]int{420, 320, 760, 560}, actual.Bounds)
+				}
+			}
+		})
+	}
+}
+
+const openingGeometryScenario = `
+if arg[1] == "-j" and arg[2] == "monitors" then
+    print('[{"id":1,"width":2000,"height":1500,"scale":1.25,"focused":true},' ..
+        '{"id":2,"x":-1600,"width":2000,"height":1500,"scale":1.25,"reserved":[0,40,0,0]}]')
+elseif arg[1] == "eval" then
+    hl = {window_rule = function(rule)
+        assert(rule.match.class == "^runix$" and rule.float == true)
+        local file = assert(io.open(os.getenv("RUNIX_GEOMETRY_STATE"), "w"))
+        file:write(string.format('{"title":%q,"monitor":%q,"bounds":[%d,%d,%d,%d]}',
+            rule.match.title, rule.monitor, rule.move[1], rule.move[2], rule.size[1], rule.size[2]))
+        file:close()
+    end}
+    assert(load(arg[2]))()
+    print("ok")
+else error("Opening placement must not wait for a mapped client") end
+`
 
 func (s *geometrySuite) TestPlacementNormalizesBeforeMeasuring() {
 	interpreter, err := exec.LookPath("lua")

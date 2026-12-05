@@ -21,6 +21,8 @@ ScrollView {
     property Item lightControl: null
     property Item darkControl: null
     property Item contrastControl: null
+    property Item backgroundControl: null
+    property Item backgroundOpacityControl: null
     readonly property bool dirty: editorOpen && draftPreferences !== null
         && !samePreferences(draftPreferences, appearance.preferences)
     readonly property var editorPreferences: draftPreferences || appearance.preferences
@@ -45,6 +47,8 @@ ScrollView {
         return {scale: scaleInfo, tray_color: trayColorInfo, problems: appearance.problems,
         directory: appearance.directory, light_id: editorPreferences.light_id,
         dark_id: editorPreferences.dark_id, active_background: appearance.surfaces.b0.toString(),
+        background_mode: appearance.preferences.background_mode, background_opacity: appearance.preferences.background_opacity,
+        root_opacity: appearance.rootOpacity,
 		export_dialog_visible: appearance.exportDialogVisible, export_directory: appearance.exportDirectory,
 		export_file: appearance.exportFile, export_appearance: appearance.exportAppearance,
 		export_id: appearance.exportID, active_id: appearance.activeID, active_name: appearance.name,
@@ -101,6 +105,7 @@ ScrollView {
     function samePreferences(left, right) {
         return !!left && !!right && left.mode === right.mode && left.light_id === right.light_id
             && left.dark_id === right.dark_id && !!left.improve_contrast === !!right.improve_contrast
+            && left.background_mode === right.background_mode && left.background_opacity === right.background_opacity
     }
     function beginDraft() {
         baselinePreferences = Object.assign({}, appearance.preferences)
@@ -172,6 +177,10 @@ ScrollView {
         control.displayText = control.currentIndex < 0 ? "Unavailable: " + id : labels[control.currentIndex]
     }
     function refresh() {
+        if (backgroundControl)
+            backgroundControl.currentIndex = ["opaque", "simulated", "desktop"].indexOf(editorPreferences.background_mode)
+        if (backgroundOpacityControl && !backgroundOpacityControl.pressed)
+            backgroundOpacityControl.value = editorPreferences.background_opacity
         if (modeControl) modeControl.currentIndex = ["system", "light", "dark"].indexOf(editorPreferences.mode)
         refreshThemes(lightControl, appearance.lightThemes, editorPreferences.light_id)
         refreshThemes(darkControl, appearance.darkThemes, editorPreferences.dark_id)
@@ -242,6 +251,14 @@ ScrollView {
                 Layout.fillWidth: true
                 sourceComponent: runixThemePreviewComponent
                 onLoaded: item.appearance = Qt.binding(() => root.editorAppearance)
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: root.editorPreferences.background_mode === "desktop"
+                text: "Preview uses a sample backdrop, not your desktop. Background blur depends on your compositor settings."
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: runixControlStyle.secondary
             }
         }
         ColumnLayout {
@@ -481,10 +498,12 @@ ScrollView {
             SettingRow {
                 label: "Improve contrast"; anchorId: "improve-contrast"
 				visible: root.themesOpen
-                statusText: root.editorPreferences.improve_contrast
-                    && (root.editorAppearance.diagnostics || []).some(value => value.diagnostic.target > 0
-                        && !value.diagnostic.passing)
-                    ? "Some text or indicators may still be hard to see. Try another theme." : ""
+                statusText: root.editorPreferences.background_mode === "desktop"
+                    ? "Contrast checks use the opaque background. Readability over your desktop may differ."
+                    : root.editorPreferences.improve_contrast
+                        && (root.editorAppearance.diagnostics || []).some(value => value.diagnostic.target > 0
+                            && !value.diagnostic.passing)
+                        ? "Some text or indicators may still be hard to see. Try another theme." : ""
                 pending: root.appearance.mutationBusy
                 editor: Component {
                     RowLayout {
@@ -511,6 +530,62 @@ ScrollView {
                             text: "Make text and indicators easier to see. Keep theme backgrounds unchanged."
                             textFormat: Text.PlainText
                             wrapMode: Text.Wrap
+                            color: runixControlStyle.secondary
+                        }
+                    }
+                }
+            }
+            SettingRow {
+                label: "Background"; anchorId: "background-mode"
+                visible: root.themesOpen
+                description: root.editorPreferences.background_mode === "desktop"
+                    ? "Show your desktop through the background. Text and icons stay opaque."
+                    : root.editorPreferences.background_mode === "simulated"
+                        ? "Add a soft backdrop to the theme background. The window stays opaque."
+                        : "Show the theme background with a soft neutral tint. Hide the desktop."
+                editor: Component {
+                    Loader {
+                        objectName: "settings-background-mode"
+                        sourceComponent: runixComboBoxComponent
+                        onLoaded: {
+                            root.backgroundControl = item
+                            item.Accessible.name = "Background"
+                            item.model = ["Opaque", "Simulated transparency", "Desktop transparency"]
+                            item.enabled = Qt.binding(() => !root.appearance.mutationBusy)
+                            item.activated.connect(index => {
+                                root.updateDraft({background_mode: ["opaque", "simulated", "desktop"][index]})
+                            })
+                            root.refresh()
+                        }
+                    }
+                }
+            }
+            SettingRow {
+                label: "Background opacity"; anchorId: "background-opacity"
+                visible: root.themesOpen
+                description: "Used only with Desktop transparency. Higher values hide more of the desktop."
+                editor: Component {
+                    RowLayout {
+                        spacing: runixControlStyle.spacing
+                        Loader {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            objectName: "settings-background-opacity"
+                            sourceComponent: runixSliderComponent
+                            onLoaded: {
+                                root.backgroundOpacityControl = item
+                                item.Accessible.name = "Background opacity"
+                                item.from = 0
+                                item.to = 100
+                                item.stepSize = 1
+                                item.enabled = Qt.binding(() => !root.appearance.mutationBusy
+                                    && root.editorPreferences.background_mode === "desktop")
+                                item.moved.connect(() => root.updateDraft({background_opacity: Math.round(item.value)}))
+                                root.refresh()
+                            }
+                        }
+                        Label {
+                            text: runixControlStyle.percent(root.editorPreferences.background_opacity / 100, 0)
                             color: runixControlStyle.secondary
                         }
                     }

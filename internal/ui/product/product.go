@@ -131,6 +131,8 @@ func Run(args []string, options Options) error {
 	defer geometry.close()
 	settingsGeometry := newSettingsGeometryState(options.WindowControl, notificationService)
 	defer settingsGeometry.close()
+	geometry.scale = options.Scale.EffectivePercent / 100
+	settingsGeometry.scale = geometry.scale
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	restoreLogging := installLogging()
@@ -141,6 +143,7 @@ func Run(args []string, options Options) error {
 	surfaceFormat.SetRedBufferSize(8)
 	surfaceFormat.SetGreenBufferSize(8)
 	surfaceFormat.SetBlueBufferSize(8)
+	surfaceFormat.SetAlphaBufferSize(8)
 	qt.QSurfaceFormat_SetDefaultFormat(surfaceFormat)
 	surfaceFormat.Delete()
 	app := qt.NewQApplication(args)
@@ -534,10 +537,13 @@ func Run(args []string, options Options) error {
 	if err = installSettingsHost(engine); err != nil {
 		return err
 	}
-	lifecycle, err = launcher.Install(engine, options.WindowControl, options.StartHidden)
+	lifecycle, err = launcher.Install(
+		engine, options.WindowControl, options.StartHidden || options.InitialOperation != "",
+	)
 	if err != nil {
 		return err
 	}
+	lifecycle.SetPrepareShow(geometry.prepare)
 	stopInputGuard := installInputGuard(app)
 	defer stopInputGuard()
 	confirmationUI, err = installConfirmations(app, engine, confirmationService)

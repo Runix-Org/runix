@@ -950,6 +950,8 @@ ScrollView {
                     + "\nSampled minimum: " + d.minimum.toFixed(3) + " / target " + d.target
                     + " · " + (d.passing ? "passing" : "below target")
                     + " · correction " + (d.changed ? "changed" : "unchanged")
+                    + (activeAppearance.preferences.background_mode === "desktop"
+                        ? "\nOpaque background only; actual desktop contrast is unknown." : "")
             }
         }
     }

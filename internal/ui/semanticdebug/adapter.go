@@ -41,7 +41,7 @@ func Install(engine *qml.QQmlApplicationEngine) (*Adapter, error) {
 	if object == nil {
 		return nil, fmt.Errorf("create semantic registry: see Qt errors above")
 	}
-	object.SetParent(engine.QObject)
+	object.SetParent(engine.RootContext().QObject)
 	engine.RootContext().SetContextProperty("semanticDebug", object)
 	value := qt.NewQVariant14("")
 	defer value.Delete()

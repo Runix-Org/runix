@@ -44,6 +44,8 @@ type Foreground struct {
 // Surfaces are immutable under correction. Washes remain explicit overlays.
 type Surfaces struct {
 	B0, B1                                      Color
+	RootStops                                   [5]Color
+	SimulatedTransparency                       bool
 	Selected, Hover, Press, Field, Button       Color
 	Separator, Border, HoverBorder              Color
 	DisabledBorder, DisabledTrack, Track        Color
@@ -52,9 +54,21 @@ type Surfaces struct {
 	Tags                                        [7]Color
 }
 
-// At returns the one root gradient: B0 at 0%, B1 at 70%, then constant B1.
+var rootPositions = [...]float64{0, 0.25, 0.5, 0.7, 1}
+
+// At samples the effective root gradient across its five fixed positions.
 func (surfaces Surfaces) At(y float64) Color {
-	return interpolate(surfaces.B0, surfaces.B1, math.Max(0, math.Min(y/0.7, 1)))
+	y = math.Max(0, math.Min(y, 1))
+	if !surfaces.SimulatedTransparency {
+		return interpolate(surfaces.B0, surfaces.B1, math.Min(y/0.7, 1))
+	}
+	for index := 1; index < len(rootPositions); index++ {
+		if y <= rootPositions[index] {
+			amount := (y - rootPositions[index-1]) / (rootPositions[index] - rootPositions[index-1])
+			return interpolate(surfaces.RootStops[index-1], surfaces.RootStops[index], amount)
+		}
+	}
+	return surfaces.RootStops[len(surfaces.RootStops)-1]
 }
 
 // Roles is one coherent snapshot, calculated only when theme or correction changes.
@@ -69,12 +83,41 @@ type Roles struct {
 
 var hueNames = [...]string{"red", "orange", "yellow", "green", "blue", "purple", "magenta"}
 
-// Derive retains every original color and all fills, even when contrast is impossible.
-func Derive(colors Colors, improveContrast bool) Roles {
+// Derive retains source colors and derives a neutral-backed material, unchanged by contrast correction.
+func Derive(colors Colors, appearance Appearance, improveContrast, simulatedTransparency bool) Roles {
 	t, selection := Opaque(colors.Text), Opaque(colors.Selection)
+	rootStops := [5]Color{}
+	neutralBase := Color{0.90, 0.90, 0.90, 1}
+	backdrop := [...]Color{
+		{0.94, 0.94, 0.94, 1},
+		{0.92, 0.92, 0.92, 1},
+		{0.90, 0.90, 0.90, 1},
+		{0.88, 0.88, 0.88, 1},
+		{0.88, 0.88, 0.88, 1},
+	}
+	if appearance == Dark {
+		neutralBase = Color{0.26, 0.26, 0.26, 1}
+		backdrop = [...]Color{
+			{0.30, 0.30, 0.30, 1},
+			{0.29, 0.29, 0.29, 1},
+			{0.26, 0.26, 0.26, 1},
+			{0.23, 0.23, 0.23, 1},
+			{0.23, 0.23, 0.23, 1},
+		}
+	}
+	for index, position := range rootPositions {
+		amount := math.Min(position/0.7, 1)
+		source := interpolate(Opaque(colors.Background), Opaque(colors.BackgroundSecondary), amount)
+		base := neutralBase
+		if simulatedTransparency {
+			base = backdrop[index]
+		}
+		rootStops[index] = source.WithAlpha(Alpha40).Over(base)
+	}
 	surfaces := Surfaces{
-		B0: Opaque(colors.Background), B1: Opaque(colors.BackgroundSecondary),
-		Selected: selection.WithAlpha(Alpha10), Hover: t.WithAlpha(Alpha5), Press: t.WithAlpha(Alpha10),
+		B0: rootStops[0], B1: rootStops[3], RootStops: rootStops,
+		SimulatedTransparency: simulatedTransparency,
+		Selected:              selection.WithAlpha(Alpha10), Hover: t.WithAlpha(Alpha5), Press: t.WithAlpha(Alpha10),
 		Field: t.WithAlpha(Alpha5), Button: t.WithAlpha(Alpha10),
 		Separator: t.WithAlpha(Alpha10), Border: t.WithAlpha(Alpha20), HoverBorder: t.WithAlpha(Alpha40),
 		DisabledBorder: t.WithAlpha(Alpha10), DisabledTrack: t.WithAlpha(Alpha10), Track: t.WithAlpha(Alpha20),

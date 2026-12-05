@@ -169,6 +169,13 @@ type payload struct {
 
 // Install exposes activeAppearance and appearanceStateModel. Qt supplies the primary
 // system scheme; the XDG Settings portal supplies it when Qt reports Unknown.
+func validPreferences(p appearance.Preferences) bool {
+	validMode := p.Mode == appearance.System || p.Mode == appearance.Light || p.Mode == appearance.Dark
+	validBackground := p.BackgroundMode == appearance.OpaqueBackground ||
+		p.BackgroundMode == appearance.SimulatedBackground || p.BackgroundMode == appearance.DesktopBackground
+	return validMode && validBackground && p.BackgroundOpacity >= 0 && p.BackgroundOpacity <= 100
+}
+
 func Install(
 	engine *qml.QQmlApplicationEngine, env appearance.Environment, catalog *theme.Catalog, data *datadb.Store,
 ) (*Adapter, error) {
@@ -233,9 +240,7 @@ func Install(
 		case "export":
 			return a.openExportDialog(command.Appearance, command.ThemeID)
 		case "preview_preferences":
-			if command.Preferences.Mode != appearance.System &&
-				command.Preferences.Mode != appearance.Light &&
-				command.Preferences.Mode != appearance.Dark {
+			if !validPreferences(command.Preferences) {
 				return false
 			}
 			if a.previewPreferences == nil || *a.previewPreferences != command.Preferences {
@@ -247,7 +252,7 @@ func Install(
 			a.previewPreferences = nil
 			a.previewSnapshot = appearance.Snapshot{}
 		case "preferences":
-			if a.mutationBusy || a.exportDialogVisible {
+			if a.mutationBusy || a.exportDialogVisible || !validPreferences(command.Preferences) {
 				return false
 			}
 			a.mutationBusy = true
@@ -273,7 +278,7 @@ func Install(
 		a.Delete()
 		return nil, fmt.Errorf("create active appearance object: see Qt errors above")
 	}
-	object.SetParent(engine.QObject)
+	object.SetParent(engine.RootContext().QObject)
 	engine.RootContext().SetContextProperty("activeAppearance", object)
 	a.watchChanges()
 	a.watchSystemScheme()
@@ -493,6 +498,8 @@ func rolesFor(source theme.Roles) rolesValue {
 	surfaces := s.Surfaces
 	for name, color := range map[string]theme.Color{
 		"b0": surfaces.B0, "b1": surfaces.B1, "selected": surfaces.Selected,
+		"root_0": surfaces.RootStops[0], "root_25": surfaces.RootStops[1],
+		"root_50": surfaces.RootStops[2], "root_70": surfaces.RootStops[3], "root_100": surfaces.RootStops[4],
 		"hover": surfaces.Hover, "press": surfaces.Press, "field": surfaces.Field, "button": surfaces.Button,
 		"separator": surfaces.Separator, "border": surfaces.Border, "hover_border": surfaces.HoverBorder,
 		"disabled_border": surfaces.DisabledBorder, "disabled_track": surfaces.DisabledTrack, "track": surfaces.Track,

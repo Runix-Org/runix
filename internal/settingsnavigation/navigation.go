@@ -133,6 +133,21 @@ var settings = []Setting{
 		Route:    Route{Page: Appearance, Object: "themes", Anchor: "improve-contrast"},
 	},
 	{
+		ID: "background-mode", Label: "Background",
+		Description: "Choose Opaque, Simulated transparency or Desktop transparency", Category: "Appearance",
+		Keywords: []string{
+			"transparency", "transparent", "backdrop", "opaque window", "blur", "xray",
+			"прозрачность", "прозрачный", "прозрачность фона", "фон", "обои",
+		},
+		Route: Route{Page: Appearance, Object: "themes", Anchor: "background-mode"},
+	},
+	{
+		ID: "background-opacity", Label: "Background opacity",
+		Description: "Set background opacity for Desktop transparency", Category: "Appearance",
+		Keywords: []string{"alpha", "непрозрачность", "плотность фона"},
+		Route:    Route{Page: Appearance, Object: "themes", Anchor: "background-opacity"},
+	},
+	{
 		ID: "tray-icon-color", Label: "Tray icon color",
 		Description: "Choose the color style for the runix tray icon",
 		Category:    "Appearance",

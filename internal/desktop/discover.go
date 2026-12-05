@@ -210,7 +210,7 @@ func (scan *catalogScan) candidate(source Source) bool {
 		// Readable invalid entries still replace the previous winner in live catalogs.
 		scan.diagnostic("parse", source.Path, source.ID, "Cannot scan application source: "+cached.parseErr.Error())
 	} else {
-		record.Visible = record.Entry.Disposition == Visible
+		record.Visible = record.Entry.Disposition == Visible && source.ID != "runix.desktop"
 		if record.Visible && record.Entry.TryExec != "" &&
 			!availableExecutable(record.Entry.TryExec, scan.config.Path) {
 			record.Visible = false

@@ -155,16 +155,44 @@ const themeDraftDriver = `
                 if (!window.shortcutStartupResolved || window.searchInfo.loading || !window.visible) return
                 if (!window.requestSettingsRoute("appearance")) { fail("root route rejected"); return }
                 settings = window.settingsWindow
-                if (!settings.requestNavigation({action: "route", route: {page: "appearance", object: "themes"}})) {
+                if (!settings.requestNavigation({action: "route", route: {
+                        page: "appearance", object: "themes", anchor: "background-mode"}})) {
                     fail("chooser route rejected"); return
                 }
                 stage++
                 break
             case 1:
                 panel = settings.currentPanel
-                if (!panel || !panel.editorOpen || !panel.modeControl) return
+                if (!panel || !panel.editorOpen || !panel.modeControl || !panel.backgroundControl
+                        || !panel.backgroundOpacityControl) return
+                if (settings.highlightedAnchor !== "background-mode" || !panel.backgroundControl.activeFocus) {
+                    fail("background route did not reveal and focus its control"); return
+                }
+                if (panel.editorPreferences.background_mode !== "opaque") {
+                    fail("background did not default opaque"); return
+                }
                 committed = JSON.stringify(activeAppearance.preferences)
                 background = activeAppearance.surfaces.b0.toString()
+                panel.backgroundControl.activated(1)
+                if (panel.editorPreferences.background_mode !== "simulated" || !panel.dirty || !globallyUnchanged()) {
+                    fail("simulated transparency draft leaked into committed state"); return
+                }
+                panel.backgroundControl.activated(0)
+                if (panel.dirty || !globallyUnchanged()) {
+                    fail("background draft did not revert"); return
+                }
+                panel.backgroundControl.activated(2)
+                panel.backgroundOpacityControl.value = 65
+                panel.backgroundOpacityControl.moved()
+                if (panel.editorPreferences.background_mode !== "desktop"
+                        || panel.editorPreferences.background_opacity !== 65
+                        || !panel.dirty || !globallyUnchanged() || activeAppearance.rootOpacity !== 1) {
+                    fail("desktop transparency draft leaked into committed state"); return
+                }
+                if (panel.editorAppearance.surfaces.b0.toString() !== background
+                        || panel.editorAppearance.surfaces.b1.toString() !== activeAppearance.surfaces.b1.toString()) {
+                    fail("desktop transparency replaced the opaque theme material"); return
+                }
                 targetMode = activeAppearance.effectiveAppearance === "dark" ? "light" : "dark"
                 panel.modeControl.activated(targetMode === "light" ? 1 : 2)
                 stage++
@@ -175,6 +203,8 @@ const themeDraftDriver = `
                         || panel.editorAppearance.surfaces.b0.toString() === background) {
                     fail("theme selection changed the application instead of only its preview"); return
                 }
+                if (panel.editorAppearance.rootOpacity !== 0.65 || window.background.opacity !== 1
+                        || settings.background.opacity !== 1) { fail("preview changed live window opacity"); return }
                 if (!settings.requestNavigation({action: "route", route: {page: "appearance", object: "problems"}})
                         || window.confirmationActive) {
                     fail("file problems discarded or blocked the draft"); return
@@ -208,8 +238,12 @@ const themeDraftDriver = `
                 if (activeAppearance.mutationBusy || settings.currentScreen.type !== "settings") return
                 if (activeAppearance.preferences.mode !== targetMode
                         || activeAppearance.effectiveAppearance !== targetMode
-                        || activeAppearance.surfaces.b0.toString() === background) {
-                    fail("Save did not apply the draft"); return
+                        || activeAppearance.surfaces.b0.toString() === background
+                        || activeAppearance.preferences.background_mode !== "desktop"
+                        || activeAppearance.rootOpacity !== 0.65 || window.background.opacity !== 0.65
+                        || settings.background.opacity !== 0.65 || window.color.a !== 0 || settings.color.a !== 0
+                        || runixControlStyle.popup.a !== 1) {
+                    fail("Save did not apply the draft with opaque popups and transparent window backgrounds"); return
                 }
                 savedPreferences = JSON.stringify(activeAppearance.preferences)
                 if (!settings.requestNavigation({action: "route", route: {page: "appearance", object: "themes"}})) {
@@ -220,6 +254,7 @@ const themeDraftDriver = `
             case 7:
                 if (!panel.editorOpen) return
                 panel.modeControl.activated(targetMode === "light" ? 2 : 1)
+                panel.backgroundControl.activated(0)
                 if (!settings.requestScreenExit(settings.currentScreen.id)) { fail("dirty exit rejected"); return }
                 stage++
                 break
@@ -239,7 +274,9 @@ const themeDraftDriver = `
             case 10:
                 if (!panel.editorOpen) return
                 if (panel.dirty || JSON.stringify(panel.editorPreferences) !== savedPreferences
-                        || panel.editorAppearance.effectiveAppearance !== targetMode) {
+                        || panel.editorAppearance.effectiveAppearance !== targetMode
+                        || panel.editorPreferences.background_mode !== "desktop"
+                        || panel.editorPreferences.background_opacity !== 65 || activeAppearance.rootOpacity !== 0.65) {
                     fail("reopening restored an unsaved draft"); return
                 }
                 Qt.quit()

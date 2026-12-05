@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -35,6 +36,28 @@ func (e Environment) Path() (string, error) {
 	return filepath.Join(base, "runix", "db.sqlite"), nil
 }
 
+// MediaRuntime is in-process admission shared by every Media borrower of this owner.
+type MediaRuntime struct {
+	Mu          sync.Mutex
+	StagedBytes int64
+	Staged      map[string]struct{}
+	Holds       map[string]int
+	HoldCount   int
+	NoteHolds   map[string]int
+	Recovered   bool
+}
+
+func NewMediaRuntime() *MediaRuntime {
+	return &MediaRuntime{
+		Staged:    make(map[string]struct{}),
+		Holds:     make(map[string]int),
+		NoteHolds: make(map[string]int),
+	}
+}
+
+// MediaAdmission returns owner-scoped state; it is never shared across DATA owners.
+func (s *Store) MediaAdmission() *MediaRuntime { return s.media }
+
 // Store owns physical connections and admission. Callbacks must not reenter this owner.
 // A future maintenance caller must flush domain workers BEFORE acquiring admission.
 // Borrowers must join their workers before the owner closes.
@@ -43,6 +66,7 @@ type Store struct {
 	gate   chan struct{}
 	closed bool
 	path   string
+	media  *MediaRuntime
 }
 
 // FilePath returns the file backing this owner for safe cross-owner migration checks.
@@ -62,7 +86,7 @@ func Open(ctx context.Context, env Environment) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open data storage: %w", err)
 	}
-	store := &Store{db: db, gate: make(chan struct{}, 1), path: path}
+	store := &Store{db: db, gate: make(chan struct{}, 1), path: path, media: NewMediaRuntime()}
 	if err = initialize(ctx, db, path); err == nil {
 		err = configure(ctx, db)
 	}

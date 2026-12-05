@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 ApplicationWindow {
     id: window
+    color: "transparent"
     property var formItem: null
     property var searchInput: null
     property int renderedFrameRevision: 0
@@ -184,10 +185,13 @@ ApplicationWindow {
     palette.highlight: activeAppearance.surfaces.selection
     palette.highlightedText: activeAppearance.foregrounds["selected-text"]
     background: Rectangle {
+        opacity: activeAppearance.rootOpacity
         gradient: Gradient {
-            GradientStop { position: 0; color: activeAppearance.surfaces.b0 }
-            GradientStop { position: 0.7; color: activeAppearance.surfaces.b1 }
-            GradientStop { position: 1; color: activeAppearance.surfaces.b1 }
+            GradientStop { position: 0; color: activeAppearance.surfaces.root_0 }
+            GradientStop { position: 0.25; color: activeAppearance.surfaces.root_25 }
+            GradientStop { position: 0.5; color: activeAppearance.surfaces.root_50 }
+            GradientStop { position: 0.7; color: activeAppearance.surfaces.root_70 }
+            GradientStop { position: 1; color: activeAppearance.surfaces.root_100 }
         }
     }
     onVisibleChanged: {
