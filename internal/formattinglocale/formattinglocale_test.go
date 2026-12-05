@@ -1,12 +1,13 @@
 package formattinglocale
 
 import (
+	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/datadb"
+	"runix/internal/preferences"
 )
 
 type FormattingLocaleSuite struct {
@@ -69,17 +70,21 @@ func (s *FormattingLocaleSuite) TestResolveSystemCategoriesAndLocaleSyntax() {
 
 func (s *FormattingLocaleSuite) TestAbsentDefaultDoesNotWriteAndInvalidIntentPersists() {
 	root := s.T().TempDir()
-	controller := New(root, s.catalog, Environment{Time: "en_US"})
+	values := s.sqlPreferences(root)
+	controller := New(values, s.catalog, Environment{Time: "en_US"})
 	s.Equal("system", controller.Snapshot().Committed)
 	s.Equal(Policy{"en-US", "C", "C"}, controller.Effective())
-	_, err := os.Stat(filepath.Join(root, "runix", "config.json"))
-	s.ErrorIs(err, os.ErrNotExist)
-	config := filepath.Join(root, "runix", "config.json")
-	s.Require().NoError(os.MkdirAll(filepath.Dir(config), 0o700))
-	payload, _ := json.Marshal(map[string]any{"formatting_locale": "xx-zz", "content_language": "ru", "other": 7})
-	s.Require().NoError(os.WriteFile(config, payload, 0o600))
+	settings, err := values.Read()
+	s.Require().NoError(err)
+	s.Empty(settings)
+	s.Require().NoError(values.Update(func(settings map[string]json.RawMessage) error {
+		settings["formatting_locale"] = json.RawMessage(`"xx-zz"`)
+		settings["content_language"] = json.RawMessage(`"ru"`)
+		settings["other"] = json.RawMessage(`7`)
+		return nil
+	}))
 	env := Environment{Time: "en_US.UTF-8", Numeric: "ru_RU", Monetary: "ar_EG"}
-	controller = New(root, s.catalog, env)
+	controller = New(values, s.catalog, env)
 	snapshot := controller.Snapshot()
 	s.True(snapshot.Invalid)
 	s.Equal("xx-zz", snapshot.Committed)
@@ -92,20 +97,27 @@ func (s *FormattingLocaleSuite) TestAbsentDefaultDoesNotWriteAndInvalidIntentPer
 	s.Require().NoError(controller.Save("en-GB"))
 	s.False(controller.Snapshot().Invalid)
 	s.True(controller.Snapshot().RestartRequired)
-	var values map[string]any
-	data, err := os.ReadFile(config)
+	settings, err = values.Read()
 	s.Require().NoError(err)
-	s.Require().NoError(json.Unmarshal(data, &values))
-	s.Equal("ru", values["content_language"])
-	s.Equal(float64(7), values["other"])
-	s.Equal("en-GB", values["formatting_locale"])
+	s.Equal(`"ru"`, string(settings["content_language"]))
+	s.Equal(`7`, string(settings["other"]))
+	s.Equal(`"en-GB"`, string(settings["formatting_locale"]))
 }
 
 func (s *FormattingLocaleSuite) TestSaveFailureKeepsConfirmedChoice() {
-	root := filepath.Join(s.T().TempDir(), "not-a-directory")
-	s.Require().NoError(os.WriteFile(root, []byte("x"), 0o600))
-	controller := New(root, s.catalog, Environment{})
+	data, err := datadb.Open(s.T().Context(), datadb.Environment{DataHome: s.T().TempDir()})
+	s.Require().NoError(err)
+	controller := New(preferences.NewDatabase(data), s.catalog, Environment{})
+	s.Require().NoError(data.Close(context.Background()))
 	s.Error(controller.Save("en-US"))
 	s.Equal("system", controller.Snapshot().Committed)
 	s.False(controller.Snapshot().Busy)
+}
+
+func (s *FormattingLocaleSuite) sqlPreferences(root string) *preferences.Database {
+	s.T().Helper()
+	data, err := datadb.Open(s.T().Context(), datadb.Environment{DataHome: root})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(data.Close(context.Background())) })
+	return preferences.NewDatabase(data)
 }

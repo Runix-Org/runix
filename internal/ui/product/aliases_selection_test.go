@@ -31,10 +31,7 @@ func (s *aliasSelectionSuite) TestExactAliasKeepsCalculatorAvailableAndLaunchesO
 	s.T().Setenv("XDG_CONFIG_DIRS", root)
 	s.T().Setenv("QT_QUICK_BACKEND", "software")
 	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
-	config := filepath.Join(root, "CONFIG", "runix")
-	s.Require().NoError(os.MkdirAll(config, 0o700))
-	s.Require().NoError(os.WriteFile(filepath.Join(config, "config.json"),
-		[]byte(`{"shortcut_onboarding_dismissed":true}`), 0o600))
+	seedShortcutOnboardingDismissed(s.T(), filepath.Join(root, "DATA"))
 	applications := filepath.Join(root, "DATA", "applications")
 	s.Require().NoError(os.MkdirAll(applications, 0o700))
 	launches := filepath.Join(root, "launches")
@@ -129,7 +126,7 @@ const aliasSelectionDriver = `
                 const results = search.children.find(child => child.objectName === "search-results").item
                 results.view.forceLayout()
                 const owner = results.view.itemAtIndex(0)
-                if (!owner || owner.userAlias !== "1 to hex"
+                if (!owner || owner.roleObject.userAlias !== "1 to hex"
                         || owner.badgeGeometry.text !== "1␣to␣hex"
                         || owner.Accessible.description.indexOf("Alias: 1 to hex") < 0) {
                     fail("alias badge lost saved text, visible spaces or accessible description"); return

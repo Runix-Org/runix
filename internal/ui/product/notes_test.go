@@ -33,11 +33,7 @@ func (s *notesProductSuite) TestDraftAutosaveSearchOpeningAndQuitFlush() {
 	s.T().Setenv("QT_FORCE_STDERR_LOGGING", "1")
 	s.T().Setenv("QT_QUICK_BACKEND", "software")
 	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
-	config := filepath.Join(root, "CONFIG", "runix")
-	s.Require().NoError(os.MkdirAll(config, 0o700))
-	s.Require().NoError(os.WriteFile(
-		filepath.Join(config, "config.json"), []byte(`{"shortcut_onboarding_dismissed":true}`), 0o600,
-	))
+	seedShortcutOnboardingDismissed(s.T(), filepath.Join(root, "DATA"))
 	seedData, err := datadb.Open(context.Background(), datadb.Environment{DataHome: filepath.Join(root, "DATA")})
 	s.Require().NoError(err)
 	seedStore, err := notes.Open(context.Background(), seedData, nil)

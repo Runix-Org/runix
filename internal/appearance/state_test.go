@@ -2,9 +2,7 @@ package appearance
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,8 +27,7 @@ func TestLiveStateSuite(t *testing.T) { suite.Run(t, new(liveStateSuite)) }
 func (s *liveStateSuite) SetupTest() {
 	s.root = s.T().TempDir()
 	s.env = Environment{
-		ConfigHome: filepath.Join(s.root, "config"), DataHome: filepath.Join(s.root, "data"),
-		StateHome: filepath.Join(s.root, "state"), Home: s.root,
+		DataHome: filepath.Join(s.root, "data"), StateHome: filepath.Join(s.root, "state"), Home: s.root,
 	}
 	var err error
 	s.data, err = datadb.Open(context.Background(), datadb.Environment{DataHome: s.env.DataHome, Home: s.env.Home})
@@ -124,7 +121,7 @@ func (s *liveStateSuite) TestTransparencyPreferenceDraftPersistenceAndReload() {
 	s.NotEqual(before.Roles.Surfaces, draft.Roles.Surfaces)
 	s.Equal(OpaqueBackground, s.state.Snapshot().Preferences.BackgroundMode)
 	s.Require().NoError(s.data.SaveAppearancePreference(
-		context.Background(), `{"future_option":7,"simulated_transparency":false}`,
+		context.Background(), `{"future_option":7,"custom_setting":false}`,
 	))
 	s.Require().NoError(s.state.SetPreferences(p))
 	after := s.state.Snapshot()
@@ -137,7 +134,7 @@ func (s *liveStateSuite) TestTransparencyPreferenceDraftPersistenceAndReload() {
 	s.True(found)
 	var stored map[string]json.RawMessage
 	s.Require().NoError(json.Unmarshal([]byte(text), &stored))
-	s.NotContains(stored, "simulated_transparency")
+	s.Contains(stored, "custom_setting")
 	s.Equal(json.RawMessage(`"simulated"`), stored["background_mode"])
 	s.Equal(json.RawMessage("7"), stored["future_option"])
 	s.Require().NoError(s.state.Close())
@@ -156,12 +153,6 @@ func (s *liveStateSuite) TestBackgroundPreferenceDecodingAndBounds() {
 		mode    BackgroundMode
 		wantErr bool
 	}{
-		{name: "legacy true", raw: `{"simulated_transparency":true}`, mode: SimulatedBackground},
-		{name: "legacy false", raw: `{"simulated_transparency":false}`, mode: OpaqueBackground},
-		{
-			name: "new mode wins", raw: `{"simulated_transparency":true,"background_mode":"desktop"}`,
-			mode: DesktopBackground,
-		},
 		{name: "default", raw: `{}`, mode: OpaqueBackground},
 		{name: "invalid mode", raw: `{"background_mode":"unknown"}`, wantErr: true},
 		{name: "low opacity", raw: `{"background_opacity":-1}`, wantErr: true},
@@ -208,46 +199,6 @@ func (s *liveStateSuite) TestBothSlotSnapshotsSurviveRestartAndFileRemoval() {
 	s.Equal(darkID, darkEntry.ID)
 	s.Equal(light, lightEntry.Original)
 	s.Equal(dark, darkEntry.Original)
-}
-
-func (s *liveStateSuite) TestLegacyImportsAndConfigPreferencesMigrateWithoutLoss() {
-	s.Require().NoError(s.state.Close())
-	s.state = nil
-	entry, ok := s.catalog.Lookup(theme.DefaultLightID)
-	s.Require().True(ok)
-	content := []byte(entry.Original)
-	hash := fmt.Sprintf("%x", sha256.Sum256(content))
-	legacyDir := filepath.Join(s.env.ConfigHome, "runix", "themes", "imports")
-	s.Require().NoError(os.MkdirAll(legacyDir, 0o700))
-	s.Require().NoError(os.WriteFile(filepath.Join(legacyDir, hash+".json"), content, 0o600))
-	configPath := filepath.Join(s.env.ConfigHome, "runix", "config.json")
-	s.Require().NoError(os.MkdirAll(filepath.Dir(configPath), 0o700))
-	config := fmt.Sprintf(
-		`{"other":{"keep":true},"appearance":{"mode":"light","light_id":"imports/%s.json",`+
-			`"dark_id":%q,"improve_contrast":false,"custom":{"keep":7}}}`, hash, theme.DefaultDarkID)
-	s.Require().NoError(os.WriteFile(configPath, []byte(config), 0o600))
-	state, err := NewWithData(s.env, s.catalog, s.data)
-	s.Require().NoError(err)
-	s.state = state
-	wantID := "user/imports/" + hash + ".json"
-	s.Equal(wantID, state.Snapshot().Preferences.LightID)
-	entry, ok = state.Selected(theme.Light)
-	s.Require().True(ok)
-	s.Equal(wantID, entry.ID)
-	text, found, err := s.data.LoadAppearancePreference(context.Background())
-	s.Require().NoError(err)
-	s.True(found)
-	s.Contains(text, `"custom":{"keep":7}`)
-	configBytes, err := os.ReadFile(configPath)
-	s.Require().NoError(err)
-	var remaining map[string]json.RawMessage
-	s.Require().NoError(json.Unmarshal(configBytes, &remaining))
-	s.NotContains(remaining, "appearance")
-	var other map[string]any
-	s.Require().NoError(json.Unmarshal(remaining["other"], &other))
-	s.Equal(true, other["keep"])
-	target := filepath.Join(s.env.DataHome, "runix", "themes", "imports", hash+".json")
-	s.FileExists(target)
 }
 
 func (s *liveStateSuite) TestUnavailableStateDoesNotBlockDATAChoice() {

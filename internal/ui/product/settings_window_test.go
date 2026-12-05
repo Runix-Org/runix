@@ -2,11 +2,16 @@ package product
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/datadb"
+	"runix/internal/hotkeysettings"
+	"runix/internal/preferences"
 )
 
 type settingsWindowSuite struct{ suite.Suite }
@@ -65,10 +70,11 @@ func (s *settingsWindowSuite) runSettingsWindow(driver string) {
 	}
 	s.T().Setenv("QT_FORCE_STDERR_LOGGING", "1")
 	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
-	config := filepath.Join(root, "CONFIG", "runix")
-	s.Require().NoError(os.MkdirAll(config, 0o700))
-	s.Require().NoError(os.WriteFile(filepath.Join(config, "config.json"),
-		[]byte(`{"shortcut_onboarding_dismissed":true}`), 0o600))
+	ctx := context.Background()
+	data, openErr := datadb.Open(ctx, datadb.Environment{DataHome: filepath.Join(root, "DATA")})
+	s.Require().NoError(openErr)
+	values := preferences.NewDatabase(data)
+	seed := map[string]json.RawMessage{"shortcut_onboarding_dismissed": json.RawMessage("true")}
 	const assignments = `{"version":4,"assignments":[{"id":"runix:toggle","action":"toggle",` +
 		`"preferred":{"kind":"keyboard","keyboard":{"keysym":106,"modifiers":14}},` +
 		`"enabled":true,"activation":"press"},{"id":"runix:command:5:runix:9:translate",` +
@@ -76,8 +82,19 @@ func (s *settingsWindowSuite) runSettingsWindow(driver string) {
 		`"preferred":{"kind":"keyboard","keyboard":{"keysym":107,"modifiers":14}},` +
 		`"enabled":true,"activation":"press"}]}`
 	if driver == hotkeyRoutesDriver {
-		s.Require().NoError(os.WriteFile(filepath.Join(config, "hotkeys.json"), []byte(assignments), 0o600))
+		var saved struct {
+			Assignments json.RawMessage `json:"assignments"`
+		}
+		s.Require().NoError(json.Unmarshal([]byte(assignments), &saved))
+		seed[hotkeysettings.AssignmentsKey] = saved.Assignments
 	}
+	s.Require().NoError(values.Update(func(settings map[string]json.RawMessage) error {
+		for key, value := range seed {
+			settings[key] = value
+		}
+		return nil
+	}))
+	s.NoError(data.Close(ctx))
 	original := document
 	defer func() { document = original }()
 	body := bytes.TrimSpace(original)
@@ -86,18 +103,34 @@ func (s *settingsWindowSuite) runSettingsWindow(driver string) {
 		ActivationSocket: filepath.Join(root, "activation.sock"), InitialOperation: "show",
 	}))
 	if driver == settingsSearchDriver {
-		committed, readErr := os.ReadFile(filepath.Join(config, "config.json"))
+		data, openErr := datadb.Open(ctx, datadb.Environment{DataHome: filepath.Join(root, "DATA")})
+		s.Require().NoError(openErr)
+		committed, readErr := preferences.NewDatabase(data).Read()
 		s.Require().NoError(readErr)
-		s.Equal(`{"shortcut_onboarding_dismissed":true}`, string(committed))
+		s.Equal("true", string(committed["shortcut_onboarding_dismissed"]))
+		s.NoError(data.Close(ctx))
 	}
 	if driver == hotkeyRoutesDriver {
-		committed, readErr := os.ReadFile(filepath.Join(config, "hotkeys.json"))
+		data, openErr := datadb.Open(ctx, datadb.Environment{DataHome: filepath.Join(root, "DATA")})
+		s.Require().NoError(openErr)
+		committed, readErr := preferences.NewDatabase(data).Read()
 		s.Require().NoError(readErr)
-		s.Equal(assignments, string(committed), "route selection must preserve every saved assignment")
+		var legacy struct {
+			Assignments json.RawMessage `json:"assignments"`
+		}
+		s.Require().NoError(json.Unmarshal([]byte(assignments), &legacy))
+		s.JSONEq(string(legacy.Assignments), string(committed[hotkeysettings.AssignmentsKey]),
+			"route selection must preserve every saved assignment")
+		s.NoError(data.Close(ctx))
 	}
 	if driver == hotkeyActionsDriver {
-		_, statErr := os.Stat(filepath.Join(config, "hotkeys.json"))
-		s.ErrorIs(statErr, os.ErrNotExist, "Assign Hotkey navigation must not create assignment intent")
+		data, openErr := datadb.Open(ctx, datadb.Environment{DataHome: filepath.Join(root, "DATA")})
+		s.Require().NoError(openErr)
+		committed, readErr := preferences.NewDatabase(data).Read()
+		s.Require().NoError(readErr)
+		s.NotContains(committed, hotkeysettings.AssignmentsKey,
+			"Assign Hotkey navigation must not create assignment intent")
+		s.NoError(data.Close(ctx))
 	}
 }
 

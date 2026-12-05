@@ -13,7 +13,7 @@ func openTestPreferences(t *testing.T, env Environment) *PreferenceStore {
 	data, err := datadb.Open(context.Background(), datadb.Environment{DataHome: env.StateHome + ".data"})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, data.Close(context.Background())) })
-	preferences, err := OpenPreferences(context.Background(), data, env)
+	preferences, err := OpenPreferences(context.Background(), data)
 	require.NoError(t, err)
 	return preferences
 }
@@ -23,7 +23,7 @@ func (s *StoreSuite) openPreferences(env Environment) *PreferenceStore {
 	data, err := datadb.Open(context.Background(), datadb.Environment{DataHome: env.StateHome + ".data"})
 	require.NoError(s.T(), err)
 	s.T().Cleanup(func() { require.NoError(s.T(), data.Close(context.Background())) })
-	preferences, err := OpenPreferences(context.Background(), data, env)
+	preferences, err := OpenPreferences(context.Background(), data)
 	require.NoError(s.T(), err)
 	return preferences
 }
@@ -34,7 +34,7 @@ func openTestPreferenceOpener(t *testing.T, env Environment) func(context.Contex
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, data.Close(context.Background())) })
 	return func(ctx context.Context) (PreferenceStorage, error) {
-		return OpenPreferences(ctx, data, env)
+		return OpenPreferences(ctx, data)
 	}
 }
 

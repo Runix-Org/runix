@@ -108,7 +108,8 @@ type currencyMetadataRecord struct {
 
 type CurrencyService struct {
 	runtime       *Runtime
-	store         *preferences.Store
+	policyStore   preferences.Values
+	metadataStore preferences.Values
 	client        *http.Client
 	now           func() time.Time
 	after         func(time.Duration) <-chan time.Time
@@ -140,10 +141,12 @@ type CurrencyService struct {
 	wg            sync.WaitGroup
 }
 
-// NewCurrencyService loads policy and durable per-source refresh metadata. On preference
-// errors it returns an Off service and the error so offline calculator use remains available.
-func NewCurrencyService(runtime *Runtime, store *preferences.Store, options CurrencyOptions) (*CurrencyService, error) {
-	if runtime == nil || store == nil {
+// NewCurrencyService loads policy from durable preferences and per-source refresh metadata
+// from state preferences. On preference errors it returns an Off service and the error.
+func NewCurrencyService(
+	runtime *Runtime, policyStore, metadataStore preferences.Values, options CurrencyOptions,
+) (*CurrencyService, error) {
+	if runtime == nil || policyStore == nil || metadataStore == nil {
 		return nil, errors.New("currency service requires runtime and preferences")
 	}
 	if options.Client == nil {
@@ -164,13 +167,14 @@ func NewCurrencyService(runtime *Runtime, store *preferences.Store, options Curr
 		commit = runtime.CommitCurrency
 	}
 	s := &CurrencyService{
-		runtime: runtime, store: store, client: options.Client, now: options.Now, after: options.After,
+		runtime: runtime, policyStore: policyStore, metadataStore: metadataStore,
+		client: options.Client, now: options.Now, after: options.After,
 		onCommit: options.OnCommit, onChange: options.OnChange, onOperation: options.OnOperation,
 		sources: sources, commit: commit,
 		onError:  options.OnError,
 		metadata: make(map[int]currencyMetadata), sourceErrors: make(map[int]string), sourcePending: make(map[int]bool),
 	}
-	values, err := store.Read()
+	values, err := policyStore.Read()
 	if err != nil {
 		return s, err
 	}
@@ -185,7 +189,12 @@ func NewCurrencyService(runtime *Runtime, store *preferences.Store, options Curr
 		}
 		s.interval = interval
 	}
-	if raw, ok := values[currencyMetadataKey]; ok {
+	metadataValues, err := metadataStore.Read()
+	if err != nil {
+		s.interval = CurrencyOff
+		return s, err
+	}
+	if raw, ok := metadataValues[currencyMetadataKey]; ok {
 		var record currencyMetadataRecord
 		if string(raw) == "null" || json.Unmarshal(raw, &record) != nil || record.Sources == nil {
 			s.interval = CurrencyOff
@@ -291,7 +300,7 @@ func (s *CurrencyService) SetInterval(interval CurrencyInterval) error {
 	if old == interval {
 		return nil
 	}
-	if err := s.store.Update(func(values map[string]json.RawMessage) error {
+	if err := s.policyStore.Update(func(values map[string]json.RawMessage) error {
 		values[currencyPolicyKey] = json.RawMessage(fmt.Sprintf("%d", interval))
 		return nil
 	}); err != nil {
@@ -597,7 +606,7 @@ func (s *CurrencyService) persistRecord(metadata map[int]currencyMetadata, lastA
 	if err != nil {
 		return err
 	}
-	return s.store.Update(func(values map[string]json.RawMessage) error {
+	return s.metadataStore.Update(func(values map[string]json.RawMessage) error {
 		values[currencyMetadataKey] = raw
 		return nil
 	})

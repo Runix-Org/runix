@@ -140,6 +140,20 @@ func (s *Staged) Release() {
 	s.prepared.payload = nil
 }
 
+// Bytes returns a private snapshot while staging admission is still held.
+func (s *Staged) Bytes() ([]byte, error) {
+	if s == nil || s.owner == nil {
+		return nil, ErrReleased
+	}
+	r := s.owner.runtime
+	r.Mu.Lock()
+	defer r.Mu.Unlock()
+	if s.released {
+		return nil, ErrReleased
+	}
+	return append([]byte(nil), s.prepared.payload...), nil
+}
+
 func (s *Store) PutStaged(ctx context.Context, tx *sql.Tx, staged *Staged) (Object, error) {
 	if err := ctx.Err(); err != nil {
 		return Object{}, err

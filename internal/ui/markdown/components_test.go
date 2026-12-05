@@ -6,9 +6,12 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"runix/internal/ui/imageio"
+	markdownui "runix/internal/ui/markdown"
 	"runix/internal/ui/shared"
 	"runix/internal/uitest"
 
@@ -53,7 +56,23 @@ func (s *SharedMarkdownComponentsSuite) TestSharedMarkdownComponents() {
 	appearance, err := uitest.InstallAppearance(t, engine)
 	require.NoError(t, err)
 	require.NoError(t, shared.Install(engine))
+	image := qt.NewQImage3(4, 3, qt.QImage__Format_ARGB32)
+	image.Fill(0xffc04080)
+	encoded, err := imageio.EncodeBitmap(context.Background(), image)
+	image.Delete()
+	require.NoError(t, err)
+	var resolverCalls, releaseCalls atomic.Int32
+	require.NoError(t, markdownui.SetAttachmentResolver(engine, func(
+		ctx context.Context, owner, relation string,
+	) ([]byte, func(), error) {
+		resolverCalls.Add(1)
+		if owner != "owner-async" || relation != "attachment://44444444-4444-4444-8444-444444444444" {
+			return nil, func() { releaseCalls.Add(1) }, context.Canceled
+		}
+		return encoded, func() { releaseCalls.Add(1) }, nil
+	}))
 	defer func() {
+		markdownui.StopAttachmentResolver(engine)
 		engine.Delete()
 		appearance.Delete()
 	}()
@@ -66,6 +85,9 @@ Window {
     width: 720
     height: 640
     property string outcome: ""
+    property var asyncView: null
+    property bool asyncImageReady: asyncView !== null
+        && asyncView.renderedHTML.indexOf("image://runix-markdown/") >= 0
     Item {
         id: host
         anchors.fill: parent
@@ -80,7 +102,15 @@ Window {
         const selectionStart = editor.sourceEditor.selectionStart
         const selectionEnd = editor.sourceEditor.selectionEnd
         editor.sourceEditor.undo()
-        const undone = editor.text
+		const undone = editor.text
+		editor.text = "left🙂right"
+		editor.sourceEditor.select(4, 6)
+		const replacementIndex = runixMarkdownBridge.index(0, 0)
+		runixMarkdownBridge.setData(replacementIndex,
+			[editor.sourceEditor, 4, 6, "!", "", 4, true], Qt.UserRole + 6)
+		const replacedSelection = editor.text
+		editor.sourceEditor.undo()
+		const replacementUndo = editor.text
 
         function continuation(text) {
             editor.text = text
@@ -118,6 +148,10 @@ Window {
         const codeView = runixMarkdownViewComponent.createObject(host, {
             text: "    " + "long_code_word ".repeat(20) + "line-end", width: 160, height: 200
         })
+        root.asyncView = runixMarkdownViewComponent.createObject(host, {
+            text: "![async](attachment://44444444-4444-4444-8444-444444444444)",
+            ownerID: "owner-async", width: 320, height: 120
+        })
 
         editor.text = "alpha beta"
         editor.sourceEditor.insert(5, "!")
@@ -136,6 +170,8 @@ Window {
                 const codeWrapWithinWidth = tail.x + tail.width <= codeView.width
                     && tail.y > codeView.document.font.pixelSize
                 root.outcome = JSON.stringify({
+                    replacedSelection: replacedSelection,
+                    replacementUndo: replacementUndo,
                     formatted: formatted,
                     selectionStart: selectionStart,
                     selectionEnd: selectionEnd,
@@ -184,4 +220,16 @@ Window {
 	require.Contains(t, outcome, `"previewList":false`)
 	require.Contains(t, outcome, `"modeStateRetained":true`)
 	require.Contains(t, outcome, `"undoAcrossMode":"alpha beta"`)
+	require.Contains(t, outcome, `"replacedSelection":"left!right"`)
+	require.Contains(t, outcome, `"replacementUndo":"left🙂right"`)
+	root := engine.RootObjects()[0]
+	deadline := time.Now().Add(2 * time.Second)
+	for !root.Property("asyncImageReady").ToBool() && time.Now().Before(deadline) {
+		qt.QCoreApplication_ProcessEvents()
+		time.Sleep(time.Millisecond)
+	}
+	require.True(t, root.Property("asyncImageReady").ToBool(),
+		"MarkdownView must refresh its own HTML when its authorized image is ready")
+	require.Equal(t, int32(1), resolverCalls.Load())
+	require.Equal(t, int32(1), releaseCalls.Load())
 }

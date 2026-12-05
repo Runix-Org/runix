@@ -108,7 +108,7 @@ type queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func loadV9(ctx context.Context, q queryer) (statistics map[launchable.Identity]Statistics, err error) {
+func loadStatistics(ctx context.Context, q queryer) (statistics map[launchable.Identity]Statistics, err error) {
 	rows, err := q.QueryContext(ctx, `SELECT provider_id,item_id,launch_count,last_success_ms,
 		frecency_score,frecency_reference_ms,typeof(provider_id),typeof(item_id),typeof(launch_count),
 		typeof(last_success_ms),typeof(frecency_score),typeof(frecency_reference_ms) FROM launch_usage`)
@@ -165,7 +165,7 @@ func (s *Store) Load(ctx context.Context) (map[launchable.Identity]Statistics, e
 	if s.closed {
 		return nil, ErrClosed
 	}
-	values, err := loadV9(ctx, s.db)
+	values, err := loadStatistics(ctx, s.db)
 	if err != nil {
 		return nil, fmt.Errorf("load history: %w", err)
 	}

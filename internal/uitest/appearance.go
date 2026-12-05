@@ -23,12 +23,11 @@ func AppearanceFixture(t *testing.T) (appearance.Environment, *theme.Catalog, *d
 		t.Fatal(err)
 	}
 	env := appearance.Environment{
-		ConfigHome: filepath.Join(root, "config"),
-		DataHome:   filepath.Join(root, "data"),
-		StateHome:  filepath.Join(root, "state"),
-		Home:       filepath.Join(root, "home"),
+		DataHome:  filepath.Join(root, "data"),
+		StateHome: filepath.Join(root, "state"),
+		Home:      filepath.Join(root, "home"),
 	}
-	for _, directory := range []string{env.ConfigHome, env.DataHome, env.StateHome, env.Home} {
+	for _, directory := range []string{env.DataHome, env.StateHome, env.Home} {
 		if err := os.Mkdir(directory, 0o700); err != nil {
 			t.Fatal(err)
 		}

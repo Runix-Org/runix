@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/datadb"
 	"runix/internal/preferences"
 )
 
@@ -22,8 +22,8 @@ type currencyServiceSuite struct{ suite.Suite }
 func TestCurrencyServiceSuite(t *testing.T) { suite.Run(t, new(currencyServiceSuite)) }
 
 func (s *currencyServiceSuite) TestDefaultPolicyDoesNotStartAutomaticRefresh() {
-	store := preferences.New(s.T().TempDir())
-	service, err := NewCurrencyService(Shared(), store, CurrencyOptions{})
+	store := currencyPolicyFixture(s.T(), s.T().TempDir())
+	service, err := NewCurrencyService(Shared(), store, store, CurrencyOptions{})
 	s.Require().NoError(err)
 	defer service.Close()
 	s.Equal(CurrencyOff, service.State().Interval)
@@ -34,13 +34,13 @@ func (s *currencyServiceSuite) TestDefaultPolicyDoesNotStartAutomaticRefresh() {
 }
 
 func (s *currencyServiceSuite) TestUnknownPolicyFailsClosed() {
-	store := preferences.New(s.T().TempDir())
+	store := currencyPolicyFixture(s.T(), s.T().TempDir())
 	s.Require().NoError(store.Update(func(values map[string]json.RawMessage) error {
 		values[currencyPolicyKey] = json.RawMessage(`"daily"`)
 		values["unrelated"] = json.RawMessage(`true`)
 		return nil
 	}))
-	service, err := NewCurrencyService(Shared(), store, CurrencyOptions{})
+	service, err := NewCurrencyService(Shared(), store, store, CurrencyOptions{})
 	s.Error(err)
 	s.Require().NotNil(service)
 	defer service.Close()
@@ -52,9 +52,11 @@ func (s *currencyServiceSuite) TestUnknownPolicyFailsClosed() {
 
 func (s *currencyServiceSuite) TestPerSourceInitialTimestampFreshness() {
 	now := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
-	service, err := NewCurrencyService(Shared(), preferences.New(s.T().TempDir()), CurrencyOptions{
-		Now: func() time.Time { return now },
-	})
+	service, err := NewCurrencyService(
+		Shared(), currencyPolicyFixture(s.T(), s.T().TempDir()),
+		currencyMetadataFixture(s.T(), s.T().TempDir()), CurrencyOptions{
+			Now: func() time.Time { return now },
+		})
 	s.Require().NoError(err)
 	defer service.Close()
 	result := service.StateForSources([]CurrencySource{
@@ -80,21 +82,27 @@ func (s *currencyServiceSuite) TestPerSourceInitialTimestampFreshness() {
 
 func (s *currencyServiceSuite) TestPersistedMetadataKeepsCheckAndQuoteDatesSeparate() {
 	root := s.T().TempDir()
-	store := preferences.New(root)
+	policyStore := currencyPolicyFixture(s.T(), root)
+	metadataStore := currencyMetadataFixture(s.T(), root)
 	checked := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
 	quoted := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
 	saved, err := json.Marshal(currencyMetadataRecord{
 		Sources: map[string]currencyMetadata{"1": {CheckedAt: checked, QuoteTime: quoted}},
 	})
 	s.Require().NoError(err)
-	s.Require().NoError(store.Update(func(values map[string]json.RawMessage) error {
+	s.Require().NoError(policyStore.Update(func(values map[string]json.RawMessage) error {
 		values[currencyPolicyKey] = json.RawMessage("0")
+		return nil
+	}))
+	s.Require().NoError(metadataStore.Update(func(values map[string]json.RawMessage) error {
 		values[currencyMetadataKey] = saved
 		values["other"] = json.RawMessage(`"kept"`)
 		return nil
 	}))
 	now := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
-	service, err := NewCurrencyService(Shared(), store, CurrencyOptions{Now: func() time.Time { return now }})
+	service, err := NewCurrencyService(Shared(), policyStore, metadataStore, CurrencyOptions{
+		Now: func() time.Time { return now },
+	})
 	s.Require().NoError(err)
 	defer service.Close()
 	freshness := service.StateForSources([]CurrencySource{{Index: 1}, {Index: 2}})
@@ -103,9 +111,12 @@ func (s *currencyServiceSuite) TestPersistedMetadataKeepsCheckAndQuoteDatesSepar
 	s.Equal(checked, freshness[0].CheckedAt)
 	s.Equal(quoted, freshness[0].QuoteTime)
 	s.False(freshness[1].Fresh)
-	values, readErr := store.Read()
+	values, readErr := metadataStore.Read()
 	s.Require().NoError(readErr)
 	s.Equal(json.RawMessage(`"kept"`), values["other"])
+	policyValues, readErr := policyStore.Read()
+	s.Require().NoError(readErr)
+	s.NotContains(policyValues, currencyMetadataKey)
 }
 
 func (s *currencyServiceSuite) TestIntervalValuesAreClosedSet() {
@@ -139,11 +150,13 @@ func (s *currencyServiceSuite) fixture(
 	for i := range sources {
 		sources[i].URL = server.URL + "/" + fmt.Sprint(sources[i].Index)
 	}
-	service, err := NewCurrencyService(&Runtime{}, preferences.New(s.T().TempDir()), CurrencyOptions{
-		Client: server.Client(), Now: func() time.Time { return *now }, After: tick,
-		sources: func() ([]RateSource, error) { return append([]RateSource(nil), sources...), nil },
-		commit:  commit,
-	})
+	service, err := NewCurrencyService(
+		&Runtime{}, currencyPolicyFixture(s.T(), s.T().TempDir()),
+		currencyMetadataFixture(s.T(), s.T().TempDir()), CurrencyOptions{
+			Client: server.Client(), Now: func() time.Time { return *now }, After: tick,
+			sources: func() ([]RateSource, error) { return append([]RateSource(nil), sources...), nil },
+			commit:  commit,
+		})
 	s.Require().NoError(err)
 	return service, server, requests
 }
@@ -188,7 +201,7 @@ func (s *currencyServiceSuite) TestRestartRefreshesDespiteFailedAttemptCooldown(
 	s.Equal(int32(1), requests.Load())
 	service.Close()
 
-	restarted, err := NewCurrencyService(&Runtime{}, service.store, CurrencyOptions{
+	restarted, err := NewCurrencyService(&Runtime{}, service.policyStore, service.metadataStore, CurrencyOptions{
 		Now: func() time.Time { return now }, After: timer.after, Client: server.Client(),
 		sources: func() ([]RateSource, error) { return []RateSource{{Index: 1, URL: server.URL + "/1"}}, nil },
 		commit:  func(context.Context, []RateDownload) ([]RateCommit, error) { return nil, nil },
@@ -222,11 +235,11 @@ func (s *currencyServiceSuite) TestEnabledStartupRefreshesRecentNativeData() {
 			return []RateCommit{{Index: downloads[0].Source.Index, QuoteTime: now.Add(-time.Minute)}}, nil
 		})
 	defer server.Close()
-	s.Require().NoError(service.store.Update(func(values map[string]json.RawMessage) error {
+	s.Require().NoError(service.policyStore.Update(func(values map[string]json.RawMessage) error {
 		values[currencyPolicyKey] = json.RawMessage(fmt.Sprint(int64(Currency1Hour)))
 		return nil
 	}))
-	started, err := NewCurrencyService(&Runtime{}, service.store, CurrencyOptions{
+	started, err := NewCurrencyService(&Runtime{}, service.policyStore, service.metadataStore, CurrencyOptions{
 		Client: server.Client(), Now: func() time.Time { return now }, After: timer.after,
 		sources: service.sources, commit: service.commit,
 	})
@@ -320,12 +333,14 @@ func (s *currencyServiceSuite) TestCloseCancelsAndJoinsManualDownload() {
 		close(started)
 		<-r.Context().Done()
 	}))
-	service, err := NewCurrencyService(&Runtime{}, preferences.New(s.T().TempDir()), CurrencyOptions{
-		Client: server.Client(), Now: func() time.Time { return now },
-		sources: func() ([]RateSource, error) { return []RateSource{{Index: 1, URL: server.URL}}, nil },
-		commit:  func(context.Context, []RateDownload) ([]RateCommit, error) { return nil, nil },
-		OnError: func(error) { notifications.Add(1) },
-	})
+	service, err := NewCurrencyService(
+		&Runtime{}, currencyPolicyFixture(s.T(), s.T().TempDir()),
+		currencyMetadataFixture(s.T(), s.T().TempDir()), CurrencyOptions{
+			Client: server.Client(), Now: func() time.Time { return now },
+			sources: func() ([]RateSource, error) { return []RateSource{{Index: 1, URL: server.URL}}, nil },
+			commit:  func(context.Context, []RateDownload) ([]RateCommit, error) { return nil, nil },
+			OnError: func(error) { notifications.Add(1) },
+		})
 	s.Require().NoError(err)
 	finished := make(chan error, 1)
 	go func() { finished <- service.Refresh(context.Background()) }()
@@ -347,19 +362,18 @@ func (s *currencyServiceSuite) TestCloseCancelsAndJoinsManualDownload() {
 
 func (s *currencyServiceSuite) TestPolicySaveFailureKeepsPreviousPolicy() {
 	root := s.T().TempDir()
-	store := preferences.New(root)
+	owner, err := datadb.Open(context.Background(), datadb.Environment{DataHome: filepath.Join(root, "DATA")})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = owner.Close(context.Background()) })
+	store := preferences.NewDatabase(owner)
 	s.Require().NoError(store.Update(func(values map[string]json.RawMessage) error {
 		values["other"] = json.RawMessage(`true`)
 		return nil
 	}))
-	service, err := NewCurrencyService(&Runtime{}, store, CurrencyOptions{})
+	service, err := NewCurrencyService(&Runtime{}, store, store, CurrencyOptions{})
 	s.Require().NoError(err)
 	defer service.Close()
-	config := filepath.Join(root, "runix", "config.json")
-	other := filepath.Join(root, "other.json")
-	s.Require().NoError(os.WriteFile(other, []byte(`{}`), 0o600))
-	s.Require().NoError(os.Remove(config))
-	s.Require().NoError(os.Symlink(other, config))
+	s.Require().NoError(owner.Close(context.Background()))
 	s.Error(service.SetInterval(Currency1Hour))
 	s.Equal(CurrencyOff, service.State().Interval)
 }
@@ -377,7 +391,9 @@ func (s *currencyServiceSuite) TestOnChangeRunsOutsideLockForPolicyAndFailureTra
 		sources: func() ([]RateSource, error) { return nil, errors.New("fixture source failure") },
 	}
 	var err error
-	service, err = NewCurrencyService(&Runtime{}, preferences.New(s.T().TempDir()), options)
+	service, err = NewCurrencyService(
+		&Runtime{}, currencyPolicyFixture(s.T(), s.T().TempDir()),
+		currencyMetadataFixture(s.T(), s.T().TempDir()), options)
 	s.Require().NoError(err)
 	defer service.Close()
 	before := changes.Load()
@@ -400,7 +416,9 @@ func (s *currencyServiceSuite) TestEveryFailedAttemptReportsWithoutGUIStateDeliv
 		},
 	}
 	var err error
-	service, err = NewCurrencyService(&Runtime{}, preferences.New(s.T().TempDir()), options)
+	service, err = NewCurrencyService(
+		&Runtime{}, currencyPolicyFixture(s.T(), s.T().TempDir()),
+		currencyMetadataFixture(s.T(), s.T().TempDir()), options)
 	s.Require().NoError(err)
 	defer service.Close()
 	s.Error(service.refresh(context.Background(), false))

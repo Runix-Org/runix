@@ -335,7 +335,7 @@ func (c *Controller) completeReconfigured(request pendingRequest, completion Com
 		c.fail("The shortcut binding was lost while changing its trigger.")
 		return c.view()
 	}
-	if stale || request.ctx.Err() != nil || c.suspended || !c.unchangedFile() {
+	if stale || request.ctx.Err() != nil || c.suspended || !c.unchangedStore() {
 		compensate("The shortcut changed, but its saved assignment is no longer current.")
 		return c.view()
 	}
@@ -346,6 +346,10 @@ func (c *Controller) completeReconfigured(request pendingRequest, completion Com
 	}
 	committed, err := c.save(proposed)
 	if !committed {
+		if c.invalid {
+			c.fail("Could not confirm saved shortcut assignments. The active binding was disabled: " + err.Error())
+			return c.view()
+		}
 		if err == nil {
 			err = errors.New("assignment was not committed")
 		}
@@ -353,7 +357,7 @@ func (c *Controller) completeReconfigured(request pendingRequest, completion Com
 		return c.view()
 	}
 	if c.invalid {
-		compensate("The saved shortcut changed unexpectedly; restoring the previous trigger.")
+		c.fail("Could not confirm saved shortcut assignments. The active binding was disabled.")
 		return c.view()
 	}
 	runtime.effective = request.a.Preferred
@@ -462,7 +466,7 @@ func (c *Controller) Complete(completion Completion) UISnapshot {
 		c.failed(request, errors.New("the backend did not confirm an active shortcut"))
 		return c.view()
 	}
-	if !c.unchangedFile() {
+	if !c.unchangedStore() {
 		binding.Close()
 		return c.view()
 	}
@@ -524,7 +528,7 @@ func (c *Controller) completeSystem(request pendingRequest, completion Completio
 		c.state(request.a).lastResult = ResultRegistered
 		return
 	}
-	if !c.unchangedFile() {
+	if !c.unchangedStore() {
 		return
 	}
 	if request.action == "apply" {

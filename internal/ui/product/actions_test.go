@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/appsettings"
 	"runix/internal/datadb"
 	"runix/internal/shortcuts"
 	"runix/internal/uiscale"
@@ -42,6 +43,11 @@ func (s *actionsSuite) TestRootDispatchPreservesInputPriority() {
 	})
 	s.Require().NoError(err)
 	s.Require().NoError(owner.Close(ctx))
+	storage, err := appsettings.Open(ctx, appsettings.Environment{
+		DataHome: filepath.Join(root, "DATA"), StateHome: filepath.Join(root, "STATE"), Home: root,
+	})
+	s.Require().NoError(err)
+	defer func() { s.NoError(storage.Close(ctx)) }()
 	// Run the real product composition. This in-window driver has no production hook,
 	// fake provider or duplicate implementation of the dispatch/guard policy.
 	original := document
@@ -50,10 +56,11 @@ func (s *actionsSuite) TestRootDispatchPreservesInputPriority() {
 	driver := strings.ReplaceAll(actionsDriver, "MISSING_THEME_FIXTURE", filepath.Join(root, "missing-theme.json"))
 	document = append(append([]byte(nil), body[:len(body)-1]...), []byte(driver)...)
 	err = Run([]string{"actions-test", "-platform", "offscreen"}, Options{
+		Storage:          storage,
 		ActivationSocket: filepath.Join(root, "activation.sock"),
 		Scale: ScaleOptions{
 			Percent: 100, EffectivePercent: 100,
-			Save: func(percent int) error { return uiscale.Save(filepath.Join(root, "CONFIG"), percent) },
+			Save: func(percent int) error { return uiscale.Save(storage.Durable, percent) },
 		},
 	})
 	s.Require().NoError(err, "the QML driver asserts rejected dispatch and unchanged context before quitting")

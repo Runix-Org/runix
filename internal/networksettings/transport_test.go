@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"runix/internal/preferences"
 )
 
 func (s *settingsSuite) TestHTTPProxyCONNECTAndErrorRedaction() {
@@ -36,7 +35,7 @@ func (s *settingsSuite) TestHTTPProxyCONNECTAndErrorRedaction() {
 	}))
 	defer proxy.Close()
 	secrets := &memorySecrets{}
-	m, e := newManager(preferences.New(t.TempDir()), secrets)
+	m, e := newManager(testPreferences(t), secrets)
 	require.NoError(t, e)
 	defer m.Close()
 	require.NoError(t, m.Save(context.Background(),
@@ -150,7 +149,7 @@ func (s *settingsSuite) TestHTTPSProxyUsesVerifiedTLS() {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer proxy.Close()
-	m, err := newManager(preferences.New(s.T().TempDir()), &memorySecrets{})
+	m, err := newManager(testPreferences(s.T()), &memorySecrets{})
 	s.Require().NoError(err)
 	defer m.Close()
 	s.Require().NoError(m.Save(context.Background(), Config{Mode: "custom", URL: proxy.URL}, "", false))

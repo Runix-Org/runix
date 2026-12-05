@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"runix/internal/preferences"
 )
 
 func (s *settingsSuite) TestRestartLoadsSecretOnFirstRequest() {
@@ -20,7 +19,7 @@ func (s *settingsSuite) TestRestartLoadsSecretOnFirstRequest() {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer proxy.Close()
-	store := preferences.New(t.TempDir())
+	store := testPreferences(t)
 	secrets := &memorySecrets{}
 	original, e := newManager(store, secrets)
 	require.NoError(t, e)
@@ -68,7 +67,7 @@ func (s *settingsSuite) TestSOCKS5ResolvesLocallyAndBypassesPrivateDestination()
 
 func (s *settingsSuite) TestCustomProxyURLNeverStoresAuthInConfig() {
 	t := s.T()
-	store := preferences.New(t.TempDir())
+	store := testPreferences(t)
 	secrets := &memorySecrets{}
 	m, e := newManager(store, secrets)
 	require.NoError(t, e)

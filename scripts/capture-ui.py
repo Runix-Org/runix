@@ -15,6 +15,7 @@ sys.dont_write_bytecode = True
 
 from wayland_pointer import Pointer
 from native_capture import NativeWindow, command, wait_for, write_json
+from current_product_fixture import initialize_product_settings
 
 
 THEMES = {
@@ -152,15 +153,10 @@ def capture(args):
         env.update(XDG_DATA_DIRS=str(empty), QT_QPA_PLATFORM="wayland", QT_QUICK_BACKEND="software",
                    QT_SCALE_FACTOR="1")
         env.pop("QT_SCREEN_SCALE_FACTORS", None)
-        config = root / "config"
-        (config / "runix").mkdir()
         identity, appearance = THEMES[args.theme]
         if identity is None:
-            identity = fixture(config, args.theme)
-        preferences = dict(mode=appearance, light_id="ikupenov/sonoma-light.json",
-                           dark_id="ikupenov/sonoma-dark.json", improve_contrast=args.correction == "on")
-        preferences[appearance + "_id"] = identity
-        write_json(config / "runix/config.json", dict(appearance=preferences))
+            identity = fixture(root / "data", args.theme)
+        initialize_product_settings(binary, root, env, appearance, identity, extra_args=())
         endpoint = root / "debug.sock"
         with (output / "lab.log").open("w") as log:
             process = subprocess.Popen([str(binary), "--hyprland-window", "--debug-socket", str(endpoint),
@@ -173,7 +169,10 @@ def capture(args):
                 command("hyprctl", "dispatch", "hl.dsp.focus({window="
                         + json.dumps("pid:" + str(process.pid)) + "})")
                 wait_for(lambda: endpoint.exists() and lab.ready(), "the focused native laboratory window")
-                lab.frame()
+                lab.action("appearance-" + appearance, "select", identity)
+                lab.action("appearance-mode", "select", appearance)
+                if args.correction == "on":
+                    lab.action("appearance-contrast")
                 status = lab.controls()["appearance-status"]["model"]
                 if status["active_id"] != identity or status["error"]:
                     raise RuntimeError("The requested theme was not applied")

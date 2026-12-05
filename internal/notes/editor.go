@@ -372,6 +372,13 @@ func (s *Session) ReadMedia(ctx context.Context, id string) ([]byte, func(), err
 	if err := s.admissionLocked(); err != nil {
 		return nil, nil, err
 	}
+	if pending, ok := s.pending[id]; ok {
+		payload, err := pending.Staged.Bytes()
+		if err != nil {
+			return nil, nil, err
+		}
+		return payload, func() {}, nil
+	}
 	payload, release, err := e.store.media.Read(ctx, s.note.ID, id)
 	if err != nil {
 		return nil, nil, err

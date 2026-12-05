@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"runix/internal/networksettings"
-	"runix/internal/preferences"
 )
 
 func (s *bingAdapterSuite) TestCommittedProxyChangesApplyWithoutDirectFallback() {
@@ -24,7 +23,7 @@ func (s *bingAdapterSuite) TestCommittedProxyChangesApplyWithoutDirectFallback()
 	first, second := proxy(&firstCalls), proxy(&secondCalls)
 	defer first.Close()
 	defer second.Close()
-	manager, err := networksettings.New(preferences.New(s.T().TempDir()))
+	manager, err := networksettings.New(networkPreferences(s.T()))
 	s.Require().NoError(err)
 	defer manager.Close()
 	s.Require().NoError(manager.Save(s.T().Context(),

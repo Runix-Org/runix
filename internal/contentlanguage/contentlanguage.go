@@ -86,12 +86,12 @@ func Validate(code string) error {
 }
 
 // Load reads the saved preference; invalid values use English and return actionable feedback.
-func Load(root string) (string, error) {
-	values, err := preferences.New(root).Read()
+func Load(values preferences.Values) (string, error) {
+	settings, err := values.Read()
 	if err != nil {
 		return Default, fmt.Errorf("cannot read content language preference: %w", err)
 	}
-	raw, ok := values[key]
+	raw, ok := settings[key]
 	if !ok {
 		return Default, nil
 	}
@@ -106,26 +106,25 @@ func Load(root string) (string, error) {
 }
 
 // Save changes only the content-language key in the shared preferences transaction.
-func Save(root, code string) error {
+func Save(values preferences.Values, code string) error {
 	if err := Validate(code); err != nil {
 		return err
 	}
-	store := preferences.New(root)
-	values, err := store.Read()
+	current, err := values.Read()
 	if err != nil {
 		return err
 	}
-	if raw, ok := values[key]; ok {
-		var current string
-		if json.Unmarshal(raw, &current) == nil && Validate(current) == nil && current == code {
+	if raw, ok := current[key]; ok {
+		var currentCode string
+		if json.Unmarshal(raw, &currentCode) == nil && Validate(currentCode) == nil && currentCode == code {
 			return nil
 		}
 	} else if code == Default {
 		return nil
 	}
-	return store.Update(func(values map[string]json.RawMessage) error {
+	return values.Update(func(settings map[string]json.RawMessage) error {
 		encoded, _ := json.Marshal(code)
-		values[key] = encoded
+		settings[key] = encoded
 		return nil
 	})
 }
@@ -144,7 +143,7 @@ type Snapshot struct {
 type Controller struct {
 	mu        sync.Mutex
 	saveMu    sync.Mutex
-	root      string
+	values    preferences.Values
 	committed string
 	effective string
 	errText   string
@@ -152,10 +151,10 @@ type Controller struct {
 	busy      bool
 }
 
-func New(root string) *Controller {
-	committed, err := Load(root)
+func New(values preferences.Values) *Controller {
+	committed, err := Load(values)
 	return &Controller{
-		root: root, committed: committed, effective: committed, errText: errorText(err), invalid: err != nil,
+		values: values, committed: committed, effective: committed, errText: errorText(err), invalid: err != nil,
 	}
 }
 
@@ -190,7 +189,7 @@ func (c *Controller) Save(code string) error {
 	c.busy = true
 	c.errText = ""
 	c.mu.Unlock()
-	err := Save(c.root, code)
+	err := Save(c.values, code)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.busy = false

@@ -1,13 +1,16 @@
 package product
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
 	"runix/internal/calculator"
+	"runix/internal/datadb"
 	"runix/internal/notifications"
 	"runix/internal/preferences"
+	"runix/internal/usage"
 )
 
 type currencyFeedbackSuite struct{ suite.Suite }
@@ -73,10 +76,19 @@ func (s *currencyFeedbackSuite) TestOneHistoryEntryThroughStagesAndTerminalOutco
 func (s *currencyFeedbackSuite) TestShutdownLeavesProgressAndRejectsRetryAfterClose() {
 	publisher := notifications.New()
 	defer publisher.Close()
-	currency, err := calculator.NewCurrencyService(&calculator.Runtime{}, preferences.New(s.T().TempDir()),
-		calculator.CurrencyOptions{})
+	ctx := context.Background()
+	data, err := datadb.Open(ctx, datadb.Environment{DataHome: s.T().TempDir()})
 	s.Require().NoError(err)
-	defer currency.Close()
+	state, err := usage.Open(ctx, usage.Environment{StateHome: s.T().TempDir()})
+	s.Require().NoError(err)
+	currency, err := calculator.NewCurrencyService(&calculator.Runtime{}, preferences.NewDatabase(data),
+		preferences.NewDatabase(state), calculator.CurrencyOptions{})
+	s.Require().NoError(err)
+	defer func() {
+		currency.Close()
+		s.NoError(state.Close(context.Background()))
+		s.NoError(data.Close(context.Background()))
+	}()
 	feedback := currencyFeedback{
 		publisher: publisher, currency: currency, runtime: &calculator.Runtime{}, operations: make(map[uint64]uint64),
 	}

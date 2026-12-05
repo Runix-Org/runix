@@ -3,11 +3,7 @@ package hotkeysettings
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
-
-	"runix/internal/waylandhotkey"
 )
 
 type (
@@ -47,9 +43,9 @@ func (b *controlledSystem) Reconcile(ctx context.Context, assignments []Assignme
 
 func systemController(t *testing.T) (*Controller, *controlledSystem) {
 	t.Helper()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	values := testValues(t)
 	backend := &controlledSystem{calls: make(chan systemCall, 8), events: make(chan Event)}
-	controller := NewController(backend)
+	controller := NewController(backend, values)
 	t.Cleanup(controller.Close)
 	controller.refresh()
 	return controller, backend
@@ -59,9 +55,8 @@ func (s *controllerSuite) TestSystemPartialResultsPreserveIntentAndRequireActiva
 	c, backend := systemController(s.T())
 	toggle := assigned("toggle", "", "", 'p')
 	command := assigned("command", "runix", "translate", 't')
-	_, err := c.store.saveAll([]Assignment{toggle, command})
-	s.Require().NoError(err)
-	c.observedFile = false
+	seedAssignments(s.T(), c, []Assignment{toggle, command})
+	c.observedStore = false
 	c.refresh()
 	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
 	c.Run(context.Background(), UICommand{Action: "check"})
@@ -103,9 +98,8 @@ func (s *controllerSuite) TestSystemPartialResultsPreserveIntentAndRequireActiva
 func (s *controllerSuite) TestCancelledSystemSetupPersistsGateAcrossRestart() {
 	c, backend := systemController(s.T())
 	assignment := assigned("toggle", "", "", 'p')
-	_, err := c.store.saveAll([]Assignment{assignment})
-	s.Require().NoError(err)
-	c.observedFile = false
+	seedAssignments(s.T(), c, []Assignment{assignment})
+	c.observedStore = false
 	c.refresh()
 	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
 	c.Run(context.Background(), UICommand{Action: "check"})
@@ -116,7 +110,7 @@ func (s *controllerSuite) TestCancelledSystemSetupPersistsGateAcrossRestart() {
 	s.Require().NoError(err)
 	s.Equal(string(ResultCancelled), saved[0].RetryReason)
 	replacement := &controlledSystem{calls: make(chan systemCall, 8), events: make(chan Event)}
-	restarted := NewController(replacement)
+	restarted := NewController(replacement, c.preferences)
 	s.T().Cleanup(restarted.Close)
 	actual = restarted.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
 	s.False(actual.Pending)
@@ -137,14 +131,13 @@ func (s *controllerSuite) TestCancelledSystemSetupPersistsGateAcrossRestart() {
 func (s *controllerSuite) TestFailedConsentGateWriteSuppressesAutomaticRetryInProcess() {
 	c, backend := systemController(s.T())
 	assignment := assigned("toggle", "", "", 'p')
-	_, err := c.store.saveAll([]Assignment{assignment})
-	s.Require().NoError(err)
-	c.observedFile = false
+	seedAssignments(s.T(), c, []Assignment{assignment})
+	c.observedStore = false
 	c.refresh()
 	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
 	c.Run(context.Background(), UICommand{Action: "check"})
 	<-backend.calls
-	c.store.write = func(string, []byte) (bool, error) { return false, errors.New("disk full") }
+	c.store.values = updateFault{Values: c.store.values, err: errors.New("disk full")}
 	actual := c.Run(context.Background(), UICommand{Action: "cancel"})
 	completePending(c, actual)
 	s.Contains(actual.Error, "retry requirement")
@@ -162,9 +155,8 @@ func (s *controllerSuite) TestFailedConsentGateWriteSuppressesAutomaticRetryInPr
 func (s *controllerSuite) TestSystemSetupRevocationPersistsExplicitRetryGate() {
 	c, backend := systemController(s.T())
 	assignment := assigned("toggle", "", "", 'p')
-	_, err := c.store.saveAll([]Assignment{assignment})
-	s.Require().NoError(err)
-	c.observedFile = false
+	seedAssignments(s.T(), c, []Assignment{assignment})
+	c.observedStore = false
 	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
 	c.Run(context.Background(), UICommand{Action: "check"})
 	call := <-backend.calls
@@ -178,7 +170,7 @@ func (s *controllerSuite) TestSystemSetupRevocationPersistsExplicitRetryGate() {
 	s.Require().NoError(err)
 	s.Require().Len(saved, 1)
 	s.Equal(string(ResultRevoked), saved[0].RetryReason)
-	restarted := NewController(backend)
+	restarted := NewController(backend, c.preferences)
 	s.T().Cleanup(restarted.Close)
 	s.False(restarted.Run(context.Background(), UICommand{Action: "startup", Hidden: true}).Pending)
 	s.Empty(backend.calls)
@@ -212,9 +204,9 @@ func (b *controlledApplication) Request(ctx context.Context, assignment Assignme
 
 func applicationController(t *testing.T) (*Controller, *controlledApplication) {
 	t.Helper()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	values := testValues(t)
 	backend := &controlledApplication{calls: make(chan applicationCall, 8), events: make(chan Event)}
-	controller := NewController(backend)
+	controller := NewController(backend, values)
 	t.Cleanup(controller.Close)
 	controller.refresh()
 	return controller, backend
@@ -223,9 +215,8 @@ func applicationController(t *testing.T) (*Controller, *controlledApplication) {
 func (s *controllerSuite) TestDisableWhileRequestPendingClosesLateBinding() {
 	c, backend := applicationController(s.T())
 	assignment := assigned("toggle", "", "", 'p')
-	_, err := c.store.saveAll([]Assignment{assignment})
-	s.Require().NoError(err)
-	c.observedFile = false
+	seedAssignments(s.T(), c, []Assignment{assignment})
+	c.observedStore = false
 	c.refresh()
 	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
 	call := <-backend.calls
@@ -244,9 +235,8 @@ func (s *controllerSuite) TestDisableWhileRequestPendingClosesLateBinding() {
 func (s *controllerSuite) TestIndependentTargetCompletionSurvivesConcurrentIntentChange() {
 	c, backend := applicationController(s.T())
 	toggle := assigned("toggle", "", "", 'p')
-	_, err := c.store.saveAll([]Assignment{toggle})
-	s.Require().NoError(err)
-	c.observedFile = false
+	seedAssignments(s.T(), c, []Assignment{toggle})
+	c.observedStore = false
 	c.refresh()
 	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
 	first := <-backend.calls
@@ -307,25 +297,4 @@ func (s *controllerSuite) TestDisableTerminatesHeldActivationAndInvalidatesQueue
 	s.False(guards[1]())
 	c.Observe(context.Background(), event)
 	s.Len(phases, 2)
-}
-
-func (s *controllerSuite) TestMigrationFailureBlocksOrdinarySavesWithoutRetryingMigration() {
-	c, _ := newTestController(s.T())
-	s.Require().NoError(os.MkdirAll(filepath.Dir(c.store.path), 0o700))
-	original := []byte(`{"version":3,"assignments":[{"action":"toggle","keysym":112,"modifiers":8}]}`)
-	s.Require().NoError(os.WriteFile(c.store.path, original, 0o600))
-	writes := 0
-	c.store.writeExpected = func(string, []byte, *[32]byte) (bool, error) {
-		writes++
-		return false, errors.New("disk full")
-	}
-	c.refresh()
-	s.True(c.view().RepairRequired)
-	c.Run(context.Background(), UICommand{Action: "candidate", Combination: waylandhotkey.Combination{Keysym: 'q'}})
-	actual := c.Run(context.Background(), UICommand{Action: "apply"})
-	s.False(actual.Completed)
-	s.Equal(1, writes)
-	preserved, err := os.ReadFile(c.store.path)
-	s.Require().NoError(err)
-	s.Equal(original, preserved)
 }

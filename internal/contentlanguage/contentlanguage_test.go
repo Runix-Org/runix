@@ -2,13 +2,10 @@ package contentlanguage
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
-	"runix/internal/preferences"
 )
 
 type contentLanguageSuite struct{ suite.Suite }
@@ -18,20 +15,22 @@ func TestContentLanguageSuite(t *testing.T) { suite.Run(t, new(contentLanguageSu
 func (s *contentLanguageSuite) TestAbsentPreferenceDefaultsWithoutWritingFreshOrExistingConfig() {
 	for _, existing := range []bool{false, true} {
 		root := s.T().TempDir()
-		config := filepath.Join(root, "runix", "config.json")
+		values := testPreferences(s.T(), root)
 		if existing {
-			s.Require().NoError(os.MkdirAll(filepath.Dir(config), 0o700))
-			s.Require().NoError(os.WriteFile(config, []byte(`{"other":true}`), 0o600))
+			s.Require().NoError(values.Update(func(settings map[string]json.RawMessage) error {
+				settings["other"] = json.RawMessage(`true`)
+				return nil
+			}))
 		}
-		controller := New(root)
+		controller := New(values)
 		s.Equal(Default, controller.Snapshot().Committed)
 		s.NoError(controller.Save(Default))
+		settings, err := values.Read()
+		s.Require().NoError(err)
 		if existing {
-			data, err := os.ReadFile(config)
-			s.Require().NoError(err)
-			s.JSONEq(`{"other":true}`, string(data))
+			s.Equal(`true`, string(settings["other"]))
 		} else {
-			s.NoFileExists(config)
+			s.Empty(settings)
 		}
 	}
 }
@@ -57,32 +56,34 @@ func (s *contentLanguageSuite) TestCatalogPinnedDeduplicatedAndSearchable() {
 
 func (s *contentLanguageSuite) TestInvalidSavedValueFallsBackAndIsNotReplacedUntilActivation() {
 	root := s.T().TempDir()
-	s.Require().NoError(preferences.New(root).Update(func(values map[string]json.RawMessage) error {
+	values := testPreferences(s.T(), root)
+	s.Require().NoError(values.Update(func(values map[string]json.RawMessage) error {
 		values[key] = json.RawMessage(`"unsupported"`)
 		return nil
 	}))
-	controller := New(root)
+	controller := New(values)
 	state := controller.Snapshot()
 	s.Equal(Default, state.Committed)
 	s.True(state.Invalid)
 	s.NotEmpty(state.Error)
-	values, err := preferences.New(root).Read()
+	settings, err := values.Read()
 	s.Require().NoError(err)
-	s.Equal(`"unsupported"`, string(values[key]))
+	s.Equal(`"unsupported"`, string(settings[key]))
 	s.NoError(controller.Save("ru"))
-	values, err = preferences.New(root).Read()
+	settings, err = values.Read()
 	s.Require().NoError(err)
-	s.Equal(`"ru"`, string(values[key]))
+	s.Equal(`"ru"`, string(settings[key]))
 	s.False(controller.Snapshot().Invalid)
 }
 
 func (s *contentLanguageSuite) TestSavePreservesUnknownKeysAndPendingCanRevert() {
 	root := s.T().TempDir()
-	s.Require().NoError(preferences.New(root).Update(func(values map[string]json.RawMessage) error {
+	valuesStore := testPreferences(s.T(), root)
+	s.Require().NoError(valuesStore.Update(func(values map[string]json.RawMessage) error {
 		values["unknown"] = json.RawMessage(`{"keep":true}`)
 		return nil
 	}))
-	controller := New(root)
+	controller := New(valuesStore)
 	s.NoError(controller.Save("de"))
 	state := controller.Snapshot()
 	s.Equal("de", state.Committed)
@@ -90,16 +91,14 @@ func (s *contentLanguageSuite) TestSavePreservesUnknownKeysAndPendingCanRevert()
 	s.True(state.RestartRequired)
 	s.NoError(controller.Save(Default))
 	s.False(controller.Snapshot().RestartRequired)
-	values, err := preferences.New(root).Read()
+	values, err := valuesStore.Read()
 	s.Require().NoError(err)
 	s.JSONEq(`{"keep":true}`, string(values["unknown"]))
 }
 
 func (s *contentLanguageSuite) TestFailedSaveRetainsConfirmedChoice() {
 	root := s.T().TempDir()
-	controller := New(root)
-	s.Require().NoError(os.MkdirAll(filepath.Join(root, "runix"), 0o700))
-	s.Require().NoError(os.WriteFile(filepath.Join(root, "runix", "config.json"), []byte("{broken"), 0o600))
+	controller := New(failingValues{Values: testPreferences(s.T(), root)})
 	err := controller.Save("de")
 	s.Error(err)
 	state := controller.Snapshot()

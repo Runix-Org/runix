@@ -15,6 +15,7 @@ from desktop_verification import DesktopState
 from native_capture import NativeWindow, command, wait_for, write_json
 from wayland_keyboard import Keyboard
 from wayland_pointer import Pointer
+from current_product_fixture import initialize_product_settings
 
 
 LIMITS = ["Software Qt Quick on native Wayland; not GPU evidence.",
@@ -129,7 +130,8 @@ class ProductSession:
                            checks=[dict(name=name, status="incomplete") for name in planned], captures=[],
                            requested_appearance=appearance, requested_theme="ikupenov/sonoma-" + appearance + ".json",
                            geometry=geometry, limits=LIMITS, visual_assessment="not_requested",
-                           semantic_setup=["Private XDG preferences, catalog and appearance seeded before startup.",
+                           semantic_setup=["Private XDG stores and catalog initialized by the product.",
+                                           "Saved appearance and onboarding settings are not overridden.",
                                            "Owned window focus and geometry set through compositor IPC."])
 
     def __enter__(self):
@@ -180,12 +182,9 @@ class ProductSession:
                    QT_SCALE_FACTOR="1", QT_SCALE_FACTOR_ROUNDING_POLICY="PassThrough")
         for key in ("QT_SCREEN_SCALE_FACTORS", "QT_AUTO_SCREEN_SCALE_FACTOR"):
             env.pop(key, None)
-        config = self.root / "config/runix"
-        config.mkdir(mode=0o700)
-        write_json(config / "config.json", dict(shortcut_onboarding_dismissed=True, appearance=dict(
-            mode=self.appearance, light_id="ikupenov/sonoma-light.json", dark_id="ikupenov/sonoma-dark.json",
-            improve_contrast=False)))
         self._fixtures()
+        initialize_product_settings(self.binary, self.root, env, self.appearance,
+                                    "ikupenov/sonoma-" + self.appearance + ".json")
         self.endpoint = self.root / "debug.sock"
         self.activation = self.root / "activation.sock"
         self.log = (self.output / "product.log").open("w")

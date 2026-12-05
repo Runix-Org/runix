@@ -1,12 +1,12 @@
 package uiscale
 
 import (
+	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/datadb"
 	"runix/internal/preferences"
 )
 
@@ -17,51 +17,58 @@ func TestScaleSuite(t *testing.T) { suite.Run(t, new(scaleSuite)) }
 func (s *scaleSuite) TestSaveReopenPreservesOtherOwners() {
 	root := s.T().TempDir()
 	original := json.RawMessage(`{"mode":"dark","future":{"enabled":true}}`)
-	s.Require().NoError(preferences.New(root).Update(func(values map[string]json.RawMessage) error {
+	s.Require().NoError(s.sqlPreferences(root).Update(func(values map[string]json.RawMessage) error {
 		values["appearance"] = original
 		values["shortcut_onboarding_dismissed"] = json.RawMessage("true")
 		return nil
 	}))
-	s.Require().NoError(Save(root, 125))
-	percent, saved, err := Load(root)
+	values := s.sqlPreferences(root)
+	s.Require().NoError(Save(values, 125))
+	percent, saved, err := Load(values)
 	s.Require().NoError(err)
 	s.Equal(125, percent)
 	s.True(saved)
-	values, err := preferences.New(root).Read()
+	settings, err := values.Read()
 	s.Require().NoError(err)
-	s.JSONEq(string(original), string(values["appearance"]))
-	s.Equal("true", string(values["shortcut_onboarding_dismissed"]))
+	s.JSONEq(string(original), string(settings["appearance"]))
+	s.Equal("true", string(settings["shortcut_onboarding_dismissed"]))
 }
 
 func (s *scaleSuite) TestInvalidChoiceDoesNotChangeSavedScale() {
 	root := s.T().TempDir()
-	s.Require().NoError(Save(root, 125))
+	values := s.sqlPreferences(root)
+	s.Require().NoError(Save(values, 125))
 	for _, invalid := range []int{0, 70, 76, 201, 205} {
-		s.Error(Save(root, invalid))
+		s.Error(Save(values, invalid))
 	}
-	percent, saved, err := Load(root)
+	percent, saved, err := Load(values)
 	s.Require().NoError(err)
 	s.Equal(125, percent)
 	s.True(saved)
 }
 
 func (s *scaleSuite) TestInvalidStoredDataIsNotReplaced() {
-	for _, original := range []string{
-		`{"interface_scale_percent":null}`, `{"interface_scale_percent":"125"}`,
-		`{"interface_scale_percent":126}`, `{"interface_scale_percent":125.5}`,
-		`{"interface_scale_percent":250}`, `{broken`,
-	} {
+	for _, original := range []string{`null`, `"125"`, `126`, `125.5`, `250`} {
 		s.Run(original, func() {
-			root := s.T().TempDir()
-			path := filepath.Join(root, "runix", "config.json")
-			s.Require().NoError(os.MkdirAll(filepath.Dir(path), 0o700))
-			s.Require().NoError(os.WriteFile(path, []byte(original), 0o600))
-			_, _, err := Load(root)
+			values := s.sqlPreferences(s.T().TempDir())
+			s.Require().NoError(values.Update(func(settings map[string]json.RawMessage) error {
+				settings[preferenceKey] = json.RawMessage(original)
+				return nil
+			}))
+			_, _, err := Load(values)
 			s.Error(err)
-			s.Error(Save(root, 150))
-			data, err := os.ReadFile(path)
+			s.Error(Save(values, 150))
+			settings, err := values.Read()
 			s.Require().NoError(err)
-			s.Equal(original, string(data))
+			s.Equal(original, string(settings[preferenceKey]))
 		})
 	}
+}
+
+func (s *scaleSuite) sqlPreferences(root string) *preferences.Database {
+	s.T().Helper()
+	data, err := datadb.Open(s.T().Context(), datadb.Environment{DataHome: root})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(data.Close(context.Background())) })
+	return preferences.NewDatabase(data)
 }

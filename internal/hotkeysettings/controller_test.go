@@ -2,13 +2,14 @@ package hotkeysettings
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/datadb"
+	"runix/internal/preferences"
 	"runix/internal/waylandhotkey"
 )
 
@@ -93,18 +94,87 @@ func (b *testBackend) Capabilities() Capabilities {
 
 func (b *testBackend) Events() <-chan Event { return b.events }
 
+func testValues(t *testing.T) preferences.Values {
+	t.Helper()
+	root := t.TempDir()
+	data, err := datadb.Open(context.Background(), datadb.Environment{DataHome: root, Home: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = data.Close(context.Background()) })
+	return preferences.NewDatabase(data)
+}
+
 func newTestController(t *testing.T) (*Controller, *testBackend) {
 	t.Helper()
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
-	backend := &testBackend{events: make(chan Event, 8)}
-	c := NewController(backend)
-	t.Cleanup(c.Close)
-	c.store = store{
-		path: filepath.Join(root, "runix", "hotkeys.json"), write: durableWrite, writeExpected: durableWriteExpected,
+	data, err := datadb.Open(context.Background(), datadb.Environment{DataHome: root, Home: root})
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = data.Close(context.Background()) })
+	values := preferences.NewDatabase(data)
+	backend := &testBackend{events: make(chan Event, 8)}
+	c := NewController(backend, values)
+	t.Cleanup(c.Close)
 	c.refresh()
 	return c, backend
+}
+
+type updateFault struct {
+	preferences.Values
+	err       error
+	after     bool
+	readErr   error
+	beforeUse func(map[string]json.RawMessage)
+	afterUse  func()
+}
+
+func (f updateFault) Read() (map[string]json.RawMessage, error) {
+	if f.readErr != nil {
+		return nil, f.readErr
+	}
+	return f.Values.Read()
+}
+
+func (f updateFault) Update(change func(map[string]json.RawMessage) error) error {
+	if f.beforeUse != nil {
+		values, err := f.Values.Read()
+		if err != nil {
+			return err
+		}
+		f.beforeUse(values)
+	}
+	if !f.after {
+		return f.err
+	}
+	if err := f.Values.Update(change); err != nil {
+		return err
+	}
+	if f.afterUse != nil {
+		f.afterUse()
+	}
+	return f.err
+}
+
+func rawAssignments(t *testing.T, values preferences.Values) json.RawMessage {
+	t.Helper()
+	all, err := values.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(json.RawMessage(nil), all[AssignmentsKey]...)
+}
+
+func seedAssignments(t *testing.T, c *Controller, assignments []Assignment) {
+	t.Helper()
+	_, token, err := c.store.readAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.saveAll(assignments, token); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func combo(key uint32) waylandhotkey.Combination {
@@ -176,7 +246,7 @@ func (s *controllerSuite) TestReplacementRetainsOldBindingOnPersistenceFailure()
 	s.Require().True(first.Completed)
 	s.Require().NotNil(first.Saved)
 	s.Equal(1, old.activated)
-	c.store.write = func(string, []byte) (bool, error) { return false, errors.New("disk full") }
+	c.store.values = updateFault{Values: c.store.values, err: errors.New("disk full")}
 	b.results = append(b.results, requestResult{binding: replacement})
 	failed := saveCandidate(c, context.Background(), 'q')
 	s.Require().NotNil(failed.Saved)
@@ -254,12 +324,7 @@ func (s *controllerSuite) TestAtomicRebindCommittedDurabilityFailureKeepsNewTrig
 	backend.atomicRebind = true
 	backend.results = append(backend.results, requestResult{binding: binding})
 	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
-	write := c.store.write
-	c.store.write = func(path string, data []byte) (bool, error) {
-		committed, err := write(path, data)
-		s.Require().NoError(err)
-		return committed, errors.New("directory sync failed")
-	}
+	c.store.values = updateFault{Values: c.store.values, err: errors.New("directory sync failed"), after: true}
 	result := saveCandidate(c, context.Background(), 'q')
 	s.True(result.Completed)
 	s.Equal(uint32('q'), result.Saved.Preferred.Keyboard.Keysym)
@@ -268,13 +333,34 @@ func (s *controllerSuite) TestAtomicRebindCommittedDurabilityFailureKeepsNewTrig
 	s.Equal(1, len(binding.reconfigures))
 }
 
+func (s *controllerSuite) TestAmbiguousCommitClosesBindingsAndRequiresRepair() {
+	c, backend := newTestController(s.T())
+	old := &testBinding{id: 1, valid: true}
+	backend.atomicRebind = true
+	backend.results = append(backend.results, requestResult{binding: old})
+	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
+	fault := &updateFault{
+		Values: c.store.values, err: errors.New("commit acknowledgement lost"), after: true,
+	}
+	fault.afterUse = func() { fault.readErr = errors.New("read unavailable") }
+	c.store.values = fault
+	actual := saveCandidate(c, context.Background(), 'q')
+	s.False(actual.Completed)
+	s.True(actual.RepairRequired)
+	s.Equal(1, old.closed)
+	s.Equal(1, old.activated)
+	s.Len(old.reconfigures, 1)
+	s.Nil(c.state(Assignment{Action: "toggle"}).binding)
+	s.Contains(actual.Error, "Could not confirm saved shortcut assignments")
+}
+
 func (s *controllerSuite) TestAtomicRebindSaveFailureCompensatesOldTrigger() {
 	c, backend := newTestController(s.T())
 	binding := &testBinding{id: 1, valid: true}
 	backend.atomicRebind = true
 	backend.results = append(backend.results, requestResult{binding: binding})
 	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
-	c.store.write = func(string, []byte) (bool, error) { return false, errors.New("disk full") }
+	c.store.values = updateFault{Values: c.store.values, err: errors.New("disk full")}
 	result := saveCandidate(c, context.Background(), 'q')
 	s.False(result.Completed)
 	s.Equal(uint32('p'), result.Saved.Preferred.Keyboard.Keysym)
@@ -292,7 +378,7 @@ func (s *controllerSuite) TestAtomicRebindCompensationFailureDisablesBinding() {
 	backend.atomicRebind = true
 	backend.results = append(backend.results, requestResult{binding: binding})
 	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
-	c.store.write = func(string, []byte) (bool, error) { return false, errors.New("disk full") }
+	c.store.values = updateFault{Values: c.store.values, err: errors.New("disk full")}
 	binding.reconfigureErrors = []error{nil, errors.New("restore denied")}
 	result := saveCandidate(c, context.Background(), 'q')
 	s.False(result.Completed)
@@ -368,10 +454,7 @@ func (s *controllerSuite) TestUnchangedRecordingRebindsWithoutWriting() {
 	b.results = append(b.results, requestResult{binding: first}, requestResult{binding: rebound})
 	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
 	c.Run(context.Background(), UICommand{Action: "suspend"})
-	c.store.write = func(string, []byte) (bool, error) {
-		s.Fail("an unchanged recording must not rewrite the assignment")
-		return false, errors.New("unexpected write")
-	}
+	c.store.values = updateFault{Values: c.store.values, err: errors.New("unexpected write")}
 	s.True(saveCandidate(c, context.Background(), 'p').Completed)
 	runComplete(c, context.Background(), UICommand{Action: "resume"})
 	s.Same(rebound, c.state(Assignment{Action: "toggle"}).binding)
@@ -384,16 +467,14 @@ func (s *controllerSuite) TestRefusedRecordingRestoresOldIntentAndReportsFailure
 	b.results = append(b.results, requestResult{binding: first},
 		requestResult{err: errors.New("compositor denied this shortcut")}, requestResult{binding: restored})
 	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
-	before, err := os.ReadFile(c.store.path)
-	s.Require().NoError(err)
+	before := rawAssignments(s.T(), c.preferences)
 	c.Run(context.Background(), UICommand{Action: "suspend"})
 	s.False(saveCandidate(c, context.Background(), 'q').Completed)
 	actual := runComplete(c, context.Background(), UICommand{Action: "resume"})
 	s.Same(restored, c.state(Assignment{Action: "toggle"}).binding)
 	s.Equal("active", actual.Status)
 	s.Contains(actual.Error, "compositor denied")
-	after, err := os.ReadFile(c.store.path)
-	s.Require().NoError(err)
+	after := rawAssignments(s.T(), c.preferences)
 	s.Equal(before, after)
 }
 
@@ -402,12 +483,7 @@ func (s *controllerSuite) TestCommittedDurabilityFailureKeepsNewBinding() {
 	first, replacement := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true}
 	b.results = append(b.results, requestResult{binding: first}, requestResult{binding: replacement})
 	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
-	write := c.store.write
-	c.store.write = func(path string, data []byte) (bool, error) {
-		committed, err := write(path, data)
-		s.Require().NoError(err)
-		return committed, errors.New("directory sync failed")
-	}
+	c.store.values = updateFault{Values: c.store.values, err: errors.New("directory sync failed"), after: true}
 	actual := saveCandidate(c, context.Background(), 'q')
 	s.True(actual.Completed)
 	s.Same(replacement, c.state(Assignment{Action: "toggle"}).binding)
@@ -421,8 +497,7 @@ func (s *controllerSuite) TestCancelledConfirmationKeepsOldBytesAndBinding() {
 	first, candidate := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true}
 	b.results = append(b.results, requestResult{binding: first}, requestResult{binding: candidate})
 	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
-	before, err := os.ReadFile(c.store.path)
-	s.Require().NoError(err)
+	before := rawAssignments(s.T(), c.preferences)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	b.afterRequest = cancel
@@ -431,8 +506,7 @@ func (s *controllerSuite) TestCancelledConfirmationKeepsOldBytesAndBinding() {
 	s.Same(first, c.state(Assignment{Action: "toggle"}).binding)
 	s.Equal(1, candidate.closed)
 	s.Zero(candidate.activated)
-	after, err := os.ReadFile(c.store.path)
-	s.Require().NoError(err)
+	after := rawAssignments(s.T(), c.preferences)
 	s.Equal(before, after)
 }
 
@@ -453,17 +527,20 @@ func (s *controllerSuite) TestFailedRestorationRequiresExplicitRecovery() {
 	s.Equal(uint32('p'), actual.Saved.Preferred.Keyboard.Keysym)
 }
 
-func (s *controllerSuite) TestExternalFileChangeBlocksReplacement() {
+func (s *controllerSuite) TestExternalStoreChangeBlocksReplacement() {
 	c, b := newTestController(s.T())
 	old := &testBinding{id: 1, valid: true}
 	b.results = append(b.results, requestResult{binding: old})
 	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
-	_, err := c.store.saveAll([]Assignment{assigned("toggle", "", "", 'x')})
+	_, token, err := c.store.readAll()
+	s.Require().NoError(err)
+	_, err = c.store.saveAll([]Assignment{assigned("toggle", "", "", 'x')}, token)
 	s.Require().NoError(err)
 	actual := saveCandidate(c, context.Background(), 'q')
 	s.Require().NotNil(actual.Saved)
 	s.Equal(uint32('p'), actual.Saved.Preferred.Keyboard.Keysym)
-	s.Contains(actual.Error, "changed externally")
+	s.False(actual.Completed)
+	s.NotEmpty(actual.Error)
 	s.Same(old, c.state(Assignment{Action: "toggle"}).binding)
 	s.Zero(old.closed)
 	preserved, _, readErr := c.store.readAll()
@@ -475,9 +552,8 @@ func (s *controllerSuite) TestCollectionBindingsAreIndependentAcrossRevocationAn
 	c, backend := newTestController(s.T())
 	first := assigned("command", "runix", "settings", 'a')
 	second := assigned("command", "runix", "translate", 'b')
-	_, err := c.store.saveAll([]Assignment{first, second})
-	s.Require().NoError(err)
-	c.observedFile = false
+	seedAssignments(s.T(), c, []Assignment{first, second})
+	c.observedStore = false
 	c.refresh()
 	a, b := &testBinding{id: 10, valid: true}, &testBinding{id: 11, valid: true}
 	backend.results = []requestResult{{binding: a}, {binding: b}}
@@ -505,9 +581,8 @@ func (s *controllerSuite) TestCollectionBindingsAreIndependentAcrossRevocationAn
 func (s *controllerSuite) TestApplyTargetPreservesOtherIntent() {
 	c, backend := newTestController(s.T())
 	original := assigned("command", "runix", "settings", 'a')
-	_, err := c.store.saveAll([]Assignment{original})
-	s.Require().NoError(err)
-	c.observedFile = false
+	seedAssignments(s.T(), c, []Assignment{original})
+	c.observedStore = false
 	c.refresh()
 	newBinding := &testBinding{id: 30, valid: true}
 	backend.results = []requestResult{{binding: newBinding}}
@@ -528,9 +603,8 @@ func (s *controllerSuite) TestApplyTargetPreservesOtherIntent() {
 func (s *controllerSuite) TestCapabilityLossPreservesCodeAndCountsErrors() {
 	c, backend := newTestController(s.T())
 	assignment := assigned("toggle", "", "", 'a')
-	_, err := c.store.saveAll([]Assignment{assignment})
-	s.Require().NoError(err)
-	c.observedFile = false
+	seedAssignments(s.T(), c, []Assignment{assignment})
+	c.observedStore = false
 	c.refresh()
 	binding := &testBinding{id: 1, valid: true}
 	backend.results = []requestResult{{binding: binding}}

@@ -1,18 +1,22 @@
 package product
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
 	"github.com/stretchr/testify/suite"
+	"runix/internal/datadb"
 	"runix/internal/networksettings"
 	"runix/internal/notifications"
 	"runix/internal/preferences"
@@ -32,7 +36,12 @@ func (s *proxyFormSuite) TestLocalErrorsFocusCorrectionAndFailedSaveRetainDraft(
 	s.T().Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(root, "missing-bus"))
 	s.T().Setenv("QT_QUICK_BACKEND", "software")
 	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
-	manager, err := networksettings.New(preferences.New(root))
+	data, err := datadb.Open(s.T().Context(), datadb.Environment{DataHome: filepath.Join(root, "DATA")})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(data.Close(context.Background())) })
+	values := &proxyPreferenceFixture{Database: preferences.NewDatabase(data)}
+	values.fail.Store(true)
+	manager, err := networksettings.New(values)
 	s.Require().NoError(err)
 	defer manager.Close()
 	reachable := httptest.NewServer(http.NotFoundHandler())
@@ -57,8 +66,6 @@ func (s *proxyFormSuite) TestLocalErrorsFocusCorrectionAndFailedSaveRetainDraft(
 	defer service.Close()
 	owner := installNetworkSettings(engine, manager, service)
 	defer owner.delete()
-	// Fail only persistence, after the manager has loaded its valid initial policy.
-	s.Require().NoError(os.MkdirAll(filepath.Join(root, "runix", "config.json"), 0o700))
 	component := qml.NewQQmlComponent2(engine.QQmlEngine)
 	component.SetParent(engine.QObject)
 	url := qt.NewQUrl3("qrc:/runix/product/NetworkSettings.qml")
@@ -71,7 +78,7 @@ func (s *proxyFormSuite) TestLocalErrorsFocusCorrectionAndFailedSaveRetainDraft(
 	recovery := qt.NewQTimer2(engine.QObject)
 	recovery.OnTimeout(func() {
 		if owner.state.Error != "" {
-			s.NoError(os.Remove(filepath.Join(root, "runix", "config.json")))
+			values.fail.Store(false)
 			recovery.Stop()
 		}
 	})
@@ -80,6 +87,18 @@ func (s *proxyFormSuite) TestLocalErrorsFocusCorrectionAndFailedSaveRetainDraft(
 	entries := service.Snapshot()
 	s.Require().Len(entries, 1, "local validation must not create history entries")
 	s.Equal("proxy", entries[0].Source)
+}
+
+type proxyPreferenceFixture struct {
+	*preferences.Database
+	fail atomic.Bool
+}
+
+func (s *proxyPreferenceFixture) Update(change func(map[string]json.RawMessage) error) error {
+	if s.fail.Load() {
+		return errors.New("private preference save failed")
+	}
+	return s.Database.Update(change)
 }
 
 const proxyFormDriver = `import QtQuick

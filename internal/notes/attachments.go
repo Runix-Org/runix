@@ -7,7 +7,19 @@ import (
 	"strings"
 
 	"runix/internal/markdown"
+	"runix/internal/media"
 )
+
+// StageImage retains admitted image bytes until insertion is accepted or cancelled.
+func (s *Store) StageImage(ctx context.Context, prepared media.Prepared) (*media.Staged, error) {
+	return s.media.Stage(ctx, prepared)
+}
+
+// ReadMedia authorizes a relation against its separately supplied note owner.
+// Active and trashed notes share this resource boundary.
+func (s *Store) ReadMedia(ctx context.Context, noteID, id string) ([]byte, func(), error) {
+	return s.media.Read(ctx, noteID, id)
+}
 
 func attachmentID(uri string) string {
 	return strings.ToLower(strings.TrimPrefix(uri, "attachment://"))

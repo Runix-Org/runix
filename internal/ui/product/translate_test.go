@@ -3,12 +3,15 @@ package product
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/datadb"
 	"runix/internal/launchable"
+	"runix/internal/preferences"
 	"runix/internal/usage"
 )
 
@@ -30,10 +33,14 @@ func (s *translateSuite) TestCommandEditorDisabledTranslationAndSessionLifetime(
 	s.T().Setenv("XDG_CONFIG_DIRS", root)
 	s.T().Setenv("QT_QUICK_BACKEND", "software")
 	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
-	config := filepath.Join(root, "CONFIG", "runix")
-	s.Require().NoError(os.MkdirAll(config, 0o700))
-	s.Require().NoError(os.WriteFile(filepath.Join(config, "config.json"),
-		[]byte(`{"shortcut_onboarding_dismissed":true}`), 0o600))
+	data, err := datadb.Open(context.Background(), datadb.Environment{DataHome: filepath.Join(root, "DATA")})
+	s.Require().NoError(err)
+	values := preferences.NewDatabase(data)
+	s.Require().NoError(values.Update(func(settings map[string]json.RawMessage) error {
+		settings["shortcut_onboarding_dismissed"] = json.RawMessage("true")
+		return nil
+	}))
+	s.NoError(data.Close(context.Background()))
 	original := document
 	defer func() { document = original }()
 	body := bytes.TrimSpace(original)
@@ -47,9 +54,14 @@ func (s *translateSuite) TestCommandEditorDisabledTranslationAndSessionLifetime(
 	counts, err := store.Load(context.Background())
 	s.Require().NoError(err)
 	s.Equal(int64(3), counts[launchable.Identity{ProviderID: "runix", ItemID: "translate"}].Count)
-	persisted, err := os.ReadFile(filepath.Join(config, "config.json"))
-	s.Require().NoError(err)
-	s.NotContains(string(persisted), "private editor text")
+	data, openErr := datadb.Open(context.Background(), datadb.Environment{DataHome: filepath.Join(root, "DATA")})
+	s.Require().NoError(openErr)
+	defer func() { s.NoError(data.Close(context.Background())) }()
+	settings, readErr := preferences.NewDatabase(data).Read()
+	s.Require().NoError(readErr)
+	for _, value := range settings {
+		s.NotContains(string(value), "private editor text")
+	}
 }
 
 const translateDriver = `

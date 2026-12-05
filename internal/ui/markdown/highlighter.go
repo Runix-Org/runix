@@ -21,15 +21,16 @@ import (
 )
 
 const (
-	sourceRole            = int(qt.UserRole) + 1
-	markdownRole          = sourceRole + 1
-	htmlRole              = sourceRole + 2
-	linkRole              = sourceRole + 3
-	validLinkRole         = sourceRole + 4
-	editRole              = sourceRole + 5
-	selectionStartRole    = sourceRole + 6
-	selectionEndRole      = sourceRole + 7
-	selectionBackwardRole = sourceRole + 8
+	sourceRole             = int(qt.UserRole) + 1
+	markdownRole           = sourceRole + 1
+	htmlRole               = sourceRole + 2
+	linkRole               = sourceRole + 3
+	validLinkRole          = sourceRole + 4
+	editRole               = sourceRole + 5
+	selectionStartRole     = sourceRole + 6
+	selectionEndRole       = sourceRole + 7
+	selectionBackwardRole  = sourceRole + 8
+	attachmentRevisionRole = sourceRole + 9
 )
 
 type renderState struct {
@@ -38,6 +39,7 @@ type renderState struct {
 	selectionStart    int
 	selectionEnd      int
 	selectionBackward bool
+	revision          int
 }
 
 // Install exposes an engine-owned model used to attach native highlighters and
@@ -56,7 +58,7 @@ func Install(engine *qml.QQmlApplicationEngine) error {
 		sourceRole: []byte("sourceEditor"), markdownRole: []byte("markdown"), htmlRole: []byte("renderedHTML"),
 		linkRole: []byte("link"), validLinkRole: []byte("validLink"), editRole: []byte("edit"),
 		selectionStartRole: []byte("selectionStart"), selectionEndRole: []byte("selectionEnd"),
-		selectionBackwardRole: []byte("selectionBackward"),
+		selectionBackwardRole: []byte("selectionBackward"), attachmentRevisionRole: []byte("attachmentRevision"),
 	})
 	item := qt.NewQStandardItem()
 	runtime.SetFinalizer(item, nil)
@@ -82,6 +84,9 @@ func Install(engine *qml.QQmlApplicationEngine) error {
 		}
 		if role == selectionBackwardRole {
 			return qt.NewQVariant8(state.selectionBackward)
+		}
+		if role == attachmentRevisionRole {
+			return qt.NewQVariant4(state.revision)
 		}
 		return super(index, role)
 	})
@@ -114,6 +119,13 @@ func Install(engine *qml.QQmlApplicationEngine) error {
 		defer changed.Delete()
 		model.DataChanged(changed, changed)
 		return super(index, value, role)
+	})
+	installAttachmentManager(engine, func() {
+		state.revision++
+		changed := model.Index(0, 0, qt.NewQModelIndex())
+		runtime.SetFinalizer(changed, nil)
+		defer changed.Delete()
+		model.DataChanged2(changed, changed, []int{attachmentRevisionRole})
 	})
 	engine.RootContext().SetContextProperty("runixMarkdownBridge", model.QObject)
 	return nil

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"syscall"
 
+	"runix/internal/preferences"
 	"runix/internal/ui/product"
 	"runix/internal/uiscale"
 )
@@ -16,16 +17,14 @@ import (
 type restartPlan struct {
 	command   *Command
 	endpoint  string
-	root      string
-	rootError error
+	settings  preferences.Values
 	path      string
 	args      []string
 	requested bool
 }
 
-func newRestartPlan(command *Command, endpoint string) *restartPlan {
-	root, err := os.UserConfigDir()
-	return &restartPlan{command: command, endpoint: endpoint, root: root, rootError: err}
+func newRestartPlan(command *Command, endpoint string, settings preferences.Values) *restartPlan {
+	return &restartPlan{command: command, endpoint: endpoint, settings: settings}
 }
 
 func (p *restartPlan) scaleOptions() product.ScaleOptions {
@@ -33,16 +32,13 @@ func (p *restartPlan) scaleOptions() product.ScaleOptions {
 		Percent: 100, EffectivePercent: 100, Save: p.save,
 		Restart: func() error { return p.prepare("appearance", "interface-scale") },
 	}
-	options.LoadError = p.rootError
 	saved := false
-	if options.LoadError == nil {
-		percent, found, err := uiscale.Load(p.root)
-		options.LoadError = err
-		if err == nil && found {
-			saved = true
-			options.Percent = float64(percent)
-			options.LoadError = os.Setenv("QT_SCALE_FACTOR", strconv.FormatFloat(float64(percent)/100, 'f', -1, 64))
-		}
+	percent, found, err := uiscale.Load(p.settings)
+	options.LoadError = err
+	if err == nil && found {
+		saved = true
+		options.Percent = float64(percent)
+		options.LoadError = os.Setenv("QT_SCALE_FACTOR", strconv.FormatFloat(float64(percent)/100, 'f', -1, 64))
 	}
 	// An inherited factor remains the running and next-start value until a scale is saved.
 	if factor, err := strconv.ParseFloat(os.Getenv("QT_SCALE_FACTOR"), 64); err == nil &&
@@ -56,19 +52,13 @@ func (p *restartPlan) scaleOptions() product.ScaleOptions {
 }
 
 func (p *restartPlan) save(percent int) error {
-	if p.rootError != nil {
-		return p.rootError
-	}
-	if err := uiscale.Save(p.root, percent); err != nil {
+	if err := uiscale.Save(p.settings, percent); err != nil {
 		return fmt.Errorf("save interface scale: %w", err)
 	}
 	return nil
 }
 
 func (p *restartPlan) prepare(section, anchor string) error {
-	if p.rootError != nil {
-		return p.rootError
-	}
 	path, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("locate runix for restart: %w", err)

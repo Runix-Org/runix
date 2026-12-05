@@ -2,12 +2,10 @@ package networksettings
 
 import (
 	"context"
-
-	"runix/internal/preferences"
 )
 
 func (s *settingsSuite) TestModeSnapshotIsPureAndSubscriptionsReportCommittedModes() {
-	manager, err := newManager(preferences.New(s.T().TempDir()), &memorySecrets{})
+	manager, err := newManager(testPreferences(s.T()), &memorySecrets{})
 	s.Require().NoError(err)
 	defer manager.Close()
 	changes, unsubscribe := manager.SubscribeConfig()

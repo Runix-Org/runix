@@ -61,7 +61,6 @@ type State struct {
 	catalog     *theme.Catalog
 	baseCatalog *theme.Catalog
 	userCatalog *theme.Catalog
-	legacyIDs   map[string]string
 	prefs       Preferences
 	scheme      Scheme
 	err         string
@@ -124,14 +123,6 @@ func decodePreferences(raw json.RawMessage) (Preferences, error) {
 	if value, ok := values["background_mode"]; ok {
 		if string(value) == "null" || json.Unmarshal(value, &p.BackgroundMode) != nil {
 			return Preferences{}, fmt.Errorf("invalid background_mode appearance preference")
-		}
-	} else if value, ok := values["simulated_transparency"]; ok {
-		var simulated bool
-		if string(value) == "null" || json.Unmarshal(value, &simulated) != nil {
-			return Preferences{}, fmt.Errorf("invalid simulated_transparency appearance preference")
-		}
-		if simulated {
-			p.BackgroundMode = SimulatedBackground
 		}
 	}
 	if value, ok := values["background_opacity"]; ok {

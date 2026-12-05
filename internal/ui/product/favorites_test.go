@@ -31,10 +31,7 @@ func (s *favoritesSuite) TestCommittedActionsPreserveTargetAndUsage() {
 	s.T().Setenv("XDG_CONFIG_DIRS", root)
 	s.T().Setenv("QT_QUICK_BACKEND", "software")
 	s.T().Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
-	config := filepath.Join(root, "CONFIG", "runix")
-	s.Require().NoError(os.MkdirAll(config, 0o700))
-	s.Require().NoError(os.WriteFile(filepath.Join(config, "config.json"),
-		[]byte(`{"shortcut_onboarding_dismissed":true}`), 0o600))
+	seedShortcutOnboardingDismissed(s.T(), filepath.Join(root, "DATA"))
 	applications := filepath.Join(root, "DATA", "applications")
 	s.Require().NoError(os.MkdirAll(applications, 0o700))
 	identity := func(index int) launchable.Identity {

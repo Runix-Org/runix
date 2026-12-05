@@ -13,9 +13,8 @@ import (
 // PreferenceStore borrows the shared DATA owner. It never closes data.
 type PreferenceStore struct{ data *datadb.Store }
 
-// OpenPreferences opens preferences in DATA. The state environment is reserved for
-// the coordinated import of preferences from supported legacy STATE databases.
-func OpenPreferences(ctx context.Context, data *datadb.Store, env Environment) (*PreferenceStore, error) {
+// OpenPreferences validates and borrows preferences in DATA.
+func OpenPreferences(ctx context.Context, data *datadb.Store) (*PreferenceStore, error) {
 	if data == nil {
 		return nil, errors.New("preferences need an open DATA store")
 	}
@@ -29,9 +28,6 @@ func OpenPreferences(ctx context.Context, data *datadb.Store, env Environment) (
 		return validateBrowserSchema(ctx, tx)
 	}); err != nil {
 		return nil, fmt.Errorf("validate DATA preferences: %w", err)
-	}
-	if err := migratePreferences(ctx, data, env); err != nil {
-		return nil, err
 	}
 	return &PreferenceStore{data: data}, nil
 }

@@ -17,12 +17,12 @@ import (
 	"github.com/mappu/miqt/qt6/qml"
 	"runix/internal/activation"
 	"runix/internal/appearance"
+	"runix/internal/appsettings"
 	"runix/internal/calculator"
 	"runix/internal/calculatormanual"
 	"runix/internal/commands"
 	"runix/internal/confirmation"
 	"runix/internal/contentlanguage"
-	"runix/internal/datadb"
 	"runix/internal/desktop"
 	"runix/internal/desktopintegration"
 	"runix/internal/formattinglocale"
@@ -65,6 +65,7 @@ var document []byte
 // Options contains the product's explicit window and activation integrations.
 type Options struct {
 	DebugOptions
+	Storage                 *appsettings.Session
 	ActivationSocket        string
 	StartHidden             bool
 	WindowControl           bool
@@ -101,14 +102,32 @@ func Run(args []string, options Options) error {
 	defer stopWindowRules()
 	configRoot, configErr := os.UserConfigDir()
 	if configErr != nil {
-		return fmt.Errorf("find network settings: %w", configErr)
+		return fmt.Errorf("find translation settings: %w", configErr)
 	}
-	contentPolicy := contentlanguage.New(configRoot)
+	storage := options.Storage
+	if storage == nil {
+		var err error
+		storage, err = appsettings.Open(ctx, appsettings.Environment{
+			DataHome:  os.Getenv("XDG_DATA_HOME"),
+			StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME"),
+		})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = storage.Close(context.Background()) }()
+	}
+	if storage.SettingsError != nil {
+		notificationService.Create(notifications.Message{
+			Source: "settings", Group: "storage", Severity: notifications.Error,
+			Title: "Could not load all settings", SessionDetails: storage.SettingsError.Error(),
+		})
+	}
+	contentPolicy := contentlanguage.New(storage.Durable)
 	localeCatalog := localeformat.Catalog()
-	formattingPolicy := formattinglocale.New(configRoot, localeCatalog, formattingEnvironment)
+	formattingPolicy := formattinglocale.New(storage.Durable, localeCatalog, formattingEnvironment)
 	displayFormat := localeformat.New(formattingPolicy.Effective())
 	defer displayFormat.Close()
-	networkManager, networkErr := networksettings.New(preferences.New(configRoot))
+	networkManager, networkErr := networksettings.New(storage.Durable)
 	if networkErr != nil {
 		notificationService.Create(notifications.Message{
 			Source: "proxy", Group: "settings", Severity: notifications.Error,
@@ -159,7 +178,8 @@ func Run(args []string, options Options) error {
 	branding.InstallApplicationIcon()
 	qt.QGuiApplication_SetDesktopFileName("runix")
 	qt.QGuiApplication_SetQuitOnLastWindowClosed(false)
-	currencyService := startCurrencyService(calculatorRuntime, networkManager.Client(), notificationService,
+	currencyService := startCurrencyService(calculatorRuntime, storage.Durable, storage.Operational,
+		networkManager.Client(), notificationService,
 		func(revision uint64) {
 			mainthread.Start(func() {
 				if !stopped && calculatorUI != nil {
@@ -222,16 +242,7 @@ func Run(args []string, options Options) error {
 		}
 		return browserPreferences.preference.ID()
 	}
-	data, dataErr := datadb.Open(ctx, datadb.Environment{
-		DataHome: os.Getenv("XDG_DATA_HOME"), Home: os.Getenv("HOME"),
-	})
-	if data != nil {
-		defer func() {
-			if closeErr := data.Close(context.Background()); closeErr != nil {
-				fmt.Fprintf(os.Stderr, "Could not close data storage: %s\n", closeErr)
-			}
-		}()
-	}
+	data := storage.Data
 	var trayStore *traycolor.Store
 	if data != nil {
 		trayStore = traycolor.NewStore(data)
@@ -244,18 +255,15 @@ func Run(args []string, options Options) error {
 	})
 	defer trayColorUI.Stop()
 	stateEnv := usage.Environment{StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME")}
-	var preferenceStore *usage.PreferenceStore
-	preferenceErr := dataErr
-	if preferenceErr == nil {
-		preferenceStore, preferenceErr = usage.OpenPreferences(ctx, data, stateEnv)
-	}
+	preferenceStore := storage.Preferences
+	preferenceErr := storage.PreferenceError
 	themeCatalog, themeCatalogErr := theme.Bundled()
 	if themeCatalogErr != nil {
 		deleteEngine()
 		return fmt.Errorf("load theme catalog: %w", themeCatalogErr)
 	}
 	themeEnv := appearance.Environment{
-		ConfigHome: os.Getenv("XDG_CONFIG_HOME"), DataHome: os.Getenv("XDG_DATA_HOME"),
+		DataHome:  os.Getenv("XDG_DATA_HOME"),
 		StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME"),
 	}
 	appearance, appearanceErr := appearanceview.Install(engine, themeEnv, themeCatalog, data)
@@ -302,11 +310,8 @@ func Run(args []string, options Options) error {
 			}
 		})
 	})
-	if dataErr != nil {
-		notesErr = dataErr
-	}
 	noteProvider = notes.NewProvider(noteStore, notesErr)
-	shortcutProvider := shortcuts.NewProvider(data, dataErr,
+	shortcutProvider := shortcuts.NewProvider(data, nil,
 		desktopProvider.Browsers(), defaultBrowserID, func(id launchable.Identity) {
 			if _, forgetErr := history.ForgetQueryPreferences(id); forgetErr != nil {
 				fmt.Fprintf(os.Stderr, "Could not forget shortcut query preferences: %s\n", forgetErr)
@@ -615,7 +620,7 @@ func Run(args []string, options Options) error {
 		engine, history, results, registry.Catalog, notificationService, confirmationService,
 	)
 	hiddenShortcutStartup := options.StartHidden && options.InitialOperation == ""
-	shortcutSetup = installShortcuts(ctx, app, engine, hiddenShortcutStartup,
+	shortcutSetup = installShortcuts(ctx, app, engine, storage.Durable, hiddenShortcutStartup,
 		func(assignment hotkeysettings.Assignment, context hotkeysettings.ActivationContext, current func() bool) {
 			if stopped || shortcutSetup.recording || shortcutSetup.draining || !current() {
 				return

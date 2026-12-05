@@ -22,6 +22,7 @@ import (
 	"runix/internal/hotkeysettings"
 	"runix/internal/launchable"
 	"runix/internal/notifications"
+	"runix/internal/preferences"
 	"runix/internal/waylandhotkey"
 
 	qt "github.com/mappu/miqt/qt6"
@@ -76,7 +77,8 @@ type shortcutAdapter struct {
 }
 
 func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQmlApplicationEngine,
-	hidden bool, dispatch func(hotkeysettings.Assignment, hotkeysettings.ActivationContext, func() bool),
+	settings preferences.Values, hidden bool,
+	dispatch func(hotkeysettings.Assignment, hotkeysettings.ActivationContext, func() bool),
 	publisher notifications.Publisher, decisions *confirmation.Service, catalog func() *launchable.Catalog,
 ) *shortcutAdapter {
 	a := &shortcutAdapter{
@@ -192,7 +194,7 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 	go func() {
 		defer close(a.done)
 		selection := selectHotkeyBackend(ctx, a.native)
-		controller := hotkeysettings.NewController(selection.backend)
+		controller := hotkeysettings.NewController(selection.backend, settings)
 		controller.SetBackendDiagnostics(
 			selection.name, selection.status, selection.xxAvailable, selection.portalVersion,
 		)

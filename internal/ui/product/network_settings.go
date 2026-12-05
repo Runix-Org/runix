@@ -130,7 +130,7 @@ func installNetworkSettings(
 			}
 			config, field, err := command.Endpoint.Config(mode, command.Username)
 			if err == nil && command.Endpoint == o.state.Endpoint && o.state.HasProfile {
-				// Preserve valid legacy spelling (including an omitted port or trailing slash).
+				// Preserve valid URL spelling (including an omitted port or trailing slash).
 				config.URL = o.state.Config.URL
 			}
 			if err == nil {

@@ -9,9 +9,8 @@ func (s *controllerSuite) TestToggleChangesAndRemovalPreserveCommands() {
 	c, backend := newTestController(s.T())
 	toggle := assigned("toggle", "", "", 'p')
 	command := assigned("command", "runix", "translate", 't')
-	_, err := c.store.saveAll([]Assignment{toggle, command})
-	s.Require().NoError(err)
-	c.observedFile = false
+	seedAssignments(s.T(), c, []Assignment{toggle, command})
+	c.observedStore = false
 	first, translation, replacement := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true},
 		&testBinding{id: 3, valid: true}
 	backend.results = []requestResult{{binding: first}, {binding: translation}, {binding: replacement}}
@@ -40,9 +39,8 @@ func (s *controllerSuite) TestRecorderRestoresOnlyActiveIntentAndCheckTargetsOne
 	c, backend := newTestController(s.T())
 	toggle := assigned("toggle", "", "", 'p')
 	command := assigned("command", "runix", "translate", 't')
-	_, err := c.store.saveAll([]Assignment{toggle, command})
-	s.Require().NoError(err)
-	c.observedFile = false
+	seedAssignments(s.T(), c, []Assignment{toggle, command})
+	c.observedStore = false
 	first, restored, recovered := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true},
 		&testBinding{id: 3, valid: true}
 	backend.results = []requestResult{
@@ -91,9 +89,8 @@ func (s *controllerSuite) TestSavedCandidateStaysUnselectedUntilRecordingEnds() 
 func (s *controllerSuite) TestSelectTargetClearsCandidateWithoutWritingOrRegistering() {
 	c, backend := newTestController(s.T())
 	saved := assigned("toggle", "", "", 'p')
-	_, err := c.store.saveAll([]Assignment{saved})
-	s.Require().NoError(err)
-	c.observedFile = false
+	seedAssignments(s.T(), c, []Assignment{saved})
+	c.observedStore = false
 	backend.results = []requestResult{{binding: &testBinding{id: 1, valid: true}}}
 	runComplete(c, context.Background(), UICommand{Action: "startup", Hidden: true})
 	c.Run(context.Background(), UICommand{Action: "candidate", Combination: combo('q')})
@@ -114,9 +111,8 @@ func (s *controllerSuite) TestSelectTargetClearsCandidateWithoutWritingOrRegiste
 func (s *controllerSuite) TestDuplicateCandidateNamesOwnerAndApplyDoesNotRequest() {
 	c, backend := newTestController(s.T())
 	owner := assigned("command", "runix", "translate", 't')
-	_, err := c.store.saveAll([]Assignment{owner})
-	s.Require().NoError(err)
-	c.observedFile = false
+	seedAssignments(s.T(), c, []Assignment{owner})
+	c.observedStore = false
 	backend.results = []requestResult{{binding: &testBinding{id: 1, valid: true}}}
 	runComplete(c, context.Background(), UICommand{Action: "startup", Hidden: true})
 	target := Assignment{Action: "toggle"}
@@ -141,12 +137,7 @@ func (s *controllerSuite) TestRevocationAtCommitRetainsIntentWithoutClaimingActi
 	c, backend := newTestController(s.T())
 	candidate := &testBinding{id: 1, valid: true}
 	backend.results = []requestResult{{binding: candidate}}
-	write := c.store.write
-	c.store.write = func(path string, data []byte) (bool, error) {
-		committed, err := write(path, data)
-		candidate.valid = false
-		return committed, err
-	}
+	c.store.values = updateFault{Values: c.store.values, after: true, afterUse: func() { candidate.valid = false }}
 	actual := saveCandidate(c, context.Background(), 'p')
 	s.False(actual.Completed)
 	s.Equal("inactive", actual.Status)

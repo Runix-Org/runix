@@ -15,7 +15,7 @@ func testPreferenceStore(t *testing.T, dataHome string, env usage.Environment) *
 	data, err := datadb.Open(t.Context(), datadb.Environment{DataHome: dataHome})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, data.Close(context.Background())) })
-	store, err := usage.OpenPreferences(t.Context(), data, env)
+	store, err := usage.OpenPreferences(t.Context(), data)
 	require.NoError(t, err)
 	return store
 }

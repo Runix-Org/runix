@@ -1,0 +1,28 @@
+package contentlanguage
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"runix/internal/datadb"
+	"runix/internal/preferences"
+)
+
+func testPreferences(t testing.TB, root string) *preferences.Database {
+	t.Helper()
+	owner, err := datadb.Open(context.Background(), datadb.Environment{DataHome: filepath.Join(root, "DATA")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = owner.Close(context.Background()) })
+	return preferences.NewDatabase(owner)
+}
+
+type failingValues struct{ preferences.Values }
+
+func (f failingValues) Update(func(map[string]json.RawMessage) error) error {
+	return errors.New("fixture write failure")
+}

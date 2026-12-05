@@ -120,7 +120,7 @@ extern "C" int runix_markdown_edit_variant(void *value, int *innerStart,
     if (!value || !innerStart || !innerEnd || !backward) return 0;
     const auto *variant = static_cast<const QVariant *>(value);
     const QVariantList arguments = variant->toList();
-    if (arguments.size() != 6) return 0;
+    if (arguments.size() != 6 && arguments.size() != 7) return 0;
     QObject *source = arguments.at(0).value<QObject *>();
     if (!source) return 0;
     auto *quickDocument = qvariant_cast<QQuickTextDocument *>(source->property("textDocument"));
@@ -132,6 +132,7 @@ extern "C" int runix_markdown_edit_variant(void *value, int *innerStart,
     const QString before = arguments.at(3).toString();
     const QString after = arguments.at(4).toString();
     const int cursorPosition = arguments.at(5).toInt();
+    const bool replaceSelection = arguments.size() == 7 && arguments.at(6).toBool();
     if (start < 0 || end < start || end > text.size() ||
         cursorPosition < start || cursorPosition > end) return 0;
     const QString selected = text.mid(start, end - start);
@@ -139,12 +140,19 @@ extern "C" int runix_markdown_edit_variant(void *value, int *innerStart,
     cursor.setPosition(start);
     cursor.setPosition(end, QTextCursor::KeepAnchor);
     cursor.beginEditBlock();
-	if (before.isEmpty() && after.isEmpty()) cursor.removeSelectedText();
-	else cursor.insertText(before + selected + after);
+    if (replaceSelection) {
+        cursor.insertText(before + after);
+        *innerStart = start + before.size() + after.size();
+        *innerEnd = *innerStart;
+        *backward = 0;
+    } else {
+        if (before.isEmpty() && after.isEmpty()) cursor.removeSelectedText();
+        else cursor.insertText(before + selected + after);
+        *innerStart = start + before.size();
+        *innerEnd = *innerStart + selected.size();
+        *backward = cursorPosition == start && start != end;
+    }
     cursor.endEditBlock();
-    *innerStart = start + before.size();
-    *innerEnd = *innerStart + selected.size();
-    *backward = cursorPosition == start && start != end;
     return 1;
 }
 

@@ -66,7 +66,7 @@ func (s *Store) ResetRanking(
 			return RankingResetResult{}, fmt.Errorf("delete item query preferences: %w", err)
 		}
 	}
-	result.Statistics, err = loadV9(ctx, tx)
+	result.Statistics, err = loadStatistics(ctx, tx)
 	if err != nil {
 		return RankingResetResult{}, fmt.Errorf("load reset usage snapshot: %w", err)
 	}

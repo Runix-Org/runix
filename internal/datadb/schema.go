@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 )
 
-// ShortcutsTable is the supported original domain schema, unchanged by the DATA cutover.
+import "runix/internal/preferences"
+
+// ShortcutsTable defines the shortcut domain schema in the shared DATA database.
 const ShortcutsTable = `CREATE TABLE shortcuts (
  id TEXT PRIMARY KEY NOT NULL,
  revision INTEGER NOT NULL CHECK(revision > 0),
@@ -60,15 +60,6 @@ const mediaAttachmentIndexes = `CREATE INDEX note_attachments_owner_media ON not
 CREATE INDEX note_attachments_media_owner ON note_attachments(media_id,note_id);
 CREATE INDEX note_attachments_detached ON note_attachments(detached_ms) WHERE detached_ms IS NOT NULL;`
 
-func createMediaSchema(ctx context.Context, tx *sql.Tx) error {
-	if _, err := tx.ExecContext(ctx,
-		MediaObjectsTable+"; "+MediaBlobsTable+"; "+NoteAttachmentsTable+"; "+mediaAttachmentIndexes); err != nil {
-		return err
-	}
-	_, err := tx.ExecContext(ctx, "PRAGMA user_version=7")
-	return err
-}
-
 func validateMediaSchema(ctx context.Context, tx *sql.Tx) error {
 	for _, item := range []struct{ name, definition string }{
 		{"media_objects", MediaObjectsTable},
@@ -88,8 +79,6 @@ const (
 	notesDeletedUpdatedIndex = `CREATE INDEX notes_deleted_updated ON notes(deleted_ms DESC, id) ` +
 		`WHERE deleted_ms IS NOT NULL`
 )
-
-const importsTable = `CREATE TABLE data_imports(source TEXT PRIMARY KEY NOT NULL, token TEXT NOT NULL) STRICT`
 
 const FavoritePreferencesTable = `CREATE TABLE favorite_preferences (
 	provider_id TEXT NOT NULL CHECK(length(provider_id) > 0),
@@ -121,12 +110,16 @@ const TrayColorPreferenceTable = `CREATE TABLE tray_color_preference (
 	mode TEXT NOT NULL CHECK(length(mode) > 0)
 ) STRICT`
 
-func initialize(ctx context.Context, db *sql.DB, path string) error {
-	var version, objects int
+func initialize(ctx context.Context, db *sql.DB) error {
+	var version int
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
+	if version != 0 && version != 9 {
+		return fmt.Errorf("unsupported data schema version %d", version)
+	}
 	if version == 0 {
+		var objects int
 		if err := db.QueryRowContext(ctx,
 			"SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").Scan(&objects); err != nil {
 			return err
@@ -134,11 +127,7 @@ func initialize(ctx context.Context, db *sql.DB, path string) error {
 		if objects != 0 {
 			return errors.New("unversioned data storage is not supported")
 		}
-		mode, modeErr := initialVacuum(ctx, path)
-		if modeErr != nil {
-			return modeErr
-		}
-		if _, err := db.ExecContext(ctx, fmt.Sprintf("PRAGMA auto_vacuum=%d", mode)); err != nil {
+		if _, err := db.ExecContext(ctx, "PRAGMA auto_vacuum=INCREMENTAL"); err != nil {
 			return err
 		}
 	}
@@ -150,8 +139,11 @@ func initialize(ctx context.Context, db *sql.DB, path string) error {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	switch version {
-	case 0:
+	if version != 0 && version != 9 {
+		return fmt.Errorf("unsupported data schema version %d", version)
+	}
+	if version == 0 {
+		var objects int
 		if err = tx.QueryRowContext(ctx,
 			"SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").Scan(&objects); err != nil {
 			return err
@@ -159,101 +151,41 @@ func initialize(ctx context.Context, db *sql.DB, path string) error {
 		if objects != 0 {
 			return errors.New("unversioned data storage is not supported")
 		}
-		if _, err = tx.ExecContext(ctx, ShortcutsTable+"; PRAGMA user_version=1"); err != nil {
-			return err
-		}
-		fallthrough
-	case 1:
-		if err = validateLegacy(ctx, tx); err != nil {
-			return err
-		}
 		for _, definition := range []string{
-			importsTable, FavoritePreferencesTable, AliasPreferencesTable,
-			BrowserPreferenceTable, TrayColorPreferenceTable,
+			ShortcutsTable, FavoritePreferencesTable, AliasPreferencesTable, BrowserPreferenceTable,
+			TrayColorPreferenceTable, NotesTable, notesActiveUpdatedIndex, notesDeletedUpdatedIndex,
+			AppearancePreferenceTable, MediaObjectsTable, MediaBlobsTable, NoteAttachmentsTable,
+			preferences.SettingsTable,
 		} {
 			if _, err = tx.ExecContext(ctx, definition); err != nil {
 				return err
 			}
 		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=4"); err != nil {
-			return err
-		}
-	case 2:
-		for _, definition := range []string{
-			FavoritePreferencesTable, AliasPreferencesTable, BrowserPreferenceTable, TrayColorPreferenceTable,
-		} {
-			if _, err = tx.ExecContext(ctx, definition); err != nil {
-				return err
-			}
-		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=4"); err != nil {
-			return err
-		}
-	case 3:
-		if _, err = tx.ExecContext(ctx, TrayColorPreferenceTable+"; PRAGMA user_version=4"); err != nil {
-			return err
-		}
-	case 4:
-		break
-	case 5:
-		if _, err = tx.ExecContext(ctx, AppearancePreferenceTable+"; PRAGMA user_version=6"); err != nil {
-			return err
-		}
-	case 6:
-	case 7:
-	default:
-		return fmt.Errorf("unsupported data schema version %d", version)
-	}
-	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return err
-	}
-	if version == 4 {
-		if _, err = tx.ExecContext(ctx,
-			NotesTable+"; "+notesActiveUpdatedIndex+"; "+notesDeletedUpdatedIndex); err != nil {
+		if _, err = tx.ExecContext(ctx, mediaAttachmentIndexes); err != nil {
 			return err
 		}
 		if err = createNotesSearch(ctx, tx); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=5"); err != nil {
-			return err
-		}
-		version = 5
-	}
-	if version == 5 {
-		if _, err = tx.ExecContext(ctx, AppearancePreferenceTable+"; PRAGMA user_version=6"); err != nil {
-			return err
-		}
-		version = 6
-	}
-	if version == 6 {
-		if err = createMediaSchema(ctx, tx); err != nil {
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=9"); err != nil {
 			return err
 		}
 	}
-	if err = validateTable(ctx, tx, "shortcuts", ShortcutsTable); err != nil {
+	if err = validateTable(ctx, tx, "settings", preferences.SettingsTable); err != nil {
 		return err
 	}
-	if err = validateTable(ctx, tx, "data_imports", importsTable); err != nil {
-		return err
-	}
-	if err = validateTable(ctx, tx, "favorite_preferences", FavoritePreferencesTable); err != nil {
-		return err
-	}
-	if err = validateTable(ctx, tx, "alias_preferences", AliasPreferencesTable); err != nil {
-		return err
-	}
-	if err = validateTable(ctx, tx, "browser_preference", BrowserPreferenceTable); err != nil {
-		return err
-	}
-	if err = validateTable(ctx, tx, "tray_color_preference", TrayColorPreferenceTable); err != nil {
-		return err
-	}
-	if err = validateTable(ctx, tx, "appearance_preference", AppearancePreferenceTable); err != nil {
-		return err
-	}
-	if err = validateTable(ctx, tx, "notes", NotesTable); err != nil {
-		return err
+	for _, table := range []struct{ name, definition string }{
+		{"shortcuts", ShortcutsTable},
+		{"favorite_preferences", FavoritePreferencesTable},
+		{"alias_preferences", AliasPreferencesTable},
+		{"browser_preference", BrowserPreferenceTable},
+		{"tray_color_preference", TrayColorPreferenceTable},
+		{"appearance_preference", AppearancePreferenceTable},
+		{"notes", NotesTable},
+	} {
+		if err = validateTable(ctx, tx, table.name, table.definition); err != nil {
+			return err
+		}
 	}
 	if err = validateNotesSearch(ctx, tx); err != nil {
 		return err
@@ -274,33 +206,4 @@ func validateTable(ctx context.Context, tx *sql.Tx, name, expected string) error
 		return fmt.Errorf("data storage has an incompatible %s table", name)
 	}
 	return nil
-}
-
-func validateLegacy(ctx context.Context, tx *sql.Tx) error {
-	var objects int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'
-		AND (name != 'shortcuts' OR type != 'table')`).Scan(&objects); err != nil {
-		return err
-	}
-	if objects != 0 {
-		return errors.New("old shortcuts database contains unsupported schema objects")
-	}
-	return validateTable(ctx, tx, "shortcuts", ShortcutsTable)
-}
-
-func initialVacuum(ctx context.Context, target string) (int, error) {
-	source := filepath.Join(filepath.Dir(target), "shortcuts.sqlite")
-	if _, err := os.Lstat(source); errors.Is(err, os.ErrNotExist) {
-		return 2, nil
-	} else if err != nil {
-		return 0, err
-	}
-	db, err := openFile(source, false)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = db.Close() }()
-	var mode int
-	err = db.QueryRowContext(ctx, "PRAGMA auto_vacuum").Scan(&mode)
-	return mode, err
 }

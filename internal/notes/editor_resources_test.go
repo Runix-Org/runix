@@ -38,6 +38,16 @@ func (s *editorSuite) TestUncommittedImageSurvivesRemovalUndoAndSaveFailure() {
 	session, err := s.owner.Open(s.ctx, "")
 	s.Require().NoError(err)
 	source, id := s.insertImage(session)
+	liveBytes, liveRelease, err := session.ReadMedia(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal([]byte("editor image bytes"), liveBytes)
+	liveRelease()
+	liveBytes[0] = 'X'
+	other, err := s.owner.Open(s.ctx, "")
+	s.Require().NoError(err)
+	_, _, err = other.ReadMedia(s.ctx, id)
+	s.ErrorIs(err, media.ErrNotFound)
+	s.Require().NoError(other.Close(s.ctx, true))
 	originalSave := s.owner.save
 	injected := errors.New("image save failed")
 	s.owner.save = func(context.Context, Note, []PendingAttachment) (Note, error) { return Note{}, injected }

@@ -22,6 +22,7 @@ import (
 	"runix/internal/markdown"
 	"runix/internal/notes"
 	"runix/internal/notifications"
+	markdownview "runix/internal/ui/markdown"
 	"runix/internal/usage"
 )
 
@@ -39,35 +40,43 @@ type row struct {
 	Favorite bool   `json:"favorite"`
 }
 type snapshot struct {
-	ID             string `json:"id"`
-	Key            string `json:"key"`
-	Source         string `json:"source"`
-	Title          string `json:"title"`
-	State          string `json:"state"`
-	Error          string `json:"error"`
-	Busy           bool   `json:"busy"`
-	Rows           []row  `json:"rows"`
-	Query          string `json:"query"`
-	AcceptedQuery  string `json:"acceptedQuery"`
-	PreviewLoading bool   `json:"previewLoading"`
-	Selected       string `json:"selected"`
-	Detail         string `json:"detail"`
-	Offset         int    `json:"offset"`
-	HasMore        bool   `json:"hasMore"`
-	Revision       int64  `json:"revision"`
-	Sequence       uint64 `json:"sequence"`
-	Favorite       bool   `json:"favorite"`
-	ExitSequence   uint64 `json:"exitSequence"`
-	QuitSequence   uint64 `json:"quitSequence"`
-	DuplicateID    string `json:"duplicateID"`
+	ID                string     `json:"id"`
+	Key               string     `json:"key"`
+	Source            string     `json:"source"`
+	Title             string     `json:"title"`
+	State             string     `json:"state"`
+	Error             string     `json:"error"`
+	Busy              bool       `json:"busy"`
+	Rows              []row      `json:"rows"`
+	Query             string     `json:"query"`
+	AcceptedQuery     string     `json:"acceptedQuery"`
+	PreviewLoading    bool       `json:"previewLoading"`
+	Selected          string     `json:"selected"`
+	Detail            string     `json:"detail"`
+	Offset            int        `json:"offset"`
+	HasMore           bool       `json:"hasMore"`
+	Revision          int64      `json:"revision"`
+	Sequence          uint64     `json:"sequence"`
+	Favorite          bool       `json:"favorite"`
+	ExitSequence      uint64     `json:"exitSequence"`
+	QuitSequence      uint64     `json:"quitSequence"`
+	DuplicateID       string     `json:"duplicateID"`
+	ImageBusy         bool       `json:"imageBusy"`
+	ImageError        string     `json:"imageError"`
+	ImageInput        string     `json:"imageInput"`
+	ImageEdit         *imageEdit `json:"imageEdit"`
+	PasteTextSequence uint64     `json:"pasteTextSequence"`
 }
 type command struct {
-	Action   string `json:"action"`
-	ID       string `json:"id"`
-	Text     string `json:"text"`
-	Query    string `json:"query"`
-	Offset   int    `json:"offset"`
-	Instance uint64 `json:"instance"`
+	Action    string `json:"action"`
+	ID        string `json:"id"`
+	Text      string `json:"text"`
+	Query     string `json:"query"`
+	Offset    int    `json:"offset"`
+	Instance  uint64 `json:"instance"`
+	Start     int    `json:"start"`
+	End       int    `json:"end"`
+	Operation uint64 `json:"operation"`
 }
 type prepared struct {
 	destination string
@@ -77,33 +86,39 @@ type prepared struct {
 
 // Adapter owns one GUI-thread model and background workers. Prepare never touches Qt.
 type Adapter struct {
-	store             *notes.Store
-	initialErr        error
-	history           *usage.Session
-	publisher         notifications.Publisher
-	confirmations     *confirmation.Service
-	model             *qt.QAbstractListModel
-	state             snapshot
-	editErr           error
-	encoded           string
-	prepareMu         sync.Mutex
-	mu                sync.Mutex
-	prepared          *prepared
-	current           *notes.Session
-	currentID         string
-	workCtx           context.Context
-	cancel            context.CancelFunc
-	workers           sync.WaitGroup
-	generation        atomic.Uint64
-	previewGeneration atomic.Uint64
-	previewCancel     context.CancelFunc
-	stopped           atomic.Bool
-	stopOnce          sync.Once
-	searchCancel      context.CancelFunc
-	sessions          map[*notes.Session]struct{}
-	shutdownOK        atomic.Bool
-	shutdownRunning   atomic.Bool
-	watchCancels      map[*notes.Session]context.CancelFunc
+	store               *notes.Store
+	initialErr          error
+	history             *usage.Session
+	publisher           notifications.Publisher
+	confirmations       *confirmation.Service
+	model               *qt.QAbstractListModel
+	state               snapshot
+	editErr             error
+	encoded             string
+	prepareMu           sync.Mutex
+	mu                  sync.Mutex
+	prepared            *prepared
+	current             *notes.Session
+	currentID           string
+	workCtx             context.Context
+	cancel              context.CancelFunc
+	workers             sync.WaitGroup
+	generation          atomic.Uint64
+	previewGeneration   atomic.Uint64
+	previewCancel       context.CancelFunc
+	stopped             atomic.Bool
+	stopOnce            sync.Once
+	searchCancel        context.CancelFunc
+	sessions            map[*notes.Session]struct{}
+	shutdownOK          atomic.Bool
+	shutdownRunning     atomic.Bool
+	watchCancels        map[*notes.Session]context.CancelFunc
+	engine              *qml.QQmlApplicationEngine
+	imageDialog         *qt.QFileDialog
+	imageCancel         context.CancelFunc
+	imageOperation      uint64
+	imageRollbackSource string
+	imageSequence       uint64
 }
 
 // Install exposes notesState. initialErr keeps the Notes list usable when DATA is unavailable.
@@ -116,7 +131,8 @@ func Install(engine *qml.QQmlApplicationEngine, store *notes.Store, initialErr e
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Adapter{
 		store: store, history: history, publisher: publisher, confirmations: confirmations,
-		model: qt.NewQAbstractListModel(), workCtx: ctx, cancel: cancel,
+		engine: engine,
+		model:  qt.NewQAbstractListModel(), workCtx: ctx, cancel: cancel,
 		initialErr:   initialErr,
 		state:        snapshot{State: "list", Rows: []row{}, Error: errorText(initialErr)},
 		sessions:     make(map[*notes.Session]struct{}),
@@ -155,6 +171,11 @@ func Install(engine *qml.QQmlApplicationEngine, store *notes.Store, initialErr e
 		return true
 	})
 	a.publish()
+	if err := markdownview.SetAttachmentResolver(engine, a.resolveImage); err != nil {
+		a.cancel()
+		a.model.Delete()
+		return nil, fmt.Errorf("install Notes images: %w", err)
+	}
 	engine.RootContext().SetContextProperty("notesState", a.model.QObject)
 	return a, nil
 }
@@ -274,6 +295,7 @@ func (a *Adapter) Prepare(ctx context.Context, destination string) error {
 	old := a.current
 	a.mu.Unlock()
 	if old != nil && old != session {
+		a.cancelImagePreparation()
 		if err := old.Flush(ctx); err != nil {
 			if session != nil && session != old {
 				a.closeUncommitted(session)
@@ -378,6 +400,8 @@ func (a *Adapter) CommitNavigation(destination string) bool {
 	a.prepared = nil
 	if p.session != nil {
 		a.current = p.session
+		a.state.ImageEdit = nil
+		a.state.ImageError = ""
 		s := p.session.Snapshot()
 		a.currentID = s.Note.ID
 	}
@@ -497,15 +521,34 @@ func (a *Adapter) dispatch(c command) {
 		a.startSearch(a.state.Query, a.state.Offset)
 	case "edit":
 		if !a.shutdownRunning.Load() {
+			a.cancelImagePreparation()
 			a.edit(c.Text)
 		}
+	case "add-image", "paste-image", "paste":
+		a.imageCommand(c)
+	case "image-rejected":
+		if a.state.ImageEdit != nil && a.state.ImageEdit.Operation == c.Operation {
+			a.rejectImageInsertion()
+		}
+	case "image-applied":
+		if a.state.ImageEdit != nil && a.state.ImageEdit.Operation == c.Operation {
+			a.state.ImageEdit = nil
+			a.imageRollbackSource = ""
+			a.imageSequence = 0
+		}
+	case "cancel-image":
+		a.cancelImagePreparation()
 	case "retry":
+		a.cancelImagePreparation()
 		a.sessionAction("retry", false)
 	case "leave":
+		a.cancelImagePreparation()
 		a.leave(false)
 	case "hide":
+		a.cancelImagePreparation()
 		a.sessionAction("hide", false)
 	case "duplicate":
+		a.cancelImagePreparation()
 		a.duplicate(c.ID)
 	case "copy-markdown", "copy-plain":
 		a.copy(c.Action, c.ID)
@@ -1148,6 +1191,10 @@ func (a *Adapter) Shutdown(callback func(bool)) {
 		}
 		return
 	}
+	a.cancelImagePreparation()
+	if a.imageDialog != nil && a.imageDialog.IsVisible() {
+		a.imageDialog.Reject()
+	}
 	a.state.Busy = true
 	a.publish()
 	a.mu.Lock()
@@ -1255,6 +1302,7 @@ func (a *Adapter) confirmDiscard(ctx context.Context, title, message string) boo
 }
 
 // Stop cancels work and joins workers after successful shutdown or when no editor is live.
+// Call on the GUI thread before engine teardown.
 func (a *Adapter) Stop() {
 	a.mu.Lock()
 	live := len(a.sessions) != 0
@@ -1263,6 +1311,7 @@ func (a *Adapter) Stop() {
 		return
 	}
 	a.stopOnce.Do(func() { a.stopped.Store(true); a.cancel() })
+	a.stopImages()
 	a.workers.Wait()
 }
 
@@ -1273,5 +1322,9 @@ func (a *Adapter) Delete() {
 		return
 	}
 	runtime.SetFinalizer(a.model, nil)
+	if a.imageDialog != nil {
+		a.imageDialog.Delete()
+		a.imageDialog = nil
+	}
 	a.model.Delete()
 }

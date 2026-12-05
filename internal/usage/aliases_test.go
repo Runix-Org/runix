@@ -182,7 +182,7 @@ func (s *StoreSuite) TestInvalidAliasDataRemainsUnchanged() {
 			s.Require().NoError(readErr)
 			owner, openErr := datadb.Open(context.Background(), dataEnv)
 			if openErr == nil {
-				_, openErr = OpenPreferences(context.Background(), owner, env)
+				_, openErr = OpenPreferences(context.Background(), owner)
 				s.Require().NoError(owner.Close(context.Background()))
 			}
 			s.Error(openErr)

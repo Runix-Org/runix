@@ -10,11 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
-	"runix/internal/preferences"
 )
 
 type settingsSuite struct{ suite.Suite }
@@ -43,7 +41,7 @@ func (s *settingsSuite) TestNewDirectClientBypassesCommittedProxy() {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer proxy.Close()
-	store := preferences.New(s.T().TempDir())
+	store := testPreferences(s.T())
 	m, err := newManager(store, &memorySecrets{})
 	s.Require().NoError(err)
 	defer m.Close()
@@ -161,7 +159,7 @@ func (s *settingsSuite) TestValidationAndLocalBypass() {
 }
 
 func (s *settingsSuite) TestInvalidSaveLeavesPolicyUnchangedAndIdentifiesFormFeedback() {
-	manager, err := newManager(preferences.New(s.T().TempDir()), &memorySecrets{})
+	manager, err := newManager(testPreferences(s.T()), &memorySecrets{})
 	s.Require().NoError(err)
 	defer manager.Close()
 	for _, config := range []Config{
@@ -175,7 +173,7 @@ func (s *settingsSuite) TestInvalidSaveLeavesPolicyUnchangedAndIdentifiesFormFee
 
 func (s *settingsSuite) TestDraftValidationReusesSavedCredentialsWithoutReadingSecrets() {
 	secrets := &memorySecrets{}
-	manager, err := newManager(preferences.New(s.T().TempDir()), secrets)
+	manager, err := newManager(testPreferences(s.T()), secrets)
 	s.Require().NoError(err)
 	defer manager.Close()
 	config := Config{Mode: "custom", URL: "http://proxy.invalid:3128", Username: "alice"}
@@ -214,7 +212,7 @@ func (s *settingsSuite) TestStableClientUsesCommittedPolicy() {
 	p1, p2 := proxyServer("one"), proxyServer("two")
 	defer p1.Close()
 	defer p2.Close()
-	store := preferences.New(s.T().TempDir())
+	store := testPreferences(s.T())
 	secrets := &memorySecrets{}
 	m, err := newManager(store, secrets)
 	s.Require().NoError(err)
@@ -252,7 +250,7 @@ func doRequest(s *settingsSuite, c *http.Client) {
 }
 
 func (s *settingsSuite) TestCredentialsPersistByReferenceAndAreNeverInPreferences() {
-	store := preferences.New(s.T().TempDir())
+	store := testPreferences(s.T())
 	secrets := &memorySecrets{}
 	m, e := newManager(store, secrets)
 	s.Require().NoError(e)
@@ -277,24 +275,24 @@ func (s *settingsSuite) TestCredentialsPersistByReferenceAndAreNeverInPreference
 }
 
 func (s *settingsSuite) TestConfigWriteFailureRollsBackStagedSecret() {
-	root := s.T().TempDir()
-	store := preferences.New(root)
+	database := testPreferences(s.T())
+	store := failingValues{Values: database}
 	secrets := &memorySecrets{}
 	m, e := newManager(store, secrets)
 	s.Require().NoError(e)
 	defer m.Close()
-	// Corrupt the config destination after manager construction; Store refuses its replacement.
-	path := root + "/runix/config.json"
-	s.Require().NoError(os.MkdirAll(path, 0o700))
 	err := m.Save(context.Background(),
 		Config{Mode: "custom", URL: "http://proxy.invalid:3128", Username: "alice"}, "never-persist-this", false)
 	s.Error(err)
 	s.Empty(secrets.values)
 	s.Equal("system", m.config.Mode)
+	values, readErr := database.Read()
+	s.Require().NoError(readErr)
+	s.Empty(values)
 }
 
 func (s *settingsSuite) TestInvalidPersistedConfigReturnsFailClosedManager() {
-	store := preferences.New(s.T().TempDir())
+	store := testPreferences(s.T())
 	s.NoError(store.Update(func(v map[string]json.RawMessage) error {
 		v[preferenceKey] = json.RawMessage(`{"mode":"custom","url":"http://u:p@bad.invalid"}`)
 		return nil
@@ -309,7 +307,7 @@ func (s *settingsSuite) TestInvalidPersistedConfigReturnsFailClosedManager() {
 }
 
 func (s *settingsSuite) TestRedactionAndSecretChangeRequiresNewPassword() {
-	m, e := newManager(preferences.New(s.T().TempDir()), &memorySecrets{})
+	m, e := newManager(testPreferences(s.T()), &memorySecrets{})
 	s.Require().NoError(e)
 	defer m.Close()
 	c := Config{Mode: "custom", URL: "http://127.0.0.1:1", Username: "alice"}
@@ -340,7 +338,7 @@ func (s *settingsSuite) TestLockedStorageRejectsCachedCredentials() {
 	}))
 	defer proxy.Close()
 	secrets := &memorySecrets{}
-	m, err := newManager(preferences.New(s.T().TempDir()), secrets)
+	m, err := newManager(testPreferences(s.T()), secrets)
 	s.Require().NoError(err)
 	defer m.Close()
 	s.Require().NoError(m.Save(context.Background(),
@@ -363,7 +361,7 @@ func (s *settingsSuite) TestLockedStorageRejectsCachedCredentials() {
 func (s *settingsSuite) TestMissingOrMismatchedReferenceCannotReuseCredentials() {
 	for _, change := range []string{"missing", "different-proxy"} {
 		s.Run(change, func() {
-			store := preferences.New(s.T().TempDir())
+			store := testPreferences(s.T())
 			secrets := &memorySecrets{}
 			m, err := newManager(store, secrets)
 			s.Require().NoError(err)
@@ -401,7 +399,7 @@ func (s *settingsSuite) TestMissingOrMismatchedReferenceCannotReuseCredentials()
 }
 
 func (s *settingsSuite) TestCredentialCleanupFailureKeepsCommittedPolicy() {
-	store := preferences.New(s.T().TempDir())
+	store := testPreferences(s.T())
 	secrets := &memorySecrets{}
 	m, err := newManager(store, secrets)
 	s.Require().NoError(err)
@@ -425,7 +423,7 @@ func (s *settingsSuite) TestCredentialCleanupFailureKeepsCommittedPolicy() {
 }
 
 func (s *settingsSuite) TestRetainedAuthenticatedProfileDoesNotBlockDirectMode() {
-	store := preferences.New(s.T().TempDir())
+	store := testPreferences(s.T())
 	secrets := &memorySecrets{}
 	m, err := newManager(store, secrets)
 	s.Require().NoError(err)
@@ -489,7 +487,7 @@ func (s *settingsSuite) TestEndpointConstructionSupportsIPv6AndRejectsUserinfo()
 }
 
 func (s *settingsSuite) TestEndpointKeepsOmittedDefaultPortAndRejectsBadIPv6() {
-	store := preferences.New(s.T().TempDir())
+	store := testPreferences(s.T())
 	m, err := newManager(store, &memorySecrets{})
 	s.Require().NoError(err)
 	defer m.Close()
@@ -510,7 +508,7 @@ func (s *settingsSuite) TestEndpointKeepsOmittedDefaultPortAndRejectsBadIPv6() {
 }
 
 func (s *settingsSuite) TestSavePreservesUnknownNetworkKeys() {
-	store := preferences.New(s.T().TempDir())
+	store := testPreferences(s.T())
 	s.NoError(store.Update(func(v map[string]json.RawMessage) error {
 		v[preferenceKey] = json.RawMessage(`{"mode":"system","legacy":{"keep":true},"future":"value"}`)
 		return nil

@@ -18,7 +18,6 @@ import (
 
 	"github.com/stretchr/testify/suite"
 	"runix/data/manual"
-	"runix/internal/preferences"
 )
 
 var (
@@ -70,10 +69,12 @@ func (s *manualSuite) loadCurrencyFixtures() {
 	s.Require().Len(selected, 2)
 	client := server.Client()
 	client.Transport = currencyFixtureTransport{base: client.Transport, url: localURL}
-	service, err := NewCurrencyService(Shared(), preferences.New(s.T().TempDir()), CurrencyOptions{
-		Client:  client,
-		sources: func() ([]RateSource, error) { return selected, nil },
-	})
+	service, err := NewCurrencyService(
+		Shared(), currencyPolicyFixture(s.T(), s.T().TempDir()),
+		currencyMetadataFixture(s.T(), s.T().TempDir()), CurrencyOptions{
+			Client:  client,
+			sources: func() ([]RateSource, error) { return selected, nil },
+		})
 	s.Require().NoError(err)
 	defer service.Close()
 	s.Require().NoError(service.Refresh(s.T().Context()))

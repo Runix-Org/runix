@@ -10,7 +10,8 @@ Item {
     readonly property Item focusControl: editorMode && editor.item
         ? editor.item.preview ? editor.item.previewView : editor.item.sourceEditor : queryEditor
     readonly property string contextKey: JSON.stringify([info.id, info.selected, info.state,
-        info.busy, info.query, info.revision, info.sequence, info.favorite,
+        info.busy, info.query, info.revision, info.sequence, info.favorite, info.imageBusy,
+        editor.item ? editor.item.preview : false,
         owner ? owner.aliasInfo.operation : 0, editorMode ? "" : collectionToken])
     property var rows: []
     property string renderedRows: ""
@@ -31,6 +32,10 @@ Item {
     property int observedExit: 0
     property string observedDuplicate: ""
     property int leavingInstance: 0
+    property int observedImageOperation: 0
+    onEditorModeChanged: if (!editorMode) request("cancel-image")
+    onVisibleChanged: if (!visible) request("cancel-image")
+    property int observedPasteText: 0
     property string pendingCommand: ""
     property bool applying: false
     readonly property string targetID: editorMode ? String(info.id || "") : String(info.selected || "")
@@ -62,6 +67,10 @@ Item {
         if (editorMode) {
             values.push(action("mode", editor.item && editor.item.preview ? "Edit" : "Preview", ready))
             values.push(action("retry", info.state === "save_error" ? "Retry Save" : "Save Now", ready))
+            const imageReady = ready && !info.imageBusy && editor.item && !editor.item.preview
+                && !editor.item.sourceEditor.inputMethodComposing
+            values.push(action("add-image", "Add Image", imageReady))
+            values.push(action("paste-image", "Paste Image", imageReady))
         }
         if (targetID) {
             values.push(action("copy-markdown", "Copy as Markdown", ready))
@@ -111,9 +120,26 @@ Item {
             }
         }
         if (editor.item && observedID !== String(value.id || "")) {
+            observedImageOperation = 0
             observedID = String(value.id || "")
             editor.item.preview = false
             editor.item.text = String(value.source || "")
+        }
+        const imageEdit = value.imageEdit
+        if (editorMode && editor.item && imageEdit && observedImageOperation !== Number(imageEdit.operation)) {
+            observedImageOperation = Number(imageEdit.operation)
+            if (!editor.item.replaceMarkdown(Number(imageEdit.start), Number(imageEdit.end), imageEdit.text))
+                request("image-rejected", {operation: imageEdit.operation})
+            else request("image-applied", {operation: imageEdit.operation})
+        }
+        const pasteText = Number(value.pasteTextSequence || 0)
+        if (pasteText !== observedPasteText) {
+            observedPasteText = pasteText
+            if (editorMode && editor.item) {
+                applying = false
+                editor.item.sourceEditor.paste()
+                applying = true
+            }
         }
         applying = false
         const exit = Number(value.exitSequence || 0)
@@ -157,6 +183,11 @@ Item {
             if (!editor.item) return false
             editor.item.preview = !editor.item.preview
             return true
+        }
+        if (id === "add-image" || id === "paste-image") {
+            if (!editor.item || editor.item.preview || info.imageBusy) return false
+            const source = editor.item.sourceEditor
+            return request(id, {start: source.selectionStart, end: source.selectionEnd})
         }
         if (id === "alias" || id === "remove-alias") return owner.requestNoteAlias(targetID, id === "remove-alias")
         return request(id)
@@ -209,9 +240,14 @@ Item {
         return {id: info.id || "", selected: info.selected || "", state: info.state,
             busy: !!info.busy, error: info.error || "", query: info.query || "",
             row_count: rows.length,
+            image_input: info.imageInput || "",
+            image_busy: !!info.imageBusy, image_error: info.imageError || "",
+            preview_images: editor.item && editor.item.preview && editor.item.previewView
+                ? (editor.item.previewView.renderedHTML.match(/<img /g) || []).length : 0,
             revision: info.revision || 0, mode: editor.item && editor.item.preview ? "preview" : "edit",
             cursor: source ? source.cursorPosition : 0, selection_start: source ? source.selectionStart : 0,
             selection_end: source ? source.selectionEnd : 0, can_undo: source ? source.canUndo : false,
+            can_redo: source ? source.canRedo : false,
             source_length: source ? source.length : 0, list_y: list ? list.contentY : 0,
             collection: collection.item ? collection.item.inspect() : null,
             focused: owner && owner.activeFocusItem ? owner.activeFocusItem.objectName : ""}
@@ -256,6 +292,14 @@ Item {
             color: runixControlStyle.text
             wrapMode: Text.Wrap
         }
+        Label {
+            Layout.fillWidth: true
+            visible: root.editorMode && (!!root.info.imageBusy || !!root.info.imageError)
+            text: root.info.imageBusy ? "Preparing images…" : root.info.imageError || ""
+            textFormat: Text.PlainText
+            color: runixControlStyle.secondary
+            wrapMode: Text.Wrap
+        }
         RowLayout {
             visible: root.editorMode
             Layout.fillWidth: true
@@ -291,6 +335,11 @@ Item {
                 item.sourceEditor.Accessible.name = "Note Markdown"
                 item.ownerID = Qt.binding(() => root.info.id || "")
                 item.readOnly = Qt.binding(() => !!root.info.busy)
+                item.insertionEnabled = true
+                item.imagePasteRequested.connect((start, end) => root.request("paste", {start: start, end: end}))
+                item.sourceEditor.inputMethodComposingChanged.connect(function() {
+                    if (item.sourceEditor.inputMethodComposing) root.request("cancel-image")
+                })
                 item.textChanged.connect(function() {
                     if (!root.applying && root.editorMode) root.request("edit", {text: item.text})
                 })

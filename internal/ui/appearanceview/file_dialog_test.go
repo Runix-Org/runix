@@ -51,8 +51,7 @@ func (s *exportDialogSuite) TestDeletedDirectoryAndFreshThemeSelection() {
 	catalog, err := theme.Bundled()
 	s.Require().NoError(err)
 	a, err := Install(engine, appearance.Environment{
-		ConfigHome: filepath.Join(root, "CONFIG"), DataHome: filepath.Join(root, "DATA"),
-		StateHome: filepath.Join(root, "STATE"), Home: root,
+		DataHome: filepath.Join(root, "DATA"), StateHome: filepath.Join(root, "STATE"), Home: root,
 	}, catalog, data)
 	s.Require().NoError(err)
 	defer a.Delete()

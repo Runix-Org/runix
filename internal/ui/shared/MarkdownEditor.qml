@@ -13,6 +13,7 @@ ColumnLayout {
     property bool insertionEnabled: false
     readonly property alias sourceEditor: sourceEditor
     signal linkActivated(string url)
+    signal imagePasteRequested(int start, int end)
     readonly property alias previewView: previewLoader.item
     Component.onCompleted: runixMarkdownBridge.setData(
         runixMarkdownBridge.index(0, 0), sourceEditor, Qt.UserRole + 1)
@@ -36,6 +37,15 @@ ColumnLayout {
         if (!nativeEdit(position, position, value, "", position)) return false
         sourceEditor.cursorPosition = runixMarkdownBridge.data(
             runixMarkdownBridge.index(0, 0), Qt.UserRole + 7)
+        return true
+    }
+
+    function replaceMarkdown(start, end, value) {
+        if (!insertionEnabled || readOnly || sourceEditor.inputMethodComposing) return false
+        const index = runixMarkdownBridge.index(0, 0)
+        if (!runixMarkdownBridge.setData(index,
+                [sourceEditor, start, end, value, "", start, true], Qt.UserRole + 6)) return false
+        sourceEditor.cursorPosition = start + value.length
         return true
     }
 
@@ -180,6 +190,12 @@ ColumnLayout {
                 if (inputMethodComposing) event.accepted = true
             }
             Keys.onPressed: event => {
+                if (root.insertionEnabled && !root.readOnly && !sourceEditor.inputMethodComposing
+                        && event.matches(StandardKey.Paste)) {
+                    root.imagePasteRequested(sourceEditor.selectionStart, sourceEditor.selectionEnd)
+                    event.accepted = true
+                    return
+                }
                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                     if (root.continueList(event)) event.accepted = true
                     return

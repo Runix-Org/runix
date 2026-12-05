@@ -7,7 +7,9 @@ import (
 	"fmt"
 )
 
-const createUsageV11 = `CREATE TABLE launch_usage (
+import "runix/internal/preferences"
+
+const createUsageTable = `CREATE TABLE launch_usage (
 	provider_id TEXT NOT NULL CHECK(length(provider_id) > 0),
 	item_id TEXT NOT NULL CHECK(length(item_id) > 0),
 	launch_count INTEGER NOT NULL CHECK(launch_count >= 0),
@@ -41,7 +43,7 @@ const createAppearanceSnapshots = `CREATE TABLE appearance_snapshots (
 	original_json TEXT NOT NULL
 ) STRICT`
 
-// initialize creates STATE13 in an empty database or validates a supported STATE schema.
+// initialize creates or validates the current STATE15 schema.
 func initialize(ctx context.Context, db *sql.DB) (err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -59,9 +61,8 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version != 0 && version != 11 && version != 12 && version != 13 && version != 14 {
-		return fmt.Errorf(
-			"unsupported history schema version %d; this build supports versions 11, 12, 13, and 14", version)
+	if version != 0 && version != 15 {
+		return fmt.Errorf("unsupported history schema version %d; expected 15", version)
 	}
 	if version == 0 {
 		var objects int
@@ -74,86 +75,45 @@ func initialize(ctx context.Context, db *sql.DB) (err error) {
 			return errors.New("unversioned history schema is not supported")
 		}
 		for _, definition := range []string{
-			createUsageV11, createWindowGeometry, createSettingsWindowGeometry,
-			createNotificationOwners, createNotificationMeta, createNotificationHistory, createNotificationTombstones,
-			createQueryPreferences, preferenceCutoverTable, createAppearanceSnapshots,
+			createUsageTable, createWindowGeometry, createSettingsWindowGeometry,
+			createNotificationOwners, createNotificationMeta, createNotificationHistory,
+			createNotificationTombstones, createQueryPreferences, createAppearanceSnapshots,
+			preferences.SettingsTable,
 		} {
 			if _, err = tx.ExecContext(ctx, definition); err != nil {
 				return err
 			}
 		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=14"); err != nil {
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=15"); err != nil {
 			return err
 		}
-		version = 14
 	}
-	if version == 13 {
-		var present int
-		if err = tx.QueryRowContext(ctx,
-			`SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='appearance_snapshots'`,
-		).Scan(&present); err != nil {
-			return err
-		}
-		if present == 0 {
-			if _, err = tx.ExecContext(ctx, createAppearanceSnapshots); err != nil {
-				return err
-			}
-		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=14"); err != nil {
-			return err
-		}
-		version = 14
-	}
-	if err = validateState(ctx, tx, version); err != nil {
+	if err = validateState(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// validateState validates an existing STATE transaction without changing its schema.
-// Migration callers use it under the same immediate transaction that freezes or retires preferences.
-func validateState(ctx context.Context, tx *sql.Tx, version int) error {
-	if version != 11 && version != 12 && version != 13 && version != 14 {
-		return fmt.Errorf("unsupported history schema version %d", version)
-	}
+// validateState validates an existing STATE15 transaction without changing its schema.
+func validateState(ctx context.Context, tx *sql.Tx) error {
 	var unexpected int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'
-		AND NOT (? AND type='trigger' AND name GLOB 'runix_preferences_retired_*')
-		AND (name NOT IN ('launch_usage','window_geometry','settings_window_geometry','browser_preference',
-		'notification_meta','notification_history','notification_owners','notification_tombstones',
-		'favorite_preferences','alias_preferences','query_preferences','preference_cutover','appearance_snapshots') `+
-		`OR type!='table' OR (name='preference_cutover' AND ?=11))`,
-		version == 12, version).Scan(&unexpected); err != nil {
+		AND type IN ('view','trigger')`).Scan(&unexpected); err != nil {
 		return err
 	}
 	if unexpected != 0 {
 		return errors.New("history database contains unsupported schema objects")
 	}
-	if version == 11 || version == 12 {
-		if err := validateFavoriteSchema(ctx, tx); err != nil {
+	for _, table := range []struct{ name, definition string }{
+		{"settings", preferences.SettingsTable}, {"appearance_snapshots", createAppearanceSnapshots},
+	} {
+		var definition string
+		if err := tx.QueryRowContext(ctx,
+			"SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", table.name).Scan(&definition); err != nil {
 			return err
 		}
-		if err := validateAliasSchema(ctx, tx); err != nil {
-			return err
-		}
-		if err := validateBrowserSchema(ctx, tx); err != nil {
-			return err
-		}
-	}
-	if version == 12 || version == 13 || version == 14 {
-		if err := validatePreferenceCutover(ctx, tx, version); err != nil {
-			return err
-		}
-	}
-	if version == 13 || version == 14 {
-		var preferences int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE type='table'
-			AND name IN ('favorite_preferences','alias_preferences','browser_preference')`,
-		).Scan(&preferences); err != nil {
-			return err
-		}
-		if preferences != 0 {
-			return errors.New("retired STATE still contains preference tables")
+		if definition != table.definition {
+			return fmt.Errorf("history database has an incompatible %s table", table.name)
 		}
 	}
 	if err := validateQuerySchema(ctx, tx); err != nil {
@@ -162,7 +122,7 @@ func validateState(ctx context.Context, tx *sql.Tx, version int) error {
 	if err := validateSchema(ctx, tx); err != nil {
 		return err
 	}
-	if _, err := loadV9(ctx, tx); err != nil {
+	if _, err := loadStatistics(ctx, tx); err != nil {
 		return err
 	}
 	if err := validateGeometrySchema(ctx, tx); err != nil {
@@ -170,17 +130,6 @@ func validateState(ctx context.Context, tx *sql.Tx, version int) error {
 	}
 	if err := validateGeometryTable(ctx, tx, "settings_window_geometry"); err != nil {
 		return err
-	}
-	if version == 14 {
-		var present int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='appearance_snapshots'`,
-		).Scan(&present); err != nil {
-			return err
-		}
-		if present != 1 {
-			return errors.New("history database is missing appearance snapshots")
-		}
 	}
 	return validateNotificationSchema(ctx, tx)
 }

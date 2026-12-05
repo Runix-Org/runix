@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 
 	"runix/internal/preferences"
 	"runix/internal/waylandhotkey"
 )
 
-// UICommand is one serialized settings operation. Zero guards retain legacy behavior.
+// UICommand is one serialized settings operation. Zero guards disable stale-view checks.
 type UICommand struct {
 	Action                 string                    `json:"action"`
 	Combination            waylandhotkey.Combination `json:"combination"`
@@ -241,17 +239,18 @@ type pendingRequest struct {
 // snapshots and atomic activation leases cross into GUI callbacks.
 type Controller struct {
 	backend         Backend
+	preferences     preferences.Values
 	store           store
 	snapshot        UISnapshot
 	assignments     []Assignment
 	states          map[assignmentTarget]*targetRuntime
 	selectedTarget  Assignment
-	observedFile    bool
+	observedStore   bool
 	available       bool
 	suspended       bool
 	loaded          bool
 	invalid         bool
-	fileToken       string
+	storeToken      string
 	setupDismissed  bool
 	completions     chan Completion
 	pending         map[uint64]pendingRequest
@@ -267,21 +266,17 @@ type Controller struct {
 	tail            chan struct{}
 }
 
-func NewController(backend Backend) *Controller {
-	path, err := configPath()
+func NewController(backend Backend, values preferences.Values) *Controller {
 	tail := make(chan struct{})
 	close(tail)
 	c := &Controller{
-		backend: backend, recoveryAllowed: backend != nil && backend.Capabilities().Ownership == ApplicationManaged,
-		store:  store{path: path, write: durableWrite, writeExpected: durableWriteExpected},
-		states: make(map[assignmentTarget]*targetRuntime), selectedTarget: Assignment{Action: "toggle"},
+		backend: backend, preferences: values,
+		recoveryAllowed: backend != nil && backend.Capabilities().Ownership == ApplicationManaged,
+		store:           store{values: values},
+		states:          make(map[assignmentTarget]*targetRuntime), selectedTarget: Assignment{Action: "toggle"},
 		revision: 1, generation: 1, targetRevision: 1,
 		completions: make(chan Completion), pending: make(map[uint64]pendingRequest),
 		done: make(chan struct{}), held: make(map[string]ActivationContext), tail: tail,
-	}
-	if err != nil {
-		c.invalid = true
-		c.fail(err.Error())
 	}
 	return c
 }
@@ -427,7 +422,7 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 		}
 	case "skip":
 		c.snapshot.Onboarding, c.snapshot.Completed = false, true
-		if err := dismissShortcutSetup(); err != nil {
+		if err := dismissShortcutSetup(c.preferences); err != nil {
 			c.fail("Setup skipped, but the choice was not saved: " + err.Error())
 		}
 	case "suspend":
@@ -533,7 +528,7 @@ func (c *Controller) startup(ctx context.Context, hidden bool) {
 		return
 	}
 	c.loaded = true
-	dismissed, err := shortcutSetupDismissed()
+	dismissed, err := shortcutSetupDismissed(c.preferences)
 	if err == nil {
 		c.setupDismissed = dismissed
 	}
@@ -559,30 +554,18 @@ func (c *Controller) startup(ctx context.Context, hidden bool) {
 }
 
 func (c *Controller) refresh() {
-	if c.store.path == "" {
-		return
-	}
 	assignments, token, err := c.store.readAll()
-	changed := c.observedFile && token != c.fileToken
+	changed := c.observedStore && token != c.storeToken
 	if changed || err != nil {
 		c.revision++
 		c.generation++
 		c.cancelPending(nil, false)
 		c.closeBindings()
 	}
-	c.observedFile, c.fileToken = true, token
+	c.observedStore, c.storeToken = true, token
 	if err != nil {
-		var migration *migrationError
-		committed := errors.As(err, &migration) && migration.committed
-		c.invalid = !committed
-		if assignments != nil {
-			c.assignments = assignments
-		}
-		if committed {
-			c.fail("Shortcut migration was saved, but durability could not be confirmed: " + err.Error())
-		} else {
-			c.fail("Could not read shortcut assignments. Repair " + c.store.path + ": " + err.Error())
-		}
+		c.invalid = true
+		c.fail("Could not read shortcut assignments. Check DATA storage, then restart runix: " + err.Error())
 		return
 	}
 	c.invalid, c.assignments = false, assignments
@@ -591,18 +574,18 @@ func (c *Controller) refresh() {
 		for _, a := range assignments {
 			c.state(a).retry = a.Enabled
 		}
-		c.fail("The shortcut assignment file changed outside runix. Check each assignment before using it.")
+		c.fail("Shortcut assignments changed outside runix. Check each assignment before using it.")
 	}
 }
 
-func (c *Controller) unchangedFile() bool {
+func (c *Controller) unchangedStore() bool {
 	if c.invalid {
-		c.fail("Repair the shortcut assignment file before saving.")
+		c.fail("Repair shortcut assignments in DATA storage before saving.")
 		return false
 	}
 	_, token, err := c.store.readAll()
-	if err != nil || token != c.fileToken {
-		c.fail("The shortcut file changed externally or is invalid; refresh and repair it before saving.")
+	if err != nil || token != c.storeToken {
+		c.fail("Shortcut assignments changed outside runix or are invalid. Refresh and repair them before saving.")
 		return false
 	}
 	return true
@@ -685,7 +668,7 @@ func (c *Controller) propose(ctx context.Context, desired Assignment) {
 		c.fail("Global shortcuts are unavailable. Saved assignments were not changed.")
 		return
 	}
-	if !c.unchangedFile() {
+	if !c.unchangedStore() {
 		return
 	}
 	if err := desired.Validate(); err != nil {
@@ -749,17 +732,22 @@ func (c *Controller) withAssignment(desired Assignment) []Assignment {
 }
 
 func (c *Controller) save(proposed []Assignment) (bool, error) {
-	if !c.unchangedFile() {
+	if !c.unchangedStore() {
 		return false, errors.New(c.snapshot.Error)
 	}
-	committed, err := c.store.saveAll(proposed)
+	committed, err := c.store.saveAll(proposed, c.storeToken)
 	if !committed {
+		var uncertain *uncertainSaveError
+		if errors.As(err, &uncertain) {
+			c.invalid = true
+			c.closeBindings()
+		}
 		if err == nil {
 			err = errors.New("the assignment was not saved")
 		}
 		return false, err
 	}
-	c.assignments, c.observedFile = proposed, true
+	c.assignments, c.observedStore = proposed, true
 	c.revision++
 	saved, token, readErr := c.store.readAll()
 	same := len(saved) == len(proposed)
@@ -775,11 +763,11 @@ func (c *Controller) save(proposed []Assignment) (bool, error) {
 		c.invalid = true
 		c.closeBindings()
 		if readErr == nil {
-			readErr = errors.New("the saved assignment file changed outside runix")
+			readErr = errors.New("saved shortcut assignments changed outside runix")
 		}
 		return true, errors.Join(err, readErr)
 	}
-	c.fileToken = token
+	c.storeToken = token
 	return true, err
 }
 
@@ -790,7 +778,7 @@ func (c *Controller) retry(ctx context.Context) {
 		c.fail("There is no shortcut re-registration to retry.")
 		return
 	}
-	if !c.unchangedFile() {
+	if !c.unchangedStore() {
 		return
 	}
 	if a.RetryReason != "" {
@@ -862,11 +850,11 @@ func (c *Controller) setEnabled(ctx context.Context, enabled bool) {
 
 func (c *Controller) remove(ctx context.Context) {
 	c.snapshot.Error, c.snapshot.ErrorEvent = "", false
-	if !c.unchangedFile() {
+	if !c.unchangedStore() {
 		return
 	}
 	if c.selectedTarget.Action == "toggle" {
-		if err := dismissShortcutSetup(); err != nil {
+		if err := dismissShortcutSetup(c.preferences); err != nil {
 			c.fail("Could not remember shortcut removal; the assignment was not changed: " + err.Error())
 			return
 		}
@@ -965,36 +953,25 @@ func (c *Controller) fail(message string) {
 	c.snapshot.Error, c.snapshot.ErrorEvent = message, message != ""
 }
 
-func preferenceRoot() string {
-	root := os.Getenv("XDG_CONFIG_HOME")
-	if !filepath.IsAbs(root) {
-		home, err := os.UserHomeDir()
-		if err == nil {
-			root = filepath.Join(home, ".config")
-		}
-	}
-	return root
-}
-
-func shortcutSetupDismissed() (bool, error) {
-	values, err := preferences.New(preferenceRoot()).Read()
+func shortcutSetupDismissed(values preferences.Values) (bool, error) {
+	settings, err := values.Read()
 	if err != nil {
 		return false, err
 	}
 	var dismissed bool
-	raw, ok := values["shortcut_onboarding_dismissed"]
+	raw, ok := settings["shortcut_onboarding_dismissed"]
 	if !ok {
 		return false, nil
 	}
-	if err = json.Unmarshal(raw, &dismissed); err != nil {
+	if err := json.Unmarshal(raw, &dismissed); err != nil {
 		return false, err
 	}
 	return dismissed, nil
 }
 
-func dismissShortcutSetup() error {
-	return preferences.New(preferenceRoot()).Update(func(values map[string]json.RawMessage) error {
-		values["shortcut_onboarding_dismissed"] = json.RawMessage("true")
+func dismissShortcutSetup(values preferences.Values) error {
+	return values.Update(func(settings map[string]json.RawMessage) error {
+		settings["shortcut_onboarding_dismissed"] = json.RawMessage("true")
 		return nil
 	})
 }

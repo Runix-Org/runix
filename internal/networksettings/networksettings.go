@@ -42,7 +42,7 @@ type State struct {
 type Manager struct {
 	saveMu      sync.Mutex
 	mu          sync.RWMutex
-	store       *preferences.Store
+	store       preferences.Values
 	config      Config
 	secretID    string
 	password    string
@@ -54,8 +54,8 @@ type Manager struct {
 	subscribers map[chan struct{}]struct{}
 }
 
-func New(store *preferences.Store) (*Manager, error) { return newManager(store, dbusSecrets{}) }
-func newManager(store *preferences.Store, secrets secretStore) (*Manager, error) {
+func New(store preferences.Values) (*Manager, error) { return newManager(store, dbusSecrets{}) }
+func newManager(store preferences.Values, secrets secretStore) (*Manager, error) {
 	m := &Manager{
 		config: Config{Mode: "system"}, secrets: secrets,
 		subscribers: make(map[chan struct{}]struct{}),

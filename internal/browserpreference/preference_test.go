@@ -18,12 +18,11 @@ func TestPreferenceSuite(t *testing.T) { suite.Run(t, new(PreferenceSuite)) }
 
 func (s *PreferenceSuite) TestFailedAndPendingWritesKeepCommittedChoice() {
 	ctx := context.Background()
-	env := usage.Environment{StateHome: s.T().TempDir()}
 	dataEnv := datadb.Environment{DataHome: s.T().TempDir()}
 	data, err := datadb.Open(ctx, dataEnv)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(data.Close(ctx)) })
-	store, err := usage.OpenPreferences(ctx, data, env)
+	store, err := usage.OpenPreferences(ctx, data)
 	s.Require().NoError(err)
 	p, err := Open(ctx, store)
 	s.Require().NoError(err)

@@ -2,7 +2,6 @@ package product
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -18,17 +17,10 @@ func installAppearanceTest(t *testing.T, engine *qml.QQmlApplicationEngine) (*ap
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	t.Setenv("HOME", home)
-	configHome := os.Getenv("XDG_CONFIG_HOME")
-	if configHome == "" {
-		configHome = filepath.Join(root, "config")
-		t.Setenv("XDG_CONFIG_HOME", configHome)
-	}
 	dataHome, stateHome := filepath.Join(root, "data"), filepath.Join(root, "state")
 	t.Setenv("XDG_DATA_HOME", dataHome)
 	t.Setenv("XDG_STATE_HOME", stateHome)
-	env := appearance.Environment{
-		ConfigHome: configHome, DataHome: dataHome, StateHome: stateHome, Home: home,
-	}
+	env := appearance.Environment{DataHome: dataHome, StateHome: stateHome, Home: home}
 	data, err := datadb.Open(context.Background(), datadb.Environment{DataHome: env.DataHome, Home: env.Home})
 	if err != nil {
 		return nil, err

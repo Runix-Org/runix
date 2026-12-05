@@ -221,7 +221,7 @@ type Snapshot struct {
 type Controller struct {
 	mu                   sync.Mutex
 	saveMu               sync.Mutex
-	root                 string
+	values               preferences.Values
 	catalog              *Catalog
 	committed, effective string
 	invalid, busy        bool
@@ -231,8 +231,8 @@ type Controller struct {
 }
 
 // New loads persisted intent without writing defaults.
-func New(root string, catalog *Catalog, env Environment) *Controller {
-	committed, invalid, err := load(root, catalog)
+func New(values preferences.Values, catalog *Catalog, env Environment) *Controller {
+	committed, invalid, err := load(values, catalog)
 	policyCode := committed
 	if invalid {
 		policyCode = system
@@ -243,7 +243,7 @@ func New(root string, catalog *Catalog, env Environment) *Controller {
 		effective = system
 	}
 	return &Controller{
-		root: root, catalog: catalog, committed: committed, effective: effective, invalid: invalid,
+		values: values, catalog: catalog, committed: committed, effective: effective, invalid: invalid,
 		errText: errorText(err), categories: policy, status: status, environment: env,
 	}
 }
@@ -255,12 +255,12 @@ func errorText(err error) string {
 	return err.Error()
 }
 
-func load(root string, catalog *Catalog) (string, bool, error) {
-	values, err := preferences.New(root).Read()
+func load(values preferences.Values, catalog *Catalog) (string, bool, error) {
+	settings, err := values.Read()
 	if err != nil {
 		return system, false, fmt.Errorf("cannot read formatting locale preference: %w", err)
 	}
-	raw, ok := values[preferenceKey]
+	raw, ok := settings[preferenceKey]
 	if !ok {
 		return system, false, nil
 	}
@@ -305,7 +305,7 @@ func (c *Controller) Save(code string) error {
 	c.busy = true
 	c.errText = ""
 	c.mu.Unlock()
-	err := preferences.New(c.root).Update(func(values map[string]json.RawMessage) error {
+	err := c.values.Update(func(values map[string]json.RawMessage) error {
 		encoded, marshalErr := json.Marshal(code)
 		if marshalErr != nil {
 			return marshalErr

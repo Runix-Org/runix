@@ -3,17 +3,42 @@ package portalhotkey
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/suite"
 
+	"runix/internal/datadb"
 	"runix/internal/hotkeysettings"
+	"runix/internal/preferences"
 	"runix/internal/waylandhotkey"
 )
+
+func portalValues(t *testing.T, assignments []hotkeysettings.Assignment) preferences.Values {
+	t.Helper()
+	root := t.TempDir()
+	data, err := datadb.Open(context.Background(), datadb.Environment{DataHome: root, Home: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = data.Close(context.Background()) })
+	values := preferences.NewDatabase(data)
+	if assignments == nil {
+		assignments = []hotkeysettings.Assignment{}
+	}
+	raw, err := json.Marshal(assignments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := values.Update(func(all map[string]json.RawMessage) error {
+		all[hotkeysettings.AssignmentsKey] = raw
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return values
+}
 
 type portalControllerSuite struct{ suite.Suite }
 
@@ -23,10 +48,6 @@ func (s *portalControllerSuite) TestPortalCancellationPersistsIntentAndPreventsS
 	fixture := newPortalFixture(s.T(), 2)
 	fixture.responseBeforeReturn = true
 	fixture.bindResponseCode = 1
-	root := s.T().TempDir()
-	s.T().Setenv("XDG_CONFIG_HOME", root)
-	directory := filepath.Join(root, "runix")
-	s.Require().NoError(os.Mkdir(directory, 0o700))
 	assignment := hotkeysettings.Assignment{
 		Action: "toggle", Enabled: true, Activation: "press",
 		Preferred: &waylandhotkey.Trigger{
@@ -35,20 +56,13 @@ func (s *portalControllerSuite) TestPortalCancellationPersistsIntentAndPreventsS
 		},
 	}
 	assignment.ID = assignment.BindingID()
-	data, err := json.Marshal(struct {
-		Version     int                         `json:"version"`
-		Assignments []hotkeysettings.Assignment `json:"assignments"`
-	}{Version: 4, Assignments: []hotkeysettings.Assignment{assignment}})
-	s.Require().NoError(err)
-	path := filepath.Join(directory, "hotkeys.json")
-	s.Require().NoError(os.WriteFile(path, data, 0o600))
-
+	values := portalValues(s.T(), []hotkeysettings.Assignment{assignment})
 	ctx, cancel := context.WithTimeout(s.T().Context(), 3*time.Second)
 	defer cancel()
 	backend, err := New(ctx)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = backend.Close() })
-	controller := hotkeysettings.NewController(backend)
+	controller := hotkeysettings.NewController(backend, values)
 	s.T().Cleanup(controller.Close)
 	started := controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: false})
 	s.False(started.Pending)
@@ -61,51 +75,40 @@ func (s *portalControllerSuite) TestPortalCancellationPersistsIntentAndPreventsS
 	s.False(actual.Pending)
 	s.Equal(hotkeysettings.ResultCancelled, actual.State)
 	s.False(actual.ErrorEvent, "cancellation is not a technical-error notification")
-	savedBytes, err := os.ReadFile(path)
+	savedBytes, err := values.Read()
 	s.Require().NoError(err)
-	var saved struct {
-		Assignments []hotkeysettings.Assignment `json:"assignments"`
-	}
-	s.Require().NoError(json.Unmarshal(savedBytes, &saved))
-	s.Require().Len(saved.Assignments, 1)
-	s.Equal(assignment.Preferred, saved.Assignments[0].Preferred)
-	s.Equal(string(hotkeysettings.ResultCancelled), saved.Assignments[0].RetryReason)
+	var saved []hotkeysettings.Assignment
+	s.Require().NoError(json.Unmarshal(savedBytes[hotkeysettings.AssignmentsKey], &saved))
+	s.Require().Len(saved, 1)
+	s.Equal(assignment.Preferred, saved[0].Preferred)
+	s.Equal(string(hotkeysettings.ResultCancelled), saved[0].RetryReason)
 	controller.Close()
 	s.Require().NoError(backend.Close())
 
 	restartedBackend, err := New(ctx)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = restartedBackend.Close() })
-	restarted := hotkeysettings.NewController(restartedBackend)
+	restarted := hotkeysettings.NewController(restartedBackend, values)
 	s.T().Cleanup(restarted.Close)
 	actual = restarted.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true})
 	s.False(actual.Pending, "saved cancellation must not start another system dialog")
 	s.Equal(hotkeysettings.ResultCancelled, actual.State)
 	s.True(actual.CheckAgain)
-	afterRestart, err := os.ReadFile(path)
+	afterRestart, err := values.Read()
 	s.Require().NoError(err)
-	s.Equal(savedBytes, afterRestart)
+	s.Equal(savedBytes[hotkeysettings.AssignmentsKey], afterRestart[hotkeysettings.AssignmentsKey])
 }
 
 func (s *portalControllerSuite) TestHiddenStartupDoesNotBindPortalAssignments() {
 	fixture := newPortalFixture(s.T(), 2)
 	assignment := portalAssignment("toggle", "", "")
-	root := s.T().TempDir()
-	s.T().Setenv("XDG_CONFIG_HOME", root)
-	directory := filepath.Join(root, "runix")
-	s.Require().NoError(os.Mkdir(directory, 0o700))
-	data, err := json.Marshal(struct {
-		Version     int                         `json:"version"`
-		Assignments []hotkeysettings.Assignment `json:"assignments"`
-	}{Version: 4, Assignments: []hotkeysettings.Assignment{assignment}})
-	s.Require().NoError(err)
-	s.Require().NoError(os.WriteFile(filepath.Join(directory, "hotkeys.json"), data, 0o600))
+	values := portalValues(s.T(), []hotkeysettings.Assignment{assignment})
 	ctx, cancel := context.WithTimeout(s.T().Context(), 3*time.Second)
 	defer cancel()
 	backend, err := New(ctx)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = backend.Close() })
-	controller := hotkeysettings.NewController(backend)
+	controller := hotkeysettings.NewController(backend, values)
 	s.T().Cleanup(controller.Close)
 	snapshot := controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true})
 	s.False(snapshot.Pending)
@@ -119,22 +122,13 @@ func (s *portalControllerSuite) TestHiddenStartupDoesNotBindPortalAssignments() 
 func (s *portalControllerSuite) TestRemovingPortalAssignmentDoesNotReconcileSession() {
 	fixture := newPortalFixture(s.T(), 2)
 	assignment := portalAssignment("command", "runix", "settings")
-	root := s.T().TempDir()
-	s.T().Setenv("XDG_CONFIG_HOME", root)
-	directory := filepath.Join(root, "runix")
-	s.Require().NoError(os.Mkdir(directory, 0o700))
-	data, err := json.Marshal(struct {
-		Version     int                         `json:"version"`
-		Assignments []hotkeysettings.Assignment `json:"assignments"`
-	}{Version: 4, Assignments: []hotkeysettings.Assignment{assignment}})
-	s.Require().NoError(err)
-	s.Require().NoError(os.WriteFile(filepath.Join(directory, "hotkeys.json"), data, 0o600))
+	values := portalValues(s.T(), []hotkeysettings.Assignment{assignment})
 	ctx, cancel := context.WithTimeout(s.T().Context(), 3*time.Second)
 	defer cancel()
 	backend, err := New(ctx)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = backend.Close() })
-	controller := hotkeysettings.NewController(backend)
+	controller := hotkeysettings.NewController(backend, values)
 	s.T().Cleanup(controller.Close)
 	controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true})
 	controller.Run(ctx, hotkeysettings.UICommand{Action: "check", Target: assignment})
@@ -148,14 +142,13 @@ func (s *portalControllerSuite) TestRemovingPortalAssignmentDoesNotReconcileSess
 
 func (s *portalControllerSuite) TestIdlePortalSessionClosureRemainsVisible() {
 	fixture := newPortalFixture(s.T(), 2)
-	root := s.T().TempDir()
-	s.T().Setenv("XDG_CONFIG_HOME", root)
+	values := portalValues(s.T(), nil)
 	ctx, cancel := context.WithTimeout(s.T().Context(), 3*time.Second)
 	defer cancel()
 	backend, err := New(ctx)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = backend.Close() })
-	controller := hotkeysettings.NewController(backend)
+	controller := hotkeysettings.NewController(backend, values)
 	s.T().Cleanup(controller.Close)
 	controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true})
 	s.Require().NoError(fixture.conn.Emit(fixtureSession, portalClosed, map[string]dbus.Variant{}))
@@ -187,23 +180,13 @@ func (s *portalControllerSuite) TestPrivatePortalDispatchChangesAndDisableUseCom
 		{ID: toggle.ID, Properties: map[string]dbus.Variant{"trigger_description": dbus.MakeVariant("System choice")}},
 		{ID: command.ID},
 	}
-	root := s.T().TempDir()
-	s.T().Setenv("XDG_CONFIG_HOME", root)
-	directory := filepath.Join(root, "runix")
-	s.Require().NoError(os.Mkdir(directory, 0o700))
-	data, err := json.Marshal(struct {
-		Version     int                         `json:"version"`
-		Assignments []hotkeysettings.Assignment `json:"assignments"`
-	}{Version: 4, Assignments: []hotkeysettings.Assignment{toggle, command}})
-	s.Require().NoError(err)
-	path := filepath.Join(directory, "hotkeys.json")
-	s.Require().NoError(os.WriteFile(path, data, 0o600))
+	values := portalValues(s.T(), []hotkeysettings.Assignment{toggle, command})
 	ctx, cancel := context.WithTimeout(s.T().Context(), 3*time.Second)
 	defer cancel()
 	backend, err := New(ctx)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = backend.Close() })
-	controller := hotkeysettings.NewController(backend)
+	controller := hotkeysettings.NewController(backend, values)
 	s.T().Cleanup(controller.Close)
 	started := controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: false})
 	s.Zero(fixture.listCalls.Load())
@@ -251,9 +234,11 @@ func (s *portalControllerSuite) TestPrivatePortalDispatchChangesAndDisableUseCom
 	actual = controller.Observe(ctx, s.event(ctx, backend))
 	s.Equal("System choice", actual.Targets[0].Description)
 	s.Equal("External choice", actual.Targets[1].Description)
-	unchanged, err := os.ReadFile(path)
+	unchanged, err := values.Read()
 	s.Require().NoError(err)
-	s.Equal(data, unchanged, "system choices and activation tokens must not replace saved preferences")
+	var persisted []hotkeysettings.Assignment
+	s.Require().NoError(json.Unmarshal(unchanged[hotkeysettings.AssignmentsKey], &persisted))
+	s.Equal([]hotkeysettings.Assignment{toggle, command}, persisted)
 	actual = controller.Run(ctx, hotkeysettings.UICommand{Action: "disable", Target: toggle})
 	s.False(lease(), "disable invalidates already queued GUI work immediately")
 	controller.Observe(ctx, activation)
@@ -270,15 +255,13 @@ func (s *portalControllerSuite) TestPrivatePortalDispatchChangesAndDisableUseCom
 		actual = controller.Observe(ctx, s.event(ctx, backend))
 	}
 	s.Equal(hotkeysettings.ResultRevoked, actual.Targets[1].State)
-	saved, err := os.ReadFile(path)
+	saved, err := values.Read()
 	s.Require().NoError(err)
-	var document struct {
-		Assignments []hotkeysettings.Assignment `json:"assignments"`
-	}
-	s.Require().NoError(json.Unmarshal(saved, &document))
-	s.Require().Len(document.Assignments, 2)
-	s.False(document.Assignments[0].Enabled)
-	s.Equal(string(hotkeysettings.ResultRevoked), document.Assignments[1].RetryReason)
+	var assignments []hotkeysettings.Assignment
+	s.Require().NoError(json.Unmarshal(saved[hotkeysettings.AssignmentsKey], &assignments))
+	s.Require().Len(assignments, 2)
+	s.False(assignments[0].Enabled)
+	s.Equal(string(hotkeysettings.ResultRevoked), assignments[1].RetryReason)
 }
 
 func (s *portalControllerSuite) event(ctx context.Context, backend *Backend) hotkeysettings.Event {

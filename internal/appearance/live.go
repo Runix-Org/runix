@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"runix/internal/datadb"
-	"runix/internal/preferences"
 	"runix/internal/theme"
 	"runix/internal/usage"
 	"runix/internal/userthemes"
@@ -17,10 +17,9 @@ import (
 
 // Environment contains the XDG homes used by appearance persistence.
 type Environment struct {
-	ConfigHome string
-	DataHome   string
-	StateHome  string
-	Home       string
+	DataHome  string
+	StateHome string
+	Home      string
 }
 
 // Problem describes one theme file or catalog failure.
@@ -61,15 +60,6 @@ func NewWithData(env Environment, catalog *theme.Catalog, data *datadb.Store) (*
 	if directoryErr := state.EnsureDirectory(); directoryErr != nil {
 		state.err = fmt.Sprintf("Theme directory is unavailable: %v", directoryErr)
 	}
-	configHome := env.ConfigHome
-	if !filepath.IsAbs(configHome) {
-		configHome = filepath.Join(env.Home, ".config")
-	}
-	mappings, migrationErr := migrateLegacyImports(configHome, state.root)
-	state.legacyIDs = mappings
-	if migrationErr != nil {
-		state.err = migrationErr.Error()
-	}
 	if err := state.loadPreferences(env); err != nil {
 		if history != nil {
 			_ = history.Close(context.Background())
@@ -100,78 +90,20 @@ func themesDirectory(env Environment) string {
 	return filepath.Join(base, "runix", "themes")
 }
 
-func (s *State) loadPreferences(env Environment) error {
+func (s *State) loadPreferences(_ Environment) error {
 	text, found, err := s.data.LoadAppearancePreference(context.Background())
 	if err != nil {
 		return fmt.Errorf("load appearance preferences: %w", err)
 	}
-	if found {
-		p, migrated, changed, decodeErr := remapPreferences(json.RawMessage(text), s.legacyIDs)
-		if decodeErr != nil {
-			return fmt.Errorf("load appearance preferences: %w", decodeErr)
-		}
-		if changed {
-			if saveErr := s.data.SaveAppearancePreference(context.Background(), string(migrated)); saveErr != nil {
-				return fmt.Errorf("migrate saved theme identities: %w", saveErr)
-			}
-		}
-		s.prefs = p
+	if !found {
 		return nil
 	}
-	configHome := env.ConfigHome
-	if !filepath.IsAbs(configHome) {
-		configHome = filepath.Join(env.Home, ".config")
-	}
-	legacy := preferences.New(configHome)
-	values, err := legacy.Read()
+	p, err := decodePreferences(json.RawMessage(text))
 	if err != nil {
-		return fmt.Errorf("read old appearance preferences: %w", err)
-	}
-	raw, ok := values["appearance"]
-	if !ok {
-		return nil
-	}
-	p, migrated, _, err := remapPreferences(raw, s.legacyIDs)
-	if err != nil {
-		return fmt.Errorf("read old appearance preferences: %w", err)
-	}
-	if err := s.data.SaveAppearancePreference(context.Background(), string(migrated)); err != nil {
-		return fmt.Errorf("migrate appearance preferences to DATA: %w", err)
-	}
-	// Remove only the migrated key after DATA commits. Other and unknown CONFIG keys survive.
-	if err := legacy.Update(func(values map[string]json.RawMessage) error {
-		delete(values, "appearance")
-		return nil
-	}); err != nil {
-		s.err = fmt.Sprintf(
-			"appearance settings were saved, but old settings could not be removed from CONFIG: %v", err)
+		return fmt.Errorf("load appearance preferences: %w", err)
 	}
 	s.prefs = p
 	return nil
-}
-
-func remapPreferences(raw json.RawMessage, mappings map[string]string) (Preferences, []byte, bool, error) {
-	p, err := decodePreferences(raw)
-	if err != nil {
-		return Preferences{}, nil, false, err
-	}
-	var values map[string]json.RawMessage
-	if unmarshalErr := json.Unmarshal(raw, &values); unmarshalErr != nil || values == nil {
-		return Preferences{}, nil, false, errors.New("appearance preferences must be a JSON object")
-	}
-	changed := false
-	for _, slot := range []*string{&p.LightID, &p.DarkID} {
-		if mapped, ok := mappings[*slot]; ok {
-			*slot = mapped
-			changed = true
-		}
-	}
-	if changed {
-		values["light_id"], _ = json.Marshal(p.LightID)
-		values["dark_id"], _ = json.Marshal(p.DarkID)
-	}
-	encoded, err := json.Marshal(values)
-	return p, encoded, changed, err
 }
 
 func decodePreferenceBytes(data []byte) (Preferences, error) {
@@ -280,6 +212,30 @@ func (s *State) Directory() string { return s.root }
 
 // EnsureDirectory restores the user theme directory without accepting a symlink in its place.
 func (s *State) EnsureDirectory() error { return ensureRealDirectory(s.root) }
+
+func ensureRealDirectory(path string) error {
+	info, err := os.Lstat(path)
+	if err == nil {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing unsafe theme directory %s", path)
+		}
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return err
+	}
+	if mkdirErr := os.Mkdir(path, 0o700); mkdirErr != nil && !os.IsExist(mkdirErr) {
+		return mkdirErr
+	}
+	info, err = os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing unsafe theme directory %s", path)
+	}
+	return nil
+}
 
 // Problems returns the current file diagnostics.
 func (s *State) Problems() []Problem {
@@ -416,7 +372,6 @@ func (s *State) savePreferences(p Preferences) error {
 	if unmarshalErr := json.Unmarshal(updated, &known); unmarshalErr != nil {
 		return unmarshalErr
 	}
-	delete(values, "simulated_transparency")
 	for key, value := range known {
 		values[key] = value
 	}

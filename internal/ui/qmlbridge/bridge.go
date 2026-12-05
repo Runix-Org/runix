@@ -75,7 +75,7 @@ func Run(
 	}
 	engine := qml.NewQQmlApplicationEngine()
 	appearanceEnv := appearance.Environment{
-		ConfigHome: os.Getenv("XDG_CONFIG_HOME"), DataHome: os.Getenv("XDG_DATA_HOME"),
+		DataHome:  os.Getenv("XDG_DATA_HOME"),
 		StateHome: os.Getenv("XDG_STATE_HOME"), Home: home,
 	}
 	data, dataErr := datadb.Open(context.Background(), datadb.Environment{

@@ -71,7 +71,7 @@ type Store struct {
 	media  *MediaRuntime
 }
 
-// FilePath returns the file backing this owner for safe cross-owner migration checks.
+// FilePath returns the file backing this owner for coordinated maintenance.
 func (s *Store) FilePath() string { return s.path }
 
 func Open(ctx context.Context, env Environment) (*Store, error) {
@@ -89,11 +89,8 @@ func Open(ctx context.Context, env Environment) (*Store, error) {
 		return nil, fmt.Errorf("open data storage: %w", err)
 	}
 	store := &Store{db: db, gate: make(chan struct{}, 1), path: path, media: NewMediaRuntime()}
-	if err = initialize(ctx, db, path); err == nil {
+	if err = initialize(ctx, db); err == nil {
 		err = configure(ctx, db)
-	}
-	if err == nil {
-		err = importShortcuts(ctx, db, path)
 	}
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("prepare data storage: %w", err), db.Close())

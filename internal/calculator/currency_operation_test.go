@@ -8,8 +8,6 @@ import (
 	"net/http/httptest"
 	"sync"
 	"time"
-
-	"runix/internal/preferences"
 )
 
 func (s *currencyServiceSuite) operationFixture(
@@ -42,7 +40,9 @@ func (s *currencyServiceSuite) operationFixture(
 	if commit != nil {
 		options.commit = commit
 	}
-	service, err := NewCurrencyService(&Runtime{}, preferences.New(s.T().TempDir()), options)
+	service, err := NewCurrencyService(
+		&Runtime{}, currencyPolicyFixture(s.T(), s.T().TempDir()),
+		currencyMetadataFixture(s.T(), s.T().TempDir()), options)
 	s.Require().NoError(err)
 	return service, server
 }
@@ -101,10 +101,12 @@ func (s *currencyServiceSuite) TestCancelOperationAcknowledgementAndStaleIDs() {
 		<-r.Context().Done()
 	}))
 	events := make(chan CurrencyOperation, 8)
-	service, err := NewCurrencyService(&Runtime{}, preferences.New(s.T().TempDir()), CurrencyOptions{
-		Client: server.Client(), OnOperation: func(event CurrencyOperation) { events <- event },
-		sources: func() ([]RateSource, error) { return []RateSource{{Index: 1, URL: server.URL}}, nil },
-	})
+	service, err := NewCurrencyService(
+		&Runtime{}, currencyPolicyFixture(s.T(), s.T().TempDir()),
+		currencyMetadataFixture(s.T(), s.T().TempDir()), CurrencyOptions{
+			Client: server.Client(), OnOperation: func(event CurrencyOperation) { events <- event },
+			sources: func() ([]RateSource, error) { return []RateSource{{Index: 1, URL: server.URL}}, nil },
+		})
 	s.Require().NoError(err)
 	defer server.Close()
 	defer service.Close()
@@ -137,10 +139,12 @@ func (s *currencyServiceSuite) TestCloseReportsShutdownWithoutUserCancellation()
 		<-r.Context().Done()
 	}))
 	events := make(chan CurrencyOperation, 8)
-	service, err := NewCurrencyService(&Runtime{}, preferences.New(s.T().TempDir()), CurrencyOptions{
-		Client: server.Client(), OnOperation: func(event CurrencyOperation) { events <- event },
-		sources: func() ([]RateSource, error) { return []RateSource{{Index: 1, URL: server.URL}}, nil },
-	})
+	service, err := NewCurrencyService(
+		&Runtime{}, currencyPolicyFixture(s.T(), s.T().TempDir()),
+		currencyMetadataFixture(s.T(), s.T().TempDir()), CurrencyOptions{
+			Client: server.Client(), OnOperation: func(event CurrencyOperation) { events <- event },
+			sources: func() ([]RateSource, error) { return []RateSource{{Index: 1, URL: server.URL}}, nil },
+		})
 	s.Require().NoError(err)
 	defer server.Close()
 	finished := make(chan error, 1)

@@ -1,177 +1,186 @@
 package hotkeysettings
 
 import (
-	"crypto/sha256"
+	"context"
+	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
-	"runix/internal/waylandhotkey"
+	"runix/internal/datadb"
+	"runix/internal/preferences"
 )
 
-type storeSuite struct{ suite.Suite }
+type storeSuite struct {
+	suite.Suite
+	values *preferences.Database
+	store  store
+}
 
 func TestStoreSuite(t *testing.T) { suite.Run(t, new(storeSuite)) }
 
-func (s *storeSuite) TestV3MigrationPreservesTargetsAndIntent() {
-	path := filepath.Join(s.T().TempDir(), "hotkeys.json")
-	legacy := `{"version":3,"assignments":[{"action":"toggle","keysym":112,"modifiers":8},` +
-		`{"action":"command","provider_id":"runix","item_id":"settings","keysym":113,"modifiers":8},` +
-		`{"action":"command","provider_id":"runix","item_id":"create-shortcut","keysym":114,"modifiers":8},` +
-		`{"action":"command","provider_id":"runix","item_id":"notifications-history","keysym":115,"modifiers":8},` +
-		`{"action":"command","provider_id":"runix","item_id":"translate","keysym":116,"modifiers":8}]}`
-	s.Require().NoError(os.WriteFile(path, []byte(legacy), 0o600))
-	migrationStore := store{path: path, writeExpected: durableWriteExpected}
-	assignments, token, err := migrationStore.readAll()
+func (s *storeSuite) SetupTest() {
+	data, err := datadb.Open(context.Background(), datadb.Environment{DataHome: s.T().TempDir()})
 	s.Require().NoError(err)
-	s.Len(assignments, 5)
-	s.NotEqual("absent", token)
-	wantKeys := []uint32{'p', 'q', 'r', 's', 't'}
-	for index, assignment := range assignments {
-		s.Equal(assignment.BindingID(), assignment.ID)
-		s.True(assignment.Enabled)
-		s.Equal("press", assignment.Activation)
-		s.NotNil(assignment.Preferred)
-		s.Equal(waylandhotkey.TriggerKeyboard, assignment.Preferred.Kind)
-		s.Equal(wantKeys[index], assignment.Preferred.Keyboard.Keysym)
-		s.Equal(waylandhotkey.Super, assignment.Preferred.Keyboard.Modifiers)
+	s.T().Cleanup(func() { s.NoError(data.Close(context.Background())) })
+	s.values = preferences.NewDatabase(data)
+	s.store = store{values: s.values}
+}
+
+type storeFaultValues struct {
+	preferences.Values
+	update func(func(map[string]json.RawMessage) error) error
+	read   func() (map[string]json.RawMessage, error)
+}
+
+func (v storeFaultValues) Update(change func(map[string]json.RawMessage) error) error {
+	return v.update(change)
+}
+
+func (v storeFaultValues) Read() (map[string]json.RawMessage, error) {
+	if v.read != nil {
+		return v.read()
 	}
-	originalID := assignments[0].ID
-	changed := assignments[0]
-	changedTrigger := *changed.Preferred
-	changedTrigger.Keyboard.Keysym = 'z'
-	changed.Preferred = &changedTrigger
-	s.NotEqual(assignments[0].Label(), changed.Label())
-	s.Equal(originalID, changed.BindingID())
-	changedCommand := Assignment{Action: "command", ProviderID: "runix", ItemID: "settings", Preferred: &changedTrigger}
-	s.Equal(assignments[1].ID, changedCommand.BindingID())
-	s.Equal(originalID, (Assignment{Action: "toggle"}).BindingID(),
-		"removal and re-addition preserve structural identity")
-	before := assignments
-	reloaded, secondToken, err := migrationStore.readAll()
+	return v.Values.Read()
+}
+
+func (s *storeSuite) TestSQLRoundTripPreservesIntentAndUsesBareArray() {
+	toggle := Assignment{
+		ID: "runix:toggle", Action: "toggle", Preferred: trigger(combo('p')),
+		Enabled: true, Activation: "press", RetryReason: "cancelled",
+	}
+	command := testAssignment("notes-create", combo('n'))
+	command.Enabled = false
+	want := []Assignment{toggle, command}
+	committed, err := s.store.saveAll(want, "absent")
 	s.Require().NoError(err)
-	s.Equal(before, reloaded)
-	s.Equal(token, secondToken)
-	data, err := os.ReadFile(path)
+	s.True(committed)
+	got, token, err := s.store.readAll()
 	s.Require().NoError(err)
-	s.Contains(string(data), `"version": 4`)
+	s.Equal(want, got)
+	values, err := s.values.Read()
+	s.Require().NoError(err)
+	var array []Assignment
+	s.Require().NoError(json.Unmarshal(values[AssignmentsKey], &array))
+	s.Equal(want, array)
+	got[0].Preferred = trigger(combo('z'))
+	s.Equal(toggle.ID, got[0].BindingID())
+	committed, err = s.store.saveAll(got, token)
+	s.Require().NoError(err)
+	s.True(committed)
+	reloaded, _, err := s.store.readAll()
+	s.Require().NoError(err)
+	s.Equal(got, reloaded)
 }
 
-func (s *storeSuite) TestInvalidV3IsPreservedByteForByte() {
-	for _, raw := range []string{
-		`{"version":3,"assignments":[{"action":"toggle","keysym":112,"modifiers":8,"unknown":true}]}`,
-		`{"version":3,"assignments":[{"action":"command","provider_id":"bad","item_id":"translate",` +
-			`"keysym":112,"modifiers":8}]}`,
-		`{"version":3,"assignments":[{"action":"toggle","keysym":65307,"modifiers":8}]}`,
-		`{"version":1,"assignments":[]}`,
-		`{"version":2,"assignments":[]}`,
-		`{"version":5,"assignments":[]}`,
-		`{"version":3,"assignments":[]} trailing`,
-	} {
-		s.Run(raw, func() {
-			path := filepath.Join(s.T().TempDir(), "hotkeys.json")
-			s.Require().NoError(os.WriteFile(path, []byte(raw), 0o600))
-			assignments, _, err := (store{path: path}).readAll()
-			s.Error(err)
-			s.Empty(assignments)
-			got, readErr := os.ReadFile(path)
-			s.Require().NoError(readErr)
-			s.Equal(raw, string(got))
-		})
+func (s *storeSuite) TestStaleTransactionTokenPreservesExternalIntent() {
+	want := []Assignment{testAssignment("settings", combo('p'))}
+	external := []Assignment{testAssignment("translate", combo('t'))}
+	s.store.values = storeFaultValues{
+		Values: s.values,
+		update: func(change func(map[string]json.RawMessage) error) error {
+			committed, err := (store{values: s.values}).saveAll(external, "absent")
+			s.Require().NoError(err)
+			s.Require().True(committed)
+			return s.values.Update(change)
+		},
 	}
-}
-
-func (s *storeSuite) TestPostCommitSyncErrorReturnsMigratedIntentAndNewToken() {
-	path := filepath.Join(s.T().TempDir(), "hotkeys.json")
-	legacy := `{"version":3,"assignments":[{"action":"toggle","keysym":112,"modifiers":8}]}`
-	s.Require().NoError(os.WriteFile(path, []byte(legacy), 0o600))
-	migrationStore := store{path: path, write: func(path string, data []byte) (bool, error) {
-		committed, err := durableWrite(path, data)
-		if err != nil {
-			return committed, err
-		}
-		return true, errors.New("directory sync failed")
-	}}
-	assignments, token, err := migrationStore.readAll()
-	s.Error(err)
-	var migrationFailure *migrationError
-	s.Require().ErrorAs(err, &migrationFailure)
-	s.True(migrationFailure.committed)
-	s.Len(assignments, 1)
-	s.NotEmpty(token)
-	reloaded, reloadedToken, readErr := (store{path: path}).readAll()
-	s.NoError(readErr)
-	s.Equal(assignments, reloaded)
-	s.Equal(token, reloadedToken)
-}
-
-func (s *storeSuite) TestPreCommitMigrationFailureLeavesV3Untouched() {
-	path := filepath.Join(s.T().TempDir(), "hotkeys.json")
-	legacy := `{"version":3,"assignments":[{"action":"toggle","keysym":112,"modifiers":8}]}`
-	s.Require().NoError(os.WriteFile(path, []byte(legacy), 0o600))
-	migrationStore := store{path: path, write: func(string, []byte) (bool, error) {
-		return false, errors.New("rename failed")
-	}}
-	assignments, _, err := migrationStore.readAll()
-	s.Error(err)
-	var migrationFailure *migrationError
-	s.Require().ErrorAs(err, &migrationFailure)
-	s.False(migrationFailure.committed)
-	s.Len(assignments, 1)
-	got, readErr := os.ReadFile(path)
-	s.Require().NoError(readErr)
-	s.Equal(legacy, string(got))
-}
-
-func (s *storeSuite) TestExternalChangeBeforeMigrationWriteIsPreserved() {
-	path := filepath.Join(s.T().TempDir(), "hotkeys.json")
-	original := `{"version":3,"assignments":[{"action":"toggle","keysym":112,"modifiers":8}]}`
-	external := `{"version":3,"assignments":[{"action":"toggle","keysym":113,"modifiers":8}]}`
-	s.Require().NoError(os.WriteFile(path, []byte(original), 0o600))
-	migrationStore := store{path: path, write: func(string, []byte) (bool, error) {
-		if err := os.WriteFile(path, []byte(external), 0o600); err != nil {
-			return false, err
-		}
-		return false, nil
-	}}
-	assignments, _, err := migrationStore.readAll()
-	s.Error(err)
-	s.Empty(assignments)
-	got, readErr := os.ReadFile(path)
-	s.Require().NoError(readErr)
-	s.Equal(external, string(got))
-}
-
-func (s *storeSuite) TestV4RequiredFieldsRejectNull() {
-	cases := []struct{ valid, null string }{
-		{`"enabled":true`, `"enabled":null`},
-		{`"activation":"press"`, `"activation":null`},
-		{`"id":"runix:toggle"`, `"id":null`},
-		{`"action":"toggle"`, `"action":null`},
-	}
-	for _, tc := range cases {
-		path := filepath.Join(s.T().TempDir(), "hotkeys.json")
-		raw := `{"version":4,"assignments":[{"id":"runix:toggle","action":"toggle",` +
-			`"enabled":true,"activation":"press"}]}`
-		raw = strings.Replace(raw, tc.valid, tc.null, 1)
-		s.Require().NoError(os.WriteFile(path, []byte(raw), 0o600))
-		_, _, err := (store{path: path}).readAll()
-		s.Error(err)
-	}
-}
-
-func (s *storeSuite) TestDurableWriteRejectsStaleDigest() {
-	path := filepath.Join(s.T().TempDir(), "hotkeys.json")
-	original := []byte(`{"version":3,"assignments":[]}`)
-	s.Require().NoError(os.WriteFile(path, original, 0o600))
-	expected := sha256.Sum256([]byte("different file contents"))
-	committed, err := durableWriteExpected(path, []byte(`{"version":4,"assignments":[]}`), &expected)
+	committed, err := s.store.saveAll(want, "absent")
 	s.False(committed)
 	s.Error(err)
-	got, readErr := os.ReadFile(path)
-	s.Require().NoError(readErr)
-	s.Equal(original, got)
+	got, _, err := (store{values: s.values}).readAll()
+	s.Require().NoError(err)
+	s.Equal(external, got)
+}
+
+func (s *storeSuite) TestFailedTransactionPreservesSavedIntent() {
+	want := []Assignment{testAssignment("settings", combo('p'))}
+	committed, err := s.store.saveAll(want, "absent")
+	s.Require().NoError(err)
+	s.Require().True(committed)
+	_, token, err := s.store.readAll()
+	s.Require().NoError(err)
+	s.store.values = storeFaultValues{
+		Values: s.values,
+		update: func(change func(map[string]json.RawMessage) error) error {
+			return s.values.Update(func(values map[string]json.RawMessage) error {
+				if changeErr := change(values); changeErr != nil {
+					return changeErr
+				}
+				return errors.New("transaction cancelled")
+			})
+		},
+	}
+	committed, err = s.store.saveAll(nil, token)
+	s.False(committed)
+	s.Error(err)
+	got, gotToken, err := s.store.readAll()
+	s.Require().NoError(err)
+	s.Equal(want, got)
+	s.Equal(token, gotToken)
+}
+
+func (s *storeSuite) TestPostCommitErrorReconcilesDurableIntent() {
+	want := []Assignment{testAssignment("settings", combo('p'))}
+	s.store.values = storeFaultValues{
+		Values: s.values,
+		update: func(change func(map[string]json.RawMessage) error) error {
+			if err := s.values.Update(change); err != nil {
+				return err
+			}
+			return errors.New("commit acknowledgement lost")
+		},
+	}
+	committed, err := s.store.saveAll(want, "absent")
+	s.True(committed)
+	s.Error(err)
+	got, _, err := s.store.readAll()
+	s.Require().NoError(err)
+	s.Equal(want, got)
+}
+
+func (s *storeSuite) TestUnreadableCommitIsReportedAsUncertain() {
+	s.store.values = storeFaultValues{
+		Values: s.values,
+		read:   func() (map[string]json.RawMessage, error) { return nil, errors.New("read unavailable") },
+		update: func(change func(map[string]json.RawMessage) error) error {
+			if err := s.values.Update(change); err != nil {
+				return err
+			}
+			return errors.New("commit acknowledgement lost")
+		},
+	}
+	committed, err := s.store.saveAll([]Assignment{testAssignment("settings", combo('p'))}, "absent")
+	s.False(committed)
+	var uncertain *uncertainSaveError
+	s.ErrorAs(err, &uncertain)
+}
+
+func (s *storeSuite) TestInvalidSQLIntentCannotBeOverwrittenByOrdinarySave() {
+	valid := `[{"id":"runix:toggle","action":"toggle","enabled":true,"activation":"press"}]`
+	cases := []string{
+		`null`, `{}`, `[{}]`,
+		strings.Replace(valid, `"enabled":true`, `"enabled":null`, 1),
+		strings.Replace(valid, `"activation":"press"`, `"activation":null`, 1),
+		strings.Replace(valid, `"id":"runix:toggle"`, `"id":null`, 1),
+		strings.Replace(valid, `"action":"toggle"`, `"action":null`, 1),
+		strings.Replace(valid, `"activation":"press"`, `"activation":"press","unknown":true`, 1),
+	}
+	for _, raw := range cases {
+		s.Run(raw, func() {
+			s.Require().NoError(s.values.Update(func(values map[string]json.RawMessage) error {
+				values[AssignmentsKey] = json.RawMessage(raw)
+				return nil
+			}))
+			_, token, err := s.store.readAll()
+			s.Error(err)
+			committed, err := s.store.saveAll(nil, token)
+			s.False(committed)
+			s.Error(err)
+			values, err := s.values.Read()
+			s.Require().NoError(err)
+			s.Equal(raw, string(values[AssignmentsKey]))
+		})
+	}
 }

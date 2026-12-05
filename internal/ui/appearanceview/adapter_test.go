@@ -72,8 +72,7 @@ func (s *themeExportSuite) TestRejectsFIFOWithoutBlocking() {
 
 func (s *themeExportSuite) TestAppearanceFlipKeepsCachedSlotAndListsLiveEntry() {
 	root := s.T().TempDir()
-	dataHome, stateHome, configHome := filepath.Join(root, "data"),
-		filepath.Join(root, "state"), filepath.Join(root, "config")
+	dataHome, stateHome := filepath.Join(root, "data"), filepath.Join(root, "state")
 	themes := filepath.Join(dataHome, "runix", "themes", "nested")
 	s.Require().NoError(os.MkdirAll(themes, 0o700))
 	path := filepath.Join(themes, "slot.json")
@@ -100,7 +99,7 @@ func (s *themeExportSuite) TestAppearanceFlipKeepsCachedSlotAndListsLiveEntry() 
 	catalog, err := theme.Bundled()
 	s.Require().NoError(err)
 	state, err := appearance.NewWithData(appearance.Environment{
-		ConfigHome: configHome, DataHome: dataHome, StateHome: stateHome, Home: root,
+		DataHome: dataHome, StateHome: stateHome, Home: root,
 	}, catalog, data)
 	s.Require().NoError(err)
 	defer state.Close()

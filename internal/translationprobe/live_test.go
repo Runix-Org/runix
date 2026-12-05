@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"runix/internal/datadb"
 	"runix/internal/networksettings"
 	"runix/internal/preferences"
 )
@@ -56,12 +57,16 @@ func TestLiveAdmission(t *testing.T) {
 		clientBase = networksettings.NewDirectClient()
 		defer clientBase.CloseIdleConnections()
 	} else {
-		root, rootErr := os.MkdirTemp("", "translation-admission-")
-		if rootErr != nil {
-			t.Fatal(rootErr)
+		data, dataErr := datadb.Open(t.Context(), datadb.Environment{DataHome: t.TempDir()})
+		if dataErr != nil {
+			t.Fatal(dataErr)
 		}
-		defer os.RemoveAll(root)
-		manager, managerErr := networksettings.New(preferences.New(root))
+		defer func() {
+			if closeErr := data.Close(context.Background()); closeErr != nil {
+				t.Error(closeErr)
+			}
+		}()
+		manager, managerErr := networksettings.New(preferences.NewDatabase(data))
 		if managerErr != nil {
 			t.Fatal("create isolated network settings")
 		}

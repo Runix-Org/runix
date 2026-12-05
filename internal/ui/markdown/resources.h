@@ -11,9 +11,10 @@ typedef struct {
 
 int runix_markdown_resources_install(void *engine);
 int runix_markdown_resource_put(void *engine, const char *owner, const char *attachment,
-                               const char *token, void *image);
+								const char *token, void *image, int naturalWidth, int naturalHeight);
 RunixMarkdownResource runix_markdown_resource_find(void *engine, const char *owner, const char *attachment);
 void runix_markdown_resources_clear(void *engine, const char *owner);
+long long runix_markdown_resources_bytes(void *engine);
 
 #ifdef __cplusplus
 }

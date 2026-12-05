@@ -9,7 +9,6 @@ import (
 
 	"github.com/woozymasta/transitext/providers/bingfree"
 	"runix/internal/networksettings"
-	"runix/internal/preferences"
 )
 
 func (s *integrationSuite) TestComparisonKeepsIndependentDirectAndProxyRoutes() {
@@ -23,7 +22,7 @@ func (s *integrationSuite) TestComparisonKeepsIndependentDirectAndProxyRoutes() 
 	defer proxy.Close()
 	s.T().Setenv("HTTPS_PROXY", proxy.URL)
 	s.T().Setenv("https_proxy", proxy.URL)
-	manager, err := networksettings.New(preferences.New(s.T().TempDir()))
+	manager, err := networksettings.New(networkPreferences(s.T()))
 	s.Require().NoError(err)
 	defer manager.Close()
 	s.Require().NoError(manager.Save(s.T().Context(),

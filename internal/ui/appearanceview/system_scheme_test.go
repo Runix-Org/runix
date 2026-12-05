@@ -18,8 +18,7 @@ func (s *systemSchemeSuite) TestSystemSourcesAndExplicitModesKeepSelectedSlots()
 	catalog, err := theme.Bundled()
 	s.Require().NoError(err)
 	state, err := appearance.NewWithEnvironment(appearance.Environment{
-		ConfigHome: filepath.Join(root, "config"), DataHome: filepath.Join(root, "data"),
-		StateHome: filepath.Join(root, "state"), Home: root,
+		DataHome: filepath.Join(root, "data"), StateHome: filepath.Join(root, "state"), Home: root,
 	}, catalog)
 	s.Require().NoError(err)
 	defer state.Close()

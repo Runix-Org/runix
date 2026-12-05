@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"runix/internal/appsettings"
 	"runix/internal/commands"
 	"runix/internal/desktopintegration"
 	"runix/internal/ui/product"
@@ -71,6 +72,15 @@ func (command *Command) Run(parsed *kong.Context) error {
 		return nil
 	}
 	defer lock.Close()
+	storage, err := appsettings.Open(context.Background(), appsettings.Environment{
+		DataHome:  os.Getenv("XDG_DATA_HOME"),
+		StateHome: os.Getenv("XDG_STATE_HOME"), Home: os.Getenv("HOME"),
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = storage.Close(context.Background()) }()
+	options.Storage = storage
 	integration, err := desktopintegration.Detect(context.Background(), command.DisableDesktopIntegration)
 	if err != nil {
 		return err
@@ -81,12 +91,15 @@ func (command *Command) Run(parsed *kong.Context) error {
 	options.StartHidden = true
 	options.WindowControl = integration.WindowControl
 	options.InitialOperation = operation
-	restart := newRestartPlan(command, endpoint)
+	restart := newRestartPlan(command, endpoint, storage.Durable)
 	options.Scale = restart.scaleOptions()
 	options.RestartContentLanguage = func() error { return restart.prepare("general", "content-language") }
 	options.RestartFormattingLocale = func() error { return restart.prepare("general", "formatting-locale") }
 	if runErr := product.Run([]string{os.Args[0]}, options); runErr != nil {
 		return runErr
+	}
+	if err := storage.Close(context.Background()); err != nil {
+		return err
 	}
 	if restart.requested {
 		return restart.execute()

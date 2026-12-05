@@ -6,10 +6,11 @@
 #include <QMutexLocker>
 #include <QQmlEngine>
 #include <QQuickImageProvider>
+#include <QSize>
 #include <cstring>
 
 namespace {
-constexpr qint64 maxBytes = 128 * 1024 * 1024;
+constexpr qint64 maxBytes = 64 * 1024 * 1024;
 constexpr qint64 maxPixels = 32000000;
 constexpr qsizetype maxResources = 256;
 const QString providerName = QStringLiteral("runix-markdown");
@@ -27,13 +28,15 @@ public:
             if (size) *size = QSize();
             return QImage();
         }
-        if (size) *size = image->size();
+        if (size) *size = naturalSizes.value(id, image->size());
         return *image; // QImage shares immutable pixels; no payload copy.
     }
 
-    int put(const QString &owner, const QString &attachment, const QString &token, const QImage &image) {
-        const qint64 pixels = qint64(image.width()) * image.height();
-        if (image.isNull() || pixels <= 0 || pixels > maxPixels || image.sizeInBytes() > maxBytes) return 2;
+    int put(const QString &owner, const QString &attachment, const QString &token, const QImage &image,
+            int naturalWidth, int naturalHeight) {
+        const qint64 pixels = qint64(naturalWidth) * naturalHeight;
+        if (image.isNull() || pixels <= 0 || pixels > maxPixels || naturalWidth <= 0 || naturalHeight <= 0 ||
+            image.sizeInBytes() > maxBytes) return 2;
         QMutexLocker lock(&mutex);
         const auto ownerIt = owners.constFind(owner);
         const QString old = ownerIt == owners.cend() ? QString() : ownerIt->value(attachment);
@@ -41,8 +44,12 @@ public:
         const qint64 oldBytes = previous == images.cend() ? 0 : previous->sizeInBytes();
         if (bytes - oldBytes + image.sizeInBytes() > maxBytes ||
             (old.isEmpty() && images.size() >= maxResources)) return 3;
-        if (!old.isEmpty()) images.remove(old);
+        if (!old.isEmpty()) {
+            images.remove(old);
+            naturalSizes.remove(old);
+        }
         images.insert(token, image);
+        naturalSizes.insert(token, QSize(naturalWidth, naturalHeight));
         owners[owner].insert(attachment, token);
         bytes += image.sizeInBytes() - oldBytes;
         return 0;
@@ -60,8 +67,9 @@ public:
         const QByteArray token = tokenIt->toLatin1();
         if (token.size() >= qsizetype(sizeof(result.token))) return result;
         std::memcpy(result.token, token.constData(), size_t(token.size()));
-        result.width = image->width();
-        result.height = image->height();
+        const QSize naturalSize = naturalSizes.value(*tokenIt, image->size());
+        result.width = naturalSize.width();
+        result.height = naturalSize.height();
         return result;
     }
 
@@ -75,13 +83,19 @@ public:
                 bytes -= image->sizeInBytes();
                 images.erase(image);
             }
+            naturalSizes.remove(token);
         }
         owners.erase(ownerIt);
+    }
+    qint64 bytesUsed() {
+        QMutexLocker lock(&mutex);
+        return bytes;
     }
 
 private:
     QMutex mutex;
     QHash<QString, QImage> images;
+    QHash<QString, QSize> naturalSizes;
     QHash<QString, QHash<QString, QString>> owners;
     qint64 bytes = 0;
 };
@@ -101,11 +115,11 @@ extern "C" int runix_markdown_resources_install(void *engine) {
 }
 
 extern "C" int runix_markdown_resource_put(void *engine, const char *owner, const char *attachment,
-                                          const char *token, void *image) {
+                                          const char *token, void *image, int naturalWidth, int naturalHeight) {
     auto *store = provider(engine);
     if (!store || !image) return 1;
     return store->put(QString::fromUtf8(owner), QString::fromUtf8(attachment), QString::fromUtf8(token),
-                      *static_cast<QImage *>(image));
+                      *static_cast<QImage *>(image), naturalWidth, naturalHeight);
 }
 
 extern "C" RunixMarkdownResource runix_markdown_resource_find(void *engine, const char *owner,
@@ -116,4 +130,9 @@ extern "C" RunixMarkdownResource runix_markdown_resource_find(void *engine, cons
 
 extern "C" void runix_markdown_resources_clear(void *engine, const char *owner) {
     if (auto *store = provider(engine)) store->clear(QString::fromUtf8(owner));
+}
+
+extern "C" long long runix_markdown_resources_bytes(void *engine) {
+    auto *store = provider(engine);
+    return store ? static_cast<long long>(store->bytesUsed()) : 0;
 }

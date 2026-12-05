@@ -8,8 +8,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"runix/internal/preferences"
 )
 
 type currencyFixtureTransport struct {
@@ -51,11 +49,13 @@ func (s *runtimeSuite) TestCurrencyDownloadDoesNotBlockNativeMath() {
 	client := server.Client()
 	client.Transport = currencyFixtureTransport{base: client.Transport, url: localURL}
 	committed := make(chan uint64, 1)
-	service, err := NewCurrencyService(Shared(), preferences.New(s.T().TempDir()), CurrencyOptions{
-		Client:   client,
-		Now:      func() time.Time { return time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC) },
-		OnCommit: func(revision uint64) { committed <- revision },
-	})
+	service, err := NewCurrencyService(
+		Shared(), currencyPolicyFixture(s.T(), s.T().TempDir()),
+		currencyMetadataFixture(s.T(), s.T().TempDir()), CurrencyOptions{
+			Client:   client,
+			Now:      func() time.Time { return time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC) },
+			OnCommit: func(revision uint64) { committed <- revision },
+		})
 	s.Require().NoError(err)
 	defer service.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -122,12 +122,14 @@ func (s *runtimeSuite) TestCoinbaseRefreshUsesEURPair() {
 	s.Require().NoError(err)
 	client := server.Client()
 	client.Transport = currencyFixtureTransport{base: client.Transport, url: localURL}
-	service, err := NewCurrencyService(Shared(), preferences.New(s.T().TempDir()), CurrencyOptions{
-		Client: client,
-		sources: func() ([]RateSource, error) {
-			return []RateSource{bitcoin}, nil
-		},
-	})
+	service, err := NewCurrencyService(
+		Shared(), currencyPolicyFixture(s.T(), s.T().TempDir()),
+		currencyMetadataFixture(s.T(), s.T().TempDir()), CurrencyOptions{
+			Client: client,
+			sources: func() ([]RateSource, error) {
+				return []RateSource{bitcoin}, nil
+			},
+		})
 	s.Require().NoError(err)
 	defer service.Close()
 	s.Require().NoError(service.Refresh(s.T().Context()))
