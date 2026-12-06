@@ -38,6 +38,9 @@ var translatorSettingsDocument []byte
 //go:embed NotesView.qml
 var notesDocument []byte
 
+//go:embed NotesSettings.qml
+var notesSettingsDocument []byte
+
 // productResource registers a component without creating its visual tree.
 // The engine owns the component on both successful and failed installation.
 type productResource struct {
@@ -72,6 +75,7 @@ func installProductComponents(engine *qml.QQmlApplicationEngine) error {
 		{"runixAliasFormComponent", "AliasForm.qml", "alias form", aliasFormDocument},
 		{"runixTranslateComponent", "TranslateView.qml", "Translate", translateDocument},
 		{"runixNotesComponent", "NotesView.qml", "Notes", notesDocument},
+		{"runixNotesSettingsComponent", "NotesSettings.qml", "Notes settings", notesSettingsDocument},
 		{
 			"runixTranslatorSettingsComponent", "TranslatorSettings.qml",
 			"translator settings", translatorSettingsDocument,

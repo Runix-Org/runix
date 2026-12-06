@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 	_ "modernc.org/sqlite"
@@ -222,4 +223,34 @@ func (s *storeSuite) TestPhysicalConnectionPoliciesSurviveReplacement() {
 		})
 		s.ErrorContains(err, "FOREIGN KEY constraint failed")
 	}
+}
+
+func (s *storeSuite) TestBackgroundWriteSkipsBusyAdmissionImmediately() {
+	store := s.open()
+	defer func() { s.NoError(store.Close(context.Background())) }()
+	entered, release := make(chan struct{}), make(chan struct{})
+	writer := make(chan error, 1)
+	go func() {
+		writer <- store.Write(context.Background(), func(*sql.Tx) error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	<-entered
+	start := time.Now()
+	admitted, err := store.BackgroundWrite(context.Background(), func(*sql.Tx) error { return nil })
+	elapsed := time.Since(start)
+	close(release)
+	s.Require().NoError(<-writer)
+	s.False(admitted)
+	s.NoError(err)
+	s.Less(elapsed, 100*time.Millisecond)
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = store.BackgroundWrite(canceled, func(*sql.Tx) error { return nil })
+	s.ErrorIs(err, context.Canceled)
+	s.Require().NoError(store.Close(context.Background()))
+	_, err = store.BackgroundWrite(context.Background(), func(*sql.Tx) error { return nil })
+	s.ErrorIs(err, ErrClosed)
 }

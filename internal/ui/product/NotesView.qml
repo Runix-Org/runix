@@ -7,12 +7,15 @@ Item {
     property var owner: null
     property var info: ({id: "", rows: [], selected: "", source: "", state: "clean", busy: false})
     readonly property bool editorMode: !!owner && owner.currentScreen.type === "notes-editor"
+    readonly property bool trashMode: !!owner && owner.currentScreen.type === "notes-trash"
     readonly property Item focusControl: editorMode && editor.item
         ? editor.item.preview ? editor.item.previewView : editor.item.sourceEditor : queryEditor
-    readonly property string contextKey: JSON.stringify([info.id, info.selected, info.state,
-        info.busy, info.query, info.revision, info.sequence, info.favorite, info.imageBusy,
-        editor.item ? editor.item.preview : false,
-        owner ? owner.aliasInfo.operation : 0, editorMode ? "" : collectionToken])
+    readonly property string contextKey: JSON.stringify([info.id, info.selected, info.trashSelected,
+        selectedTrashRevision, rowsRevision, info.state, info.busy, info.trashBusy,
+        info.trashDetailBusy, info.trashError, info.query, info.trashQuery,
+        info.revision, info.retentionDays, info.sequence, info.favorite, info.imageBusy,
+        editor.item ? editor.item.preview : false, owner ? owner.aliasInfo.operation : 0,
+        editorMode ? "" : collectionToken])
     property var rows: []
     property string renderedRows: ""
     property string acceptedQuery: ""
@@ -20,12 +23,17 @@ Item {
     property int queryIntentRevision: 0
     readonly property var queryEditor: query.item ? query.item.editor : null
     readonly property var list: collection.item ? collection.item.view : null
+    readonly property var trashPreviewDocument: detailPreview.item ? detailPreview.item.document : null
     readonly property var rowKeys: rows.map(row => String(row.id))
+    readonly property int selectedTrashRevision: {
+        const selected = (info.trashRows || []).find(row => String(row.id) === String(info.trashSelected || ""))
+        return selected ? Number(selected.revision) || 0 : 0
+    }
     readonly property var sectionLabels: rows.map(row => String(row.section || ""))
-    readonly property int selectedIndex: rowKeys.indexOf(String(info.selected || ""))
+    readonly property int selectedIndex: rowKeys.indexOf(String(targetID || ""))
     readonly property bool collectionInputAllowed: !!owner && root.visible && !editorMode
-        && owner.active && owner.currentScreen.type === "notes-list" && owner.actionInputAllowed
-        && !owner.actionsPanel.opened && !info.busy && !queryPending
+        && owner.active && (owner.currentScreen.type === "notes-list" || trashMode) && owner.actionInputAllowed
+        && !owner.actionsPanel.opened && !info.busy && !info.trashBusy && !queryPending
     readonly property string collectionToken: JSON.stringify([owner ? owner.currentScreen.id : 0,
         queryEditor ? queryEditor.text : "", acceptedQuery, rowsRevision, queryIntentRevision])
     property string observedID: ""
@@ -33,31 +41,46 @@ Item {
     property string observedDuplicate: ""
     property int leavingInstance: 0
     property int observedImageOperation: 0
+    property int observedDelete: 0
     onEditorModeChanged: if (!editorMode) request("cancel-image")
     onVisibleChanged: if (!visible) request("cancel-image")
+    onTrashModeChanged: if (!trashMode) request("trash-close")
     property int observedPasteText: 0
     property string pendingCommand: ""
     property bool applying: false
-    readonly property string targetID: editorMode ? String(info.id || "") : String(info.selected || "")
+    readonly property string targetID: editorMode ? String(info.id || "")
+        : trashMode ? String(info.trashSelected || "") : String(info.selected || "")
     readonly property string targetKey: editorMode ? String(info.key || "")
         : String((rows.find(row => row.id === targetID) || {}).key || "")
     readonly property bool targetSaved: !!targetID && (!editorMode || Number(info.revision) > 0)
     readonly property bool queryPending: !editorMode && !!queryEditor
-        && (queryDelay.running || queryEditor.text !== String(info.query || "")
-            || String(info.query || "") !== String(info.acceptedQuery || ""))
-    readonly property bool targetFavorite: editorMode ? !!info.favorite
-        : !!(rows.find(row => row.id === targetID) || {}).favorite
+        && (queryDelay.running || queryEditor.text !== String(trashMode ? info.trashQuery || "" : info.query || "")
+            || String(trashMode ? info.trashQuery || "" : info.query || "")
+                !== String(trashMode ? info.trashQuery || "" : info.acceptedQuery || ""))
+    readonly property bool targetFavorite: !trashMode && (editorMode ? !!info.favorite
+        : !!(rows.find(row => row.id === targetID) || {}).favorite)
     readonly property bool hasAlias: !!owner && !!((owner.aliasInfo.aliases || {})[targetKey])
     readonly property var actions: {
-        const ready = !info.busy && !queryPending
+        const ready = !info.busy && !info.trashBusy && !queryPending
         const values = []
-        function action(id, label, enabled, role) {
-            return {id: id, label: label, enabled: !!enabled, busy: !!info.busy, role: role || "",
-                contextKey: root.contextKey}
+        function action(id, label, enabled, role, destructive) {
+            return {id: id, label: label, enabled: !!enabled, busy: !!info.busy || !!info.trashBusy,
+                role: role || "", destructive: !!destructive, contextKey: root.contextKey}
+        }
+        if (trashMode) {
+            if (targetID) {
+                values.push(action("restore", "Restore Note", ready))
+                values.push(action("purge", "Delete Permanently", ready, "", true))
+            }
+            values.push(action("empty-trash", "Empty Trash", ready && (info.trashRows || []).length > 0, "", true))
+            values.push(action("retry-cleanup", "Retry Search History Cleanup", ready))
+            return values
         }
         if (!editorMode && targetID) values.push(action("open", "Open Note", ready, "primary"))
         values.push(action("create", "Create Note", ready))
+        values.push(action("recently-deleted", "Recently Deleted", ready))
         if (targetSaved) {
+            if (!editorMode) values.push(action("delete", "Move to Recently Deleted", ready))
             values.push(action("duplicate", "Duplicate Note", ready))
             values.push(action(targetFavorite ? "unpin" : "pin",
                 targetFavorite ? "Unpin from Favorites" : "Pin to Favorites", ready))
@@ -71,8 +94,9 @@ Item {
                 && !editor.item.sourceEditor.inputMethodComposing
             values.push(action("add-image", "Add Image", imageReady))
             values.push(action("paste-image", "Paste Image", imageReady))
+            if (targetSaved) values.push(action("delete", "Move to Recently Deleted", ready))
         }
-        if (targetID) {
+        if (targetID && !trashMode) {
             values.push(action("copy-markdown", "Copy as Markdown", ready))
             values.push(action("copy-plain", "Copy as Plain Text", ready))
         }
@@ -92,26 +116,31 @@ Item {
     function request(action, values) {
         if (!bridge.itemAt(0)) return false
         bridge.itemAt(0).send(Object.assign({action: action, id: targetID,
+            revision: editorMode ? Number(info.revision || 0)
+                : Number(((rows.find(row => row.id === targetID) || {}).revision) || 0),
             instance: owner ? owner.currentScreen.id : 0}, values || ({})))
         return true
     }
     function update(value) {
         applying = true
-        const wasBusy = !!info.busy
-        const encoded = JSON.stringify(value.rows || [])
-        const queryChanged = !value.busy && String(value.acceptedQuery || "") !== acceptedQuery
+        const wasBusy = !!info.busy || !!info.trashBusy
+        const incomingRows = trashMode ? (value.trashRows || []) : (value.rows || [])
+        const encoded = JSON.stringify(incomingRows)
+        const accepted = trashMode ? String(value.trashQuery || "") : String(value.acceptedQuery || "")
+        const queryChanged = !wasBusy && accepted !== acceptedQuery
         const rowsChanged = encoded !== renderedRows
-        const previousSelected = rows.find(row => row.id === info.selected)
-        const nextSelected = (value.rows || []).find(row => row.id === value.selected)
+        const previousSelected = rows.find(row => row.id === targetID)
+        const selected = trashMode ? String(value.trashSelected || "") : String(value.selected || "")
+        const nextSelected = incomingRows.find(row => row.id === selected)
         const revealMoved = previousSelected && nextSelected && previousSelected.id === nextSelected.id
             && previousSelected.favorite !== nextSelected.favorite
         if ((rowsChanged || queryChanged) && collection.item) collection.item.captureViewport()
         info = value
         if (rowsChanged || queryChanged) {
             renderedRows = encoded
-            acceptedQuery = String(value.acceptedQuery || "")
+            acceptedQuery = accepted
             rowsRevision++
-            rows = value.rows || []
+            rows = incomingRows
             if (collection.item) {
                 list.forceLayout()
                 if (queryChanged) collection.item.beginning()
@@ -156,6 +185,11 @@ Item {
             leavingInstance = 0
             pendingCommand = ""
         }
+        const deleted = Number(value.deleteSequence || 0)
+        if (deleted !== observedDelete) {
+            observedDelete = deleted
+            if (editorMode && owner.currentScreen.type === "notes-editor") owner.popScreen(owner.currentScreen.id)
+        }
         const duplicate = String(value.duplicateID || "")
         if (duplicate && duplicate !== observedDuplicate) {
             observedDuplicate = duplicate
@@ -173,7 +207,8 @@ Item {
         return request("leave")
     }
     function dispatch(id) {
-        if (info.busy || queryPending) return false
+        if (info.busy || info.trashBusy || queryPending) return false
+        if (id === "recently-deleted") return owner.openNotesTrash()
         if (id === "open") return owner.requestNoteOpen(targetID)
         if (id === "create") {
             if (editorMode) { pendingCommand = "notes-create"; return leave() }
@@ -195,7 +230,7 @@ Item {
     function move(delta) {
         if (!collectionInputAllowed || !rows.length) return false
         const index = Math.max(0, Math.min(rows.length - 1, selectedIndex + delta))
-        request("select", {id: rows[index].id})
+        request(trashMode ? "trash-select" : "select", {id: rows[index].id})
         if (collection.item) collection.item.revealSelection(index)
         return true
     }
@@ -205,7 +240,7 @@ Item {
     function openCaptured(captured) {
         if (!captured || !collectionInputAllowed || captured.token !== collectionToken
                 || !rowKeys.includes(captured.id) || owner.launchInfo.busy) return false
-        // Select the exact admitted row without starting an asynchronous preview.
+        if (trashMode) return request("trash-select", {id: captured.id})
         request("select-open", {id: captured.id})
         return owner.requestNoteOpen(captured.id)
     }
@@ -214,8 +249,14 @@ Item {
     }
     function presentation(model, index) {
         const value = model.modelData
-        const alias = (owner.aliasInfo.aliases || {})[value.key] || ""
         const accessories = []
+        if (root.trashMode) {
+            accessories.push({kind: "text", text: value.deleted_ms
+                ? "Deleted " + new Date(Number(value.deleted_ms)).toLocaleString() : "Deleted"})
+            return {key: String(value.id), title: value.title, section: "",
+                iconSource: owner.notesIcon, badges: [], accessories: accessories}
+        }
+        const alias = (owner.aliasInfo.aliases || {})[value.key] || ""
         if (value.favorite) accessories.push({kind: "icon", name: "pin", accessibleText: "Pinned to Favorites"})
         accessories.push({kind: "text", text: "Note"})
         return {key: String(value.id), title: value.title, section: value.section,
@@ -237,11 +278,24 @@ Item {
     }
     function inspect() {
         const source = editor.item ? editor.item.sourceEditor : null
+        const trashDocument = trashPreviewDocument
+        const trashHTML = detailPreview.item ? detailPreview.item.renderedHTML : ""
         return {id: info.id || "", selected: info.selected || "", state: info.state,
             busy: !!info.busy, error: info.error || "", query: info.query || "",
-            row_count: rows.length,
-            image_input: info.imageInput || "",
-            image_busy: !!info.imageBusy, image_error: info.imageError || "",
+            row_count: rows.length, trash: trashMode, trash_query: info.trashQuery || "",
+            trash_selected: info.trashSelected || "", trash_busy: !!info.trashBusy,
+            trash_purge_pending: !!info.purgePending, trash_cleanup_pending: !!info.cleanupPending,
+            trash_detail_busy: !!info.trashDetailBusy, trash_error: info.trashError || "",
+            trash_rows: trashMode ? rows.slice(0, 100).map(row => ({id: row.id, title: row.title,
+                deleted_ms: row.deleted_ms || 0, revision: row.revision || 0})) : [],
+            retention_days: info.retentionDays || 0, retention_ready: !!info.retentionReady,
+            retention_busy: !!info.retentionBusy, retention_error: info.retentionError || "",
+            trash_document_object: trashDocument ? trashDocument.objectName : "",
+            trash_document_read_only: trashDocument ? trashDocument.readOnly : false,
+            trash_selection_start: trashDocument ? trashDocument.selectionStart : 0,
+            trash_selection_end: trashDocument ? trashDocument.selectionEnd : 0,
+            trash_preview_images: (trashHTML.match(/<img /g) || []).length,
+            image_input: info.imageInput || "", image_busy: !!info.imageBusy, image_error: info.imageError || "",
             preview_images: editor.item && editor.item.preview && editor.item.previewView
                 ? (editor.item.previewView.renderedHTML.match(/<img /g) || []).length : 0,
             revision: info.revision || 0, mode: editor.item && editor.item.preview ? "preview" : "edit",
@@ -252,7 +306,7 @@ Item {
             collection: collection.item ? collection.item.inspect() : null,
             focused: owner && owner.activeFocusItem ? owner.activeFocusItem.objectName : ""}
     }
-    Timer { id: queryDelay; interval: 150; onTriggered: root.request("query", {query: queryEditor.text}) }
+    Timer { id: queryDelay; interval: 150; onTriggered: root.request(trashMode ? "trash-query" : "query", {query: queryEditor.text}) }
     Shortcut {
         sequence: "Ctrl+S"; autoRepeat: false
         enabled: root.visible && root.editorMode && owner.actionInputAllowed && !owner.actionsPanel.opened
@@ -260,7 +314,7 @@ Item {
     }
     Shortcut {
         sequence: "Ctrl+N"; autoRepeat: false
-        enabled: root.visible && owner.actionInputAllowed && !owner.actionsPanel.opened
+        enabled: root.visible && !root.trashMode && owner.actionInputAllowed && !owner.actionsPanel.opened
         onActivated: root.dispatch("create")
     }
     ColumnLayout {
@@ -272,10 +326,11 @@ Item {
             Layout.fillWidth: true
             sourceComponent: runixCollectionQueryComponent
             onLoaded: {
-                item.editor.objectName = "notes-query"
-                item.placeholderText = "Search note titles, aliases and text"
-                item.editor.Accessible.name = "Search Notes"
-                item.text = Qt.binding(() => String(root.info.query || ""))
+                item.editor.objectName = Qt.binding(() => root.trashMode ? "notes-trash-query" : "notes-query")
+                item.placeholderText = Qt.binding(() => root.trashMode
+                    ? "Search recently deleted notes" : "Search note titles, aliases and text")
+                item.editor.Accessible.name = Qt.binding(() => root.trashMode ? "Search recently deleted notes" : "Search Notes")
+                item.text = Qt.binding(() => String(root.trashMode ? root.info.trashQuery || "" : root.info.query || ""))
                 item.inputAllowed = Qt.binding(() => !!owner && root.visible && !root.editorMode
                     && owner.active && owner.actionInputAllowed && !owner.actionsPanel.opened)
                 item.queryEdited.connect(() => queryDelay.restart())
@@ -286,10 +341,22 @@ Item {
         }
         Label {
             Layout.fillWidth: true
-            visible: !!root.info.error
-            text: root.info.error || ""
+            visible: !!(root.trashMode ? root.info.trashError : root.info.error)
+            text: root.trashMode ? root.info.trashError || "" : root.info.error || ""
             textFormat: Text.PlainText
             color: runixControlStyle.text
+            wrapMode: Text.Wrap
+        }
+        Label {
+            objectName: "notes-retention-disclosure"
+            Layout.fillWidth: true
+            visible: root.trashMode
+            text: !root.info.retentionReady
+                ? root.info.retentionError || "Notes retention is unavailable."
+                : Number(root.info.retentionDays) === 0 ? "Notes retention: Never"
+                : "Notes retention: " + Number(root.info.retentionDays) + " days"
+            textFormat: Text.PlainText
+            color: runixControlStyle.secondary
             wrapMode: Text.Wrap
         }
         Label {
@@ -364,11 +431,12 @@ Item {
                     anchors.fill: parent
                     sourceComponent: runixCollectionListComponent
                     onLoaded: {
-                        item.view.objectName = "notes-results"
+                        item.view.objectName = Qt.binding(() => root.trashMode ? "notes-trash-results" : "notes-results")
                         item.sourceModel = Qt.binding(() => root.rows)
                         item.rowKeys = Qt.binding(() => root.rowKeys)
                         item.sectionLabels = Qt.binding(() => root.sectionLabels)
-                        item.selectedKey = Qt.binding(() => String(root.info.selected || ""))
+                        item.selectedKey = Qt.binding(() => String(root.trashMode
+                            ? root.info.trashSelected || "" : root.info.selected || ""))
                         item.selectedIndex = Qt.binding(() => root.selectedIndex)
                         item.inputAllowed = Qt.binding(() => root.collectionInputAllowed)
                         item.validityToken = Qt.binding(() => root.collectionToken)
@@ -387,27 +455,39 @@ Item {
                     visible: !root.rows.length
                     sourceComponent: runixEmptyStateComponent
                     onLoaded: {
-                        item.kind = Qt.binding(() => root.info.busy ? "loading" : root.info.query ? "no-results" : "empty")
-                        item.title = Qt.binding(() => root.info.busy ? "Loading notes" : root.info.query ? "No matching notes" : "No notes yet")
-                        item.description = "Use Create Note in Actions or press Ctrl+N."
+                        item.kind = Qt.binding(() => (root.trashMode ? root.info.trashBusy : root.info.busy)
+                            ? "loading" : (root.trashMode ? root.info.trashQuery : root.info.query) ? "no-results" : "empty")
+                        item.title = Qt.binding(() => (root.trashMode ? root.info.trashBusy : root.info.busy)
+                            ? "Loading notes"
+                            : (root.trashMode ? root.info.trashQuery : root.info.query)
+                                ? "No matching notes" : root.trashMode ? "Trash is empty" : "No notes yet")
+                        item.description = Qt.binding(() => root.trashMode
+                            ? "Deleted notes are kept according to your Notes retention setting."
+                            : "Use Create Note in Actions or press Ctrl+N.")
                     }
                 }
             }
             Loader {
+                id: detailPreview
+                visible: !!(root.trashMode ? root.info.trashSelected : root.info.selected)
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.preferredWidth: parent.columns === 2 ? 55 : 1
                 Layout.preferredHeight: 1
-                sourceComponent: root.info.selected ? runixMarkdownViewComponent : null
+                sourceComponent: root.trashMode ? (root.info.trashSelected ? runixMarkdownViewComponent : null)
+                    : root.info.selected ? runixMarkdownViewComponent : null
                 onLoaded: {
-                    item.text = Qt.binding(() => root.info.detail || "")
-                    item.ownerID = Qt.binding(() => root.info.selected || "")
+                    item.objectName = root.trashMode ? "notes-trash-preview" : "notes-preview"
+                    item.document.objectName = root.trashMode ? "notes-trash-document" : "notes-document"
+                    item.text = Qt.binding(() => root.trashMode ? root.info.trashDetail || "" : root.info.detail || "")
+                    item.ownerID = Qt.binding(() => root.trashMode
+                        ? root.info.trashSelected || "" : root.info.selected || "")
                     item.linkActivated.connect(url => Qt.openUrlExternally(url))
                 }
             }
         }
         Loader {
-            visible: !root.editorMode && !!root.info.hasMore
+			visible: !root.editorMode && (root.trashMode ? !!root.info.trashMore : !!root.info.hasMore)
             sourceComponent: runixButtonComponent
             onLoaded: {
                 item.objectName = "notes-load-more"

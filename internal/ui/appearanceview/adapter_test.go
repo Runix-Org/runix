@@ -91,7 +91,7 @@ func (s *themeExportSuite) TestAppearanceFlipKeepsCachedSlotAndListsLiveEntry() 
 	defer data.Close(ctx)
 	prefs := appearance.Preferences{
 		Mode: appearance.Dark, LightID: theme.DefaultLightID, DarkID: "user/nested/slot.json",
-		BackgroundMode: appearance.OpaqueBackground, BackgroundOpacity: 80,
+		BackgroundMode: appearance.SimulatedBackground, BackgroundOpacity: 100,
 	}
 	encoded, err := json.Marshal(prefs)
 	s.Require().NoError(err)

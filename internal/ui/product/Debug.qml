@@ -164,11 +164,11 @@ Item {
         registerFooterControls()
         for (const id of ["settings-appearance-mode", "settings-light-theme", "settings-dark-theme"])
             register(id, "combobox", id, ["focus"])
-        register("settings-improve-contrast", "switch", "Improve contrast", ["focus"])
-        const background = register("settings-background-mode", "combobox", "Background", ["focus"])
-        background.readValue = function() { return control("settings-background-mode").displayText }
-        const opacity = register("settings-background-opacity", "slider", "Background opacity", ["focus"])
-        opacity.readValue = function() { return control("settings-background-opacity").value }
+        register("settings-improve-contrast", "checkbox", "Improve contrast", ["focus"])
+        const background = register("settings-background-mode", "checkbox", "Use simulated background", ["focus"])
+        background.readValue = function() { return control("settings-background-mode").checked }
+        const transparency = register("settings-background-transparency", "slider", "Window transparency", ["focus"])
+        transparency.readValue = function() { return control("settings-background-transparency").value }
         register("settings-theme-folder", "textbox", "Theme folder path", ["focus", "select"])
         for (const id of ["settings-theme-directory-copy", "settings-theme-help", "settings-theme-problems",
                           "settings-light-theme-export", "settings-dark-theme-export"])
@@ -215,6 +215,18 @@ Item {
         for (const id of ids)
             if (control(id)) register(id, "control", id, ["focus"])
         registerFooterControls()
+    }
+    function registerNotesSettingsControls() {
+        if (!control("settings-notes-retention")) return
+        const choice = register("settings-notes-retention", "combobox", "Keep deleted notes", ["focus"])
+        choice.readValue = function() { return control("settings-notes-retention").displayText }
+    }
+    Connections {
+        target: debug.find("settings-notes-panel", settingsWindow.contentItem)
+        function onLoaded() { Qt.callLater(debug.registerNotesSettingsControls) }
+        function onItemChanged() {
+            if (!control("settings-notes-retention")) delete semanticDebug.controls["settings-notes-retention"]
+        }
     }
     Connections {
         id: translatorChanges
@@ -293,26 +305,40 @@ Item {
         function onSnapshotInfoChanged() { Qt.callLater(debug.registerTranslateControls) }
     }
     function registerNotesControls() {
+        const panel = control("notes-panel")
         const source = control("notes-source")
         if (source) semanticDebug.registerControl("notes-source", source, "textbox", "Note Markdown",
             ["focus", "select"], null, true, window)
         if (control("notes-query")) register("notes-query", "textbox", "Search Notes", ["focus", "replace", "select"])
+        if (control("notes-trash-query"))
+            register("notes-trash-query", "textbox", "Search recently deleted notes", ["focus", "select"])
+        delete semanticDebug.controls["notes-trash-document"]
+        const trashDocument = panel && panel.trashMode ? panel.trashPreviewDocument : null
+        if (trashDocument) semanticDebug.registerControl("notes-trash-document", trashDocument,
+            "textbox", "Deleted note preview", ["focus", "select"], null, true, window)
         for (const [id, label] of [["notes-mode", "Edit or preview"], ["notes-retry", "Retry save"],
                 ["notes-load-more", "Load more"]])
             if (control(id)) register(id, "button", label, ["focus"])
-        const panel = control("notes-panel")
-        if (control("notes-results")) {
-            const results = register("notes-results", "list", "Notes", ["focus", "select"])
+        const resultsID = panel && panel.trashMode ? "notes-trash-results" : "notes-results"
+        if (control(resultsID)) {
+            const results = register(resultsID, "list", panel && panel.trashMode ? "Recently Deleted" : "Notes",
+                ["focus", "select"])
             results.select = function(text) {
                 const index = Number(text)
                 if (!panel || !Number.isInteger(index) || index < 0 || index >= panel.rows.length) return false
-                return panel.request("select", {id: panel.rows[index].id})
+                return panel.request(panel.trashMode ? "trash-select" : "select", {id: panel.rows[index].id})
             }
         }
     }
     Connections {
         target: debug.find("notes-panel", window.contentItem)
         function onLoaded() { Qt.callLater(debug.registerNotesControls) }
+    }
+    Connections {
+        target: debug.find("notes-panel", window.contentItem).item
+        function onInfoChanged() { Qt.callLater(debug.registerNotesControls) }
+        function onTrashModeChanged() { Qt.callLater(debug.registerNotesControls) }
+        function onTrashPreviewDocumentChanged() { debug.registerNotesControls() }
     }
     function registerAliasFormControls() {
         register("alias-form-input", "textbox", "Alias", ["focus", "replace", "select"])
@@ -335,8 +361,7 @@ Item {
                 delete semanticDebug.controls["settings-tray-icon-color"]
                 delete semanticDebug.controls["settings-scale-restart"]
                 for (const id of ["settings-appearance-mode", "settings-light-theme", "settings-dark-theme",
-                                  "settings-improve-contrast", "settings-background-mode", "settings-background-opacity",
-                                  "settings-theme-folder",
+                                  "settings-improve-contrast", "settings-background-mode", "settings-background-transparency",
                                   "settings-theme-directory-copy", "settings-theme-help", "settings-theme-problems",
                                   "settings-light-theme-export", "settings-dark-theme-export", "settings-theme-choose"])
                     delete semanticDebug.controls[id]
@@ -479,6 +504,9 @@ Item {
                             stack: settingsWindow.screenStack.map(screen => ({id: screen.id, type: screen.type}))},
                         highlighted_anchor: settingsWindow.highlightedAnchor,
                         third_party_licenses: settingsWindow.inspectLicenses(),
+                        notes: {retention_days: window.notesInfo.retentionDays,
+                            ready: !!window.notesInfo.retentionReady, busy: !!window.notesInfo.retentionBusy,
+                            error: window.notesInfo.retentionError || ""},
                         translator: translator && translator.inspect ? translator.inspect() : null,
                         content_language: {
                             info: {committed: settingsWindow.contentLanguageInfo.committed,
@@ -587,6 +615,9 @@ Item {
         })
         register("settings-translator", "button", "Translator", ["focus", "activate"], function() {
             control("settings-translator").clicked()
+        })
+        register("settings-notes", "button", "Notes", ["focus", "activate"], function() {
+            control("settings-notes").clicked()
         })
         register("settings-about", "button", "About", ["focus", "activate"], function() {
             control("settings-about").clicked()

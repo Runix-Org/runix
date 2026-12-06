@@ -115,7 +115,7 @@ ApplicationWindow {
     readonly property var currentPanel: page === "appearance" ? appearanceSettings.item
         : page === "network" ? networkSettings.item : page === "browser" ? browserSettings.item
         : page === "calculator" ? calculatorSettings.item : page === "translator" ? translatorSettings.item
-        : page === "about" ? aboutSettings.item : page === "shortcut" ? shortcutSettings.item
+        : page === "notes" ? notesSettings.item : page === "about" ? aboutSettings.item : page === "shortcut" ? shortcutSettings.item
         : generalPage
     readonly property var actionFocusControl: searching ? settingsSearch.item
         : currentPanel && currentPanel.actionFocusControl ? currentPanel.actionFocusControl : categoryPicker.item
@@ -519,9 +519,10 @@ ApplicationWindow {
             "proxy-configure": "network-proxy-configure", "proxy-status": "network-proxy-status",
             "rate-updates": "settings-calculator-interval", "appearance-mode": "settings-appearance-mode",
             "calculator-runtime": "settings-calculator-probe", "refresh-rates": "settings-calculator-refresh",
+            "notes-retention": "settings-notes-retention",
             "light-theme": "settings-light-theme", "dark-theme": "settings-dark-theme",
             "improve-contrast": "settings-improve-contrast", "theme-problems": "settings-theme-problems",
-            "background-mode": "settings-background-mode", "background-opacity": "settings-background-opacity",
+            "background-mode": "settings-background-mode", "background-transparency": "settings-background-transparency",
             "light-theme-export": "settings-light-theme-export", "dark-theme-export": "settings-dark-theme-export",
             "translator-providers": "translator-provider-yandex"}
         const target = find(names[anchor] || anchor, contentItem)
@@ -778,7 +779,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumWidth: 0
-                currentIndex: ["general", "appearance", "shortcut", "browser", "network", "calculator", "translator", "about"].indexOf(settings.page)
+                currentIndex: ["general", "appearance", "shortcut", "browser", "network", "calculator", "translator", "notes", "about"].indexOf(settings.page)
                 ScrollView {
                     id: generalPage
                     property var languageInfo: ({choices: [], committed: "en", effective: "en"})
@@ -1227,6 +1228,12 @@ ApplicationWindow {
                         item.editorOpenChanged.connect(function() { settings.syncEditorScreen("translator-languages", item) })
                         Qt.callLater(settings.restoreView)
                     }
+                }
+                Loader {
+                    id: notesSettings
+                    objectName: "settings-notes-panel"
+                    sourceComponent: settings.page === "notes" ? runixNotesSettingsComponent : null
+                    onLoaded: Qt.callLater(settings.restoreView)
                 }
                 Loader {
                     id: aboutSettings

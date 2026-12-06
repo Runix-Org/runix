@@ -91,8 +91,8 @@ ApplicationWindow {
 	root := engine.RootObjects()[0]
 	var ticket confirmation.Ticket
 	request := confirmation.Request{
-		Source: "test-owner", Kind: confirmation.Warning, Title: "Discard changes?",
-		Message: "Your shortcut changes will be lost.", CancelLabel: "Keep editing", ConfirmLabel: "Discard Changes",
+		Source: "test-owner", Kind: confirmation.Warning, Title: "Discard unsaved changes?",
+		Message: "Your shortcut changes will not be saved.", CancelLabel: "Cancel", ConfirmLabel: "Discard changes",
 		InitialAction: confirmation.ConfirmAction,
 	}
 	send := func(kind qt.QEvent__Type, key qt.Key, modifiers qt.KeyboardModifier) {

@@ -101,7 +101,7 @@ ApplicationWindow {
                     if (item.contentY !== undefined) scroll.push({item: item, y: item.contentY})
                 decisionScroll = scroll
                 sendDecision({action: "leave", token: token, source: "lab-form-" + modeRevision,
-                    title: "Discard changes?", message: "Your form changes will be lost."})
+                    title: "Discard unsaved changes?", message: "Your form changes will not be saved."})
                 return false
             }
         }
@@ -867,8 +867,8 @@ ApplicationWindow {
             item.decided.connect(function(id, outcome) { window.sendDecision({action: "resolve", id: id, outcome: outcome}) })
             item.closed.connect(function() { Qt.callLater(window.restoreDecisionFocus) })
             if (typeof semanticDebug !== "undefined") {
-                window.registerControl("confirmation-cancel", item.cancelControl, "button", "Keep editing", [], null, false)
-                window.registerControl("confirmation-confirm", item.confirmControl, "button", "Discard Changes", [], null, false)
+                window.registerControl("confirmation-cancel", item.cancelControl, "button", "Cancel", [], null, false)
+                window.registerControl("confirmation-confirm", item.confirmControl, "button", "Discard changes", [], null, false)
             }
         }
     }

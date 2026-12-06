@@ -73,6 +73,7 @@ type Preferences struct {
 	mu      sync.Mutex
 	view    atomic.Pointer[PreferenceSnapshot]
 	queue   chan preferenceRequest
+	refresh chan struct{}
 	done    chan struct{}
 	cancel  context.CancelFunc
 	closed  bool
@@ -90,6 +91,7 @@ func newPreferences(store PreferenceStorage, changed func()) *Preferences {
 	root, cancel := context.WithCancel(context.Background())
 	p := &Preferences{
 		queue: make(chan preferenceRequest, 1), done: make(chan struct{}), cancel: cancel, changed: changed,
+		refresh: make(chan struct{}, 1),
 	}
 	p.view.Store(&PreferenceSnapshot{})
 	go p.run(root, store)
@@ -154,6 +156,8 @@ func (p *Preferences) run(root context.Context, store PreferenceStorage) {
 		select {
 		case request := <-p.queue:
 			p.apply(root, store, request)
+		case <-p.refresh:
+			p.reload(root, store)
 		case <-root.Done():
 			// Accepted queued requests retain their operation identity through shutdown.
 			select {

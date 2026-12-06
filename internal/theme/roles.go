@@ -83,36 +83,47 @@ type Roles struct {
 
 var hueNames = [...]string{"red", "orange", "yellow", "green", "blue", "purple", "magenta"}
 
-// Derive retains source colors and derives a neutral-backed material, unchanged by contrast correction.
-func Derive(colors Colors, appearance Appearance, improveContrast, simulatedTransparency bool) Roles {
+// A broad neutral light band adds depth without introducing a theme-specific hue.
+func proceduralBackdrop(appearance Appearance) [5]Color {
+	if appearance == Dark {
+		return [5]Color{
+			{0.18, 0.18, 0.18, 1},
+			{0.24, 0.24, 0.24, 1},
+			{0.40, 0.40, 0.40, 1},
+			{0.30, 0.30, 0.30, 1},
+			{0.18, 0.18, 0.18, 1},
+		}
+	}
+	return [5]Color{
+		{0.84, 0.84, 0.84, 1},
+		{0.90, 0.90, 0.90, 1},
+		{1.00, 1.00, 1.00, 1},
+		{0.94, 0.94, 0.94, 1},
+		{0.84, 0.84, 0.84, 1},
+	}
+}
+
+// Derive retains source colors and derives the final opaque material before contrast correction.
+// Desktop opacity is applied once by the renderer, never to these role-calculation surfaces.
+func Derive(colors Colors, appearance Appearance, improveContrast, simulatedTransparency bool, opacity int) Roles {
 	t, selection := Opaque(colors.Text), Opaque(colors.Selection)
 	rootStops := [5]Color{}
 	neutralBase := Color{0.90, 0.90, 0.90, 1}
-	backdrop := [...]Color{
-		{0.94, 0.94, 0.94, 1},
-		{0.92, 0.92, 0.92, 1},
-		{0.90, 0.90, 0.90, 1},
-		{0.88, 0.88, 0.88, 1},
-		{0.88, 0.88, 0.88, 1},
-	}
 	if appearance == Dark {
 		neutralBase = Color{0.26, 0.26, 0.26, 1}
-		backdrop = [...]Color{
-			{0.30, 0.30, 0.30, 1},
-			{0.29, 0.29, 0.29, 1},
-			{0.26, 0.26, 0.26, 1},
-			{0.23, 0.23, 0.23, 1},
-			{0.23, 0.23, 0.23, 1},
-		}
 	}
+	var backdrop [5]Color
+	if simulatedTransparency && opacity != 100 {
+		backdrop = proceduralBackdrop(appearance)
+	}
+	materialAlpha := float64(opacity) / 100
 	for index, position := range rootPositions {
 		amount := math.Min(position/0.7, 1)
 		source := interpolate(Opaque(colors.Background), Opaque(colors.BackgroundSecondary), amount)
-		base := neutralBase
-		if simulatedTransparency {
-			base = backdrop[index]
+		rootStops[index] = source.WithAlpha(Alpha40).Over(neutralBase)
+		if simulatedTransparency && opacity != 100 {
+			rootStops[index] = rootStops[index].WithAlpha(materialAlpha).Over(backdrop[index])
 		}
-		rootStops[index] = source.WithAlpha(Alpha40).Over(base)
 	}
 	surfaces := Surfaces{
 		B0: rootStops[0], B1: rootStops[3], RootStops: rootStops,

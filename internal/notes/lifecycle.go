@@ -161,39 +161,14 @@ func (s *Store) Purge(ctx context.Context, id string, revision int64, state *usa
 	if !validID(id) {
 		return errors.New("invalid note ID")
 	}
-	var removed Note
-	err := s.data.Write(ctx, func(tx *sql.Tx) error {
-		if err := scanNote(tx.QueryRowContext(ctx,
-			`SELECT id,content,title,created_ms,updated_ms,deleted_ms,revision `+
-				`FROM notes WHERE id=? AND deleted_ms IS NOT NULL`, id), &removed); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-		if removed.Revision != revision {
-			return &ConflictError{ID: id, Expected: revision, Actual: removed.Revision}
-		}
-		if err := removeIndex(ctx, tx, id); err != nil {
-			return err
-		}
-		for _, query := range []string{
-			`DELETE FROM favorite_preferences WHERE provider_id='note' AND item_id=?`,
-			`DELETE FROM alias_preferences WHERE provider_id='note' AND item_id=?`,
-		} {
-			if _, err := tx.ExecContext(ctx, query, id); err != nil {
-				return err
-			}
-		}
-		_, err := tx.ExecContext(ctx,
-			`DELETE FROM notes WHERE id=? AND revision=? AND deleted_ms IS NOT NULL`, id, revision)
-		return err
-	})
+	note, err := s.GetDeleted(ctx, id)
 	if err != nil {
 		return err
 	}
-	s.publish(removed, "purge")
-	return s.RetryCleanup(ctx, id, state)
+	if note.Revision != revision {
+		return &ConflictError{ID: id, Expected: revision, Actual: note.Revision}
+	}
+	return s.PurgeBatch(ctx, []Note{note}, state)
 }
 
 // RetryCleanup confirms DATA absence while holding admission, then idempotently cleans STATE.
@@ -216,6 +191,9 @@ func (s *Store) RetryCleanup(ctx context.Context, id string, state *usage.Store)
 		return state.DeleteIdentity(ctx, launchable.Identity{ProviderID: "note", ItemID: id})
 	})
 	if err != nil {
+		return &CleanupError{ID: id, Err: err}
+	}
+	if err := s.removeCleanupReceipt(ctx, id); err != nil {
 		return &CleanupError{ID: id, Err: err}
 	}
 	return nil

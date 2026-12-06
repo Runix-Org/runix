@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,11 +34,13 @@ const (
 )
 
 type row struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Key      string `json:"key"`
-	Section  string `json:"section"`
-	Favorite bool   `json:"favorite"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Key       string `json:"key"`
+	Section   string `json:"section"`
+	Favorite  bool   `json:"favorite"`
+	DeletedMS int64  `json:"deleted_ms,omitempty"`
+	Revision  int64  `json:"revision,omitempty"`
 }
 type snapshot struct {
 	ID                string     `json:"id"`
@@ -66,6 +69,23 @@ type snapshot struct {
 	ImageInput        string     `json:"imageInput"`
 	ImageEdit         *imageEdit `json:"imageEdit"`
 	PasteTextSequence uint64     `json:"pasteTextSequence"`
+	Trash             bool       `json:"trash"`
+	TrashRows         []row      `json:"trashRows"`
+	TrashQuery        string     `json:"trashQuery"`
+	TrashSelected     string     `json:"trashSelected"`
+	TrashMore         bool       `json:"trashMore"`
+	TrashOffset       int        `json:"trashOffset"`
+	TrashDetail       string     `json:"trashDetail"`
+	TrashDetailBusy   bool       `json:"trashDetailBusy"`
+	TrashBusy         bool       `json:"trashBusy"`
+	TrashError        string     `json:"trashError"`
+	PurgePending      bool       `json:"purgePending"`
+	CleanupPending    bool       `json:"cleanupPending"`
+	RetentionDays     int        `json:"retentionDays"`
+	RetentionReady    bool       `json:"retentionReady"`
+	RetentionBusy     bool       `json:"retentionBusy"`
+	RetentionError    string     `json:"retentionError"`
+	DeleteSequence    uint64     `json:"deleteSequence"`
 }
 type command struct {
 	Action    string `json:"action"`
@@ -77,6 +97,11 @@ type command struct {
 	Start     int    `json:"start"`
 	End       int    `json:"end"`
 	Operation uint64 `json:"operation"`
+	Revision  int64  `json:"revision"`
+	Captured  []struct {
+		ID       string `json:"id"`
+		Revision int64  `json:"revision"`
+	} `json:"captured"`
 }
 type prepared struct {
 	destination string
@@ -89,6 +114,7 @@ type Adapter struct {
 	store               *notes.Store
 	initialErr          error
 	history             *usage.Session
+	stateStore          *usage.Store
 	publisher           notifications.Publisher
 	confirmations       *confirmation.Service
 	model               *qt.QAbstractListModel
@@ -109,7 +135,9 @@ type Adapter struct {
 	stopped             atomic.Bool
 	stopOnce            sync.Once
 	searchCancel        context.CancelFunc
+	trashCancel         context.CancelFunc
 	sessions            map[*notes.Session]struct{}
+	trashGeneration     atomic.Uint64
 	shutdownOK          atomic.Bool
 	shutdownRunning     atomic.Bool
 	watchCancels        map[*notes.Session]context.CancelFunc
@@ -124,17 +152,18 @@ type Adapter struct {
 // Install exposes notesState. initialErr keeps the Notes list usable when DATA is unavailable.
 func Install(engine *qml.QQmlApplicationEngine, store *notes.Store, initialErr error,
 	history *usage.Session, publisher notifications.Publisher, confirmations *confirmation.Service,
+	stateStore *usage.Store,
 ) (*Adapter, error) {
 	if engine == nil {
 		return nil, errors.New("notes view requires a QML engine")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Adapter{
-		store: store, history: history, publisher: publisher, confirmations: confirmations,
+		store: store, history: history, stateStore: stateStore, publisher: publisher, confirmations: confirmations,
 		engine: engine,
 		model:  qt.NewQAbstractListModel(), workCtx: ctx, cancel: cancel,
 		initialErr:   initialErr,
-		state:        snapshot{State: "list", Rows: []row{}, Error: errorText(initialErr)},
+		state:        snapshot{State: "list", Rows: []row{}, TrashRows: []row{}, Error: errorText(initialErr)},
 		sessions:     make(map[*notes.Session]struct{}),
 		watchCancels: make(map[*notes.Session]context.CancelFunc),
 	}
@@ -177,6 +206,7 @@ func Install(engine *qml.QQmlApplicationEngine, store *notes.Store, initialErr e
 		return nil, fmt.Errorf("install Notes images: %w", err)
 	}
 	engine.RootContext().SetContextProperty("notesState", a.model.QObject)
+	a.loadRetention()
 	return a, nil
 }
 
@@ -202,6 +232,146 @@ func (a *Adapter) publish() {
 	a.model.DataChanged(index, index)
 }
 func (a *Adapter) setError(err error) { a.state.Error = errorText(err); a.publish() }
+
+func (a *Adapter) loadRetention() {
+	if a.state.RetentionBusy {
+		return
+	}
+	if a.store == nil {
+		a.state.RetentionReady = false
+		a.state.RetentionBusy = false
+		a.state.RetentionError = "Notes storage is not available."
+		a.publish()
+		return
+	}
+	a.state.RetentionBusy = true
+	a.publish()
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		policy, err := a.store.Retention(a.workCtx)
+		mainthread.Start(func() {
+			if a.stopped.Load() {
+				return
+			}
+			a.state.RetentionBusy = false
+			if err != nil {
+				a.state.RetentionError = errorText(err)
+				a.publish()
+				return
+			}
+			a.state.RetentionDays = int(policy)
+			a.state.RetentionReady = true
+			a.state.RetentionError = ""
+			a.publish()
+		})
+	}()
+}
+
+func (a *Adapter) setRetention(text string) {
+	policy, err := strconv.Atoi(text)
+	if err != nil || policy != 0 && policy != 7 && policy != 30 && policy != 90 {
+		a.state.RetentionError = "Choose Never, 7, 30 or 90 days."
+		a.publish()
+		return
+	}
+	if !a.state.RetentionReady || a.state.RetentionBusy || a.store == nil {
+		return
+	}
+	a.state.RetentionBusy = true
+	a.state.RetentionError = ""
+	a.publish()
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		requested := notes.RetentionPolicy(policy)
+		_, err := a.store.SetRetention(a.workCtx, requested)
+		if err != nil {
+			var required *notes.RetentionConfirmationError
+			if !errors.As(err, &required) {
+				a.finishRetention(requested, err)
+				return
+			}
+			proposal, proposalErr := a.store.ProposeRetention(a.workCtx, requested)
+			if proposalErr != nil {
+				a.finishRetention(requested, proposalErr)
+				return
+			}
+			if len(proposal.Notes) != required.Eligible {
+				a.finishRetention(requested, errors.New("trash changed; review the setting again"))
+				return
+			}
+			if a.stateStore == nil {
+				a.finishRetention(requested, errors.New("STATE storage is not available"))
+				return
+			}
+			if a.confirmations == nil {
+				a.finishRetention(requested, errors.New("confirmation is not available"))
+				return
+			}
+			message := fmt.Sprintf("Changing retention will permanently delete %d deleted notes.", len(proposal.Notes))
+			ticket, confirmErr := a.confirmations.Submit(a.workCtx, confirmation.Request{
+				Kind: confirmation.Destructive, Title: "Shorten Notes retention?", Message: message,
+				Information:  "This deletion cannot be undone. Cancel to keep the current setting.",
+				ConfirmLabel: "Delete Notes", CancelLabel: "Cancel", Icon: confirmation.DeleteIcon,
+				Source: "notes-retention", InitialAction: confirmation.CancelAction,
+			})
+			if confirmErr != nil {
+				a.finishRetention(requested, confirmErr)
+				return
+			}
+			select {
+			case outcome := <-ticket.Result:
+				if outcome != confirmation.Confirmed {
+					a.finishRetention(requested, nil)
+					return
+				}
+			case <-a.workCtx.Done():
+				a.finishRetention(requested, a.workCtx.Err())
+				return
+			}
+			err = a.store.ConfirmRetention(a.workCtx, proposal, a.stateStore)
+		}
+		a.finishRetention(requested, err)
+	}()
+}
+
+func (a *Adapter) finishRetention(requested notes.RetentionPolicy, operationErr error) {
+	policy, loadErr := a.store.Retention(a.workCtx)
+	if loadErr == nil {
+		mainthread.Start(func() {
+			if a.stopped.Load() {
+				return
+			}
+			a.state.RetentionBusy = false
+			a.state.RetentionDays = int(policy)
+			a.state.RetentionReady = true
+			if operationErr != nil {
+				if policy == requested {
+					a.state.RetentionError = "Retention was updated, but cleanup failed: " + errorText(operationErr)
+				} else {
+					a.state.RetentionError = errorText(operationErr)
+				}
+			} else {
+				a.state.RetentionError = ""
+			}
+			a.publish()
+		})
+		return
+	}
+	mainthread.Start(func() {
+		if a.stopped.Load() {
+			return
+		}
+		a.state.RetentionBusy = false
+		if operationErr != nil {
+			a.state.RetentionError = errorText(operationErr)
+		} else {
+			a.state.RetentionError = errorText(loadErr)
+		}
+		a.publish()
+	})
+}
 
 // Prepare constructs/flushes editor sessions off the GUI thread; unknown destinations are ignored.
 func (a *Adapter) Prepare(ctx context.Context, destination string) error {
@@ -497,14 +667,47 @@ func (a *Adapter) dispatch(c command) {
 		return
 	}
 	switch c.Action {
+	case "trash-open":
+		a.state.Trash = true
+		a.state.TrashQuery = ""
+		a.state.TrashOffset = 0
+		a.state.TrashError = ""
+		a.startTrashSearch("", 0)
+	case "trash-close":
+		a.state.Trash = false
+		a.trashGeneration.Add(1)
+		if a.trashCancel != nil {
+			a.trashCancel()
+			a.trashCancel = nil
+		}
+		a.state.TrashDetail = ""
+		a.state.TrashDetailBusy = false
+		a.publish()
+	case "trash-query":
+		a.state.TrashQuery = c.Query
+		a.state.TrashError = ""
+		a.startTrashSearch(c.Query, 0)
+	case "trash-select":
+		a.selectTrash(c.ID)
+	case "restore":
+		a.restoreTrash(c.ID, c.Revision)
+	case "purge", "empty-trash":
+		a.purgeTrash(c.Action == "empty-trash", c.ID, c.Revision)
+	case "retry-cleanup":
+		a.retryCleanup()
+	case "retention-set":
+		a.setRetention(c.Text)
+	case "delete":
+		a.deleteNote(c.ID, c.Revision)
 	case "query":
+		a.state.Trash = false
 		a.state.Query = c.Query
 		a.state.Offset = 0
 		a.state.HasMore = false
 		a.state.Busy = true
 		a.state.Error = ""
 		a.publish()
-		a.startSearch(c.Query, 0)
+		a.startSearch(a.state.Query, 0)
 	case "select", "select-open":
 		if a.state.Busy || a.state.Query != a.state.AcceptedQuery || !a.visibleRow(c.ID) {
 			return
@@ -518,7 +721,11 @@ func (a *Adapter) dispatch(c command) {
 			a.loadDetail(c.ID)
 		}
 	case "more":
-		a.startSearch(a.state.Query, a.state.Offset)
+		if a.state.Trash {
+			a.startTrashSearch(a.state.TrashQuery, a.state.TrashOffset)
+		} else {
+			a.startSearch(a.state.Query, a.state.Offset)
+		}
 	case "edit":
 		if !a.shutdownRunning.Load() {
 			a.cancelImagePreparation()
@@ -574,6 +781,377 @@ func (a *Adapter) visibleRow(id string) bool {
 	return false
 }
 
+func (a *Adapter) startTrashSearch(query string, offset int) {
+	if a.store == nil || a.stopped.Load() {
+		a.state.TrashBusy = false
+		a.state.TrashError = "Notes storage is not available."
+		a.publish()
+		return
+	}
+	if a.trashCancel != nil {
+		a.trashCancel()
+	}
+	ctx, cancel := context.WithCancel(a.workCtx)
+	a.trashCancel = cancel
+	gen := a.trashGeneration.Add(1)
+	a.state.TrashBusy = true
+	a.state.TrashError = ""
+	a.state.TrashOffset = offset
+	a.publish()
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		found, err := a.store.ListTrash(ctx, query, offset, pageSize)
+		if ctx.Err() != nil {
+			return
+		}
+		incoming := make([]row, 0, len(found))
+		for _, n := range found {
+			deleted := int64(0)
+			if n.DeletedMS.Valid {
+				deleted = n.DeletedMS.Int64
+			}
+			incoming = append(incoming, row{
+				ID: n.ID, Title: n.Title, Key: a.identity(n.ID).String(), DeletedMS: deleted, Revision: n.Revision,
+			})
+		}
+		mainthread.Start(func() {
+			if a.stopped.Load() || gen != a.trashGeneration.Load() {
+				return
+			}
+			a.state.TrashBusy = false
+			if err != nil {
+				a.state.TrashError = errorText(err)
+				a.publish()
+				return
+			}
+			if offset == 0 {
+				selected := -1
+				for i, n := range incoming {
+					if n.ID == a.state.TrashSelected {
+						selected = i
+						break
+					}
+				}
+				if selected < 0 && len(incoming) > 0 {
+					selected = 0
+				}
+				a.state.TrashRows = incoming
+				if selected >= 0 {
+					a.state.TrashSelected = incoming[selected].ID
+				} else {
+					a.state.TrashSelected = ""
+					a.state.TrashDetail = ""
+					a.state.TrashDetailBusy = false
+				}
+			} else {
+				a.state.TrashRows = append(a.state.TrashRows, incoming...)
+			}
+			a.state.TrashQuery = query
+			a.state.TrashOffset = offset + len(incoming)
+			a.state.TrashMore = len(incoming) == pageSize
+			a.publish()
+			if a.state.TrashSelected != "" {
+				a.loadTrashDetail(a.state.TrashSelected)
+			}
+		})
+	}()
+}
+
+func (a *Adapter) selectTrash(id string) {
+	if a.state.TrashBusy || !a.visibleTrashRow(id) {
+		return
+	}
+	a.state.TrashSelected = id
+	a.state.TrashDetail = ""
+	a.state.TrashDetailBusy = true
+	a.state.TrashError = ""
+	a.publish()
+	a.loadTrashDetail(id)
+}
+
+func (a *Adapter) visibleTrashRow(id string) bool {
+	for _, value := range a.state.TrashRows {
+		if value.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Adapter) trashRevision(id string) int64 {
+	for _, value := range a.state.TrashRows {
+		if value.ID == id {
+			return value.Revision
+		}
+	}
+	return 0
+}
+
+func (a *Adapter) loadTrashDetail(id string) {
+	if a.store == nil {
+		return
+	}
+	a.state.TrashDetailBusy = true
+	a.publish()
+	gen := a.trashGeneration.Load()
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		n, err := a.store.GetDeleted(a.workCtx, id)
+		mainthread.Start(func() {
+			if a.stopped.Load() || gen != a.trashGeneration.Load() || id != a.state.TrashSelected {
+				return
+			}
+			a.state.TrashDetailBusy = false
+			if err != nil {
+				a.state.TrashError = errorText(err)
+				a.state.TrashDetail = ""
+			} else {
+				a.state.TrashDetail = n.Content
+			}
+			a.publish()
+		})
+	}()
+}
+
+func (a *Adapter) restoreTrash(id string, revision int64) {
+	if a.store == nil || a.state.TrashBusy || !a.visibleTrashRow(id) ||
+		revision != a.trashRevision(id) || revision <= 0 {
+		return
+	}
+	a.state.TrashBusy = true
+	a.state.TrashError = ""
+	a.publish()
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		_, err := a.store.Restore(a.workCtx, id, revision)
+		mainthread.Start(func() {
+			if a.stopped.Load() {
+				return
+			}
+			a.state.TrashBusy = false
+			if err != nil {
+				a.state.TrashError = errorText(err)
+				a.publish()
+				return
+			}
+			a.state.TrashSelected = ""
+			a.state.TrashDetail = ""
+			a.startTrashSearch(a.state.TrashQuery, 0)
+		})
+	}()
+}
+
+func (a *Adapter) purgeTrash(empty bool, id string, revision int64) {
+	if a.store == nil || a.state.TrashBusy || !empty && (!a.visibleTrashRow(id) || revision != a.trashRevision(id)) {
+		return
+	}
+	if a.stateStore == nil {
+		a.state.TrashError = "STATE storage is not available; no notes were deleted."
+		a.publish()
+		return
+	}
+	a.state.TrashBusy = true
+	a.state.TrashError = ""
+	a.state.PurgePending = true
+	a.publish()
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		var captured []notes.Note
+		var err error
+		if empty {
+			captured, err = a.store.CaptureTrash(a.workCtx, "")
+		} else {
+			captured = []notes.Note{{ID: id, Revision: revision, DeletedMS: sql.NullInt64{Valid: true}}}
+		}
+		if err == nil && len(captured) == 0 {
+			err = errors.New("trash is empty")
+		}
+		if err == nil {
+			verb := "permanently delete"
+			if empty {
+				verb = "permanently delete all"
+			}
+			message := fmt.Sprintf("This will %s %d deleted notes. This cannot be undone.", verb, len(captured))
+			if a.confirmations == nil {
+				err = errors.New("confirmation is not available")
+			} else {
+				var ticket confirmation.Ticket
+				ticket, err = a.confirmations.Submit(a.workCtx, confirmation.Request{
+					Kind: confirmation.Destructive, Title: "Delete notes permanently?", Message: message,
+					Information: "Notes retention does not change this action. " +
+						"Shared images remain available to other notes.",
+					ConfirmLabel: "Delete Permanently", CancelLabel: "Cancel", Icon: confirmation.DeleteIcon,
+					Source: "notes-trash", InitialAction: confirmation.CancelAction,
+				})
+				if err == nil {
+					select {
+					case outcome := <-ticket.Result:
+						if outcome != confirmation.Confirmed {
+							captured = nil
+						}
+					case <-a.workCtx.Done():
+						err = a.workCtx.Err()
+					}
+				}
+			}
+		}
+		if err == nil && len(captured) > 0 {
+			err = a.store.PurgeBatch(a.workCtx, captured, a.stateStore)
+		}
+		var cleanupErr *notes.CleanupError
+		committedWithCleanupError := errors.As(err, &cleanupErr)
+		mainthread.Start(func() {
+			if a.stopped.Load() {
+				return
+			}
+			a.state.TrashBusy = false
+			a.state.PurgePending = false
+			if committedWithCleanupError {
+				a.state.CleanupPending = true
+				a.state.TrashError = "Notes were deleted, but search history cleanup failed. Retry cleanup separately."
+			} else if err != nil {
+				a.state.TrashError = errorText(err)
+			}
+			a.startTrashSearch(a.state.TrashQuery, 0)
+		})
+	}()
+}
+
+func (a *Adapter) retryCleanup() {
+	if a.state.TrashBusy || a.store == nil || a.stateStore == nil {
+		return
+	}
+	a.state.TrashBusy = true
+	a.state.TrashError = ""
+	a.publish()
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		err := a.store.RetryPendingCleanup(a.workCtx, a.stateStore, 128)
+		mainthread.Start(func() {
+			if a.stopped.Load() {
+				return
+			}
+			a.state.TrashBusy = false
+			if err != nil {
+				a.state.CleanupPending = true
+				a.state.TrashError = errorText(err)
+			} else {
+				a.state.CleanupPending = false
+				a.state.TrashError = "Search history cleanup is complete."
+			}
+			a.publish()
+		})
+	}()
+}
+
+func (a *Adapter) deleteNote(id string, revision int64) {
+	if a.store == nil || id == "" || revision <= 0 || a.state.Busy || a.state.TrashBusy {
+		return
+	}
+	a.mu.Lock()
+	session := a.current
+	sessionID := a.currentID
+	a.mu.Unlock()
+	if session != nil && sessionID != id {
+		return
+	}
+	a.state.Busy = true
+	a.state.Error = ""
+	a.publish()
+	retention := "Notes retention is unavailable. Check Notes Settings."
+	if a.state.RetentionReady {
+		retention = "Notes retention is Never."
+		if a.state.RetentionDays > 0 {
+			retention = fmt.Sprintf("Notes retention is %d days.", a.state.RetentionDays)
+		}
+	}
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		if !a.confirmWarning("Move note to Recently Deleted?",
+			"You can restore this note before it is permanently deleted. "+retention) {
+			mainthread.Start(func() {
+				a.state.Busy = false
+				a.publish()
+			})
+			return
+		}
+		currentRevision := revision
+		sessionClosed := false
+		var closeErr error
+		if session != nil {
+			closeErr = session.Close(a.workCtx, false)
+			if closeErr != nil && a.confirmDiscard(a.workCtx, "Save note changes?", "The note could not be saved.") {
+				closeErr = session.Close(a.workCtx, true)
+			}
+			if closeErr == nil {
+				sessionClosed = true
+				currentRevision = session.Snapshot().Note.Revision
+			}
+		}
+		if closeErr == nil {
+			_, closeErr = a.store.SoftDelete(a.workCtx, id, currentRevision)
+		}
+		mainthread.Start(func() {
+			if a.stopped.Load() {
+				return
+			}
+			a.state.Busy = false
+			if session != nil && sessionClosed {
+				a.mu.Lock()
+				if a.current == session {
+					a.current = nil
+					a.currentID = ""
+				}
+				delete(a.sessions, session)
+				a.mu.Unlock()
+				a.stopWatching(session)
+				a.editErr = nil
+				a.state.ID = ""
+				a.state.Key = ""
+				a.state.Source = ""
+				a.state.Detail = ""
+				a.state.State = "list"
+				a.state.DeleteSequence++
+			}
+			if closeErr != nil {
+				a.state.Error = errorText(closeErr)
+				a.publish()
+				return
+			}
+			a.state.Selected = ""
+			a.state.Detail = ""
+			a.publish()
+			a.startSearch(a.state.Query, 0)
+		})
+	}()
+}
+
+func (a *Adapter) confirmWarning(title, message string) bool {
+	if a.confirmations == nil {
+		return false
+	}
+	ticket, err := a.confirmations.Submit(a.workCtx, confirmation.Request{
+		Kind: confirmation.Warning, Title: title, Message: message,
+		ConfirmLabel: "Move to Recently Deleted", CancelLabel: "Cancel",
+		Source: "notes-delete", InitialAction: confirmation.CancelAction,
+	})
+	if err != nil {
+		return false
+	}
+	select {
+	case outcome := <-ticket.Result:
+		return outcome == confirmation.Confirmed
+	case <-a.workCtx.Done():
+		return false
+	}
+}
+
 func (a *Adapter) applySessionStatus(s notes.EditorSnapshot) {
 	a.state.Title = s.Note.Title
 	a.state.Revision = s.Note.Revision
@@ -590,6 +1168,11 @@ func (a *Adapter) applySessionStatus(s notes.EditorSnapshot) {
 // Refresh reloads list metadata without replacing the editor's local source.
 func (a *Adapter) Refresh() {
 	if a.stopped.Load() {
+		return
+	}
+	a.loadRetention()
+	if a.state.Trash {
+		a.startTrashSearch(a.state.TrashQuery, 0)
 		return
 	}
 	if a.state.State == "list" {
@@ -665,7 +1248,8 @@ func (a *Adapter) startSearch(query string, offset int) {
 			}
 			for _, n := range results {
 				next = append(next, row{
-					ID: n.ID, Title: n.Title, Key: a.identity(n.ID).String(), Section: section, Favorite: n.Favorite,
+					ID: n.ID, Title: n.Title, Key: a.identity(n.ID).String(), Section: section,
+					Favorite: n.Favorite, Revision: n.Revision,
 				})
 			}
 			if len(results) == pageSize {
@@ -917,9 +1501,9 @@ func (a *Adapter) confirmLeave(s *notes.Session) {
 		return
 	}
 	ticket, err := a.confirmations.Submit(a.workCtx, confirmation.Request{
-		Kind: confirmation.Warning, Title: "Save note changes?", Message: "The note could not be saved.",
-		Information:  "Keep editing, or discard unsaved changes.",
-		ConfirmLabel: "Discard Unsaved Changes", CancelLabel: "Keep Editing", Source: "notes-view",
+		Kind: confirmation.Warning, Title: "Discard unsaved changes?",
+		Message:      "The note could not be saved. Your latest changes will be lost.",
+		ConfirmLabel: "Discard changes", CancelLabel: "Cancel", Source: "notes-view",
 	})
 	if err != nil {
 		mainthread.Start(func() { a.state.Busy = false; a.setError(err) })

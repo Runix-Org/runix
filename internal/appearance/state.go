@@ -30,7 +30,6 @@ const (
 type BackgroundMode string
 
 const (
-	OpaqueBackground    BackgroundMode = "opaque"
 	SimulatedBackground BackgroundMode = "simulated"
 	DesktopBackground   BackgroundMode = "desktop"
 )
@@ -80,7 +79,7 @@ type State struct {
 func defaults() Preferences {
 	return Preferences{
 		Mode: System, LightID: theme.DefaultLightID, DarkID: theme.DefaultDarkID,
-		BackgroundMode: OpaqueBackground, BackgroundOpacity: 80,
+		BackgroundMode: SimulatedBackground, BackgroundOpacity: 100,
 	}
 }
 
@@ -98,7 +97,7 @@ func (s *State) Themes(appearance theme.Appearance) []theme.Entry {
 func validMode(m Mode) bool { return m == System || m == Light || m == Dark }
 
 func validBackgroundMode(mode BackgroundMode) bool {
-	return mode == OpaqueBackground || mode == SimulatedBackground || mode == DesktopBackground
+	return mode == SimulatedBackground || mode == DesktopBackground
 }
 
 func decodePreferences(raw json.RawMessage) (Preferences, error) {
@@ -120,24 +119,36 @@ func decodePreferences(raw json.RawMessage) (Preferences, error) {
 			}
 		}
 	}
+	_, hasMode := values["background_mode"]
+	_, hasOpacity := values["background_opacity"]
+	if value, ok := values["background_opacity"]; ok {
+		if string(value) == "null" || json.Unmarshal(value, &p.BackgroundOpacity) != nil {
+			return Preferences{}, fmt.Errorf("invalid background_opacity appearance preference")
+		}
+	}
+	if p.BackgroundOpacity < 0 || p.BackgroundOpacity > 100 {
+		return Preferences{}, fmt.Errorf("background opacity must be between 0 and 100")
+	}
 	if value, ok := values["background_mode"]; ok {
 		if string(value) == "null" || json.Unmarshal(value, &p.BackgroundMode) != nil {
 			return Preferences{}, fmt.Errorf("invalid background_mode appearance preference")
 		}
 	}
-	if value, ok := values["background_opacity"]; ok {
-		if string(value) == "null" || json.Unmarshal(value, &p.BackgroundOpacity) != nil {
-			return Preferences{}, fmt.Errorf("invalid background_opacity appearance preference")
-		}
+	if p.BackgroundMode == "opaque" {
+		p.BackgroundMode, p.BackgroundOpacity = SimulatedBackground, 100
+	} else if !hasMode && hasOpacity {
+		p.BackgroundMode = SimulatedBackground
+	} else if !hasMode && !hasOpacity {
+		p.BackgroundMode, p.BackgroundOpacity = SimulatedBackground, 100
+	} else if hasMode && !hasOpacity &&
+		(p.BackgroundMode == DesktopBackground || p.BackgroundMode == SimulatedBackground) {
+		p.BackgroundOpacity = 80
 	}
 	if !validMode(p.Mode) {
 		return Preferences{}, fmt.Errorf("unsupported appearance mode %q", p.Mode)
 	}
 	if !validBackgroundMode(p.BackgroundMode) {
 		return Preferences{}, fmt.Errorf("unsupported background mode %q", p.BackgroundMode)
-	}
-	if p.BackgroundOpacity < 0 || p.BackgroundOpacity > 100 {
-		return Preferences{}, fmt.Errorf("background opacity must be between 0 and 100")
 	}
 	return p, nil
 }
@@ -242,12 +253,12 @@ func (s *State) derive(p Preferences, previous Snapshot, previousOriginal string
 	}
 	roles := previous.Roles
 	if previous.ActiveID != id || previousOriginal != original || roles.ImproveContrast != p.ImproveContrast ||
-		roles.Surfaces.SimulatedTransparency != (p.BackgroundMode == SimulatedBackground) {
+		roles.Surfaces.SimulatedTransparency != (p.BackgroundMode == SimulatedBackground) ||
+		previous.Preferences.BackgroundOpacity != p.BackgroundOpacity {
 		roles = theme.Roles{}
 		if ok {
-			roles = theme.Derive(
-				entry.Colors, entry.Appearance, p.ImproveContrast, p.BackgroundMode == SimulatedBackground,
-			)
+			roles = theme.Derive(entry.Colors, entry.Appearance, p.ImproveContrast,
+				p.BackgroundMode == SimulatedBackground, p.BackgroundOpacity)
 		}
 	}
 	name := ""

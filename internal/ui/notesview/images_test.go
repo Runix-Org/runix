@@ -64,7 +64,7 @@ func (s *imageWorkflowSuite) TestPartialInsertionOriginalBytesAndStaleSession() 
 	s.Require().NoError(err)
 	store, err := notes.Open(ctx, data, nil)
 	s.Require().NoError(err)
-	a, err := Install(engine, store, nil, nil, nil, nil)
+	a, err := Install(engine, store, nil, nil, nil, nil, nil)
 	s.Require().NoError(err)
 	defer func() {
 		s.NoError(store.Editors().Shutdown(ctx))

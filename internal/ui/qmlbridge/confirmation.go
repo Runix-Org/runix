@@ -120,7 +120,7 @@ func installLabConfirmation(app *qt.QApplication, engine *qml.QQmlApplicationEng
 			ctx, cancel := context.WithCancel(context.Background())
 			ticket, err := a.service.Submit(ctx, confirmation.Request{
 				Kind: confirmation.Warning, Title: c.Title, Message: c.Message,
-				ConfirmLabel: "Discard Changes", CancelLabel: "Keep editing",
+				ConfirmLabel: "Discard changes", CancelLabel: "Cancel",
 				Icon: confirmation.WarningIcon, Source: c.Source,
 			})
 			if err != nil {

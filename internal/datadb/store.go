@@ -205,6 +205,37 @@ func (s *Store) Read(ctx context.Context, fn func(*sql.Tx) error) error {
 	return s.transaction(ctx, fn)
 }
 
+// BackgroundWrite skips work when another DATA operation owns admission.
+// It is intended for bounded maintenance batches; callers can retry later.
+func (s *Store) BackgroundWrite(ctx context.Context, fn func(*sql.Tx) error) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	select {
+	case s.gate <- struct{}{}:
+	default:
+		return false, nil
+	}
+	defer func() { <-s.gate }()
+	if s.closed {
+		return false, ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return true, err
+	}
+	return true, tx.Commit()
+}
+
 // Write commits only after the callback succeeds. Failed/ambiguous commits are never replayed.
 func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
 	return s.transaction(ctx, fn)

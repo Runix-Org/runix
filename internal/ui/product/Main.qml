@@ -111,12 +111,14 @@ ApplicationWindow {
         ? {id: screenStack[screenStack.length - 1].id, type: screenStack[screenStack.length - 1].type}
         : {id: 0, type: "search"}
     readonly property bool notesOpen: currentScreen.type === "notes-list" || currentScreen.type === "notes-editor"
+        || currentScreen.type === "notes-trash"
     readonly property var notesInfo: notesPanel.item ? notesPanel.item.info : ({id: "", busy: false})
     readonly property string notesIcon: notesScreenIcon
     readonly property string screenTitle: currentScreen.type === "translate-comparison" ? "Compare Translations"
         : currentScreen.type === "translate" ? "Translate"
         : currentScreen.type === "notes-list" ? "Search Notes"
         : currentScreen.type === "notes-editor" ? "Note"
+        : currentScreen.type === "notes-trash" ? "Recently Deleted"
         : currentScreen.type === "notifications-history" ? "Notifications History"
         : currentScreen.type === "shortcut-form" ? shortcutFormLabel
         : currentScreen.type === "alias-editor" ? aliasFormLabel : onboarding ? "Shortcut setup" : "Search"
@@ -225,7 +227,7 @@ ApplicationWindow {
     }
     function pushScreen(type, domainInstance) {
         if (!["notifications-history", "shortcut-form", "alias-editor", "translate", "translate-comparison",
-                "notes-list", "notes-editor"].includes(type)
+                "notes-list", "notes-editor", "notes-trash"].includes(type)
                 || !screenEntryAllowed(type)) return 0
         const callerState = captureScreenState()
         const entries = screenStack.slice()
@@ -265,6 +267,7 @@ ApplicationWindow {
         if (currentScreen.type === "shortcut-form") return leaveShortcutForm()
         if (currentScreen.type === "alias-editor") return leaveAliasForm()
         if (currentScreen.type === "notes-editor") return notesPanel.item && notesPanel.item.leave()
+        if (currentScreen.type === "notes-trash") return popScreen(currentScreen.id)
         if (currentScreen.type === "search") { requestVisibility("hide"); return true }
         return popScreen(currentScreen.id)
     }
@@ -283,6 +286,14 @@ ApplicationWindow {
         if (translatePanel.item.info.active) return true
         popScreen(instance)
         return false
+    }
+    function openNotesTrash() {
+        if (!notesPanel.item || !screenEntryAllowed("notes-trash")) return false
+        closeActions()
+        const instance = pushScreen("notes-trash")
+        if (!instance) return false
+        notesPanel.item.request("trash-open")
+        return true
     }
     function canOpenNotesFromCommand(destination) {
         if (!notesPanel.item || screenStack.some(entry => entry.type === "notes-editor")) return false

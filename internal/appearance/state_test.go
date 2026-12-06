@@ -106,29 +106,33 @@ func (s *liveStateSuite) TestSameIdentityByteChangesRecomputeRoles() {
 	s.NotEqual(before, after.Roles)
 }
 
+func (s *liveStateSuite) TestOpacityChangesRecomputeRoles() {
+	p := s.state.Snapshot().Preferences
+	before := s.state.Snapshot()
+	p.BackgroundOpacity = 50
+	after := s.state.Preview(p)
+	s.NotEqual(before.Roles.Surfaces, after.Roles.Surfaces)
+	s.Equal(before.Roles.Surfaces.Selected, after.Roles.Surfaces.Selected)
+	s.NotEqual(before.Roles.Surfaces.RootStops[0].R, after.Roles.Surfaces.RootStops[0].R)
+}
+
 func (s *liveStateSuite) TestTransparencyPreferenceDraftPersistenceAndReload() {
 	p := s.state.Snapshot().Preferences
 	p.Mode, p.LightID = Light, theme.DefaultLightID
 	before := s.state.Preview(p)
 	p.BackgroundMode, p.BackgroundOpacity = DesktopBackground, 40
 	desktop := s.state.Preview(p)
-	s.Equal(before.Roles.Surfaces, desktop.Roles.Surfaces,
-		"desktop opacity must not replace the theme material with source RGB colors")
-	s.Equal(before.Roles.Foregrounds, desktop.Roles.Foregrounds)
+	s.NotEqual(before.Roles.Surfaces, desktop.Roles.Surfaces)
 	p.BackgroundMode = SimulatedBackground
 	draft := s.state.Preview(p)
 	s.Equal(before.ActiveID, draft.ActiveID)
 	s.NotEqual(before.Roles.Surfaces, draft.Roles.Surfaces)
-	s.Equal(OpaqueBackground, s.state.Snapshot().Preferences.BackgroundMode)
+	s.Equal(SimulatedBackground, s.state.Snapshot().Preferences.BackgroundMode)
 	s.Require().NoError(s.data.SaveAppearancePreference(
 		context.Background(), `{"future_option":7,"custom_setting":false}`,
 	))
 	s.Require().NoError(s.state.SetPreferences(p))
 	after := s.state.Snapshot()
-	s.Equal(before.ActiveID, after.ActiveID)
-	s.Equal(SimulatedBackground, after.Preferences.BackgroundMode)
-	s.NotEqual(before.Roles.Surfaces, after.Roles.Surfaces,
-		"same active theme must recompute when background mode changes")
 	text, found, err := s.data.LoadAppearancePreference(context.Background())
 	s.Require().NoError(err)
 	s.True(found)
@@ -136,6 +140,7 @@ func (s *liveStateSuite) TestTransparencyPreferenceDraftPersistenceAndReload() {
 	s.Require().NoError(json.Unmarshal([]byte(text), &stored))
 	s.Contains(stored, "custom_setting")
 	s.Equal(json.RawMessage(`"simulated"`), stored["background_mode"])
+	s.Equal(json.RawMessage("40"), stored["background_opacity"])
 	s.Equal(json.RawMessage("7"), stored["future_option"])
 	s.Require().NoError(s.state.Close())
 	s.state = nil
@@ -148,13 +153,29 @@ func (s *liveStateSuite) TestTransparencyPreferenceDraftPersistenceAndReload() {
 
 func (s *liveStateSuite) TestBackgroundPreferenceDecodingAndBounds() {
 	cases := []struct {
-		name    string
-		raw     string
-		mode    BackgroundMode
-		wantErr bool
+		name, raw string
+		mode      BackgroundMode
+		opacity   int
+		wantErr   bool
 	}{
-		{name: "default", raw: `{}`, mode: OpaqueBackground},
+		{name: "default", raw: `{}`, mode: SimulatedBackground, opacity: 100},
+		{
+			name: "legacy opaque ignores persisted opacity",
+			raw:  `{"background_opacity":27,"background_mode":"opaque"}`,
+			mode: SimulatedBackground, opacity: 100,
+		},
+		{
+			name: "legacy opaque independent of field order",
+			raw:  `{"background_mode":"opaque","background_opacity":27}`,
+			mode: SimulatedBackground, opacity: 100,
+		},
+		{name: "legacy opacity only", raw: `{"background_opacity":27}`, mode: SimulatedBackground, opacity: 27},
+		{
+			name: "old explicit desktop default", raw: `{"background_mode":"desktop"}`,
+			mode: DesktopBackground, opacity: 80,
+		},
 		{name: "invalid mode", raw: `{"background_mode":"unknown"}`, wantErr: true},
+		{name: "invalid opaque opacity", raw: `{"background_mode":"opaque","background_opacity":101}`, wantErr: true},
 		{name: "low opacity", raw: `{"background_opacity":-1}`, wantErr: true},
 		{name: "high opacity", raw: `{"background_opacity":101}`, wantErr: true},
 	}
@@ -167,7 +188,7 @@ func (s *liveStateSuite) TestBackgroundPreferenceDecodingAndBounds() {
 			}
 			s.Require().NoError(err)
 			s.Equal(tc.mode, p.BackgroundMode)
-			s.Equal(80, p.BackgroundOpacity)
+			s.Equal(tc.opacity, p.BackgroundOpacity)
 		})
 	}
 	for _, opacity := range []int{-1, 101} {

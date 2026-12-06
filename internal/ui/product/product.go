@@ -298,8 +298,11 @@ func Run(args []string, options Options) error {
 	}
 	var noteProvider *notes.Provider
 	var notesUI *notesview.Adapter
-	noteStore, notesErr := notes.Open(ctx, data, func(notes.Change) {
+	noteStore, notesErr := notes.Open(ctx, data, func(change notes.Change) {
 		if noteProvider != nil {
+			if change.Kind == "purge" && history != nil {
+				history.RefreshPreferences()
+			}
 			if refreshErr := noteProvider.Refresh(); refreshErr != nil {
 				fmt.Fprintf(os.Stderr, "Could not refresh notes: %s\n", refreshErr)
 			}
@@ -467,12 +470,14 @@ func Run(args []string, options Options) error {
 	stopDebug := func() {}
 	stopTray := func() {}
 	stopThemeHelp := func() {}
+	stopNotesRetention := func() {}
 	var lifecycle *launcher.Adapter
 	stop := func() {
 		if stopped {
 			return
 		}
 		stopped = true
+		stopNotesRetention()
 		if launches != nil {
 			launches.stop()
 		}
@@ -599,10 +604,13 @@ func Run(args []string, options Options) error {
 	calculatorUI = installCalculatorView(engine, calculatorRuntime, currencyService, notificationService, displayFormat)
 	networkUI = installNetworkSettings(engine, networkManager, notificationService)
 	launches = installLaunch(engine, results, lifecycle, registry, notificationService)
-	notesUI, err = notesview.Install(engine, noteStore, notesErr, history, notificationService, confirmationService)
+	notesUI, err = notesview.Install(
+		engine, noteStore, notesErr, history, notificationService, confirmationService, storage.State,
+	)
 	if err != nil {
 		return err
 	}
+	stopNotesRetention = startNotesRetention(noteStore, storage.State)
 	launches.prepareNavigation = func(ctx context.Context, destination string) error {
 		if strings.HasPrefix(destination, "notes-") || strings.HasPrefix(destination, "note:") {
 			return notesUI.Prepare(ctx, destination)

@@ -58,7 +58,7 @@
 <h2>What the colors do</h2>
 <dl>
 <dt><code>background</code> and <code>backgroundSecondary</code></dt>
-<dd>The window background fades from the first color at the top to the second color lower down. runix blends these colors with a neutral tint, similar to the theme website preview. All Background modes keep this tint. Use the same color for both to get a flat gradient. The default Background mode is Opaque.</dd>
+<dd>The window background fades from the first color at the top to the second color lower down. runix blends these colors with a neutral tint, similar to the theme website preview. Both background modes start with this material. Use the same color for both to get a flat gradient. By default, Window transparency is 0%, so the background is opaque.</dd>
 <dt><code>text</code></dt>
 <dd>The main text color. runix also uses it to make softer text, borders and controls.</dd>
 <dt><code>selection</code></dt>
@@ -68,14 +68,14 @@
 <dt><code>red</code>, <code>orange</code>, <code>yellow</code>, <code>green</code>, <code>blue</code>, <code>purple</code>, <code>magenta</code></dt>
 <dd>Colors for status icons, tags and other marks. Use colors that are easy to see on your backgrounds.</dd>
 </dl>
-<p>Open <strong>Choose theme…</strong> in Settings → Appearance to change <strong>Background</strong>:</p>
+<p>Open <strong>Choose theme…</strong> in Settings → Appearance to change <strong>Use simulated background</strong>:</p>
 <ul>
-<li><strong>Opaque</strong> shows the theme gradient with a soft neutral tint and hides the desktop. This is the default.</li>
-<li><strong>Simulated transparency</strong> adds gentle changes in the neutral backdrop. The theme keeps similar colors and the window stays opaque. It does not show your desktop or need wallpaper files.</li>
-<li><strong>Desktop transparency</strong> keeps the same neutral-tinted theme background and shows real desktop content through it. Text and icons keep their normal colors. Set <strong>Background opacity</strong> from 0% to 100%; the initial value is 80%. Higher values hide more of the desktop. Popups stay opaque.</li>
+<li><strong>Checked:</strong> shows a generated neutral backdrop through the theme background for better readability. The window itself stays opaque. It does not show your desktop or need wallpaper files.</li>
+<li><strong>Unchecked:</strong> shows real content behind the window through the theme background. Depending on your compositor, this can include wallpaper or other windows.</li>
 </ul>
-<p>The preview uses a sample backdrop, not your desktop. Background blur depends on your compositor settings. runix does not change those settings or request blur or xray. Compositor rules may force an opaque window. You do not need an extra package or service for the transparency option.</p>
-<p>Check the preview, then select <strong>Save</strong> to apply the changes to the launcher and Settings. Leaving without saving can discard them. Your original theme JSON and exported files stay unchanged. An older saved Simulated transparency choice is kept.</p>
+<p><strong>Window transparency</strong> is on the main Settings → Appearance page. It applies when you release the slider or use an arrow key, without Save. It works in both modes, from 0% to 100%. Higher values show more of the backdrop. At 0%, both modes show the same opaque theme background. At 100%, the simulated mode shows only the generated backdrop, while the desktop mode has no theme background. Text, icons and controls do not fade with the background. Popups stay opaque.</p>
+<p>The Desktop preview uses a sample backdrop, not your desktop. Background blur depends on your compositor settings. runix does not change those settings or request blur or xray. Compositor rules may force an opaque window. You do not need an extra package or service for the transparency option.</p>
+<p>Check the preview, then select <strong>Save</strong> to apply the changes to the launcher and Settings. Leaving without saving can discard them. Your original theme JSON and exported files stay unchanged. An older saved Opaque choice becomes Simulated transparency at 0%. Saved Desktop opacity keeps the same visual amount, shown as transparency instead.</p>
 <p><strong>Improve contrast</strong> can change text and icon colors in the window. It does not change your JSON file or background colors. Some themes may still have colors that are hard to read. With Desktop transparency, contrast checks use the opaque theme background. They cannot guarantee readability over your desktop.</p>
 </section>
 <section id="changes">

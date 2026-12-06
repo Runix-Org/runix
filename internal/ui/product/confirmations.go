@@ -111,9 +111,9 @@ func installConfirmations(app *qt.QApplication, engine *qml.QQmlApplicationEngin
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			ticket, submitErr := a.service.Submit(ctx, confirmation.Request{
-				Kind: confirmation.Warning, Title: "Discard changes?",
-				Message:      "Your unsaved settings changes will be lost.",
-				ConfirmLabel: "Discard Changes", CancelLabel: "Keep editing",
+				Kind: confirmation.Warning, Title: "Discard unsaved changes?",
+				Message:      "Your settings changes will not be saved.",
+				ConfirmLabel: "Discard changes", CancelLabel: "Cancel",
 				Icon: confirmation.WarningIcon, Source: "settings-editor",
 			})
 			if submitErr != nil {

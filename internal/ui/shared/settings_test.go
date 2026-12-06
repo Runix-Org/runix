@@ -75,6 +75,12 @@ ApplicationWindow {
         onLoaded: { item.editState = window.state; item.label = "Sample value" }
     }
     Loader { id: other; y: 80; width: 280; sourceComponent: runixTextFieldComponent }
+    Loader {
+        id: row; y: 120; width: 380
+        sourceComponent: runixSettingsRowComponent
+        onLoaded: item.label = "Sample setting"
+    }
+    property real idleRowHeight: 0
     function require(condition, message) {
         if (condition) return true
         outcome = message
@@ -145,6 +151,35 @@ ApplicationWindow {
             case 3:
                 if (!window.require(window.writes === 1 && state.committedValue === "discard",
                                     "focusOut completion submitted twice")) return
+                window.idleRowHeight = row.item.implicitHeight
+                row.item.pending = true
+                window.stage++
+                break
+            case 4:
+                if (!window.require(row.item.implicitHeight === window.idleRowHeight,
+                                    "fast save changed row geometry")) return
+                row.item.pending = false
+                window.stage++
+                break
+            case 5:
+                row.item.pending = true
+                window.stage++
+                break
+            case 6:
+                if (row.item.implicitHeight === window.idleRowHeight) return
+                row.item.errorText = "Could not save. Try again."
+                row.item.pending = false
+                window.stage++
+                break
+            case 7:
+                if (!window.require(row.item.implicitHeight > window.idleRowHeight,
+                                    "save failure feedback disappeared with pending status")) return
+                row.item.errorText = ""
+                window.stage++
+                break
+            case 8:
+                if (!window.require(row.item.implicitHeight === window.idleRowHeight,
+                                    "completed save left extra feedback space")) return
                 window.outcome = "ok"
                 Qt.quit()
             }

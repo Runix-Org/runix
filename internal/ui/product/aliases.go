@@ -330,9 +330,9 @@ func (a *aliasAdapter) leave(instance, revision uint64) {
 		return
 	}
 	ticket, err := a.confirmation.Submit(decisionCtx, confirmation.Request{
-		Kind: confirmation.Warning, Title: "Discard changes?",
-		Message: "Your alias changes will be lost.", ConfirmLabel: "Discard Changes",
-		CancelLabel: "Keep editing", Icon: confirmation.WarningIcon,
+		Kind: confirmation.Warning, Title: "Discard unsaved changes?",
+		Message: "Your alias changes will not be saved.", ConfirmLabel: "Discard changes",
+		CancelLabel: "Cancel", Icon: confirmation.WarningIcon,
 		Source: fmt.Sprintf("alias-form:%d", instance),
 	})
 	if err != nil {

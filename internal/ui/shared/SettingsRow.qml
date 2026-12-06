@@ -12,6 +12,17 @@ Control {
     property string anchorId: ""
     property Component editorComponent: null
     property bool pending: false
+    property bool pendingVisible: false
+    onPendingChanged: {
+        pendingVisible = false
+        if (pending) pendingDelay.restart()
+        else pendingDelay.stop()
+    }
+    Timer {
+        id: pendingDelay
+        interval: 200
+        onTriggered: row.pendingVisible = row.pending
+    }
     property bool separator: false
     default property alias contentData: editors.data
     signal revealRequested(var target)
@@ -98,16 +109,17 @@ Control {
             }
             Label {
                 Layout.fillWidth: true
-                visible: row.pending || (row.status.length > 0 && row.errorText.length === 0)
-                text: row.pending ? "Saving…" : row.status
+                visible: row.errorText.length === 0 && (row.pendingVisible || row.status.length > 0)
+                text: row.pendingVisible ? "Saving…" : row.status
                 textFormat: Text.PlainText
-                color: row.pending ? runixControlStyle.loader : runixControlStyle.secondary
+                color: row.pendingVisible ? runixControlStyle.loader : runixControlStyle.secondary
                 wrapMode: Text.Wrap
             }
             Loader {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 active: row.errorText.length > 0
+                visible: active
                 sourceComponent: runixFieldErrorComponent
                 onLoaded: item.text = Qt.binding(function() { return row.errorText })
             }

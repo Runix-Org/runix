@@ -198,9 +198,9 @@ func (a *shortcutFormAdapter) leave(instance, revision uint64, navigation string
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	ticket, err := a.confirmation.Submit(ctx, confirmation.Request{
-		Kind: confirmation.Warning, Title: "Discard changes?",
-		Message:      "Your shortcut changes will be lost.",
-		ConfirmLabel: "Discard Changes", CancelLabel: "Keep editing",
+		Kind: confirmation.Warning, Title: "Discard unsaved changes?",
+		Message:      "Your shortcut changes will not be saved.",
+		ConfirmLabel: "Discard changes", CancelLabel: "Cancel",
 		Icon: confirmation.WarningIcon, Source: fmt.Sprintf("shortcut-form:%d", instance),
 	})
 	if err != nil {

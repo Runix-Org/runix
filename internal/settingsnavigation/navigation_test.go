@@ -39,8 +39,12 @@ func (s *NavigationSuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonym
 		Search("simulated transparency")[0].Route)
 	s.Equal(Route{Page: Appearance, Object: "themes", Anchor: "background-mode"},
 		Search("прозрачность фона")[0].Route)
-	s.Equal(Route{Page: Appearance, Object: "themes", Anchor: "background-opacity"},
+	s.Equal(Route{Page: Appearance, Anchor: "background-transparency"},
+		Search("window transparency")[0].Route)
+	s.Equal(Route{Page: Appearance, Anchor: "background-transparency"},
 		Search("background opacity")[0].Route)
+	s.Equal(Route{Page: Notes, Anchor: "notes-retention"}, Search("keep deleted notes")[0].Route)
+	s.Equal(Route{Page: Notes, Anchor: "notes-retention"}, Search("корзина")[0].Route)
 	s.Empty(Search(""))
 	s.Empty(Search("credential-password"))
 	s.Empty(Search("secret-endpoint-value"))
@@ -110,11 +114,16 @@ func (s *NavigationSuite) TestResolveRejectsUnavailableTargetsAndLegacyPage() {
 	s.Require().NoError(resolveErr)
 	s.Equal(themes, resolved)
 	for _, anchor := range []string{
-		"appearance-mode", "light-theme", "dark-theme", "improve-contrast", "theme-directory",
+		"appearance-mode", "light-theme", "dark-theme", "improve-contrast",
 	} {
 		resolved, resolveErr = ParseDestination("appearance#" + anchor)
 		s.Require().NoError(resolveErr)
 		s.Equal(Route{Page: Appearance, Object: "themes", Anchor: anchor}, resolved)
+	}
+	for _, anchor := range []string{"theme-directory", "background-transparency"} {
+		resolved, resolveErr = ParseDestination("appearance#" + anchor)
+		s.Require().NoError(resolveErr)
+		s.Equal(Route{Page: Appearance, Anchor: anchor}, resolved)
 	}
 	_, err = Resolve(Route{Page: Appearance, Object: "themes", Anchor: "interface-scale"})
 	s.ErrorIs(err, ErrUnknownTarget)

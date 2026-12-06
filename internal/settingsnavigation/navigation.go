@@ -21,6 +21,7 @@ const (
 	Network    Page = "network"
 	Calculator Page = "calculator"
 	Translator Page = "translator"
+	Notes      Page = "notes"
 	About      Page = "about"
 )
 
@@ -62,6 +63,7 @@ var pages = []PageInfo{
 	{Network, "Network", "network"},
 	{Calculator, "Calculator", "calculator"},
 	{Translator, "Translator", "translate"},
+	{Notes, "Notes", "note"},
 	{About, "About", "info"},
 }
 
@@ -133,8 +135,9 @@ var settings = []Setting{
 		Route:    Route{Page: Appearance, Object: "themes", Anchor: "improve-contrast"},
 	},
 	{
-		ID: "background-mode", Label: "Background",
-		Description: "Choose Opaque, Simulated transparency or Desktop transparency", Category: "Appearance",
+		ID: "background-mode", Label: "Use simulated background",
+		Description: "Use a simulated background instead of the real desktop for better readability",
+		Category:    "Appearance",
 		Keywords: []string{
 			"transparency", "transparent", "backdrop", "opaque window", "blur", "xray",
 			"прозрачность", "прозрачный", "прозрачность фона", "фон", "обои",
@@ -142,10 +145,12 @@ var settings = []Setting{
 		Route: Route{Page: Appearance, Object: "themes", Anchor: "background-mode"},
 	},
 	{
-		ID: "background-opacity", Label: "Background opacity",
-		Description: "Set background opacity for Desktop transparency", Category: "Appearance",
-		Keywords: []string{"alpha", "непрозрачность", "плотность фона"},
-		Route:    Route{Page: Appearance, Object: "themes", Anchor: "background-opacity"},
+		ID: "background-transparency", Label: "Window transparency",
+		Description: "Set window transparency for simulated and desktop backgrounds", Category: "Appearance",
+		Keywords: []string{
+			"alpha", "opacity", "background transparency", "прозрачность окна", "прозрачность", "непрозрачность",
+		},
+		Route: Route{Page: Appearance, Anchor: "background-transparency"},
 	},
 	{
 		ID: "tray-icon-color", Label: "Tray icon color",
@@ -158,7 +163,7 @@ var settings = []Setting{
 		ID: "theme-directory", Label: "Theme files", Category: "Appearance",
 		Description: "Open the folder for original theme JSON files",
 		Keywords:    []string{"theme", "folder", "file", "json", "тема", "папка", "файл"},
-		Route:       Route{Page: Appearance, Object: "themes", Anchor: "theme-directory"},
+		Route:       Route{Page: Appearance, Anchor: "theme-directory"},
 	},
 	{
 		ID: "toggle-shortcut", Label: "Keyboard shortcut",
@@ -314,6 +319,14 @@ var settings = []Setting{
 		Description: "Use manual Paste and Copy; selected text and paste-back are not available",
 		Keywords:    []string{"selection", "clipboard", "вставка", "буфер", "выделенный текст"},
 		Route:       Route{Page: Translator, Anchor: "translator-integration"},
+	},
+	{
+		ID: "notes-retention", Label: "Keep deleted notes", Category: "Notes",
+		Description: "Choose when deleted notes are permanently removed: 7, 30 or 90 days, or Never",
+		Keywords: []string{
+			"trash", "retention", "recently deleted", "restore", "корзина", "хранение", "удаленные заметки",
+		},
+		Route: Route{Page: Notes, Anchor: "notes-retention"},
 	},
 	{
 		ID: "third-party-licenses", Label: "Third-party licenses", Category: "About",

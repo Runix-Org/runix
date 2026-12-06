@@ -91,7 +91,7 @@ Item {
         button.enabled = Qt.binding(function() { return root.logicalOpen })
         button.showActiveFocus = true
         button.destructive = Qt.binding(function() { return confirm && Number(root.presentation.kind) === 2 })
-        button.warning = Qt.binding(function() { return confirm && Number(root.presentation.kind) === 1 })
+        button.font.bold = confirm
         button.Accessible.name = Qt.binding(function() { return button.text })
         button.Accessible.description = Qt.binding(function() {
             return confirm ? Number(root.presentation.kind) === 2 ? "Destructive action"
@@ -190,8 +190,8 @@ Item {
                                     item.name = Qt.binding(() => root.presentation.icon === "warning" ? "triangle-alert"
                                         : root.presentation.icon === "delete" ? "circle-x" : root.presentation.icon === "info" ? "info" : "")
                                     item.size = 24
-                                    item.color = Qt.binding(() => Number(root.presentation.kind) === 1 ? runixControlStyle.hueIcon("yellow")
-                                        : Number(root.presentation.kind) === 2 ? runixControlStyle.errorIcon : runixControlStyle.icon)
+                                    item.color = Qt.binding(() => Number(root.presentation.kind) === 2
+                                        ? runixControlStyle.errorIcon : runixControlStyle.icon)
                                 }
                                 Accessible.ignored: true
                             }

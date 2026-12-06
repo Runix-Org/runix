@@ -8,7 +8,6 @@ Button {
     property string iconName: ""
     readonly property bool ownedIconOnly: !!iconName && display === AbstractButton.IconOnly
     property bool destructive: false
-    property bool warning: false
     property bool busy: false
     property bool showActiveFocus: false
     implicitWidth: iconOnly ? 36 : Math.max(84, contentItem.implicitWidth + leftPadding + rightPadding)
@@ -20,7 +19,7 @@ Button {
     icon.width: 18
     icon.height: 18
     icon.color: !enabled ? runixControlStyle.disabled
-        : destructive ? runixControlStyle.errorIcon : warning ? runixControlStyle.hueIcon("yellow") : runixControlStyle.icon
+        : destructive ? runixControlStyle.errorIcon : runixControlStyle.icon
     contentItem: Item {
         implicitWidth: (label.visible ? label.implicitWidth : 0) + (control.busy ? 22 : 0)
             + (ownedIcon.visible ? ownedIcon.width + (label.visible ? 6 : 0) : 0)
@@ -64,7 +63,7 @@ Button {
                     ? AbstractButton.TextOnly : control.display
             color: !control.enabled ? runixControlStyle.disabled
                 : control.iconOnly ? control.icon.color
-                    : control.destructive ? runixControlStyle.error : control.warning ? runixControlStyle.hueText("yellow") : runixControlStyle.text
+                    : control.destructive ? runixControlStyle.error : runixControlStyle.text
         }
     }
     background: Item {

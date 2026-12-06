@@ -171,8 +171,8 @@ type payload struct {
 // system scheme; the XDG Settings portal supplies it when Qt reports Unknown.
 func validPreferences(p appearance.Preferences) bool {
 	validMode := p.Mode == appearance.System || p.Mode == appearance.Light || p.Mode == appearance.Dark
-	validBackground := p.BackgroundMode == appearance.OpaqueBackground ||
-		p.BackgroundMode == appearance.SimulatedBackground || p.BackgroundMode == appearance.DesktopBackground
+	validBackground := p.BackgroundMode == appearance.SimulatedBackground ||
+		p.BackgroundMode == appearance.DesktopBackground
 	return validMode && validBackground && p.BackgroundOpacity >= 0 && p.BackgroundOpacity <= 100
 }
 

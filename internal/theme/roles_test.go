@@ -42,8 +42,22 @@ func (s *RolesSuite) TestRoundedAlphaAndOverlayOrder() {
 	s.InDelta(1.206597, Contrast(white.WithAlpha(Alpha10), black), 0.00001)
 }
 
+func (s *RolesSuite) TestOpacityComposesSimulatedMaterialAndLeavesOverlays() {
+	colors := s.fixture()
+	full := Derive(colors, Dark, false, true, 100)
+	opaque := Derive(colors, Dark, false, false, 100)
+	s.Equal(opaque.Surfaces.RootStops, full.Surfaces.RootStops)
+	zero := Derive(colors, Dark, false, true, 0)
+	s.Equal(proceduralBackdrop(Dark), zero.Surfaces.RootStops)
+	mid := Derive(colors, Dark, false, true, 50)
+	for i, backdrop := range proceduralBackdrop(Dark) {
+		s.InDelta((backdrop.R+full.Surfaces.RootStops[i].R)/2, mid.Surfaces.RootStops[i].R, 1e-12)
+	}
+	s.Equal(full.Surfaces.Selected, zero.Surfaces.Selected)
+}
+
 func (s *RolesSuite) TestTextSelectionIsNotRowSelection() {
-	roles := Derive(s.fixture(), Dark, false, false)
+	roles := Derive(s.fixture(), Dark, false, false, 100)
 	s.Equal(Alpha10, roles.Surfaces.Selected.A)
 	s.Equal(1.0, roles.Surfaces.Selection.A)
 	s.Equal(Opaque(s.fixture().Text), s.role(roles, "primary").Effective)
@@ -64,7 +78,7 @@ func (s *RolesSuite) TestGradientSamplesIncludeIntermediateAndExactStop() {
 	colors := s.fixture()
 	colors.Background, colors.BackgroundSecondary = RGB{}, RGB{255, 255, 255}
 	colors.Text = RGB{128, 128, 128}
-	roles := Derive(colors, Dark, false, false)
+	roles := Derive(colors, Dark, false, false, 100)
 	s.InDelta(0.356, roles.Surfaces.At(0.35).R, 1e-12)
 	s.Equal(Opaque(colors.BackgroundSecondary).WithAlpha(Alpha40).Over(Color{0.26, 0.26, 0.26, 1}),
 		roles.Surfaces.At(0.7))
@@ -86,72 +100,39 @@ func (s *RolesSuite) TestGradientSamplesIncludeIntermediateAndExactStop() {
 
 func (s *RolesSuite) TestSimulatedTransparencyCompositesFiveOpaqueStops() {
 	colors := s.fixture()
-	roles := Derive(colors, Dark, false, true)
-	s.True(roles.Surfaces.SimulatedTransparency)
-	backdrop := [...]Color{
-		{0.30, 0.30, 0.30, 1},
-		{0.29, 0.29, 0.29, 1},
-		{0.26, 0.26, 0.26, 1},
-		{0.23, 0.23, 0.23, 1},
-		{0.23, 0.23, 0.23, 1},
-	}
-	positions := [...]float64{0, 0.25, 0.5, 0.7, 1}
-	for index, position := range positions {
-		source := interpolate(Opaque(colors.Background), Opaque(colors.BackgroundSecondary), math.Min(position/0.7, 1))
-		s.Equal(source.WithAlpha(Alpha40).Over(backdrop[index]), roles.Surfaces.RootStops[index])
-		s.Equal(1.0, roles.Surfaces.RootStops[index].A)
-	}
-	s.Equal(roles.Surfaces.RootStops[3], roles.Surfaces.At(0.7))
-	s.Equal(roles.Surfaces.RootStops[4], roles.Surfaces.At(1))
-	s.Equal(colors, roles.Original, "simulation must not mutate source theme colors")
-	off := Derive(colors, Dark, false, false)
-	s.Equal(Opaque(colors.Background).WithAlpha(Alpha40).Over(Color{0.26, 0.26, 0.26, 1}), off.Surfaces.At(0))
-	s.Equal(Opaque(colors.BackgroundSecondary).WithAlpha(Alpha40).Over(Color{0.26, 0.26, 0.26, 1}),
-		off.Surfaces.At(0.7))
-	s.Equal(off.Surfaces.At(0.7), off.Surfaces.At(1))
-	light := s.fixture()
-	light.Background = RGB{240, 240, 240}
-	lightRoles := Derive(light, Light, false, true)
-	s.Equal(Opaque(light.Background).WithAlpha(Alpha40).Over(Color{0.94, 0.94, 0.94, 1}), lightRoles.Surfaces.At(0))
-	darkColorsAsLight := Derive(colors, Light, false, true)
-	s.Equal(
-		Opaque(colors.Background).WithAlpha(Alpha40).Over(Color{0.94, 0.94, 0.94, 1}),
-		darkColorsAsLight.Surfaces.At(0),
-	)
-	lightColorsAsDark := Derive(light, Dark, false, true)
-	s.Equal(
-		Opaque(light.Background).WithAlpha(Alpha40).Over(Color{0.30, 0.30, 0.30, 1}),
-		lightColorsAsDark.Surfaces.At(0),
-	)
 	for _, appearance := range []Appearance{Dark, Light} {
-		for _, endpoints := range [][2]RGB{
-			{{0, 10, 66}, {0, 66, 130}},
-			{{82, 0, 129}, {0, 0, 38}},
-			{{255, 246, 228}, {255, 215, 251}},
-		} {
-			colors.Background, colors.BackgroundSecondary = endpoints[0], endpoints[1]
-			opaque := Derive(colors, appearance, false, false)
-			simulated := Derive(colors, appearance, false, true)
-			s.Equal(colors, opaque.Original)
-			for index, role := range opaque.Foregrounds {
-				s.Equal(role.Original, simulated.Foregrounds[index].Original)
-				s.Equal(role.Effective, simulated.Foregrounds[index].Effective)
+		material := Derive(colors, appearance, false, false, 100)
+		backdrop := proceduralBackdrop(appearance)
+		for _, opacity := range []int{0, 40, 100} {
+			simulated := Derive(colors, appearance, false, true, opacity)
+			s.True(simulated.Surfaces.SimulatedTransparency)
+			s.Equal(colors, simulated.Original, "simulation must not mutate source theme colors")
+			for index, stop := range simulated.Surfaces.RootStops {
+				expected := material.Surfaces.RootStops[index].WithAlpha(float64(opacity) / 100).Over(backdrop[index])
+				s.InDelta(expected.R, stop.R, 1e-12)
+				s.InDelta(expected.G, stop.G, 1e-12)
+				s.InDelta(expected.B, stop.B, 1e-12)
+				s.Equal(1.0, stop.A)
 			}
-			for index, position := range positions {
-				a, b := opaque.Surfaces.At(position), simulated.Surfaces.At(position)
-				s.InDelta(a.R, b.R, 0.024+1e-12)
-				s.InDelta(a.G, b.G, 0.024+1e-12)
-				s.InDelta(a.B, b.B, 0.024+1e-12)
-				s.InDelta(opaque.Surfaces.RootStops[index].R, a.R, 1e-12)
-				s.InDelta(opaque.Surfaces.RootStops[index].G, a.G, 1e-12)
-				s.InDelta(opaque.Surfaces.RootStops[index].B, a.B, 1e-12)
+			s.Equal(simulated.Surfaces.RootStops[3], simulated.Surfaces.At(0.7))
+			s.Equal(simulated.Surfaces.RootStops[4], simulated.Surfaces.At(1))
+			if opacity == 100 {
+				s.Equal(material.Surfaces.RootStops, simulated.Surfaces.RootStops)
 			}
 		}
 	}
 }
 
+func (s *RolesSuite) TestDesktopOpacityLeavesRoleSurfacesOpaque() {
+	colors := s.fixture()
+	full := Derive(colors, Dark, false, false, 100)
+	zero := Derive(colors, Dark, false, false, 0)
+	s.Equal(full.Surfaces, zero.Surfaces)
+	s.Equal(full.Foregrounds, zero.Foregrounds)
+}
+
 func (s *RolesSuite) TestSettingsGroupContextsUseFieldWashOverRoot() {
-	roles := Derive(s.fixture(), Dark, false, false)
+	roles := Derive(s.fixture(), Dark, false, false, 100)
 	samples := neutralSamples(roles.Surfaces)
 	var grouped, popupGroup bool
 	for _, sample := range samples {
@@ -174,11 +155,11 @@ func (s *RolesSuite) TestSettingsGroupContextsUseFieldWashOverRoot() {
 
 func (s *RolesSuite) TestCorrectionPreservesSourceFillsAndPassingForegrounds() {
 	colors := s.fixture()
-	normal, corrected := Derive(colors, Dark, false, false), Derive(colors, Dark, true, false)
+	normal, corrected := Derive(colors, Dark, false, false, 100), Derive(colors, Dark, true, false, 100)
 	s.Equal(colors, corrected.Original)
 	s.Equal(normal.Surfaces, corrected.Surfaces)
-	s.Equal(normal, Derive(colors, Dark, false, false))
-	s.Equal(corrected, Derive(colors, Dark, true, false))
+	s.Equal(normal, Derive(colors, Dark, false, false, 100))
+	s.Equal(corrected, Derive(colors, Dark, true, false, 100))
 	for _, role := range normal.Foregrounds {
 		effective := s.role(corrected, role.Name)
 		if role.Diagnostic.Passing {
@@ -196,20 +177,20 @@ func (s *RolesSuite) TestCorrectionPreservesSourceFillsAndPassingForegrounds() {
 func (s *RolesSuite) TestEqualColorsNeedRGBChangeWithoutSurfaceChange() {
 	colors := s.fixture()
 	colors.Text, colors.Selection = colors.Background, colors.Background
-	roles := Derive(colors, Dark, true, false)
+	roles := Derive(colors, Dark, true, false, 100)
 	for _, name := range []string{"primary", "placeholder", "focus", "selection-marker", "selected-text"} {
 		role := s.role(roles, name)
 		s.True(role.Diagnostic.Passing, name)
 		s.True(role.Diagnostic.Changed, name)
 		s.GreaterOrEqual(role.Diagnostic.Minimum+RatioTolerance, role.Diagnostic.Target, name)
 	}
-	s.Equal(Derive(colors, Dark, false, false).Surfaces, roles.Surfaces)
+	s.Equal(Derive(colors, Dark, false, false, 100).Surfaces, roles.Surfaces)
 }
 
 func (s *RolesSuite) TestImpossibleGradientReportsFailureAndBestSampledCandidate() {
 	colors := s.fixture()
 	colors.Background, colors.BackgroundSecondary = RGB{}, RGB{255, 255, 255}
-	normal, corrected := Derive(colors, Dark, false, false), Derive(colors, Dark, true, false)
+	normal, corrected := Derive(colors, Dark, false, false, 100), Derive(colors, Dark, true, false, 100)
 	s.Equal(normal.Surfaces, corrected.Surfaces)
 	primary := s.role(corrected, "primary")
 	s.False(primary.Diagnostic.Passing)

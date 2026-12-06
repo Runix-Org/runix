@@ -110,6 +110,22 @@ const contrastWarningDriver = `
             case 5:
                 if (panel.editorPreferences.improve_contrast) return
                 if (contrastRow.status.length) { fail("warning remained after disabling correction"); return }
+                panel.updateDraft({background_mode: "desktop"})
+                stage++
+                break
+            case 6:
+                if (!contrastRow.status.length) { fail("desktop has no readability guidance"); return }
+                panel.backgroundControl.checked = true
+                panel.backgroundControl.toggled()
+                stage++
+                break
+            case 7:
+                const helper = window.settingsWindow.find("settings-contrast-description",
+                    window.settingsWindow.contentItem)
+                if (!helper || !helper.visible || helper.height <= 0 || !helper.text.length) {
+                    fail("contrast explanation disappeared with simulated background"); return
+                }
+                if (contrastRow.status.length) { fail("desktop warning remained in simulated mode"); return }
                 Qt.quit()
                 break
             }
@@ -123,7 +139,7 @@ const themeDraftDriver = `
         interval: 20
         running: true
         repeat: true
-        property int stage: 0
+        property int stage: -3
         property int ticks: 0
         property var settings: null
         property var panel: null
@@ -143,6 +159,32 @@ const themeDraftDriver = `
         onTriggered: {
             if (++ticks > 400) { fail("timed out"); return }
             switch (stage) {
+            case -3:
+                if (!window.shortcutStartupResolved || window.searchInfo.loading || !window.visible) return
+                if (!window.requestSettingsRoute("appearance#background-transparency")) {
+                    fail("transparency route rejected"); return
+                }
+                settings = window.settingsWindow
+                stage++
+                break
+            case -2:
+                panel = settings.currentPanel
+                if (!panel || !panel.transparencyControl || !panel.transparencyControl.activeFocus) return
+                panel.transparencyControl.value = 35
+                panel.transparencyControl.moved()
+                if (panel.transparencyControl.value !== 35) {
+                    fail("save start restored the previous transparency"); return
+                }
+                stage++
+                break
+            case -1:
+                if (activeAppearance.mutationBusy || activeAppearance.preferences.background_opacity !== 65) return
+                if (panel.editorOpen || panel.dirty || settings.currentScreen.type !== "settings"
+                        || panel.transparencyOperation !== 0 || panel.transparencyControl.value !== 35) {
+                    fail("transparency did not apply independently on the main page"); return
+                }
+                stage++
+                break
             case 0:
                 if (!window.shortcutStartupResolved || window.searchInfo.loading || !window.visible) return
                 if (!window.requestSettingsRoute("appearance")) { fail("root route rejected"); return }
@@ -156,34 +198,31 @@ const themeDraftDriver = `
             case 1:
                 panel = settings.currentPanel
                 if (!panel || !panel.editorOpen || !panel.modeControl || !panel.backgroundControl
-                        || !panel.backgroundOpacityControl) return
+                        || !panel.transparencyControl) return
                 if (settings.highlightedAnchor !== "background-mode" || !panel.backgroundControl.activeFocus) {
                     fail("background route did not reveal and focus its control"); return
                 }
-                if (panel.editorPreferences.background_mode !== "opaque") {
-                    fail("background did not default opaque"); return
+                if (panel.editorPreferences.background_mode !== "simulated") {
+                    fail("background did not default simulated"); return
                 }
                 committed = JSON.stringify(activeAppearance.preferences)
                 background = activeAppearance.surfaces.b0.toString()
-                panel.backgroundControl.activated(1)
-                if (panel.editorPreferences.background_mode !== "simulated" || !panel.dirty || !globallyUnchanged()) {
-                    fail("simulated transparency draft leaked into committed state"); return
+                panel.backgroundControl.checked = false
+                panel.backgroundControl.toggled()
+                if (panel.editorPreferences.background_mode !== "desktop" || !panel.dirty || !globallyUnchanged()) {
+                    fail("desktop transparency draft leaked into committed state"); return
                 }
-                panel.backgroundControl.activated(0)
+                panel.backgroundControl.checked = true
+                panel.backgroundControl.toggled()
                 if (panel.dirty || !globallyUnchanged()) {
                     fail("background draft did not revert"); return
                 }
-                panel.backgroundControl.activated(2)
-                panel.backgroundOpacityControl.value = 65
-                panel.backgroundOpacityControl.moved()
+                panel.backgroundControl.checked = false
+                panel.backgroundControl.toggled()
                 if (panel.editorPreferences.background_mode !== "desktop"
                         || panel.editorPreferences.background_opacity !== 65
                         || !panel.dirty || !globallyUnchanged() || activeAppearance.rootOpacity !== 1) {
                     fail("desktop transparency draft leaked into committed state"); return
-                }
-                if (panel.editorAppearance.surfaces.b0.toString() !== background
-                        || panel.editorAppearance.surfaces.b1.toString() !== activeAppearance.surfaces.b1.toString()) {
-                    fail("desktop transparency replaced the opaque theme material"); return
                 }
                 targetMode = activeAppearance.effectiveAppearance === "dark" ? "light" : "dark"
                 panel.modeControl.activated(targetMode === "light" ? 1 : 2)
@@ -255,7 +294,8 @@ const themeDraftDriver = `
             case 7:
                 if (!panel.editorOpen) return
                 panel.modeControl.activated(targetMode === "light" ? 2 : 1)
-                panel.backgroundControl.activated(0)
+                panel.backgroundControl.checked = true
+                panel.backgroundControl.toggled()
                 if (!settings.requestScreenExit(settings.currentScreen.id)) { fail("dirty exit rejected"); return }
                 stage++
                 break
@@ -276,7 +316,6 @@ const themeDraftDriver = `
                 if (!panel.editorOpen) return
                 if (panel.dirty || JSON.stringify(panel.editorPreferences) !== savedPreferences
                         || panel.editorAppearance.effectiveAppearance !== targetMode
-                        || panel.editorPreferences.background_mode !== "desktop"
                         || panel.editorPreferences.background_opacity !== 65 || activeAppearance.rootOpacity !== 0.65) {
                     fail("reopening restored an unsaved draft"); return
                 }
