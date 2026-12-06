@@ -64,26 +64,28 @@ Rectangle {
         }
         Loader {
             Layout.fillWidth: true
-            sourceComponent: runixResultRowComponent
+            objectName: "settings-theme-preview-row"
+            sourceComponent: runixCollectionRowComponent
             onLoaded: {
                 item.controlStyle = Qt.binding(() => root.previewStyle)
                 item.title = "Settings"
-                item.userAlias = "prefs"
-                item.subtitle = "Change appearance"
-                item.type = "Command"
+                item.badges = [{text: "prefs", accessibleText: "Alias: prefs"}]
+                item.secondaryText = "Change appearance"
+                item.accessories = [{kind: "icon", name: "pin", accessibleText: "Pinned to Favorites"},
+                    {kind: "text", text: "Command", accessibleText: "Command"}]
                 item.iconSource = "runix-icon:settings"
-                item.pinned = true
                 item.selected = true
             }
         }
         Loader {
             Layout.fillWidth: true
-            sourceComponent: runixResultRowComponent
+            objectName: "settings-theme-preview-plain-row"
+            sourceComponent: runixCollectionRowComponent
             onLoaded: {
                 item.controlStyle = Qt.binding(() => root.previewStyle)
                 item.title = "Create shortcut"
-                item.subtitle = "Save a website"
-                item.type = "Command"
+                item.secondaryText = "Save a website"
+                item.accessories = [{kind: "text", text: "Command", accessibleText: "Command"}]
                 item.iconSource = "runix-icon:link"
             }
         }

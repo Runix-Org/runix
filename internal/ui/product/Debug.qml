@@ -297,8 +297,9 @@ Item {
         if (source) semanticDebug.registerControl("notes-source", source, "textbox", "Note Markdown",
             ["focus", "select"], null, true, window)
         if (control("notes-query")) register("notes-query", "textbox", "Search Notes", ["focus", "replace", "select"])
-        for (const id of ["notes-mode", "notes-retry"])
-            if (control(id)) register(id, "button", id === "notes-mode" ? "Edit or preview" : "Retry save", ["focus"])
+        for (const [id, label] of [["notes-mode", "Edit or preview"], ["notes-retry", "Retry save"],
+                ["notes-load-more", "Load more"]])
+            if (control(id)) register(id, "button", label, ["focus"])
         const panel = control("notes-panel")
         if (control("notes-results")) {
             const results = register("notes-results", "list", "Notes", ["focus", "select"])
@@ -415,7 +416,8 @@ Item {
                     search: results ? results.inspect() : null,
                     ranking_reset: window.rankingResetInfo,
                     calculator: window.calculatorInfo,
-                    notification_history: window.historyInfo,
+                    notification_history: control("notifications-history-panel")
+                        ? control("notifications-history-panel").inspect() : window.historyInfo,
                     notes: control("notes-panel") ? control("notes-panel").inspect() : null,
                     translation: {active: !!window.translateInfo.active, state: window.translateInfo.state,
                         contextKey: window.translateInfo.contextKey, provider: window.translateInfo.provider,

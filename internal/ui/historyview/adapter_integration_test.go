@@ -91,8 +91,17 @@ ApplicationWindow {
     height: 160
     property string outcome: "pending"
     property int stage: 0
+    property int detailClicks: 0
+    property double detailID: 0
     property int scrollTicks: 0
     property var screen: null
+    Connections {
+        target: window.screen
+        function onDetailsRequested(entry, control) {
+            window.detailClicks++
+            window.detailID = entry.id
+        }
+    }
     Loader {
         id: route
         anchors.fill: parent
@@ -114,6 +123,16 @@ ApplicationWindow {
             case 0:
                 if (window.screen.info.loading || window.screen.info.total_count !== 2) return
                 if (scrollTicks === 0) {
+                    const clicked = window.screen.entries[1]
+                    const row = window.screen.listControl.view.itemAtIndex(1)
+                    if (!row) { window.finish("unselected history row was not materialized"); return }
+                    const pointer = Qt.createQmlObject('import QtTest; TestEvent {}', window.contentItem)
+                    pointer.mouseClick(row, 12, row.height / 2, Qt.LeftButton, Qt.NoModifier, 0)
+                    pointer.destroy()
+                    if (window.detailClicks !== 1 || window.detailID !== clicked.id
+                            || window.screen.selectedID !== clicked.id) {
+                        window.finish("single click did not open the exact unselected notification once"); return
+                    }
                     const captured = window.screen.captureAction("delete")
                     window.screen.selectedID = window.screen.entries.find(entry => entry.id !== captured.context).id
                     if (window.screen.dispatchCaptured(captured)) {
@@ -128,7 +147,12 @@ ApplicationWindow {
                             > view.list_control.y + view.list_control.height + 1) {
                     window.finish("numeric progress reset the selected history viewport"); return
                 }
-                window.screen.searchField.text = "no-matching-history-row"
+				const pendingQueryTarget = window.screen.captureTarget(String(window.screen.entries[0].id))
+				window.screen.editQuery("no-matching-history-row")
+				if (!pendingQueryTarget || window.screen.activateTarget(pendingQueryTarget)
+						|| !window.screen.info.pending || window.detailClicks !== 1) {
+					window.finish("pending query activated a stale history target"); return
+				}
                 window.stage = 10
                 break
             case 10:
@@ -141,17 +165,36 @@ ApplicationWindow {
                     window.finish("a saved-history failure hid usable session filter results"); return
                 }
                 window.screen.available = true
-                window.screen.searchField.text = ""
+                window.screen.editQuery("")
                 window.stage = 11
                 break
-            case 11:
-                if (window.screen.info.entries.length !== 2) return
-                if (window.screen.inspect().empty_state !== null) {
-                    window.finish("state hid usable history rows"); return
-                }
-                if (!window.screen.dispatchAction("clear")) { window.finish("initial clear did not dispatch"); return }
-                window.stage = 1
-                break
+			case 11:
+				if (window.screen.info.entries.length !== 2) return
+				if (window.screen.inspect().empty_state !== null) {
+					window.finish("state hid usable history rows"); return
+				}
+				const pendingFilterTarget = window.screen.captureTarget(String(window.screen.entries[0].id))
+				window.screen.editFilter("Errors")
+				if (!pendingFilterTarget || window.screen.activateTarget(pendingFilterTarget)
+						|| !window.screen.info.pending || window.detailClicks !== 1) {
+					window.finish("pending filter activated a stale history target"); return
+				}
+				window.stage = 12
+				break
+			case 12:
+				if (window.screen.info.loading || window.screen.info.pending) return
+				if (window.screen.info.entries.length !== 1) {
+					window.finish("severity filter projection was not accepted"); return
+				}
+				window.screen.editFilter("All")
+				window.stage = 13
+				break
+			case 13:
+				if (window.screen.info.loading || window.screen.info.pending
+						|| window.screen.info.entries.length !== 2) return
+				if (!window.screen.dispatchAction("clear")) { window.finish("initial clear did not dispatch"); return }
+				window.stage = 1
+				break
             case 1:
                 if (window.screen.info.busy) return
                 if (window.screen.info.total_count !== 2) { window.finish("cancelled clear removed history"); return }

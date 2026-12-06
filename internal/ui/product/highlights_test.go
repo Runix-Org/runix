@@ -62,13 +62,16 @@ const highlightsDriver = `
         property int stage: 0
         property int ticks: 0
         property var retainedRow: null
+        property string evidenceKey: ""
         function fail(message) {
             running = false
             console.error("Highlight regression: " + message)
             Qt.exit(81)
         }
         onTriggered: {
-            if (++ticks > 250) { fail("timed out"); return }
+            if (++ticks > 250) {
+                fail("timed out at stage " + stage + ": " + JSON.stringify(window.searchInfo)); return
+            }
             const result = window.searchContext ? window.searchContext.children.find(
                 child => child.objectName === "search-results") : null
             const rows = result ? result.item : null
@@ -84,9 +87,10 @@ const highlightsDriver = `
                 const inspection = rows.inspect()
                 const row = inspection.visible_rows.find(item => item.title.indexOf("Literal") >= 0)
                 if (!row) return
-                if (!row.title_ranges.length || !row.alias_ranges.length
+                const badge = row.presentation.badges[0]
+                if (!row.title_ranges.length || !badge.ranges.length
                         || row.title_ranges[0].start !== 16 || row.title_ranges[0].end !== 21
-                        || row.alias_ranges[0].start !== 0 || row.alias_ranges[0].end !== 5
+                        || badge.ranges[0].start !== 0 || badge.ranges[0].end !== 5
                         || row.title !== "界 😀 Literal <b>Alpha & Omega</b>"
                         || row.accessible_title !== row.title
                         || row.rendered_title.indexOf("&lt;b&gt;") < 0
@@ -94,10 +98,11 @@ const highlightsDriver = `
                         || row.rendered_title.indexOf("&amp;") < 0) {
                     fail("actual highlighted title was not safely rendered: " + JSON.stringify(row)); return
                 }
-                if (row.badge.text.indexOf("␣") < 0 || row.badge.styled_text.indexOf("<b>alpha</b>") < 0
+                if (badge.text.indexOf("␣") < 0 || badge.rendered_text.indexOf("<b>alpha</b>") < 0
                         || row.height !== rows.rowHeight || row.title_width <= 0) {
                     fail("alias highlight or row geometry changed: " + JSON.stringify(row)); return
                 }
+                evidenceKey = row.key
                 retainedRow = rows.view.itemAtIndex(row.index)
                 window.searchContext.submitQuery("Omega")
                 stage = 2
@@ -120,8 +125,12 @@ const highlightsDriver = `
             }
             if (stage === 3) {
                 if (window.searchInfo.loading) return
+                const index = window.searchInfo.row_ids.indexOf(evidenceKey)
+                if (index < 0) { fail("clear removed the evidence record"); return }
+                rows.view.positionViewAtIndex(index, ListView.Contain)
+                rows.view.forceLayout()
                 const row = rows.inspect().visible_rows.find(item => item.title.indexOf("Literal") >= 0)
-                if (row && (row.title_ranges.length || row.alias_ranges.length
+                if (row && (row.title_ranges.length || row.presentation.badges[0].ranges.length
                         || row.rendered_title !== row.title)) {
                     fail("home projection retained highlights: " + JSON.stringify(row)); return
                 }

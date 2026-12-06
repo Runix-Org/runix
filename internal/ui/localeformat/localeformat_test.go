@@ -28,6 +28,8 @@ func (s *LocaleFormatSuite) TestCatalogUsesDistinctSupportedRegions() {
 }
 
 func (s *LocaleFormatSuite) TestRegionalDateNumberAndZonePrecision() {
+	s.Equal("HH:mm AP", clockPatternWithoutSeconds("HH:mm:ss AP"))
+	s.Equal("HH:mm", clockPatternWithoutSeconds("HH:mm"))
 	us := New(formattinglocale.Policy{Time: "en-US", Numeric: "en-US", Monetary: "en-US"})
 	defer us.Close()
 	uk := New(formattinglocale.Policy{Time: "en-GB", Numeric: "en-GB", Monetary: "en-GB"})
@@ -39,6 +41,12 @@ func (s *LocaleFormatSuite) TestRegionalDateNumberAndZonePrecision() {
 	s.Contains(us.DateTime(value, true), "UTC+05:30")
 	s.Regexp(`4:05:07\p{Zs}+(?i:pm) UTC\+05:30$`, us.DateTime(value, true))
 	s.True(strings.HasSuffix(uk.DateTime(value, true), "16:05:07 UTC+05:30"))
+	s.Contains(us.DateTime(value, false), "UTC+05:30")
+	s.NotContains(us.CompactDateTime(value), "UTC")
+	s.NotContains(us.CompactDateTime(value), "07")
+	s.Contains(us.CompactDateTime(value), "2031")
+	s.Contains(uk.CompactDateTime(value), "2031")
+	s.NotContains(uk.CompactDateTime(value), "UTC")
 	de := New(formattinglocale.Policy{Time: "de-DE", Numeric: "de-DE", Monetary: "de-DE"})
 	defer de.Close()
 	s.Contains(de.Number(1234.5, 2), ",")

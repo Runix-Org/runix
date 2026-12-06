@@ -205,6 +205,15 @@ const themeDraftDriver = `
                 }
                 if (panel.editorAppearance.rootOpacity !== 0.65 || window.background.opacity !== 1
                         || settings.background.opacity !== 1) { fail("preview changed live window opacity"); return }
+                const previewRow = settings.find("settings-theme-preview-row", settings.contentItem)
+                const plainPreviewRow = settings.find("settings-theme-preview-plain-row", settings.contentItem)
+                if (!previewRow || previewRow.controlStyle === runixControlStyle
+                        || previewRow.controlStyle.appearance.effectiveAppearance !== targetMode
+                        || previewRow.badges.length !== 1 || previewRow.accessories.length !== 2
+                        || !plainPreviewRow || plainPreviewRow.badges.length !== 0
+                        || plainPreviewRow.accessories.length !== 1 || plainPreviewRow.markerText !== "") {
+                    fail("local palette preview did not render the neutral row contract"); return
+                }
                 if (!settings.requestNavigation({action: "route", route: {page: "appearance", object: "problems"}})
                         || window.confirmationActive) {
                     fail("file problems discarded or blocked the draft"); return

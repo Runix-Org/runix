@@ -499,7 +499,7 @@ def run_scenario(session, scenario, activation, *, capture=False):
         state = snapshot["search"]["state"]
         rows = snapshot["search"]["visible_rows"]
         return (state["selected_id"] == FIXTURE_ID and state["count"] == 3 and len(rows) == 3
-                and any(row["id"] == FIXTURE_ID and row["selected"] for row in rows))
+                and any(row["key"] == FIXTURE_ID and row["selected"] for row in rows))
 
     session.expect("fixture_identity", fixtures_visible,
                    "All three fixture rows are visible; the exact alpha identity is selected.")

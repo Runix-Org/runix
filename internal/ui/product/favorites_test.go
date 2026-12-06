@@ -92,7 +92,7 @@ const favoritesDriver = `
                 rows.view.positionViewAtIndex(i, ListView.Beginning)
                 rows.view.forceLayout()
                 const row = rows.view.itemAtIndex(i)
-                if (row && row.title === title) { rows.select(i); return true }
+                if (row && row.rowTitle === title) { rows.select(i); return true }
             }
             return false
         }
@@ -138,7 +138,8 @@ const favoritesDriver = `
                 stage++; break
             case 4:
                 if (!selectTitle(rows, "Fixture 0")) return
-                if (rows.view.itemAtIndex(window.searchInfo.selected_index).homeSection !== "Suggestions") {
+                if (rows.view.itemAtIndex(window.searchInfo.selected_index).presentationData.section` +
+	` !== "Suggestions") {
                     fail("unpin did not return to Suggestions"); return
                 }
                 if (!invoke("pin")) { fail("home pin unavailable"); return }
@@ -149,12 +150,15 @@ const favoritesDriver = `
                     fail("home pin lost target or append order"); return
                 }
                 const row = rows.view.itemAtIndex(1)
-                if (!row || row.homeSection !== "Favorites" || !row.pinned
+                if (!row || row.presentationData.section !== "Favorites"
+                        || !row.presentationData.accessories.some(value => value.kind === "icon"` +
+	` && value.name === "pin")
                         || row.y < rows.view.contentY || row.y + row.height > rows.view.contentY + rows.view.height) {
                     fail("moved favorite not revealed"); return
                 }
                 if (!selectTitle(rows, "Fixture 5")
-                        || rows.view.itemAtIndex(window.searchInfo.selected_index).homeSection !== "Suggestions") {
+                        || rows.view.itemAtIndex(window.searchInfo.selected_index).presentationData.section` +
+	` !== "Suggestions") {
                     fail("Suggestion vacancy not filled"); return
                 }
                 Qt.quit()

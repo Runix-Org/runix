@@ -10,13 +10,16 @@ FocusScope {
     property int serviceRevision: 0
     property int surfaceRevision: 0
     readonly property string actionRevision: serviceRevision + ":" + surfaceRevision
-    readonly property bool actionsAllowed: interactionActive && inputAllowed && !busy && !loading
+    readonly property bool activationPending: pendingIntent || (!!searchField && searchField.text !== acceptedQuery)
+        || (!!severityFilter && severityFilter.currentText !== acceptedFilter) || filter !== acceptedFilter
+    readonly property bool actionsAllowed: interactionActive && inputAllowed && !busy && !loading && !activationPending
     readonly property var info: ({entries: entries, total_count: totalCount, unread_count: unreadCount,
         selected_id: selectedID, query: query, filter: filter, loading: loading, busy: busy,
-        error: warning, unavailable: !available, action_revision: actionRevision, context_actions: contextActions})
-    readonly property var focusControl: focusTarget
-    readonly property var searchField: searchLoader.item
+        pending: activationPending, error: warning, unavailable: !available, action_revision: actionRevision, context_actions: contextActions})
+    readonly property var searchField: queryLoader.item ? queryLoader.item.editor : null
     readonly property var severityFilter: filterLoader.item
+    readonly property var listControl: listLoader.item
+
     readonly property var contextActions: [
         {id:"details", role:"primary", label:"Show Details", enabled:!!selectedEntry && actionsAllowed, context:selectedID, revision:actionRevision},
         {id:"copy-message", label:"Copy Message", enabled:!!selectedEntry && actionsAllowed, context:selectedID, revision:actionRevision},
@@ -32,33 +35,53 @@ FocusScope {
     property int unreadCount: 0
     property string query: ""
     property string filter: "All"
+    property string acceptedQuery: ""
+    property string acceptedFilter: "All"
+    property bool pendingIntent: false
     property double selectedID: 0
     property bool loading: true
     property bool available: false
     property bool busy: false
     property string warning: ""
     property var focusTarget: searchField
+    readonly property var focusControl: focusTarget || searchField
     readonly property var selectedEntry: entries.find(entry => entry.id === selectedID) || null
     function captureViewState() {
-        const index = list.indexAt(0, list.contentY)
-        const row = index >= 0 ? list.itemAtIndex(index) : null
-        return {selected: selectedID, index: list.currentIndex,
-            anchor: index >= 0 && index < entries.length ? entries[index].id : 0,
-            anchorIndex: index, offset: row ? list.contentY - row.y : 0}
+        const list = listLoader.item
+        return {selected: selectedID, index: list ? list.selectedIndex : -1,
+            anchor: list ? list.captureViewport() : null}
     }
-    function restoreViewState(state) {
-        if (!state || !interactionActive) return
-        const selected = entries.findIndex(entry => entry.id === state.selected)
-        const nearest = selected >= 0 ? selected : Math.min(Math.max(0, state.index), entries.length - 1)
-        selectedID = nearest >= 0 ? entries[nearest].id : 0
-        const anchor = entries.findIndex(entry => entry.id === state.anchor)
-        const index = anchor >= 0 ? anchor : Math.min(Math.max(0, state.anchorIndex), entries.length - 1)
-        if (index < 0) return
-        list.positionViewAtIndex(index, ListView.Beginning)
-        list.forceLayout()
-        const row = list.itemAtIndex(index)
-        if (row) list.contentY = Math.max(list.originY, Math.min(row.y + state.offset,
-            list.originY + Math.max(0, list.contentHeight - list.height)))
+    function restoreViewState(state, reset) {
+        const list = listLoader.item
+        if (!state || !list) return
+        if (reset) selectedID = entries.length ? entries[0].id : 0
+        else {
+            const selected = entries.findIndex(entry => entry.id === state.selected)
+            const nearest = selected >= 0 ? selected : Math.min(Math.max(0, state.index), entries.length - 1)
+            selectedID = nearest >= 0 ? entries[nearest].id : 0
+        }
+        if (!interactionActive) return
+        if (reset || !entries.length) list.beginning()
+        else {
+            list.viewportAnchor = state.anchor
+            list.restoreViewport()
+        }
+    }
+    function editQuery(value) {
+        if (value === query) return
+        query = value
+        pendingIntent = true
+        surfaceRevision++
+        send("query", null, value)
+    }
+    function editFilter(value) {
+        if (value === filter) return
+        filter = value
+        if (filterLoader.item && filterLoader.item.currentText !== value)
+            filterLoader.item.currentIndex = filterLoader.item.model.indexOf(value)
+        pendingIntent = true
+        surfaceRevision++
+        send("filter", null, value)
     }
 
     function send(op, entry, value) {
@@ -80,39 +103,45 @@ FocusScope {
         return true
     }
     function dispatchAction(id) { return dispatchCaptured(captureAction(id)) }
+    function captureTarget(key) {
+        if (!actionsAllowed || activationPending) return null
+        const entry = entries.find(item => String(item.id) === key)
+        return entry ? {id: key, revision: actionRevision} : null
+    }
+    function activateTarget(captured) {
+        if (!captured || captured.revision !== actionRevision || !actionsAllowed || activationPending) return false
+        const entry = entries.find(item => String(item.id) === captured.id)
+        if (!entry) return false
+        selectedID = entry.id
+        return openSelected()
+    }
     function inspect() {
         function bounds(item) {
             if (!item) return null
             const point = item.mapToItem(root, 0, 0)
             return {x:point.x, y:point.y, width:item.width, height:item.height, visible:item.visible, focused:item.activeFocus}
         }
-        return Object.assign({}, info, {query_control:bounds(searchField), filter_control:bounds(severityFilter),
-            list_control:bounds(list), selected_control:bounds(list.currentItem),
+        const list = listLoader.item
+        const summary = Object.assign({}, info, {entry_count: entries.length})
+        delete summary.entries
+        return Object.assign(summary, {query_control:bounds(searchField), filter_control:bounds(severityFilter),
+            list_control:bounds(list ? list.view : null),
+            selected_control:bounds(list && list.selectedIndex >= 0 ? list.view.itemAtIndex(list.selectedIndex) : null),
+            collection:list ? list.inspect() : null,
             empty_state:emptyStateLoader.visible && emptyStateLoader.item ? emptyStateLoader.item.inspect() : null})
     }
     function openSelected() { return actionHost ? actionHost.invokeRole("primary") : dispatchAction("details") }
-    function handleEnter(event) {
-        if (actionHost) { actionHost.handleKey(event); return }
-        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return }
-        if (!event.isAutoRepeat) openSelected()
-        event.accepted = true
-    }
     function moveSelection(offset) {
-        if (!actionsAllowed || !entries.length) return
+        if (!actionsAllowed || !entries.length) return false
         const current = entries.findIndex(entry => entry.id === selectedID)
-        const next = Math.max(0, Math.min(entries.length - 1, current + offset))
+        const next = Math.max(0, Math.min(entries.length - 1, (current < 0 ? 0 : current) + offset))
         selectedID = entries[next].id
-        list.positionViewAtIndex(next, ListView.Contain)
+        if (offset !== 0) Qt.callLater(() => listLoader.item && listLoader.item.revealSelection())
+        return true
     }
     onInteractionActiveChanged: send("active", null, interactionActive)
     onInputAllowedChanged: send("input", null, inputAllowed)
     onSelectedIDChanged: surfaceRevision++
-    onEntriesChanged: {
-        if (!entries.some(entry => entry.id === selectedID)) {
-            const next = Math.max(0, Math.min(list.currentIndex, entries.length - 1))
-            selectedID = entries.length ? entries[next].id : 0
-        }
-    }
 
     Repeater {
         id: bridge
@@ -125,14 +154,27 @@ FocusScope {
                     bool:typeof value === "boolean" ? value : undefined})
             }
             function apply() {
+                const viewport = root.captureViewState()
+                const reset = !snapshotData.loading &&
+                    (root.acceptedQuery !== snapshotData.query || root.acceptedFilter !== snapshotData.filter)
                 root.loading = !!snapshotData.loading
-                root.entries = snapshotData.entries || []
+                root.pendingIntent = !!snapshotData.loading || snapshotData.query !== root.query
+                    || snapshotData.filter !== root.filter
                 root.totalCount = snapshotData.total_count || 0
                 root.unreadCount = snapshotData.unread_count || 0
                 root.available = !!snapshotData.available
                 root.busy = !!snapshotData.busy
                 root.warning = snapshotData.warning || ""
                 root.serviceRevision = snapshotData.revision || 0
+                if (!snapshotData.loading) {
+                    root.entries = snapshotData.entries || []
+                    root.acceptedQuery = snapshotData.query || ""
+                    root.acceptedFilter = snapshotData.filter || "All"
+                    const revision = root.actionRevision
+                    Qt.callLater(function() {
+                        if (root.actionRevision === revision) root.restoreViewState(viewport, reset)
+                    })
+                }
             }
             onSnapshotDataChanged: apply()
             Component.onCompleted: {
@@ -148,21 +190,21 @@ FocusScope {
         RowLayout {
             Layout.fillWidth: true
             Loader {
-                id: searchLoader
+                id: queryLoader
                 Layout.fillWidth: true
-                sourceComponent: runixTextFieldComponent
+                sourceComponent: runixCollectionQueryComponent
                 onLoaded: {
-                    item.objectName = "notification-history-query"
+                    item.editor.objectName = "notification-history-query"
+                    item.text = Qt.binding(() => root.query)
                     item.search = true
                     item.placeholderText = "Search history"
-                    item.textChanged.connect(function() {
-                        root.query = item.text
-                        root.surfaceRevision++
-                        root.send("query", null, item.text)
+                    item.inputAllowed = Qt.binding(() => root.interactionActive && root.inputAllowed && !root.busy)
+                    item.queryEdited.connect(value => root.editQuery(value))
+                    item.moveRequested.connect(delta => listLoader.item && listLoader.item.move(delta))
+                    item.primaryRequested.connect(() => root.openSelected())
+                    item.editor.activeFocusChanged.connect(function() {
+                        if (item.editor.activeFocus) root.focusTarget = item.editor
                     })
-                    item.activeFocusChanged.connect(function() { if (item.activeFocus) root.focusTarget = item })
-                    item.Keys.returnPressed.connect(handleEnter)
-                    item.Keys.enterPressed.connect(handleEnter)
                 }
             }
             Loader {
@@ -171,11 +213,8 @@ FocusScope {
                 onLoaded: {
                     item.objectName = "notification-history-filter"
                     item.model = ["All", "Errors", "Warnings", "Success", "Info"]
-                    item.currentTextChanged.connect(function() {
-                        root.filter = item.currentText
-                        root.surfaceRevision++
-                        root.send("filter", null, item.currentText)
-                    })
+                    item.currentTextChanged.connect(function() { root.editFilter(item.currentText) })
+                    item.activeFocusChanged.connect(function() { if (item.activeFocus) root.focusTarget = item })
                 }
             }
         }
@@ -190,108 +229,45 @@ FocusScope {
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            ListView {
-                id: list
-                objectName: "notification-history-list"
+            Loader {
+                id: listLoader
                 anchors.fill: parent
-                visible: root.entries.length > 0
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: runixScrollBarComponent.createObject(null)
-                model: root.entries
-                currentIndex: root.entries.findIndex(entry => entry.id === root.selectedID)
-                delegate: Item {
-                    id: entryRow
-                    required property var modelData
-                    required property int index
-                    readonly property bool startsDay: index === 0 || root.entries[index - 1].day !== modelData.day
-                    width: list.width
-                    height: (startsDay ? 26 : 0) + 58
-                    Label {
-                        anchors.top: parent.top
-                        width: parent.width
-                        height: entryRow.startsDay ? 26 : 0
-                        visible: entryRow.startsDay
-                        text: entryRow.modelData.day
-                        color: runixControlStyle.secondary
-                        font.bold: true
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    ItemDelegate {
-                        id: rowDelegate
-                        anchors.bottom: parent.bottom
-                        width: parent.width
-                        height: 58
-                        padding: 8
-                        focusPolicy: Qt.NoFocus
-                        hoverEnabled: true
-                        enabled: root.actionsAllowed
-                        highlighted: entryRow.modelData.id === root.selectedID
-                        Accessible.name: entryRow.modelData.title || entryRow.modelData.message
-                        onClicked: { root.selectedID = entryRow.modelData.id; root.focusTarget = list; list.forceActiveFocus() }
-                        onDoubleClicked: root.openSelected()
-                        background: Rectangle {
-                            color: rowDelegate.highlighted ? activeAppearance.surfaces.selected : runixControlStyle.wash(rowDelegate)
-                        }
-                        contentItem: RowLayout {
-                            spacing: 8
-                            Loader {
-                                Layout.preferredWidth: 24
-                                Layout.preferredHeight: 16
-                                sourceComponent: runixIconComponent
-                                onLoaded: {
-                                    item.name = Qt.binding(function() {
-                                        return ({success: "circle-check", warning: "triangle-alert", error: "circle-x",
-                                            progress: "loader-circle"})[entryRow.modelData.icon] || "info"
-                                    })
-                                    item.color = Qt.binding(function() {
-                                        return entryRow.modelData.severity === "progress" ? runixControlStyle.loader
-                                            : runixControlStyle.hueIcon(({success: "green", warning: "yellow",
-                                                error: "red"})[entryRow.modelData.severity] || "blue")
-                                    })
-                                }
-                            }
-                            Item {
-                                visible: !entryRow.modelData.read
-                                Layout.preferredWidth: 8
-                                Layout.preferredHeight: 10
-                                Rectangle {
-                                    anchors.centerIn: parent
-                                    width: 6
-                                    height: 6
-                                    radius: 3
-                                    color: activeAppearance.foregrounds["selection-marker"]
-                                }
-                                Accessible.name: "Unread"
-                            }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 3
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: entryRow.modelData.title || entryRow.modelData.message
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
-                                    color: runixControlStyle.text
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: entryRow.modelData.source + " · " + entryRow.modelData.local_time
-                                        + (entryRow.modelData.count > 1 ? " · "
-                                            + entryRow.modelData.count_text + " times" : "")
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
-                                    color: runixControlStyle.secondary
-                                    font.pixelSize: 12
-                                }
-                            }
-                        }
+                sourceComponent: runixCollectionListComponent
+                onLoaded: {
+                    item.view.objectName = "notification-history-list"
+                    item.sourceModel = Qt.binding(() => root.entries)
+                    item.rowKeys = Qt.binding(() => root.entries.map(entry => String(entry.id)))
+                    item.selectedKey = Qt.binding(() => root.selectedEntry ? String(root.selectedID) : "")
+                    item.selectedIndex = Qt.binding(() => root.entries.findIndex(entry => entry.id === root.selectedID))
+                    item.selectionVisible = Qt.binding(() => !!root.selectedEntry)
+                    item.inputAllowed = Qt.binding(() => root.actionsAllowed && !root.activationPending)
+                    item.validityToken = Qt.binding(() => root.actionRevision + ":"
+                        + (root.searchField ? root.searchField.text : root.query) + ":"
+                        + (root.severityFilter ? root.severityFilter.currentText : root.filter) + ":"
+                        + root.activationPending)
+                    item.sectionLabels = Qt.binding(() => root.entries.map((entry, index) =>
+                        index === 0 || root.entries[index - 1].day !== entry.day ? entry.day : ""))
+                    item.captureTarget = key => root.captureTarget(key)
+                    item.keyRouter = (event, editor) => queryLoader.item
+                        ? queryLoader.item.routeKey(event, editor || queryLoader.item.editor) : false
+                    item.activateTarget = captured => root.activateTarget(captured)
+                    item.moveTarget = delta => root.moveSelection(delta)
+                    item.primaryRequested.connect(() => root.openSelected())
+                    item.mapRow = function(source, index) {
+                        const entry = source.modelData
+                        const icons = {success:"circle-check", warning:"triangle-alert", error:"circle-x",
+                            progress:"loader-circle", info:"info"}
+                        const accessories = []
+                        if (entry.repeated) accessories.push({kind:"text", text:entry.count_text + " times",
+                            accessibleText:entry.count_text + " times"})
+                        if (entry.source) accessories.push({kind:"text", text:entry.source,
+                            accessibleText:"Source: " + entry.source})
+                        return {key:String(entry.id), title:entry.title || entry.message || "",
+                            secondaryText:entry.local_time || "", iconSource:"runix-icon:" + (icons[entry.icon] || "info"),
+                            iconTone:entry.severity || "info", markerText:entry.read ? "" : "Unread",
+                            accessories:accessories}
                     }
                 }
-                Keys.onReturnPressed: event => root.handleEnter(event)
-                Keys.onEnterPressed: event => root.handleEnter(event)
-                Keys.onUpPressed: root.moveSelection(-1)
-                Keys.onDownPressed: root.moveSelection(1)
             }
             Loader {
                 id: emptyStateLoader
@@ -316,18 +292,6 @@ FocusScope {
                     })
                 }
             }
-        }
-        Shortcut {
-            sequence: "Up"
-            context: Qt.WindowShortcut
-            enabled: root.actionsAllowed && !!root.searchField && root.searchField.activeFocus
-            onActivated: root.moveSelection(-1)
-        }
-        Shortcut {
-            sequence: "Down"
-            context: Qt.WindowShortcut
-            enabled: root.actionsAllowed && !!root.searchField && root.searchField.activeFocus
-            onActivated: root.moveSelection(1)
         }
     }
 }

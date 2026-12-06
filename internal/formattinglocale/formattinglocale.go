@@ -19,6 +19,8 @@ import (
 type Formatter interface {
 	Date(time.Time) string
 	DateTime(time.Time, bool) string
+	// CompactDateTime formats localized short civil date and time without zone or seconds.
+	CompactDateTime(time.Time) string
 	Number(float64, int) string
 	Integer(int64) string
 	Unsigned(uint64) string

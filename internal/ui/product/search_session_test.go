@@ -155,10 +155,12 @@ const searchSessionDriver = `
                     fail("startup did not select the first row at the beginning"); return
                 }
                 const initial = rows.view.itemAtIndex(0)
-                if (!initial || !initial.pinned || initial.title !== "Session 239") return
-                if (initial.homeSection !== "Favorites") { fail("missing favorite header"); return }
+                if (!initial || !initial.presentationData.accessories.some(value => value.kind === "icon"
+                        && value.name === "pin") || initial.rowTitle !== "Session 239") return
+                if (initial.presentationData.section !== "Favorites") { fail("missing favorite header"); return }
                 if (rows.delegateCount >= 40) { fail("home instantiated the full catalog"); return }
-                if (initial.userAlias !== "界".repeat(64)) return
+                if (!initial.presentationData.badges.length
+                        || initial.presentationData.badges[0].text !== "界".repeat(64)) return
                 homeCount = window.searchInfo.count
                 if (initial.badgeGeometry.width <= 0
                         || initial.badgeGeometry.width > (initial.badgeGeometry.region_width - 8) / 3 + 0.5
@@ -168,9 +170,9 @@ const searchSessionDriver = `
                 // Five rows plus both compact headers fit, including the first
                 // delegate's section-attached extent. Both boundaries must work both ways.
                 rows.view.anchors.fill = undefined
-                rows.view.anchors.left = rows.left
-                rows.view.anchors.right = rows.right
-                rows.view.anchors.top = rows.top
+                rows.view.anchors.left = rows.view.parent.left
+                rows.view.anchors.right = rows.view.parent.right
+                rows.view.anchors.top = rows.view.parent.top
                 rows.view.height = 5 * rows.rowHeight + 60
                 if (!checkNavigation(rows, 2)) return
                 rows.view.height = 3 * rows.rowHeight + 30
@@ -180,7 +182,7 @@ const searchSessionDriver = `
                 if (window.searchInfo.selected_id !== window.searchInfo.row_ids[4]) {
                     fail("short viewport changed the logical target"); return
                 }
-                rows.view.anchors.fill = rows
+                rows.view.anchors.fill = rows.view.parent
                 window.searchContext.submitQuery("Session")
                 stage++
                 break
@@ -188,7 +190,7 @@ const searchSessionDriver = `
                 if (window.searchInfo.loading || window.searchInfo.count !== 200) return
                 const searched = rows.view.itemAtIndex(0)
                 if (!searched) return
-                if (searched.homeSection) { fail("search retained home sections"); return }
+                if (searched.presentationData.section) { fail("search retained home sections"); return }
                 rows.select(12)
                 rows.view.contentY = rows.view.originY + 800
                 saved = {id: window.searchInfo.selected_id, y: rows.view.contentY,
@@ -244,7 +246,7 @@ const searchSessionDriver = `
                 if (window.searchInfo.count !== homeCount) { fail("clear did not restore full home"); return }
                 const home = rows.view.itemAtIndex(0)
                 if (!home) return
-                if (home.title !== "Session 239" || home.homeSection !== "Favorites") {
+                if (home.rowTitle !== "Session 239" || home.presentationData.section !== "Favorites") {
                     fail("clear lost committed favorite order"); return
                 }
                 if (window.searchInfo.selected_index !== 0

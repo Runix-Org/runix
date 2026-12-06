@@ -33,7 +33,7 @@ func (s *HistoryProjectionSuite) TestProjectionUsesNewestFirstAndLocalCalendarGr
 	s.Equal("Yesterday", rows[1].Day)
 	s.Equal(uint64(1), rows[2].ID)
 	s.Equal("Earlier", rows[2].Day)
-	s.Equal(format.DateTime(now, false), rows[0].LocalTime)
+	s.Equal(format.CompactDateTime(now), rows[0].LocalTime)
 }
 
 func (s *HistoryProjectionSuite) TestMaximumUnsignedCountKeepsExactLocalizedValue() {
@@ -45,6 +45,7 @@ func (s *HistoryProjectionSuite) TestMaximumUnsignedCountKeepsExactLocalizedValu
 	rows := project(entries, now, format)
 	s.Require().Len(rows, 1)
 	s.Equal("18,446,744,073,709,551,615", rows[0].CountText)
+	s.True(rows[0].Repeated)
 	s.Equal(maximum, rows[0].Count)
 	s.Equal(maximum, entries[0].Count)
 }
@@ -67,7 +68,7 @@ func (s *HistoryProjectionSuite) TestLocaleKeepsDSTDayMembershipAndStoredInstant
 	s.Equal("Today", rows[0].Day)
 	s.Equal("Yesterday", rows[1].Day)
 	s.Equal("Yesterday", rows[2].Day)
-	s.Equal(format.DateTime(secondFold.In(zone), false), rows[1].LocalTime)
+	s.Equal(format.CompactDateTime(secondFold.In(zone)), rows[1].LocalTime)
 	s.Equal(secondFold, rows[1].CreatedAt)
 	s.Equal(firstFold, rows[2].CreatedAt)
 }

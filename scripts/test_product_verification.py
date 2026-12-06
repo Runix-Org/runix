@@ -13,9 +13,9 @@ from product_verification import FIXTURE_ID, ProductSession, run_scenario, verif
 
 def search_snapshot(rows=True):
     return {"search": {"state": {"selected_id": FIXTURE_ID, "count": 3},
-                       "visible_rows": ([{"id": FIXTURE_ID, "selected": True},
-                                         {"id": "long", "selected": False},
-                                         {"id": "support", "selected": False}] if rows else [])}}
+                       "visible_rows": ([{"key": FIXTURE_ID, "selected": True},
+                                         {"key": "long", "selected": False},
+                                         {"key": "support", "selected": False}] if rows else [])}}
 
 
 class ProductVerificationTests(unittest.TestCase):

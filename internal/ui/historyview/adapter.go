@@ -37,6 +37,7 @@ type row struct {
 	LocalTime string `json:"local_time"`
 	Day       string `json:"day"`
 	CountText string `json:"count_text"`
+	Repeated  bool   `json:"repeated"`
 }
 
 type state struct {
@@ -237,8 +238,8 @@ func project(entries []notifications.Entry, now time.Time, format formattingloca
 		}
 		icon := string(e.Severity)
 		rows = append(rows, row{
-			Entry: e, Icon: icon, LocalTime: format.DateTime(local, false), Day: day,
-			CountText: format.Unsigned(e.Count),
+			Entry: e, Icon: icon, LocalTime: format.CompactDateTime(local), Day: day,
+			CountText: format.Unsigned(e.Count), Repeated: e.Count > 1,
 		})
 	}
 	return rows

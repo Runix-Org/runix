@@ -381,6 +381,28 @@ ApplicationWindow {
                     + (activeAppearance.fallbackReason ? " | " + activeAppearance.fallbackReason : "")
                     + (activeAppearance.error ? " | " + activeAppearance.error : "")
             }
+            Loader {
+                id: collectionSpecimen
+                Layout.fillWidth: true
+                Layout.preferredHeight: 112
+                sourceComponent: runixCollectionListComponent
+                onLoaded: {
+                    item.sourceModel = [
+                        {key: "with-options", title: "Optional content example", iconSource: "runix-icon:settings",
+                            iconTone: "info", markerText: "Unread",
+                            badges: [{text: "sample", accessibleText: "Sample badge"}],
+                            accessories: [{kind: "text", text: "Example", accessibleText: "Example label"},
+                                {kind: "keycaps", text: window.actionHost.binding("primary").hint,
+                                    accessibleText: "Current Primary binding; specimen is not interactive"}]},
+                        {key: "without-options", title: "No optional content", iconSource: "runix-icon:file"}
+                    ]
+                    item.rowKeys = ["with-options", "without-options"]
+                    item.selectedKey = "with-options"
+                    item.selectedIndex = 0
+                    item.inputAllowed = false
+                    item.mapRow = function(value) { return value.modelData }
+                }
+            }
             Component.onCompleted: {
                 if (typeof semanticDebug === "undefined") return
                 window.registerControl("appearance-mode", appearanceMode, "combobox", "Appearance mode",
@@ -419,6 +441,13 @@ ApplicationWindow {
                                     effective: role.effective, diagnostic: role.diagnostic}
                             })
                         }
+                    }
+                }
+                if (collectionSpecimen.item) {
+                    window.registerControl("collection-specimen", collectionSpecimen.item, "list",
+                        "Collection specimen", ["scroll"], null, false)
+                    semanticDebug.controls["collection-specimen"].inspect = function() {
+                        return collectionSpecimen.item.inspect()
                     }
                 }
             }
@@ -487,12 +516,12 @@ ApplicationWindow {
                 readonly property var query: queryLoader.item
                 onInfoChanged: window.searchInfo = info
                 readonly property var iconSize: iconSizeLoader.item
-                function submit() { model.command = JSON.stringify({op: "query", text: query.text}) }
+                function submit() { model.command = JSON.stringify({op: "query", text: query.editor.text}) }
                 Component.onCompleted: {
-                    launcher.query = query
-                    window.searchInput = query
+                    launcher.query = query.editor
+                    window.searchInput = query.editor
                     if (typeof semanticDebug === "undefined") return
-                    window.registerControl("query", query, "textbox", "Query",
+                    window.registerControl("query", query.editor, "textbox", "Query",
                         ["focus", "replace", "select", "key"], null, false)
                     window.registerControl("status", status, "status", "Search status", [], null, false)
                     window.registerControl("run-query", runQuery, "button", "Run query",
@@ -517,26 +546,20 @@ ApplicationWindow {
                     Loader {
                         id: queryLoader
                         Layout.fillWidth: true
-                        sourceComponent: runixTextFieldComponent
+                        sourceComponent: runixCollectionQueryComponent
                         onLoaded: {
                             item.search = true
                             item.placeholderText = "Search by title, workspace, category or ID"
-                            item.focus = true
-                            item.textChanged.connect(screen.submit)
-                            item.activeFocusChanged.connect(function() { if (item.activeFocus) window.detailContext = false })
-                        }
-                    }
-                    Connections {
-                        target: query ? query.Keys : null
-                        function onUpPressed(event) { results.item.move(-1); event.accepted = true }
-                        function onDownPressed(event) { results.item.move(1); event.accepted = true }
-                        function onReturnPressed(event) { window.actionHost.handleKey(event) }
-                        function onEnterPressed(event) { window.actionHost.handleKey(event) }
-                        function onPressed(event) {
-                            if (event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp) {
-                                results.item.move(event.key === Qt.Key_PageDown ? 5 : -5)
-                                event.accepted = true
-                            }
+                            item.editor.objectName = "lab-search-query-editor"
+                            item.editor.focus = true
+                            item.queryEdited.connect(screen.submit)
+                            item.moveRequested.connect(delta => results.item.move(delta))
+                            item.primaryRequested.connect(() => window.actionHost.invokeRole("primary"))
+                            item.pageNavigation = true
+                            item.pageRequested.connect(delta => results.item.move(delta * 5))
+                            item.editor.activeFocusChanged.connect(function() {
+                                if (item.editor.activeFocus) window.detailContext = false
+                            })
                         }
                     }
                     Action { id: runQuery; text: "Search"; onClicked: screen.submit() }
@@ -680,6 +703,9 @@ ApplicationWindow {
                         sourceComponent: resultListComponent
                         onLoaded: {
                             item.state = model
+                            item.keyRouter = function(event, editor) {
+                                return screen.query ? screen.query.routeKey(event, editor) : false
+                            }
                             item.activationHost = window
                             item.onPointerSelection = function() { window.detailContext = false }
                             item.activeFocusChanged.connect(function() { if (item.activeFocus) window.detailContext = false })

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"runix/internal/formattinglocale"
 
@@ -15,19 +16,22 @@ import (
 
 // Formatter implements formattinglocale.Formatter with explicit, immutable locales.
 type Formatter struct {
-	policy                  formattinglocale.Policy
-	time, numeric, monetary *qt.QLocale
-	shortTime, longTime     string
+	policy                   formattinglocale.Policy
+	time, numeric, monetary  *qt.QLocale
+	shortTime, longTime      string
+	compactDate, compactTime string
 }
 
 // New creates owned Qt locale values. Call Close when finished.
 func New(policy formattinglocale.Policy) *Formatter {
 	locale := newLocale(policy.Time)
+	shortTime := clockPattern(locale.TimeFormatWithFormat(qt.QLocale__ShortFormat))
 	return &Formatter{
 		policy: policy, time: locale,
 		numeric: newLocale(policy.Numeric), monetary: newLocale(policy.Monetary),
-		shortTime: clockPattern(locale.TimeFormatWithFormat(qt.QLocale__ShortFormat)),
-		longTime:  clockPattern(locale.TimeFormatWithFormat(qt.QLocale__LongFormat)),
+		shortTime: shortTime, compactTime: clockPatternWithoutSeconds(shortTime),
+		compactDate: compactDatePattern(locale),
+		longTime:    clockPattern(locale.TimeFormatWithFormat(qt.QLocale__LongFormat)),
 	}
 }
 
@@ -46,6 +50,68 @@ func clockPattern(pattern string) string {
 		}
 	}
 	return strings.TrimSpace(result.String())
+}
+
+func clockPatternWithoutSeconds(pattern string) string {
+	quoted := false
+	for index := range pattern {
+		if pattern[index] == '\'' {
+			quoted = !quoted
+			continue
+		}
+		if quoted || pattern[index] != 's' {
+			continue
+		}
+		start, end := index, index+1
+		for start > 0 {
+			previous, size := utf8.DecodeLastRuneInString(pattern[:start])
+			if !strings.ContainsRune(":.,- \u00a0", previous) {
+				break
+			}
+			start -= size
+		}
+		for end < len(pattern) && pattern[end] == 's' {
+			end++
+		}
+		return pattern[:start] + pattern[end:]
+	}
+	return pattern
+}
+
+func dateFormatTokenPosition(pattern string, token byte) int {
+	quoted := false
+	for index := range pattern {
+		if pattern[index] == '\'' {
+			quoted = !quoted
+			continue
+		}
+		if !quoted && pattern[index] == token {
+			return index
+		}
+	}
+	return len(pattern)
+}
+
+func compactDatePattern(locale *qt.QLocale) string {
+	short := locale.DateFormatWithFormat(qt.QLocale__ShortFormat)
+	if year := dateFormatTokenPosition(short, 'y'); year < len(short) {
+		end := year + 1
+		for end < len(short) && short[end] == 'y' {
+			end++
+		}
+		return short[:year] + "yyyy" + short[end:]
+	}
+	long := locale.DateFormatWithFormat(qt.QLocale__LongFormat)
+	year := dateFormatTokenPosition(long, 'y')
+	month := dateFormatTokenPosition(long, 'M')
+	if localMonth := dateFormatTokenPosition(long, 'L'); localMonth < month {
+		month = localMonth
+	}
+	day := dateFormatTokenPosition(long, 'd')
+	if year < month && year < day {
+		return "yyyy " + short
+	}
+	return short + " yyyy"
 }
 
 func newLocale(code string) *qt.QLocale {
@@ -115,6 +181,17 @@ func (f *Formatter) DateTime(value time.Time, seconds bool) string {
 	}
 	zone := fmt.Sprintf("UTC%s%02d:%02d", sign, offset/3600, (offset%3600)/60)
 	return result + " " + zone
+}
+
+// CompactDateTime formats localized short civil date and time without a zone suffix.
+func (f *Formatter) CompactDateTime(value time.Time) string {
+	date := qt.NewQDate2(value.Year(), int(value.Month()), value.Day())
+	defer date.Delete()
+	clock := qt.NewQTime5(value.Hour(), value.Minute(), 0, 0)
+	defer clock.Delete()
+	dateText := f.time.ToString2(*date, f.compactDate)
+	timeText := f.time.ToString3(*clock, f.compactTime)
+	return dateText + " " + timeText
 }
 
 // Number formats a finite value at the requested decimal precision.

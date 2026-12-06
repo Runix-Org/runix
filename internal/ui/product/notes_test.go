@@ -38,6 +38,13 @@ func (s *notesProductSuite) TestDraftAutosaveSearchOpeningAndQuitFlush() {
 	s.Require().NoError(os.WriteFile(
 		filepath.Join(config, "config.json"), []byte(`{"shortcut_onboarding_dismissed":true}`), 0o600,
 	))
+	seedData, err := datadb.Open(context.Background(), datadb.Environment{DataHome: filepath.Join(root, "DATA")})
+	s.Require().NoError(err)
+	seedStore, err := notes.Open(context.Background(), seedData, nil)
+	s.Require().NoError(err)
+	other, err := seedStore.Save(context.Background(), notes.Note{Content: "# Other private note\npreview fixture"})
+	s.Require().NoError(err)
+	s.Require().NoError(seedData.Close(context.Background()))
 	original := document
 	defer func() { document = original }()
 	body := bytes.TrimSpace(original)
@@ -64,6 +71,8 @@ func (s *notesProductSuite) TestDraftAutosaveSearchOpeningAndQuitFlush() {
 	s.Require().NoError(err)
 	s.Equal(int64(1), counts[launchable.Identity{ProviderID: "note", ItemID: note.ID}].Count,
 		"preview and returning to an active editor do not count as another opening")
+	s.Zero(counts[launchable.Identity{ProviderID: "note", ItemID: other.ID}].Count,
+		"loading another note's preview must not count as opening it")
 }
 
 const notesProductDriver = `
@@ -131,17 +140,32 @@ const notesProductDriver = `
                 requestNotesCommand("notes-search"); stage++; break
             case 9:
                 if (currentScreen.type !== "notes-list") return
+                notesPanel.item.queryEditor.text = "bodyonlytoken"
                 notesPanel.item.request("query", {query:"bodyonlytoken"}); stage++; break
             case 10:
                 if (notesInfo.busy || notesInfo.query !== "bodyonlytoken" || !(notesInfo.rows || []).length) return
                 if (notesInfo.rows[0].id !== noteID) { fail("body search selected another note"); return }
-                requestNoteOpen(noteID); stage++; break
+                const panel = notesPanel.item
+                const stale = panel.captureTarget(noteID)
+                panel.queryEditor.text = ""
+                if (panel.openCaptured(stale)) { fail("debouncing query activated an old row"); return }
+                panel.request("query", {query:""})
+                stage = 17; break
             case 11:
                 if (currentScreen.type !== "notes-editor" || notesInfo.id !== noteID || !source()) return
                 if (source().text !== "# Work note\nbodyonlytoken") { fail("saved source was not restored"); return }
                 if (requestNoteOpen(noteID) && !launchInfo.busy) { fail("active editor reopened"); return }
                 source().insert(source().length,"\nquit flush")
                 stage++; break
+            case 17:
+                if (notesInfo.busy || notesInfo.acceptedQuery !== "" || notesInfo.rows.length < 2) return
+                const other = notesInfo.rows.find(row => row.id !== noteID)
+                const captured = notesPanel.item.captureTarget(noteID)
+                notesPanel.item.request("select", {id: other.id})
+                if (!notesInfo.previewLoading || notesInfo.busy) { fail("preview blocks list input"); return }
+                if (!notesPanel.item.openCaptured(captured)) {` +
+	` fail("captured opening rejected during preview"); return }
+                stage = 11; break
             case 14:
                 if (notesInfo.state !== "save_error") return
                 if (notesInfo.source.length !== source().length || !source().canUndo) {

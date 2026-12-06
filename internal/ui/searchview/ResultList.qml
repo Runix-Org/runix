@@ -3,181 +3,97 @@ import QtQuick.Controls
 
 FocusScope {
     id: root
+    property var keyRouter: null
     property var state: null
     readonly property var info: state ? JSON.parse(state.snapshot)
         : ({loading: true, selected_index: -1, query_revision: 0, rows_revision: 0, reveal_revision: 0})
     property int iconSize: runixControlStyle.resultIconSize
-    readonly property int rowHorizontalPadding: runixControlStyle.resultHorizontalPadding
-    readonly property int rowHeight: Math.max(44, iconSize + 12)
-    readonly property int keyboardContextRows: 2
-    property int delegateCount: 0
-    readonly property alias view: list
+    readonly property int rowHeight: collection.item ? collection.item.rowHeight : Math.max(44, iconSize + 12)
+    property int delegateCount: collection.item ? collection.item.delegateCount : 0
+    readonly property var view: collection.item ? collection.item.view : null
     property bool providerLoading: false
     property bool selectionVisible: true
     property bool additionalResultsPending: false
     property bool additionalResultsVisible: false
     readonly property bool presentationPending: !!info.loading || additionalResultsPending
-    onAdditionalResultsPendingChanged: updatePresentation()
-    onAdditionalResultsVisibleChanged: updatePresentation()
-
     property var onMoveBoundary: null
     property var onPointerSelection: null
     property var activationHost: null
     property int queryRevision: -1
     property int rowsRevision: -1
     property int revealRevision: -1
-    property var viewportAnchor: null
     property bool queryPending: false
     property bool rowsPending: false
     property int feedbackGeneration: -1
+    property bool revealPending: false
     property bool searchProgressVisible: false
     property bool presentedEmpty: false
     property string presentedQuery: ""
     property string presentedSelectedID: ""
+    readonly property string validityToken: String(info.applied_generation) + ":" + String(info.generation)
+    onAdditionalResultsPendingChanged: updatePresentation()
+    onAdditionalResultsVisibleChanged: updatePresentation()
 
-    Timer {
-        id: searchFeedbackDelay
-        interval: 1000
-        onTriggered: root.searchProgressVisible = root.presentationPending
-            && root.feedbackGeneration === root.info.generation
+    function decodedRanges(encoded) {
+        try { const value = typeof encoded === "string" ? JSON.parse(encoded || "[]") : encoded
+            return Array.isArray(value) ? value : [] } catch (_) { return [] }
     }
-    function decodedRanges(encodedRanges) {
-        try {
-            const value = JSON.parse(encodedRanges || "[]")
-            return Array.isArray(value) ? value : []
-        } catch (_) { return [] }
+    function beginning() { if (collection.item) collection.item.beginning() }
+    function captureViewport() { return collection.item ? collection.item.captureViewport() : null }
+    function restoreViewport(anchor) {
+        if (!collection.item) return
+        if (anchor !== undefined) collection.item.viewportAnchor = anchor
+        collection.item.restoreViewport(info.row_ids || [])
     }
-    function escaped(value) {
-        return value.replace(/&/g, "&amp;").replace(/</g, "&lt;")
-            .replace(/>/g, "&gt;").replace(/\"/g, "&quot;").replace(/'/g, "&#39;")
-            .replace(/ /g, "&#160;").replace(/\t/g, "&#9;")
-    }
-    function highlightedText(value, ranges) {
-        let result = "", offset = 0
-        for (const range of ranges) {
-            const start = Math.max(offset, Math.min(value.length, Number(range.start)))
-            const end = Math.max(start, Math.min(value.length, Number(range.end)))
-            if (start > offset) result += escaped(value.slice(offset, start))
-            if (end > start) result += "<b>" + escaped(value.slice(start, end)) + "</b>"
-            offset = end
-        }
-        return result + escaped(value.slice(offset))
-    }
-    function beginning() {
-        list.cancelFlick()
-        list.positionViewAtBeginning()
-    }
-    function captureViewport() {
-        // Keep the first intersecting identity and its clipped offset, not a row index.
-        let first = null
-        for (const child of list.contentItem.children) {
-            if (child.recordKey !== undefined && child.rowIndex >= 0 && child.visible
-                    && child.y + child.height > list.contentY
-                    && (!first || child.y < first.y)) first = child
-        }
-        if (first) viewportAnchor = {id: first.recordKey, index: first.rowIndex,
-            offset: list.contentY - first.y}
-    }
-    function restoreViewport() {
-        const ids = info.row_ids || []
-        if (!ids.length || !viewportAnchor) { beginning(); return }
-        let index = ids.indexOf(viewportAnchor.id)
-        if (index < 0) index = Math.min(viewportAnchor.index, ids.length - 1)
-        list.positionViewAtIndex(index, ListView.Beginning)
-        list.forceLayout()
-        const row = list.itemAtIndex(index)
-        if (row) list.contentY = Math.max(list.originY,
-            Math.min(row.y + viewportAnchor.offset,
-                list.originY + Math.max(0, list.contentHeight - list.height)))
-    }
-    function revealSelection() {
-        const index = info.selected_index
-        if (index < 0 || index >= list.count || list.height <= 0) return
-        list.cancelFlick()
-        list.forceLayout()
-        // Contain is only an explicit reveal intent, never a generic publication.
-        // It also materializes distant targets and their bounded context margins.
-        let selected = list.itemAtIndex(index)
-        if (!selected || selected.y < list.contentY
-                || selected.y + selected.height > list.contentY + list.height) {
-            list.positionViewAtIndex(index, ListView.Contain)
-            list.forceLayout()
-            selected = list.itemAtIndex(index)
-        }
-        if (!selected) return
-        let top = selected.y
-        let bottom = top + selected.height
-        for (let margin = keyboardContextRows; margin > 0; --margin) {
-            const first = list.itemAtIndex(Math.max(0, index - margin))
-            const last = list.itemAtIndex(Math.min(list.count - 1, index + margin))
-            // Actual delegate coordinates include intervening inline headers;
-            // positionViewAtIndex's section-attached extent is not row geometry.
-            if (first && last && last.y + last.height - first.y <= list.height) {
-                top = first.y
-                bottom = last.y + last.height
-                break
-            }
-        }
-        let next = list.contentY
-        if (bottom > next + list.height) next = bottom - list.height
-        if (top < next) next = top
-        list.contentY = Math.max(list.originY, Math.min(next,
-            list.originY + Math.max(0, list.contentHeight - list.height)))
-        captureViewport()
+    function revealSelection() { if (collection.item) collection.item.revealSelection(info.selected_index) }
+    function handleKey(event, editor) {
+        return collection.item ? collection.item.handleKey(event, editor) : false
     }
     function command(op, text, index) {
         if (state) state.command = JSON.stringify({op: op, text: text || "", index: index || 0})
     }
     function select(index) {
-        if (index < 0 || index >= list.count || info.loading) return false
+        if (index < 0 || index >= info.count || info.loading) return false
         command("select", "", index)
         return true
     }
     function move(delta) {
-        const boundary = delta < 0 && info.selected_index <= 0
-            || delta > 0 && info.selected_index >= list.count - 1
+        const boundary = delta < 0 && info.selected_index <= 0 || delta > 0 && info.selected_index >= info.count - 1
         if (boundary && onMoveBoundary && onMoveBoundary(delta)) return true
-        return select(Math.max(0, Math.min(list.count - 1, info.selected_index + delta)))
+        return select(Math.max(0, Math.min(info.count - 1, info.selected_index + delta)))
     }
-    function activationTarget() {
-        return {id: info.selected_id || "", generation: info.applied_generation}
-    }
+    function activationTarget() { return {id: info.selected_id || "", generation: info.applied_generation} }
     function activate(target) {
-        if (activationHost) return activationHost.searchContext.activatePrimary(target || activationTarget())
+        if (activationHost && activationHost.searchContext)
+            return activationHost.searchContext.activatePrimary(target || activationTarget())
         return activateCaptured(target)
     }
     function activateCaptured(target) {
-        if (!info.activation_enabled || info.loading || !state) return
+        if (!info.activation_enabled || info.loading || !state) return false
         const captured = target || activationTarget()
         state.command = JSON.stringify({op: "activate", id: captured.id, generation: captured.generation})
-    }
-    function handleEnter(event) {
-        if (activationHost) { activationHost.actionHost.handleKey(event); return }
-        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return }
-        if (!event.isAutoRepeat) activate()
-        event.accepted = true
+        return true
     }
     function inspect() {
         command("icons-stats")
-        const rows = []
-        for (const child of list.contentItem.children) {
-            if (child.recordKey !== undefined && child.rowIndex >= 0 && child.visible
-                    && child.y + child.height > list.contentY
-                    && child.y < list.contentY + list.height)
-                rows.push({index: child.rowIndex, id: child.recordKey, title: child.rowTitle,
-                    title_ranges: root.decodedRanges(child.titleRanges),
-                    alias_ranges: root.decodedRanges(child.aliasRanges),
-                    rendered_title: child.renderedTitle, accessible_title: child.accessibleTitle,
-                    icon_status: child.iconStatus, icon_width: child.iconWidth,
-                    section: child.homeSection, pinned: child.pinned,
-                    alias: child.userAlias, badge: child.badgeGeometry,
-                    y: child.y, height: child.height, title_width: child.titleWidth,
-                    selected: child.highlighted, hovered: child.hovered, pressed: child.pressed})
-        }
-        rows.sort(function(a, b) { return a.index - b.index })
-        return {state: info, delegates: delegateCount, viewport_height: list.height,
-                content_y: list.contentY, origin_y: list.originY, visible_rows: rows,
-                empty_state: emptyState.item && emptyState.visible ? emptyState.item.inspect() : null}
+        const summary = Object.assign({}, info)
+        delete summary.row_ids
+        return Object.assign({state: summary,
+            empty_state: emptyState.item && emptyState.visible ? emptyState.item.inspect() : null},
+            collection.item ? collection.item.inspect() : {})
+    }
+    function mapped(source, index) {
+        const role = source || ({})
+        const alias = role.userAlias || ""
+        const aliasDisplay = alias.replace(/ /g, "␣")
+        const aliasRanges = decodedRanges(role.aliasRanges)
+        const badges = alias ? [{text: aliasDisplay, accessibleText: "Alias: " + alias, ranges: aliasRanges}] : []
+        const accessories = []
+        if (role.pinned) accessories.push({kind: "icon", name: "pin", accessibleText: "Pinned to Favorites"})
+        if (role.type) accessories.push({kind: "text", text: role.type, accessibleText: role.type})
+        return {key: role.recordID || "", title: role.title || "", titleRanges: decodedRanges(role.titleRanges),
+            secondaryText: role.subtitle || "", iconSource: role.iconSource || "", section: role.homeSection || "",
+            badges: badges, accessories: accessories}
     }
     function updatePresentation() {
         if (info.loading || additionalResultsPending) {
@@ -196,193 +112,95 @@ FocusScope {
             presentedSelectedID = info.selected_id || ""
         }
     }
+    Timer {
+        id: searchFeedbackDelay
+        interval: 1000
+        onTriggered: root.searchProgressVisible = root.presentationPending
+            && root.feedbackGeneration === root.info.generation
+    }
     onInfoChanged: {
         updatePresentation()
+        const replacingRows = rowsRevision !== info.rows_revision
         if (queryRevision !== info.query_revision) {
             queryRevision = info.query_revision
             queryPending = true
-            viewportAnchor = null
+            if (collection.item) collection.item.viewportAnchor = null
         }
-        if (rowsRevision !== info.rows_revision) {
+        if (replacingRows) {
             rowsRevision = info.rows_revision
             rowsPending = true
             if (!queryPending) captureViewport()
-            // The adapter publishes this intent before changing model rows.
-        }
-        if (!info.loading && rowsPending) {
-            rowsPending = false
-            list.forceLayout()
-            if (queryPending) beginning()
-            else restoreViewport()
         }
         if (revealRevision !== info.reveal_revision) {
             revealRevision = info.reveal_revision
-            if (!info.loading && info.selected_index >= 0) {
-                revealSelection()
-            }
+            revealPending = true
         }
-        if (!info.loading) queryPending = false
+        if (replacingRows) Qt.callLater(root.applyViewport)
+        else applyViewport()
     }
-    Keys.onUpPressed: move(-1)
-    Keys.onDownPressed: move(1)
-    Keys.onReturnPressed: event => handleEnter(event)
-    Keys.onEnterPressed: event => handleEnter(event)
+    function applyViewport() {
+        if (info.loading || !collection.item) return
+        if (rowsPending) {
+            rowsPending = false
+            collection.item.view.forceLayout()
+            if (queryPending) beginning()
+            else restoreViewport()
+        }
+        if (revealPending) {
+            revealPending = false
+            if (info.selected_index >= 0) revealSelection()
+        }
+        queryPending = false
+    }
 
-    ListView {
-        id: list
+    Loader {
+        id: collection
         anchors.fill: parent
-        anchors.bottomMargin: providerStatus.visible ? providerStatus.height : 0
-        clip: true
-        model: searchRows
-        // Selection is controller-owned; Qt must not reveal it during data refresh.
-        currentIndex: -1
-        // Unlike the asynchronously populated cache, display margins materialize
-        // neighbor geometry during forceLayout, even for rapid repeated keys.
-        // Clipping stays at the viewport; these add no scrollable whitespace.
-        displayMarginBeginning: root.keyboardContextRows * (root.rowHeight + sectionMetrics.height
-            + runixControlStyle.resultSectionSpacing)
-        displayMarginEnd: displayMarginBeginning
-        cacheBuffer: 0
-        reuseItems: true
-        boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: runixScrollBarComponent.createObject(null)
-        section.property: "homeSection"
-        section.criteria: ViewSection.FullString
-        section.labelPositioning: ViewSection.InlineLabels
-        section.delegate: Item {
-            required property string section
-            width: list.width
-            height: section.length ? sectionLabel.implicitHeight + runixControlStyle.resultSectionSpacing : 0
-            visible: section.length > 0
-            Label {
-                id: sectionLabel
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.leftMargin: root.rowHorizontalPadding
-                anchors.rightMargin: root.rowHorizontalPadding
-                anchors.verticalCenter: parent.verticalCenter
-                text: parent.section
-                textFormat: Text.PlainText
-                font.pixelSize: runixControlStyle.resultSectionSize
-                font.bold: true
-                color: runixControlStyle.secondary
-                elide: Text.ElideRight
-                maximumLineCount: 1
-            }
-        }
-        delegate: ItemDelegate {
-            id: row
-            required property int index
-            required property string recordID
-            required property string title
-            required property string subtitle
-            required property string type
-            required property string iconSource
-            required property string homeSection
-            required property bool pinned
-            required property string userAlias
-            required property string titleRanges
-            required property string aliasRanges
-            readonly property var titleMatches: root.decodedRanges(titleRanges)
-            readonly property var aliasMatches: root.decodedRanges(aliasRanges)
-            readonly property string renderedTitle: titleMatches.length ? root.highlightedText(title, titleMatches) : title
-            readonly property string aliasText: userAlias.replace(/ /g, "␣")
-            readonly property string renderedAlias: aliasMatches.length ? root.highlightedText(aliasText, aliasMatches) : ""
-            readonly property string accessibleTitle: title
-            readonly property real titleWidth: presentation.item ? presentation.item.titleWidth : 0
-            readonly property var badgeGeometry: presentation.item ? presentation.item.badgeGeometry : ({})
-            readonly property int iconStatus: presentation.item ? presentation.item.iconStatus : Image.Null
-            readonly property int iconWidth: presentation.item ? presentation.item.iconWidth : 0
-            readonly property string recordKey: recordID
-            readonly property string rowTitle: title
-            readonly property int rowIndex: index
-            width: list.width
-            height: root.rowHeight
-            padding: 0
-            Accessible.name: title
-            Accessible.description: (subtitle ? subtitle + ", " : "") + type
-                + (userAlias ? ", Alias: " + userAlias : "") + (pinned ? ", Pinned to Favorites" : "")
-            highlighted: root.selectionVisible && recordID === root.presentedSelectedID
-            // Pending searches block input, not presentation: disabling the row
-            // would flash every label into its disabled color on each keystroke.
-            focusPolicy: Qt.NoFocus
-            hoverEnabled: true
-            background: Item {}
-            contentItem: Loader {
-                id: presentation
-                sourceComponent: runixResultRowComponent
-                onLoaded: {
-                    item.title = Qt.binding(() => row.title)
-                    item.subtitle = Qt.binding(() => row.subtitle)
-                    item.type = Qt.binding(() => row.type)
-                    item.iconSource = Qt.binding(() => row.iconSource)
-                    item.pinned = Qt.binding(() => row.pinned)
-                    item.userAlias = Qt.binding(() => row.userAlias)
-                    item.renderedTitle = Qt.binding(() => row.renderedTitle)
-                    item.titleHighlighted = Qt.binding(() => row.titleMatches.length > 0)
-                    item.renderedAlias = Qt.binding(() => row.renderedAlias)
-                    item.iconSize = Qt.binding(() => root.iconSize)
-                    item.selected = Qt.binding(() => row.highlighted)
-                    item.hovered = Qt.binding(() => row.hovered)
-                    item.pressed = Qt.binding(() => pointer.pressed)
-                    item.presentationEnabled = Qt.binding(() => row.enabled)
-                }
-            }
-            onClicked: {
+        sourceComponent: runixCollectionListComponent
+        onLoaded: {
+            item.sourceModel = searchRows
+            item.sectionRole = "homeSection"
+            item.mapRow = root.mapped
+            item.rowKeys = Qt.binding(() => root.info.row_ids || [])
+            item.selectedKey = Qt.binding(() => root.presentationPending
+                ? root.presentedSelectedID : root.info.selected_id || "")
+            item.selectedIndex = Qt.binding(() => root.info.selected_index)
+            item.inputAllowed = Qt.binding(() => !root.info.loading && !root.additionalResultsPending)
+            item.validityToken = Qt.binding(() => root.validityToken)
+            item.selectionVisible = Qt.binding(() => root.selectionVisible)
+            item.iconSize = Qt.binding(() => root.iconSize)
+            item.keyRouter = Qt.binding(() => root.keyRouter)
+            item.moveTarget = root.move
+            item.captureTarget = function(key) { return {id: key, generation: root.info.applied_generation} }
+            item.activateTarget = function(target) {
+                if (!target || target.generation !== root.info.applied_generation) return false
                 if (root.onPointerSelection) root.onPointerSelection()
-                root.activate({id: recordID, generation: root.info.applied_generation})
+                return root.activate(target)
             }
-            MouseArea {
-                id: pointer
-                anchors.fill: parent
-                acceptedButtons: Qt.LeftButton
-                enabled: !root.info.loading
-                hoverEnabled: true
-                property var target: null
-                onPressed: target = {id: row.recordID, generation: root.info.applied_generation}
-                onClicked: {
-                    if (root.onPointerSelection) root.onPointerSelection()
-                    root.activate(target)
-                }
-                // Accept the second press without sending a second activation.
-                onDoubleClicked: function(event) { event.accepted = true }
-            }
-            Component.onCompleted: ++root.delegateCount
-            Component.onDestruction: --root.delegateCount
+            item.primaryRequested.connect(() => root.activate())
+            Qt.callLater(root.applyViewport)
         }
-    }
-    FontMetrics {
-        id: sectionMetrics
-        font.pixelSize: runixControlStyle.resultSectionSize
-        font.bold: true
     }
     Loader {
         id: emptyState
         anchors.fill: parent
-        active: list.count === 0 && !root.additionalResultsVisible
+        active: collection.item && collection.item.view.count === 0 && !root.additionalResultsVisible
             && (root.presentedEmpty || root.searchProgressVisible || root.providerLoading)
         visible: active
         sourceComponent: runixEmptyStateComponent
         onLoaded: {
-            item.kind = Qt.binding(function() {
-                return root.searchProgressVisible || root.providerLoading ? "loading"
-                    : root.presentedQuery ? "no-results" : "empty"
-            })
-            item.title = Qt.binding(function() {
-                return root.searchProgressVisible ? "Searching…" : root.providerLoading ? "Loading items…"
-                    : root.presentedQuery ? "No results" : "No items yet"
-            })
-            item.description = Qt.binding(function() {
-                return root.searchProgressVisible || root.providerLoading ? "Please wait."
-                    : root.presentedQuery ? "Try a different search." : "Available items will appear here."
-            })
+            item.kind = Qt.binding(() => root.searchProgressVisible || root.providerLoading ? "loading"
+                : root.presentedQuery ? "no-results" : "empty")
+            item.title = Qt.binding(() => root.searchProgressVisible ? "Searching…" : root.providerLoading
+                ? "Loading items…" : root.presentedQuery ? "No results" : "No items yet")
+            item.description = Qt.binding(() => root.searchProgressVisible || root.providerLoading ? "Please wait."
+                : root.presentedQuery ? "Try a different search." : "Available items will appear here.")
         }
     }
     Label {
-        id: providerStatus
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        visible: (list.count > 0 || root.additionalResultsVisible)
+        visible: (collection.item && collection.item.view.count > 0 || root.additionalResultsVisible)
             && (root.searchProgressVisible || root.providerLoading)
         text: root.searchProgressVisible ? "Searching…" : "Loading applications…"
         textFormat: Text.PlainText

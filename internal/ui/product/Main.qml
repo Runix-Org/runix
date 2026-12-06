@@ -160,13 +160,14 @@ ApplicationWindow {
                 ? {cursor: focus.cursorPosition, start: focus.selectionStart, end: focus.selectionEnd} : null}
         if (currentScreen.type === "search" && resultsItem()) {
             const list = resultsItem()
-            list.captureViewport()
             state.search = {query: searchInfo.query, selected: searchInfo.selected_id,
-                index: searchInfo.selected_index, anchor: list.viewportAnchor, target: selectedTarget}
+                index: searchInfo.selected_index, anchor: list.captureViewport(), target: selectedTarget}
         } else if (translateOpen && translatePanel.item) {
             state.translation = translatePanel.item.captureViewState()
         } else if (historyOpen && historyPanel.item) {
             state.history = historyPanel.item.captureViewState()
+        } else if (currentScreen.type === "notes-list" && notesPanel.item) {
+            state.notes = notesPanel.item.captureViewState()
         }
         return state
     }
@@ -192,10 +193,10 @@ ApplicationWindow {
             if (nearest >= 0) resultsItem().select(nearest)
             selectedTarget = saved.target.kind === "calculator" && calculatorInfo.visible
                 ? saved.target : {kind: "launchable"}
-            resultsItem().viewportAnchor = saved.anchor
-            resultsItem().restoreViewport()
+            resultsItem().restoreViewport(saved.anchor)
         }
         if (state.history && historyPanel.item) historyPanel.item.restoreViewState(state.history)
+        if (state.notes && notesPanel.item) notesPanel.item.restoreViewState(state.notes)
         if (state.translation && translatePanel.item) translatePanel.item.restoreViewState(state.translation)
         const focus = usableFocus(state.focus) ? state.focus : currentFocusControl()
         if (focus && usableFocus(focus)) {
@@ -1195,7 +1196,7 @@ ApplicationWindow {
                                 consumedReplacementRevision = info.replacement_revision
                                 const replacement = info.replacement_text || ""
                                 search.submitQuery(replacement)
-                                if (query.item) query.item.cursorPosition = replacement.length
+                                if (query.item && query.item.editor) query.item.editor.cursorPosition = replacement.length
                                 return
                             }
                             if (info.visible && info.initial_selection && !search.info.loading
@@ -1271,7 +1272,7 @@ ApplicationWindow {
                                     || captured.result_revision !== calculatorInfo.result_revision) return
                             window.actionHost.invokeRole("primary")
                         }
-                        readonly property Item queryControl: query.item
+                        readonly property Item queryControl: query.item ? query.item.editor : null
                         function resetSearch() {
                             model.command = JSON.stringify({op: "reset"})
                             calculatorInputRevision++
@@ -1282,7 +1283,6 @@ ApplicationWindow {
                         }
                         Loader {
                             id: query
-                            objectName: "search-query"
                             Layout.fillWidth: true
                             Layout.leftMargin: -runixControlStyle.contentInset
                             Layout.rightMargin: -runixControlStyle.contentInset
@@ -1303,36 +1303,18 @@ ApplicationWindow {
                                 height: 6
                                 onPressed: windowPolicy.startMove()
                             }
-                            sourceComponent: runixTextFieldComponent
+                            sourceComponent: runixCollectionQueryComponent
                             onLoaded: {
                                 item.launcherSearch = true
+                                item.pageNavigation = true
                                 item.placeholderText = "Search applications, shortcuts and commands…"
-                                item.Accessible.name = "Search applications, shortcuts and commands"
+                                item.editor.objectName = "search-query"
+                                item.editor.Accessible.name = "Search applications, shortcuts and commands"
                                 item.text = Qt.binding(function() { return search.info.query || "" })
-                                item.textEdited.connect(function() { search.submitQuery(item.text) })
-                                item.Keys.upPressed.connect(function(event) {
-                                    if (item.inputMethodComposing) { event.accepted = false; return }
-                                    search.moveSelection(-1)
-                                    event.accepted = true
-                                })
-                                item.Keys.downPressed.connect(function(event) {
-                                    if (item.inputMethodComposing) { event.accepted = false; return }
-                                    search.moveSelection(1)
-                                    event.accepted = true
-                                })
-                                function activate(event) {
-                                    if (item.inputMethodComposing) { event.accepted = false; return }
-                                    window.actionHost.handleKey(event)
-                                }
-                                item.Keys.returnPressed.connect(activate)
-                                item.Keys.enterPressed.connect(activate)
-                                item.Keys.pressed.connect(function(event) {
-                                    if (!results.item || item.inputMethodComposing) return
-                                    if (event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp) {
-                                        search.moveSelection(event.key === Qt.Key_PageDown ? 6 : -6)
-                                        event.accepted = true
-                                    }
-                                })
+                                item.queryEdited.connect(function(text) { search.submitQuery(text) })
+                                item.moveRequested.connect(search.moveSelection)
+                                item.primaryRequested.connect(function() { window.actionHost.invokeRole("primary") })
+                                item.pageRequested.connect(function(delta) { search.moveSelection(delta * 6) })
                                 updateFocus()
                             }
                             function updateFocus() { window.restoreFormOrSearchFocus() }
@@ -1391,6 +1373,9 @@ ApplicationWindow {
                             onLoaded: {
                                 item.activationHost = window
                                 item.state = model
+                                item.keyRouter = function(event, editor) {
+                                    return query.item ? query.item.routeKey(event, editor) : false
+                                }
                                 item.additionalResultsPending = Qt.binding(function() {
                                     return window.calculatorPending
                                 })

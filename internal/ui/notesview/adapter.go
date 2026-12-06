@@ -39,25 +39,27 @@ type row struct {
 	Favorite bool   `json:"favorite"`
 }
 type snapshot struct {
-	ID           string `json:"id"`
-	Key          string `json:"key"`
-	Source       string `json:"source"`
-	Title        string `json:"title"`
-	State        string `json:"state"`
-	Error        string `json:"error"`
-	Busy         bool   `json:"busy"`
-	Rows         []row  `json:"rows"`
-	Query        string `json:"query"`
-	Selected     string `json:"selected"`
-	Detail       string `json:"detail"`
-	Offset       int    `json:"offset"`
-	HasMore      bool   `json:"hasMore"`
-	Revision     int64  `json:"revision"`
-	Sequence     uint64 `json:"sequence"`
-	Favorite     bool   `json:"favorite"`
-	ExitSequence uint64 `json:"exitSequence"`
-	QuitSequence uint64 `json:"quitSequence"`
-	DuplicateID  string `json:"duplicateID"`
+	ID             string `json:"id"`
+	Key            string `json:"key"`
+	Source         string `json:"source"`
+	Title          string `json:"title"`
+	State          string `json:"state"`
+	Error          string `json:"error"`
+	Busy           bool   `json:"busy"`
+	Rows           []row  `json:"rows"`
+	Query          string `json:"query"`
+	AcceptedQuery  string `json:"acceptedQuery"`
+	PreviewLoading bool   `json:"previewLoading"`
+	Selected       string `json:"selected"`
+	Detail         string `json:"detail"`
+	Offset         int    `json:"offset"`
+	HasMore        bool   `json:"hasMore"`
+	Revision       int64  `json:"revision"`
+	Sequence       uint64 `json:"sequence"`
+	Favorite       bool   `json:"favorite"`
+	ExitSequence   uint64 `json:"exitSequence"`
+	QuitSequence   uint64 `json:"quitSequence"`
+	DuplicateID    string `json:"duplicateID"`
 }
 type command struct {
 	Action   string `json:"action"`
@@ -75,31 +77,33 @@ type prepared struct {
 
 // Adapter owns one GUI-thread model and background workers. Prepare never touches Qt.
 type Adapter struct {
-	store           *notes.Store
-	initialErr      error
-	history         *usage.Session
-	publisher       notifications.Publisher
-	confirmations   *confirmation.Service
-	model           *qt.QAbstractListModel
-	state           snapshot
-	editErr         error
-	encoded         string
-	prepareMu       sync.Mutex
-	mu              sync.Mutex
-	prepared        *prepared
-	current         *notes.Session
-	currentID       string
-	workCtx         context.Context
-	cancel          context.CancelFunc
-	workers         sync.WaitGroup
-	generation      atomic.Uint64
-	stopped         atomic.Bool
-	stopOnce        sync.Once
-	searchCancel    context.CancelFunc
-	sessions        map[*notes.Session]struct{}
-	shutdownOK      atomic.Bool
-	shutdownRunning atomic.Bool
-	watchCancels    map[*notes.Session]context.CancelFunc
+	store             *notes.Store
+	initialErr        error
+	history           *usage.Session
+	publisher         notifications.Publisher
+	confirmations     *confirmation.Service
+	model             *qt.QAbstractListModel
+	state             snapshot
+	editErr           error
+	encoded           string
+	prepareMu         sync.Mutex
+	mu                sync.Mutex
+	prepared          *prepared
+	current           *notes.Session
+	currentID         string
+	workCtx           context.Context
+	cancel            context.CancelFunc
+	workers           sync.WaitGroup
+	generation        atomic.Uint64
+	previewGeneration atomic.Uint64
+	previewCancel     context.CancelFunc
+	stopped           atomic.Bool
+	stopOnce          sync.Once
+	searchCancel      context.CancelFunc
+	sessions          map[*notes.Session]struct{}
+	shutdownOK        atomic.Bool
+	shutdownRunning   atomic.Bool
+	watchCancels      map[*notes.Session]context.CancelFunc
 }
 
 // Install exposes notesState. initialErr keeps the Notes list usable when DATA is unavailable.
@@ -382,6 +386,12 @@ func (a *Adapter) CommitNavigation(destination string) bool {
 		a.stopWatching(oldSession)
 	}
 	if p.session != nil {
+		a.generation.Add(1)
+		if a.searchCancel != nil {
+			a.searchCancel()
+		}
+		a.cancelPreview()
+		a.state.Busy = false
 		s := p.session.Snapshot()
 		a.state.ID = s.Note.ID
 		a.state.Key = a.identity(s.Note.ID).String()
@@ -471,18 +481,18 @@ func (a *Adapter) dispatch(c command) {
 		a.state.Error = ""
 		a.publish()
 		a.startSearch(c.Query, 0)
-	case "select":
-		if !a.visibleRow(c.ID) {
+	case "select", "select-open":
+		if a.state.Busy || a.state.Query != a.state.AcceptedQuery || !a.visibleRow(c.ID) {
 			return
-		}
-		if a.searchCancel != nil {
-			a.searchCancel()
 		}
 		a.state.Selected = c.ID
 		a.state.Detail = ""
-		a.state.Busy = true
-		a.publish()
-		a.loadDetail(c.ID)
+		if c.Action == "select-open" {
+			a.cancelPreview()
+			a.publish()
+		} else {
+			a.loadDetail(c.ID)
+		}
 	case "more":
 		a.startSearch(a.state.Query, a.state.Offset)
 	case "edit":
@@ -572,6 +582,8 @@ func (a *Adapter) startSearch(query string, offset int) {
 		a.publish()
 		return
 	}
+	a.cancelPreview()
+	queryChanged := query != a.state.AcceptedQuery
 	if a.searchCancel != nil {
 		a.searchCancel()
 	}
@@ -638,14 +650,19 @@ func (a *Adapter) startSearch(query string, offset int) {
 					}
 				}
 				selected := -1
-				for i, r := range next {
-					if r.ID == a.state.Selected {
-						selected = i
-						break
+				if !queryChanged {
+					for i, r := range next {
+						if r.ID == a.state.Selected {
+							selected = i
+							break
+						}
 					}
 				}
 				if selected < 0 && len(next) > 0 {
 					selected = oldIndex
+					if queryChanged {
+						selected = 0
+					}
 					if selected < 0 {
 						selected = 0
 					}
@@ -665,13 +682,14 @@ func (a *Adapter) startSearch(query string, offset int) {
 					a.state.Selected = a.state.Rows[0].ID
 				}
 			}
+			a.state.AcceptedQuery = query
 			a.state.Offset = offset + pageSize
 			a.state.HasMore = more
 			a.state.Detail = ""
 			a.state.Busy = false
 			selected := a.state.Selected
 			a.publish()
-			if selected != "" && a.visibleRow(selected) {
+			if selected != "" && a.visibleRow(selected) && a.state.State == "list" {
 				a.loadDetail(selected)
 			}
 		})
@@ -696,26 +714,40 @@ func mergeRows(existing, incoming []row) []row {
 	return merged
 }
 
+func (a *Adapter) cancelPreview() {
+	a.previewGeneration.Add(1)
+	if a.previewCancel != nil {
+		a.previewCancel()
+		a.previewCancel = nil
+	}
+	a.state.PreviewLoading = false
+}
+
 func (a *Adapter) loadDetail(id string) {
-	if a.store == nil {
+	if a.store == nil || a.state.State != "list" {
 		return
 	}
-	gen := a.generation.Add(1)
+	a.cancelPreview()
+	ctx, cancel := context.WithCancel(a.workCtx)
+	a.previewCancel = cancel
+	gen := a.previewGeneration.Load()
+	a.state.PreviewLoading = true
+	a.publish()
 	a.workers.Add(1)
 	go func() {
 		defer a.workers.Done()
-		n, err := a.store.Get(a.workCtx, id)
+		n, err := a.store.Get(ctx, id)
 		mainthread.Start(func() {
-			if a.stopped.Load() || gen != a.generation.Load() || a.state.Selected != id {
+			if a.stopped.Load() || gen != a.previewGeneration.Load() || a.state.Selected != id ||
+				a.state.State != "list" {
 				return
 			}
-			a.state.Busy = false
+			a.state.PreviewLoading = false
 			if err != nil {
 				a.setError(err)
 				return
 			}
 			a.state.Detail = n.Content
-			a.state.Title = n.Title
 			a.publish()
 		})
 	}()

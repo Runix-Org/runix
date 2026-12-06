@@ -8,11 +8,25 @@ Item {
     property var info: ({id: "", rows: [], selected: "", source: "", state: "clean", busy: false})
     readonly property bool editorMode: !!owner && owner.currentScreen.type === "notes-editor"
     readonly property Item focusControl: editorMode && editor.item
-        ? editor.item.preview ? editor.item.previewView : editor.item.sourceEditor : query.item
+        ? editor.item.preview ? editor.item.previewView : editor.item.sourceEditor : queryEditor
     readonly property string contextKey: JSON.stringify([info.id, info.selected, info.state,
-        info.busy, info.query, info.revision, info.sequence, info.favorite, owner ? owner.aliasInfo.operation : 0])
+        info.busy, info.query, info.revision, info.sequence, info.favorite,
+        owner ? owner.aliasInfo.operation : 0, editorMode ? "" : collectionToken])
     property var rows: []
     property string renderedRows: ""
+    property string acceptedQuery: ""
+    property int rowsRevision: 0
+    property int queryIntentRevision: 0
+    readonly property var queryEditor: query.item ? query.item.editor : null
+    readonly property var list: collection.item ? collection.item.view : null
+    readonly property var rowKeys: rows.map(row => String(row.id))
+    readonly property var sectionLabels: rows.map(row => String(row.section || ""))
+    readonly property int selectedIndex: rowKeys.indexOf(String(info.selected || ""))
+    readonly property bool collectionInputAllowed: !!owner && root.visible && !editorMode
+        && owner.active && owner.currentScreen.type === "notes-list" && owner.actionInputAllowed
+        && !owner.actionsPanel.opened && !info.busy && !queryPending
+    readonly property string collectionToken: JSON.stringify([owner ? owner.currentScreen.id : 0,
+        queryEditor ? queryEditor.text : "", acceptedQuery, rowsRevision, queryIntentRevision])
     property string observedID: ""
     property int observedExit: 0
     property string observedDuplicate: ""
@@ -23,7 +37,9 @@ Item {
     readonly property string targetKey: editorMode ? String(info.key || "")
         : String((rows.find(row => row.id === targetID) || {}).key || "")
     readonly property bool targetSaved: !!targetID && (!editorMode || Number(info.revision) > 0)
-    readonly property bool queryPending: !editorMode && !!query.item && query.item.text !== String(info.query || "")
+    readonly property bool queryPending: !editorMode && !!queryEditor
+        && (queryDelay.running || queryEditor.text !== String(info.query || "")
+            || String(info.query || "") !== String(info.acceptedQuery || ""))
     readonly property bool targetFavorite: editorMode ? !!info.favorite
         : !!(rows.find(row => row.id === targetID) || {}).favorite
     readonly property bool hasAlias: !!owner && !!((owner.aliasInfo.aliases || {})[targetKey])
@@ -73,18 +89,27 @@ Item {
     function update(value) {
         applying = true
         const wasBusy = !!info.busy
-        info = value
         const encoded = JSON.stringify(value.rows || [])
-        if (encoded !== renderedRows) {
-            const oldIndex = Math.max(0, list.currentIndex)
-            const oldY = list.contentY
+        const queryChanged = !value.busy && String(value.acceptedQuery || "") !== acceptedQuery
+        const rowsChanged = encoded !== renderedRows
+        const previousSelected = rows.find(row => row.id === info.selected)
+        const nextSelected = (value.rows || []).find(row => row.id === value.selected)
+        const revealMoved = previousSelected && nextSelected && previousSelected.id === nextSelected.id
+            && previousSelected.favorite !== nextSelected.favorite
+        if ((rowsChanged || queryChanged) && collection.item) collection.item.captureViewport()
+        info = value
+        if (rowsChanged || queryChanged) {
             renderedRows = encoded
+            acceptedQuery = String(value.acceptedQuery || "")
+            rowsRevision++
             rows = value.rows || []
-            const index = rows.findIndex(row => row.id === value.selected)
-            list.currentIndex = index >= 0 ? index : Math.min(oldIndex, rows.length - 1)
-            list.contentY = Math.max(list.originY, Math.min(oldY,
-                Math.max(list.originY, list.contentHeight - list.height)))
-        } else list.currentIndex = rows.findIndex(row => row.id === value.selected)
+            if (collection.item) {
+                list.forceLayout()
+                if (queryChanged) collection.item.beginning()
+                else collection.item.restoreViewport()
+                if (revealMoved) collection.item.revealSelection()
+            }
+        }
         if (editor.item && observedID !== String(value.id || "")) {
             observedID = String(value.id || "")
             editor.item.preview = false
@@ -137,24 +162,61 @@ Item {
         return request(id)
     }
     function move(delta) {
-        if (!rows.length || info.busy) return
-        const index = Math.max(0, Math.min(rows.length - 1, list.currentIndex + delta))
+        if (!collectionInputAllowed || !rows.length) return false
+        const index = Math.max(0, Math.min(rows.length - 1, selectedIndex + delta))
         request("select", {id: rows[index].id})
-        list.currentIndex = index
-        list.positionViewAtIndex(index, ListView.Contain)
+        if (collection.item) collection.item.revealSelection(index)
+        return true
+    }
+    function captureTarget(key) {
+        return {id: String(key), token: collectionToken}
+    }
+    function openCaptured(captured) {
+        if (!captured || !collectionInputAllowed || captured.token !== collectionToken
+                || !rowKeys.includes(captured.id) || owner.launchInfo.busy) return false
+        // Select the exact admitted row without starting an asynchronous preview.
+        request("select-open", {id: captured.id})
+        return owner.requestNoteOpen(captured.id)
+    }
+    function primaryRequested() {
+        return collectionInputAllowed && owner.actionHost.invokeRole("primary")
+    }
+    function presentation(model, index) {
+        const value = model.modelData
+        const alias = (owner.aliasInfo.aliases || {})[value.key] || ""
+        const accessories = []
+        if (value.favorite) accessories.push({kind: "icon", name: "pin", accessibleText: "Pinned to Favorites"})
+        accessories.push({kind: "text", text: "Note"})
+        return {key: String(value.id), title: value.title, section: value.section,
+            iconSource: owner.notesIcon,
+            badges: alias ? [{text: alias.replace(/ /g, "␣"), accessibleText: "Alias: " + alias}] : [],
+            accessories: accessories}
+    }
+    function captureViewState() {
+        return {query: queryEditor ? queryEditor.text : "", selected: String(info.selected || ""),
+            index: selectedIndex, anchor: collection.item ? collection.item.captureViewport() : null}
+    }
+    function restoreViewState(saved) {
+        if (!saved || editorMode || !collection.item) return
+        const index = rowKeys.indexOf(saved.selected)
+        const nearest = index >= 0 ? index : Math.min(Math.max(0, saved.index), rows.length - 1)
+        if (nearest >= 0 && rows[nearest].id !== info.selected) request("select", {id: rows[nearest].id})
+        collection.item.viewportAnchor = saved.anchor
+        collection.item.restoreViewport()
     }
     function inspect() {
         const source = editor.item ? editor.item.sourceEditor : null
         return {id: info.id || "", selected: info.selected || "", state: info.state,
             busy: !!info.busy, error: info.error || "", query: info.query || "",
-            rows: rows.map(row => ({id: row.id, title: row.title, section: row.section, favorite: row.favorite})),
+            row_count: rows.length,
             revision: info.revision || 0, mode: editor.item && editor.item.preview ? "preview" : "edit",
             cursor: source ? source.cursorPosition : 0, selection_start: source ? source.selectionStart : 0,
             selection_end: source ? source.selectionEnd : 0, can_undo: source ? source.canUndo : false,
-            source_length: source ? source.length : 0, list_y: list.contentY,
+            source_length: source ? source.length : 0, list_y: list ? list.contentY : 0,
+            collection: collection.item ? collection.item.inspect() : null,
             focused: owner && owner.activeFocusItem ? owner.activeFocusItem.objectName : ""}
     }
-    Timer { id: queryDelay; interval: 150; onTriggered: root.request("query", {query: query.item.text}) }
+    Timer { id: queryDelay; interval: 150; onTriggered: root.request("query", {query: queryEditor.text}) }
     Shortcut {
         sequence: "Ctrl+S"; autoRepeat: false
         enabled: root.visible && root.editorMode && owner.actionInputAllowed && !owner.actionsPanel.opened
@@ -172,21 +234,18 @@ Item {
             id: query
             visible: !root.editorMode
             Layout.fillWidth: true
-            sourceComponent: runixTextFieldComponent
+            sourceComponent: runixCollectionQueryComponent
             onLoaded: {
-                item.objectName = "notes-query"
+                item.editor.objectName = "notes-query"
                 item.placeholderText = "Search note titles, aliases and text"
-                item.Accessible.name = "Search Notes"
-                item.textEdited.connect(() => queryDelay.restart())
-                item.Keys.pressed.connect(function(event) {
-                    if (item.inputMethodComposing || event.modifiers !== Qt.NoModifier) return
-                    if (event.key === Qt.Key_Down) { root.move(1); event.accepted = true }
-                    else if (event.key === Qt.Key_Up) { root.move(-1); event.accepted = true }
-                    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                        if (!event.isAutoRepeat) root.dispatch("open")
-                        event.accepted = true
-                    }
-                })
+                item.editor.Accessible.name = "Search Notes"
+                item.text = Qt.binding(() => String(root.info.query || ""))
+                item.inputAllowed = Qt.binding(() => !!owner && root.visible && !root.editorMode
+                    && owner.active && owner.actionInputAllowed && !owner.actionsPanel.opened)
+                item.queryEdited.connect(() => queryDelay.restart())
+                item.editor.textChanged.connect(() => root.queryIntentRevision++)
+                item.moveRequested.connect(delta => root.move(delta))
+                item.primaryRequested.connect(() => root.primaryRequested())
             }
         }
         Label {
@@ -251,58 +310,26 @@ Item {
                 Layout.fillHeight: true
                 Layout.preferredWidth: parent.columns === 2 ? 45 : 1
                 Layout.preferredHeight: 1
-                ListView {
-                    id: list
-                    objectName: "notes-results"
+                Loader {
+                    id: collection
                     anchors.fill: parent
-                    clip: true
-                    model: root.rows
-                    reuseItems: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: runixScrollBarComponent.createObject(null, {policy: ScrollBar.AsNeeded})
-                    Keys.onPressed: function(event) {
-                        if (event.key === Qt.Key_Down) { root.move(1); event.accepted = true }
-                        else if (event.key === Qt.Key_Up) { root.move(-1); event.accepted = true }
-                        else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                            if (!event.isAutoRepeat) root.dispatch("open")
-                            event.accepted = true
-                        }
-                    }
-                    delegate: Column {
-                        id: noteRow
-                        required property var modelData
-                        required property int index
-                        width: list.width
-                        Label {
-                            visible: noteRow.index === 0 || root.rows[noteRow.index - 1].section !== noteRow.modelData.section
-                            height: visible ? implicitHeight + runixControlStyle.spacing : 0
-                            text: noteRow.modelData.section || ""
-                            color: runixControlStyle.secondary
-                            font.pixelSize: runixControlStyle.resultSectionSize
-                            textFormat: Text.PlainText
-                        }
-                        Loader {
-                            width: parent.width
-                            sourceComponent: runixResultRowComponent
-                            onLoaded: {
-                                item.title = Qt.binding(() => noteRow.modelData.title)
-                                item.type = "Note"
-                                item.iconSource = owner.notesIcon
-                                item.pinned = Qt.binding(() => !!noteRow.modelData.favorite)
-                                item.userAlias = Qt.binding(() => (owner.aliasInfo.aliases || {})[noteRow.modelData.key] || "")
-                                item.selected = Qt.binding(() => root.info.selected === noteRow.modelData.id)
-                                item.hovered = Qt.binding(() => pointer.containsMouse)
-                            }
-                            MouseArea {
-                                id: pointer
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                onClicked: {
-                                    root.request("select", {id: noteRow.modelData.id})
-                                    query.item.forceActiveFocus()
-                                }
-                                onDoubleClicked: owner.requestNoteOpen(noteRow.modelData.id)
-                            }
+                    sourceComponent: runixCollectionListComponent
+                    onLoaded: {
+                        item.view.objectName = "notes-results"
+                        item.sourceModel = Qt.binding(() => root.rows)
+                        item.rowKeys = Qt.binding(() => root.rowKeys)
+                        item.sectionLabels = Qt.binding(() => root.sectionLabels)
+                        item.selectedKey = Qt.binding(() => String(root.info.selected || ""))
+                        item.selectedIndex = Qt.binding(() => root.selectedIndex)
+                        item.inputAllowed = Qt.binding(() => root.collectionInputAllowed)
+                        item.validityToken = Qt.binding(() => root.collectionToken)
+                        item.mapRow = root.presentation
+                        item.captureTarget = root.captureTarget
+                        item.activateTarget = root.openCaptured
+                        item.moveTarget = root.move
+                        item.primaryRequested.connect(root.primaryRequested)
+                        item.keyRouter = function(event, editor) {
+                            return query.item ? query.item.routeKey(event, editor) : false
                         }
                     }
                 }
@@ -333,7 +360,12 @@ Item {
         Loader {
             visible: !root.editorMode && !!root.info.hasMore
             sourceComponent: runixButtonComponent
-            onLoaded: { item.text = "Load more"; item.clicked.connect(() => root.request("more")) }
+            onLoaded: {
+                item.objectName = "notes-load-more"
+                item.text = "Load more"
+                item.enabled = Qt.binding(() => root.collectionInputAllowed)
+                item.clicked.connect(() => root.request("more"))
+            }
         }
     }
 }
