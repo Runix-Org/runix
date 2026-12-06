@@ -22,9 +22,7 @@ func (s *integrationSuite) TestComparisonKeepsIndependentDirectAndProxyRoutes() 
 	defer proxy.Close()
 	s.T().Setenv("HTTPS_PROXY", proxy.URL)
 	s.T().Setenv("https_proxy", proxy.URL)
-	manager, err := networksettings.New(networkPreferences(s.T()))
-	s.Require().NoError(err)
-	defer manager.Close()
+	manager := testNetworkManager(s.T(), networkPreferences(s.T()))
 	s.Require().NoError(manager.Save(s.T().Context(),
 		networksettings.Config{Mode: "custom", URL: proxy.URL}, "", false))
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

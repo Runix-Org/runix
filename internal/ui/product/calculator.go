@@ -1,6 +1,7 @@
 package product
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -14,7 +15,7 @@ import (
 // Default-Off construction does not probe the optional calculator runtime.
 func startCurrencyService(
 	runtime *calculator.Runtime, settings, metadata preferences.Values,
-	client *http.Client, publisher *notifications.Service,
+	client *http.Client, beforeRefresh func(context.Context) error, publisher *notifications.Service,
 	onCommit func(uint64), onChange func(),
 ) *calculator.CurrencyService {
 	feedback := &currencyFeedback{
@@ -22,7 +23,7 @@ func startCurrencyService(
 	}
 	service, err := calculator.NewCurrencyService(runtime, settings, metadata, calculator.CurrencyOptions{
 		Client: client, OnCommit: onCommit, OnChange: onChange, OnOperation: feedback.operation,
-		OnError: feedback.backgroundError,
+		OnError: feedback.backgroundError, BeforeRefresh: beforeRefresh,
 	})
 	feedback.mu.Lock()
 	feedback.currency = service

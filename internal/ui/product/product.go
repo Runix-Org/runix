@@ -30,6 +30,7 @@ import (
 	"runix/internal/notifications"
 	"runix/internal/preferences"
 	"runix/internal/runixcommands"
+	"runix/internal/secretstorage"
 	"runix/internal/shortcuts"
 	"runix/internal/theme"
 	"runix/internal/thememanual"
@@ -125,7 +126,12 @@ func Run(args []string, options Options) error {
 	formattingPolicy := formattinglocale.New(storage.Durable, localeCatalog, formattingEnvironment)
 	displayFormat := localeformat.New(formattingPolicy.Effective())
 	life.afterEngine.add(displayFormat.Close)
-	networkManager, networkErr := networksettings.New(storage.Durable)
+	secrets, secretsErr := secretstorage.New(storage.Durable)
+	if secretsErr != nil {
+		return fmt.Errorf("load secret storage settings: %w", secretsErr)
+	}
+	life.services.add(secrets.Close)
+	networkManager, networkErr := networksettings.New(storage.Durable, secrets)
 	if networkErr != nil {
 		notificationService.Create(notifications.Message{
 			Source: "proxy", Group: "settings", Severity: notifications.Error,
@@ -169,7 +175,7 @@ func Run(args []string, options Options) error {
 	qt.QGuiApplication_SetDesktopFileName("runix")
 	qt.QGuiApplication_SetQuitOnLastWindowClosed(false)
 	currencyService := startCurrencyService(calculatorRuntime, storage.Durable, storage.Operational,
-		networkManager.Client(), notificationService,
+		networkManager.Client(), networkManager.WaitReady, notificationService,
 		func(revision uint64) {
 			mainthread.Start(func() {
 				if !life.stopped && calculatorUI != nil {
@@ -369,7 +375,7 @@ func Run(args []string, options Options) error {
 	calculatorUI = installCalculatorView(engine, calculatorRuntime, currencyService, notificationService, displayFormat)
 	life.adapters.add(calculatorUI.stop)
 	life.afterEngine.add(calculatorUI.delete)
-	networkUI := installNetworkSettings(engine, networkManager, notificationService)
+	networkUI := installNetworkSettings(engine, networkManager, secrets, notificationService)
 	life.adapters.add(networkUI.stop)
 	life.afterEngine.add(networkUI.delete)
 	launches := installLaunch(engine, results, lifecycle, registry, notificationService)

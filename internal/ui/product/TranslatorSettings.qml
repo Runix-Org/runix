@@ -526,7 +526,9 @@ Item {
                                             item.objectName = "translator-provider-" + modelData.toLowerCase() + "-" + providerRow.modelData.id
                                             item.text = modelData
                                             item.Accessible.name = Qt.binding(() => modelData + " for " + linkURL)
-                                            item.clicked.connect(() => Qt.openUrlExternally(linkURL))
+                                            item.clicked.connect(() => defaultBrowserState.setData(
+                                                defaultBrowserState.index(0, 0),
+                                                JSON.stringify({action: "open-url", url: linkURL}), Qt.UserRole + 2))
                                         }
                                     }
                                 }

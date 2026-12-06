@@ -20,6 +20,7 @@ import (
 	"runix/internal/networksettings"
 	"runix/internal/notifications"
 	"runix/internal/preferences"
+	"runix/internal/secretstorage"
 	"runix/internal/ui/shared"
 )
 
@@ -40,9 +41,12 @@ func (s *proxyFormSuite) TestLocalErrorsFocusCorrectionAndFailedSaveRetainDraft(
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(data.Close(context.Background())) })
 	values := &proxyPreferenceFixture{Database: preferences.NewDatabase(data)}
-	values.fail.Store(true)
-	manager, err := networksettings.New(values)
+	secrets, err := secretstorage.New(values)
 	s.Require().NoError(err)
+	defer secrets.Close()
+	manager, err := networksettings.New(values, secrets)
+	s.Require().NoError(err)
+	values.fail.Store(true)
 	defer manager.Close()
 	reachable := httptest.NewServer(http.NotFoundHandler())
 	defer reachable.Close()
@@ -64,7 +68,7 @@ func (s *proxyFormSuite) TestLocalErrorsFocusCorrectionAndFailedSaveRetainDraft(
 	s.Require().NoError(shared.Install(engine))
 	service := notifications.New()
 	defer service.Close()
-	owner := installNetworkSettings(engine, manager, service)
+	owner := installNetworkSettings(engine, manager, secrets, service)
 	defer owner.delete()
 	component := qml.NewQQmlComponent2(engine.QQmlEngine)
 	component.SetParent(engine.QObject)
@@ -83,7 +87,7 @@ func (s *proxyFormSuite) TestLocalErrorsFocusCorrectionAndFailedSaveRetainDraft(
 		}
 	})
 	recovery.Start(10)
-	s.Equal(0, qt.QApplication_Exec())
+	s.Equal(0, qt.QApplication_Exec(), engine.RootObjects()[0].Property("failure").ToString())
 	entries := service.Snapshot()
 	s.Require().Len(entries, 1, "local validation must not create history entries")
 	s.Equal("proxy", entries[0].Source)
@@ -105,6 +109,7 @@ const proxyFormDriver = `import QtQuick
 import QtQuick.Controls
 ApplicationWindow {
     width: 520; height: 360; visible: true
+    property string failure: ""
     readonly property string reachableURL: %q
     readonly property string replacementURL: %q
     readonly property string unavailableURL: %q
@@ -143,7 +148,7 @@ ApplicationWindow {
             return control.mapToItem(view, 0, 0).y >= 0
                 && helper.mapToItem(view, 0, helper.height).y <= view.height
         }
-        function fail(message) { console.error("Proxy form stage " + stage + ": " + message); Qt.exit(1) }
+        function fail(message) { failure = "Proxy form stage " + stage + ": " + message; Qt.exit(1) }
         onTriggered: {
             if (++ticks > 300) { fail("timed out"); return }
             if (stage === 6) { form.active = true; stage++; return }
@@ -160,6 +165,16 @@ ApplicationWindow {
                     fail("discard changed the saved mode"); return
                 }
                 form.item.openEditor(true)
+                if (field("authentication").checked || field("username").visible || field("password").visible) {
+                    fail("new profile exposed authentication fields"); return
+                }
+                for (const [index, port] of [[0, "80"], [1, "443"], [2, "1080"], [3, "1080"]]) {
+                    field("protocol").currentIndex = index
+                    field("protocol").activated(index)
+                    if (field("port").placeholderText !== port) { fail("wrong default port"); return }
+                }
+                field("protocol").currentIndex = 0
+                field("protocol").activated(0)
                 field("host").text = "invalid/path"
                 field("port").text = "0"
                 form.item.send({action: "check", revision: form.item.info.revision})
@@ -189,8 +204,42 @@ ApplicationWindow {
                 }
                 if (!errorRevealed("port")) { fail("focused port error is outside viewport"); return }
                 endpoint(reachableURL)
+                form.item.dispatchAction("test-connection")
+                stage = 30
+                break
+            case 30:
+                if (!form.item.info.test_result) return
+                if (form.item.info.saved || form.item.info.config.mode !== "system" || !form.item.editorOpen) {
+                    fail("connection test saved or activated draft"); return
+                }
+                field("authentication").checked = true
+                field("authentication").toggled()
+                if (form.item.info.test_result) { fail("draft edit retained old test result"); return }
+                if (!field("username").visible || !field("password").visible) {
+                    fail("authentication fields stayed hidden"); return
+                }
                 form.item.dispatchAction("save")
-                stage++
+                stage = 31
+                break
+            case 31:
+                if (!field("username").activeFocus || !form.item.fieldError("username")) {
+                    fail("authentication accepted an empty username"); return
+                }
+                field("username").text = "private-user"
+                form.item.dispatchAction("save")
+                stage = 32
+                break
+            case 32:
+                if (!field("password").activeFocus || !form.item.fieldError("password")) {
+                    fail("authentication accepted an empty password"); return
+                }
+                field("authentication").checked = false
+                field("authentication").toggled()
+                if (field("username").visible || field("password").visible) {
+                    fail("disabled authentication exposed credentials"); return
+                }
+                form.item.dispatchAction("save")
+                stage = 4
                 break
             case 4:
                 if (!form.item.info.error) return

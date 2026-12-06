@@ -9,6 +9,7 @@ import (
 	"runix/internal/networksettings"
 	"runix/internal/notifications"
 	"runix/internal/preferences"
+	"runix/internal/secretstorage"
 	"runix/internal/translation"
 )
 
@@ -27,17 +28,23 @@ func isolatedClient() *http.Client {
 func offlineService(t *testing.T) (*translation.Service, func()) {
 	t.Helper()
 	store := preferences.New(t.TempDir())
-	manager, err := networksettings.New(store)
+	secrets, err := secretstorage.New(store)
 	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := networksettings.New(store, secrets)
+	if err != nil {
+		secrets.Close()
 		t.Fatal(err)
 	}
 	manager.Client().Transport = isolatedClient().Transport
 	service, err := translation.NewService(store, manager)
 	if err != nil {
 		manager.Close()
+		secrets.Close()
 		t.Fatal(err)
 	}
-	return service, func() { service.Close(); manager.Close() }
+	return service, func() { service.Close(); manager.Close(); secrets.Close() }
 }
 
 type AdapterSuite struct{ suite.Suite }

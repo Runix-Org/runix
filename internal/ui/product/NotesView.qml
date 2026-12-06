@@ -413,7 +413,9 @@ Item {
                 item.textChanged.connect(function() {
                     if (!root.applying && root.editorMode) root.request("edit", {text: item.text})
                 })
-                item.linkActivated.connect(url => Qt.openUrlExternally(url))
+                item.linkActivated.connect(url => defaultBrowserState.setData(
+                    defaultBrowserState.index(0, 0),
+                    JSON.stringify({action: "open-url", url: url}), Qt.UserRole + 2))
                 root.update(root.info)
             }
         }
@@ -485,7 +487,9 @@ Item {
                     item.text = Qt.binding(() => root.trashMode ? root.info.trashDetail || "" : root.info.detail || "")
                     item.ownerID = Qt.binding(() => root.trashMode
                         ? root.info.trashSelected || "" : root.info.selected || "")
-                    item.linkActivated.connect(url => Qt.openUrlExternally(url))
+                    item.linkActivated.connect(url => defaultBrowserState.setData(
+                        defaultBrowserState.index(0, 0),
+                        JSON.stringify({action: "open-url", url: url}), Qt.UserRole + 2))
                 }
             }
         }

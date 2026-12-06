@@ -15,6 +15,7 @@ import (
 	"runix/internal/datadb"
 	"runix/internal/networksettings"
 	"runix/internal/preferences"
+	"runix/internal/secretstorage"
 )
 
 type corpusCase struct {
@@ -66,7 +67,13 @@ func TestLiveAdmission(t *testing.T) {
 				t.Error(closeErr)
 			}
 		}()
-		manager, managerErr := networksettings.New(preferences.NewDatabase(data))
+		store := preferences.NewDatabase(data)
+		secrets, managerErr := secretstorage.New(store)
+		if managerErr != nil {
+			t.Fatal("create isolated secret storage")
+		}
+		defer secrets.Close()
+		manager, managerErr := networksettings.New(store, secrets)
 		if managerErr != nil {
 			t.Fatal("create isolated network settings")
 		}

@@ -149,7 +149,8 @@ Item {
             Qt.callLater(debug.registerShortcutControls)
             Qt.callLater(debug.registerLicenseControls)
 	        Qt.callLater(debug.registerStorageSettingsControls)
-        }
+	        Qt.callLater(debug.registerSecretStorageControls)
+	    }
         function onCurrentScreenChanged() { Qt.callLater(debug.registerLicenseControls) }
         function onActionContextKeyChanged() {
             Qt.callLater(debug.registerFooterControls)
@@ -182,6 +183,11 @@ Item {
         const browser = register("settings-default-browser", "combobox", "Default browser", ["focus"])
         browser.readValue = function() { return control("settings-default-browser").displayText }
     }
+    function registerSecretStorageControls() {
+		if (settingsWindow.page !== "general" || !control("settings-secret-storage")) return
+		const choice = register("settings-secret-storage", "combobox", "Secret storage", ["focus"])
+		choice.readValue = function() { return control("settings-secret-storage").displayText }
+	}
     function registerCalculatorControls() {
         if (!control("settings-calculator-interval")) return
         const interval = register("settings-calculator-interval", "combobox", "Automatic rate updates", ["focus"])
@@ -193,8 +199,9 @@ Item {
         if (!control("settings-network-panel")) return
         const mode = register("network-proxy-mode", "combobox", "Proxy", ["focus"])
         mode.readValue = function() { return control("network-proxy-mode").displayText }
-        for (const [id, label] of [["network-proxy-protocol", "Proxy protocol"], ["network-proxy-host", "Proxy host"],
-                                   ["network-proxy-port", "Proxy port"]])
+        semanticDebug.registerControl("network-proxy-protocol", control("network-proxy-protocol"),
+                                      "combobox", "Proxy protocol", ["focus"], null, true, settingsWindow)
+        for (const [id, label] of [["network-proxy-host", "Proxy host"], ["network-proxy-port", "Proxy port"]])
             semanticDebug.registerControl(id, control(id), "textbox", label,
                                           ["focus", "replace", "select"], null, true, settingsWindow)
         semanticDebug.registerControl("network-proxy-username", control("network-proxy-username"),
@@ -202,8 +209,7 @@ Item {
         semanticDebug.registerControl("network-proxy-password", control("network-proxy-password"),
                                       "textbox", "Proxy password", ["focus"], null, true, settingsWindow)
         register("network-proxy-configure", "button", "Configure proxy", ["focus"])
-        register("network-proxy-clear-password", "checkbox", "Remove saved credentials", ["focus"])
-        register("network-proxy-guidance", "text", "Secret storage guidance", ["focus"])
+        register("network-proxy-authentication", "checkbox", "Use username and password", ["focus"])
         register("network-proxy-status", "text", "Proxy status", ["focus"])
     }
     function registerTranslatorControls() {
@@ -267,8 +273,7 @@ Item {
             if (!networkChanges.target.item) {
 				for (const name of ["network-proxy-mode", "network-proxy-protocol", "network-proxy-host",
 				                    "network-proxy-port", "network-proxy-username", "network-proxy-password",
-				                    "network-proxy-configure", "network-proxy-cancel", "network-proxy-clear-password",
-				                    "network-proxy-guidance", "network-proxy-status"])
+				                    "network-proxy-configure", "network-proxy-authentication", "network-proxy-status"])
 					delete semanticDebug.controls[name]
             }
         }
@@ -443,6 +448,9 @@ Item {
 					warning: value.warning, error_present: !!value.error,
 					field_errors: value.field_errors || ({}),
 					saved: value.saved, connection_checked: value.connection_checked,
+					secret_storage: {mode: value.secret_mode, requested_mode: value.secret_requested_mode,
+						pending: !!value.secret_busy, error_present: !!value.secret_error,
+						warning: value.secret_warning || ""},
 					editor_open: network.inspection.editor_open, dirty: network.inspection.dirty,
 					activate: network.inspection.activate}
 			}
@@ -527,7 +535,8 @@ Item {
                         notes: {retention_days: window.notesInfo.retentionDays,
                             ready: !!window.notesInfo.retentionReady, busy: !!window.notesInfo.retentionBusy,
                             error: window.notesInfo.retentionError || ""},
-	                        storage: settingsWindow.storageInfo,
+	                        storage: settingsWindow.page === "storage"
+	                            ? settingsWindow.storageInfo : {busy: false},
 	                        data_editing_paused: settingsWindow.dataEditingPaused,
 	                        data_editors_busy: settingsWindow.dataEditorsBusy,
                         translator: translator && translator.inspect ? translator.inspect() : null,
@@ -605,7 +614,7 @@ Item {
             return {result: {classification: "semantic", target: request.target, action: request.action}}
         }
         registerShortcutControls()
-        register("shortcut-autostart", "checkbox", "Start at login", ["focus"])
+		Qt.callLater(registerSecretStorageControls)
         const contentLanguage = register("settings-content-language", "combobox", "Content language", ["focus"])
         contentLanguage.readValue = function() { return control("settings-content-language").displayText }
         register("settings-search", "textbox", "Search settings", ["focus", "replace", "select"])

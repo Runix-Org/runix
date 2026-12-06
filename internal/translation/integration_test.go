@@ -230,9 +230,7 @@ func (s *integrationSuite) TestDirectAdapterBypassesEnvironmentAndCommittedProxy
 	defer proxy.Close()
 	s.T().Setenv("HTTPS_PROXY", proxy.URL)
 	s.T().Setenv("https_proxy", proxy.URL)
-	manager, err := networksettings.New(networkPreferences(s.T()))
-	s.Require().NoError(err)
-	defer manager.Close()
+	manager := testNetworkManager(s.T(), networkPreferences(s.T()))
 	s.Require().NoError(manager.Save(s.T().Context(),
 		networksettings.Config{Mode: "custom", URL: proxy.URL}, "", false))
 
@@ -247,7 +245,7 @@ func (s *integrationSuite) TestDirectAdapterBypassesEnvironmentAndCommittedProxy
 		cleanup()
 		origin.Close()
 	}()
-	_, err = adapter.translate(s.T().Context(), "en", "ru", "text")
+	_, err := adapter.translate(s.T().Context(), "en", "ru", "text")
 	s.Require().NoError(err)
 	s.Equal(int64(1), originRequests.Load())
 	s.Zero(proxyRequests.Load())
@@ -280,9 +278,7 @@ func (s *integrationSuite) TestManagerCommittedProxyAndDirectUpdateRemainObserva
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer proxy.Close()
-	manager, err := networksettings.New(networkPreferences(s.T()))
-	s.Require().NoError(err)
-	defer manager.Close()
+	manager := testNetworkManager(s.T(), networkPreferences(s.T()))
 	s.Require().NoError(manager.Save(s.T().Context(),
 		networksettings.Config{Mode: "custom", URL: proxy.URL}, "", false))
 	request, err := http.NewRequestWithContext(s.T().Context(), http.MethodGet, "http://target.invalid/path", nil)

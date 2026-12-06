@@ -114,7 +114,8 @@ ApplicationWindow {
     onNativePopupActiveChanged: if (!nativePopupActive) Qt.callLater(owner.restoreConfirmationFocus)
 	readonly property bool dataEditingPaused: !!owner.dataEditingPaused
 	readonly property var storageInfo: currentPanel && currentPanel.info ? currentPanel.info : ({})
-	readonly property bool dataEditorsBusy: !!focusedEditState && !!focusedEditState.pending
+    readonly property bool dataEditorsBusy: !!focusedEditState && !!focusedEditState.pending
+	    || !!generalPage.secretInfo.secret_busy
 	    || page !== "storage" && !!currentPanel && (!!currentPanel.dirty
 	        || !!currentPanel.info && !!currentPanel.info.busy || !!currentPanel.mutationBusy)
 	readonly property var currentPanel: page === "appearance" ? appearanceSettings.item
@@ -515,7 +516,7 @@ ApplicationWindow {
         const names = {login: "shortcut-autostart", "launcher-layout": "settings-window-reset",
             "content-language": "settings-content-language",
             "formatting-locale": "settings-formatting-locale",
-            "reset-search-ranking": "settings-ranking-reset",
+	        "secret-storage": "settings-secret-storage",
             "interface-scale": "settings-interface-scale", "toggle-shortcut": "shortcut-record",
             "tray-icon-color": "settings-tray-icon-color",
             "command-notifications-history": "shortcut-record", "command-translate": "shortcut-record",
@@ -581,6 +582,7 @@ ApplicationWindow {
     onVisibleChanged: {
         owner.updateConfirmationAvailability()
         owner.updateNotificationVisibility()
+        if (visible && typeof owner.secretStorageForeground === "function") owner.secretStorageForeground()
         if (!visible) {
             owner.shortcutRequest("cancel")
             pendingNavigation = null
@@ -793,6 +795,12 @@ ApplicationWindow {
                 ScrollView {
                     id: generalPage
                     property var languageInfo: ({committed: "en", effective: "en"})
+	                    readonly property var secretInfo: networkSettings.item
+	                        ? networkSettings.item.info : ({secret_mode: "system", secret_busy: false,
+	                            secret_error: "", secret_warning: ""})
+	                    function sendSecretCommand(value) {
+	                        if (networkSettings.item) networkSettings.item.send(value)
+	                    }
                     property var languageChoices: []
                     property var formattingInfo: ({committed: "system", effective: "system"})
                     property var formattingChoices: []
@@ -894,6 +902,12 @@ ApplicationWindow {
                             onLoaded: {
                                 item.contentComponent = loginRow
                             }
+                        }
+                        Loader {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
+                            Layout.minimumWidth: 0
+                            sourceComponent: secretStorageSection
                         }
                         Loader {
                             Layout.fillWidth: true
@@ -1110,6 +1124,108 @@ ApplicationWindow {
                                 })
                                 item.toggled.connect(function() {
                                     owner.shortcutRequest(item.checked ? "autostart-on" : "autostart-off")
+                                })
+                            }
+                        }
+                    }
+                    Component {
+                        id: secretStorageSection
+                        Loader {
+                            sourceComponent: runixSettingsSectionComponent
+	                        onLoaded: { item.contentComponent = secretStorageRows }
+                        }
+                    }
+                    Component {
+                        id: secretStorageRows
+                        ColumnLayout {
+                            spacing: 0
+                            Loader { Layout.fillWidth: true; Layout.minimumWidth: 0; sourceComponent: secretStorageRow }
+                        }
+                    }
+                    Component {
+                        id: secretStorageRow
+                        Loader {
+                            sourceComponent: runixSettingsRowComponent
+                            onLoaded: {
+	                                item.label = "Secret storage"
+                                item.anchorId = "secret-storage"
+                                item.pending = Qt.binding(function() { return !!generalPage.secretInfo.secret_busy })
+                                item.errorText = Qt.binding(function() { return generalPage.secretInfo.secret_error || "" })
+                                item.editorComponent = secretStorageEditor
+                                item.revealRequested.connect(generalPage.reveal)
+                            }
+                        }
+                    }
+                    Component {
+                        id: secretStorageEditor
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: runixControlStyle.spacing
+                            Loader {
+                                objectName: "settings-secret-storage"
+                                Layout.fillWidth: true
+                                sourceComponent: runixComboBoxComponent
+                                onLoaded: {
+                                    item.Accessible.name = "Secret storage"
+                                    item.model = ["System keyring", "Local database"]
+                                    item.currentIndex = Qt.binding(function() {
+                                        const mode = generalPage.secretInfo.secret_busy
+                                            ? generalPage.secretInfo.secret_requested_mode
+                                            : generalPage.secretInfo.secret_mode
+                                        return mode === "local" ? 1 : 0
+                                    })
+                                    item.enabled = Qt.binding(function() {
+	                                        return !generalPage.secretInfo.secret_busy && !generalPage.secretInfo.busy
+	                                    })
+                                    item.activated.connect(function(index) {
+                                        generalPage.sendSecretCommand({action: "secret-mode",
+                                            config: {mode: index === 1 ? "local" : "system"}})
+                                    })
+                                    item.Accessible.description = "System keyring: Store secrets outside the runix database using your system keyring. Local database: Store secrets in the runix database alongside your settings."
+                                }
+                            }
+	                            Label {
+	                                Layout.fillWidth: true
+	                                text: generalPage.secretInfo.secret_mode === "local"
+	                                    ? "Store secrets in the runix database alongside your settings."
+	                                    : "Store secrets outside the runix database using your system keyring."
+	                                color: runixControlStyle.secondary
+	                                wrapMode: Text.Wrap
+	                            }
+                            Label {
+                                objectName: "settings-secret-storage-local-warning"
+                                Layout.fillWidth: true
+                                visible: generalPage.secretInfo.secret_mode === "local"
+                                text: "Secrets are not encrypted and are included in database backups."
+                                color: runixControlStyle.error
+                                wrapMode: Text.Wrap
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: generalPage.secretInfo.secret_warning.length > 0
+                                text: generalPage.secretInfo.secret_warning
+                                color: runixControlStyle.secondary
+                                wrapMode: Text.Wrap
+                            }
+                            Loader {
+                                Layout.fillWidth: true
+                                active: generalPage.secretInfo.secret_mode === "system"
+                                    && !!generalPage.secretInfo.secret_error
+                                sourceComponent: unlockKeyringButton
+                            }
+                        }
+                    }
+                    Component {
+                        id: unlockKeyringButton
+                        Loader {
+                            sourceComponent: runixButtonComponent
+                            onLoaded: {
+                                item.text = "Unlock keyring"
+	                                item.enabled = Qt.binding(function() {
+	                                    return !generalPage.secretInfo.secret_busy && !generalPage.secretInfo.busy
+	                                })
+                                item.clicked.connect(function() {
+                                    generalPage.sendSecretCommand({action: "unlock"})
                                 })
                             }
                         }

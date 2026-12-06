@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"runix/internal/networksettings"
 	"runix/internal/preferences"
 )
 
@@ -15,9 +14,7 @@ func (s *bingAdapterSuite) TestLiveAuthorizedService() {
 		s.T().Skip("set RUNIX_TRANSLATION_LIVE=microsoft to send synthetic Bing translations")
 	}
 	store := preferences.New(s.T().TempDir())
-	manager, err := networksettings.New(store)
-	s.Require().NoError(err)
-	defer manager.Close()
+	manager := testNetworkManager(s.T(), store)
 	service, err := NewService(store, manager)
 	s.Require().NoError(err)
 	defer service.Close()
@@ -55,15 +52,13 @@ func (s *bingAdapterSuite) TestLiveSessionComparison() {
 		s.T().Skip("set RUNIX_TRANSLATION_COMPARISON_LIVE=yandex-microsoft to send one synthetic comparison")
 	}
 	store := preferences.New(s.T().TempDir())
-	manager, err := networksettings.New(store)
-	s.Require().NoError(err)
+	manager := testNetworkManager(s.T(), store)
 	service, err := NewService(store, manager)
 	s.Require().NoError(err)
 	session := NewSession(service)
 	s.T().Cleanup(func() {
 		session.Close()
 		service.Close()
-		manager.Close()
 	})
 	snapshot := service.Snapshot()
 	s.Require().NoError(service.SetCloudEnabled(snapshot.Revision, true))

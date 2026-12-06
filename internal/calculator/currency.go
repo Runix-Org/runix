@@ -53,8 +53,11 @@ type CurrencyOptions struct {
 	OnChange    func()
 	OnError     func(error) // Automatic refresh failures only.
 	OnOperation func(CurrencyOperation)
-	sources     func() ([]RateSource, error)
-	commit      func(context.Context, []RateDownload) ([]RateCommit, error)
+	// BeforeRefresh waits for required credentials before the bounded transfer starts.
+	// It must observe cancellation and must not open background dialogs.
+	BeforeRefresh func(context.Context) error
+	sources       func() ([]RateSource, error)
+	commit        func(context.Context, []RateDownload) ([]RateCommit, error)
 }
 
 // CurrencyOperation describes a manual refresh lifecycle event. Stages are preparing,
@@ -117,6 +120,7 @@ type CurrencyService struct {
 	onChange      func()
 	onError       func(error)
 	onOperation   func(CurrencyOperation)
+	beforeRefresh func(context.Context) error
 	sources       func() ([]RateSource, error)
 	commit        func(context.Context, []RateDownload) ([]RateCommit, error)
 	mu            sync.Mutex
@@ -170,7 +174,8 @@ func NewCurrencyService(
 		runtime: runtime, policyStore: policyStore, metadataStore: metadataStore,
 		client: options.Client, now: options.Now, after: options.After,
 		onCommit: options.OnCommit, onChange: options.OnChange, onOperation: options.OnOperation,
-		sources: sources, commit: commit,
+		beforeRefresh: options.BeforeRefresh,
+		sources:       sources, commit: commit,
 		onError:  options.OnError,
 		metadata: make(map[int]currencyMetadata), sourceErrors: make(map[int]string), sourcePending: make(map[int]bool),
 	}
@@ -344,19 +349,16 @@ func (s *CurrencyService) refresh(parent context.Context, manual bool) (retErr e
 	if err := parent.Err(); err != nil {
 		return err
 	}
-	timeoutCtx, timeoutCancel := context.WithTimeout(parent, currencyAttemptLimit)
-	ctx, cancel := context.WithCancel(timeoutCtx)
+	ctx, cancel := context.WithCancel(parent)
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		cancel()
-		timeoutCancel()
 		return errors.New("currency service is closed")
 	}
 	if s.pending || s.finishing {
 		s.mu.Unlock()
 		cancel()
-		timeoutCancel()
 		return errors.New("currency update is already running")
 	}
 	s.pending = true
@@ -377,7 +379,6 @@ func (s *CurrencyService) refresh(parent context.Context, manual bool) (retErr e
 	s.notifyChange()
 	defer func() {
 		cancel()
-		timeoutCancel()
 		s.mu.Lock()
 		cancelled, shutdown, committed := s.manualCancel, s.shutdown, s.committed
 		if cancelled || shutdown {
@@ -406,6 +407,13 @@ func (s *CurrencyService) refresh(parent context.Context, manual bool) (retErr e
 		s.notifyChange()
 		s.wg.Done()
 	}()
+	if s.beforeRefresh != nil {
+		if err := s.beforeRefresh(ctx); err != nil {
+			return s.setError(err)
+		}
+	}
+	ctx, timeoutCancel := context.WithTimeout(ctx, currencyAttemptLimit)
+	defer timeoutCancel()
 	attempt := s.now().UTC()
 	s.mu.Lock()
 	metadata := cloneCurrencyMetadata(s.metadata)

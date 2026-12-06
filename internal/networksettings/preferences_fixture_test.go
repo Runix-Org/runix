@@ -28,3 +28,16 @@ type failingValues struct{ preferences.Values }
 func (f failingValues) Update(func(map[string]json.RawMessage) error) error {
 	return errors.New("fixture settings write failure")
 }
+
+type failNextValues struct {
+	preferences.Values
+	failNext bool
+}
+
+func (f *failNextValues) Update(change func(map[string]json.RawMessage) error) error {
+	if f.failNext {
+		f.failNext = false
+		return errors.New("fixture settings write failure")
+	}
+	return f.Values.Update(change)
+}

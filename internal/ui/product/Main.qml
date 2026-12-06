@@ -936,7 +936,20 @@ ApplicationWindow {
         Qt.callLater(window.applySettingsRoute)
         Qt.callLater(window.restoreConfirmationFocus)
     }
+    function secretStorageForeground() {
+        const bridge = secretStorageCommands.itemAt(0)
+        if (bridge) bridge.send()
+    }
+    Repeater {
+        id: secretStorageCommands
+        model: networkSettingsState
+        delegate: Item {
+            function send() { model.command = JSON.stringify({action: "foreground"}) }
+            Component.onCompleted: if (window.visible || window.settingsOpen) send()
+        }
+    }
     onVisibleChanged: {
+        if (visible) secretStorageForeground()
         if (!visible) {
             if (notesPanel.item) notesPanel.item.request("hide")
             const entries = screenStack.slice()

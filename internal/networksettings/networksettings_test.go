@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/secretstorage"
 )
 
 type settingsSuite struct{ suite.Suite }
@@ -34,6 +35,68 @@ func (s *settingsSuite) TestNewDirectClientFailsClosedWithoutStandardTransport()
 }
 
 func TestNetworkSettingsSuite(t *testing.T) { suite.Run(t, new(settingsSuite)) }
+
+func (s *settingsSuite) TestLocalSecretSaveReplaceFailureAndClearAreAtomic() {
+	base := testPreferences(s.T())
+	mode, err := json.Marshal(secretstorage.Local)
+	s.Require().NoError(err)
+	s.Require().NoError(base.Update(func(values map[string]json.RawMessage) error {
+		values["secret_storage_mode"] = mode
+		return nil
+	}))
+	store := &failNextValues{Values: base}
+	secrets, err := secretstorage.New(store)
+	s.Require().NoError(err)
+	manager, err := New(store, secrets)
+	s.Require().NoError(err)
+	defer secrets.Close()
+	defer manager.Close()
+	config := Config{Mode: "custom", URL: "http://proxy.example:8080", Username: "alice"}
+	const first = "first-private-password"
+	const replacement = "replacement-private-password"
+	s.Require().NoError(manager.Save(s.T().Context(), config, first, false))
+	values, err := store.Read()
+	s.Require().NoError(err)
+	var firstID string
+	s.Require().NoError(json.Unmarshal(values[secretRefKey], &firstID))
+	var localSecrets map[string]string
+	s.Require().NoError(json.Unmarshal(values["secret_values"], &localSecrets))
+	s.Equal(first, localSecrets[firstID])
+	s.NotContains(string(values[preferenceKey]), first)
+
+	store.failNext = true
+	s.Error(manager.Save(s.T().Context(), config, replacement, false))
+	values, err = store.Read()
+	s.Require().NoError(err)
+	var afterFailureID string
+	s.Require().NoError(json.Unmarshal(values[secretRefKey], &afterFailureID))
+	s.Equal(firstID, afterFailureID)
+	s.Require().NoError(json.Unmarshal(values["secret_values"], &localSecrets))
+	s.Equal(first, localSecrets[firstID])
+	s.NotContains(string(values[preferenceKey]), replacement)
+	direct := Config{Mode: "direct"}
+	store.failNext = true
+	s.Error(manager.Save(s.T().Context(), direct, "", true))
+	values, err = store.Read()
+	s.Require().NoError(err)
+	var afterClearFailureID string
+	s.Require().NoError(json.Unmarshal(values[secretRefKey], &afterClearFailureID))
+	s.Equal(firstID, afterClearFailureID)
+	s.Require().NoError(json.Unmarshal(values["secret_values"], &localSecrets))
+	s.Equal(first, localSecrets[firstID])
+	var retained Config
+	s.Require().NoError(json.Unmarshal(values[preferenceKey], &retained))
+	s.Equal(config, retained)
+
+	s.Require().NoError(manager.Save(s.T().Context(), direct, "", true))
+
+	values, err = store.Read()
+	s.Require().NoError(err)
+	s.NotContains(values, secretRefKey)
+	s.NotContains(values, "secret_values")
+	s.NotContains(values, "secret_records")
+}
+
 func (s *settingsSuite) TestNewDirectClientBypassesCommittedProxy() {
 	proxyMethods := make(chan string, 2)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -330,7 +393,7 @@ func (s *settingsSuite) TestProxyURLValidationRejectsQueryAndUserinfo() {
 	s.True(bypass("127.0.0.1"))
 }
 
-func (s *settingsSuite) TestLockedStorageRejectsCachedCredentials() {
+func (s *settingsSuite) TestCachedCredentialsRemainUsableWhenStorageRelocks() {
 	seen := make(chan string, 2)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen <- r.Header.Get("Proxy-Authorization")
@@ -348,14 +411,8 @@ func (s *settingsSuite) TestLockedStorageRejectsCachedCredentials() {
 	secrets.mu.Lock()
 	secrets.locked = true
 	secrets.mu.Unlock()
-	_, err = proxyRequest(s, m.Client(), "http://target.invalid")
-	s.Require().Error(err)
-	s.Empty(seen, "locked storage must not send cached credentials")
-	secrets.mu.Lock()
-	secrets.locked = false
-	secrets.mu.Unlock()
 	doRequest(s, m.Client())
-	s.NotEmpty(<-seen)
+	s.NotEmpty(<-seen, "a previously cached credential remains usable after relock")
 }
 
 func (s *settingsSuite) TestMissingOrMismatchedReferenceCannotReuseCredentials() {

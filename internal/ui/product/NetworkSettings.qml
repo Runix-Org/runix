@@ -15,7 +15,9 @@ ScrollView {
     property bool activateOnSave: false
     property bool applyingSnapshot: false
     property bool submitted: false
-    property bool clearPassword: false
+    property bool authentication: false
+    readonly property bool clearPassword: !authentication && (info.has_password || !!info.config.username)
+    readonly property var protocols: ["http", "https", "socks5", "socks5h"]
     property var touched: ({})
     property var openingBaseline: null
     property int observedSaved: 0
@@ -26,28 +28,33 @@ ScrollView {
     property Item modeControl: null
     property Item configureControl: null
     property Item actionFocusControl: editorOpen ? protocolField.item : configureControl || modeControl
-    readonly property bool dirty: editorOpen && openingBaseline !== null && (protocolField.item && protocolField.item.text !== openingBaseline.protocol
+    readonly property bool dirty: editorOpen && openingBaseline !== null && (endpointDraft().protocol !== openingBaseline.protocol
         || hostField.item && hostField.item.text !== openingBaseline.host
         || portField.item && portField.item.text !== openingBaseline.port
         || usernameField.item && usernameField.item.text !== openingBaseline.username
-        || passwordField.item && passwordField.item.text.length > 0 || clearPassword)
-    readonly property bool canSubmit: editorOpen && dirty && !info.busy
+        || passwordField.item && passwordField.item.text.length > 0 || authentication !== openingBaseline.authentication)
+    readonly property bool canSubmit: editorOpen && dirty && !info.busy && !info.secret_busy
         && (info.has_profile || ((endpointDraft().protocol || "").length > 0
             && (endpointDraft().host || "").length > 0))
         && Object.keys(info.field_errors || ({})).length === 0
-    readonly property string actionRevision: JSON.stringify([info.revision, editRevision, editorOpen, info.busy])
+    readonly property string actionRevision: JSON.stringify([info.revision, editRevision, editorOpen,
+	    info.busy, info.secret_busy])
     readonly property string operationMessage: info.busy ? "Checking or saving proxy settings…"
-        : (editorOpen ? editorError : info.error).length > 0 ? (editorOpen ? editorError : info.error)
-        : savedFeedback ? info.connection_checked
-            ? "Proxy profile saved. Server connection checked; forwarding and login were not tested."
-            : "Proxy profile saved." : ""
+	    : info.secret_busy ? "Checking secret storage…"
+	    : (editorOpen ? editorError : info.error || info.secret_error || "").length > 0
+	        ? (editorOpen ? editorError : info.error || info.secret_error)
+	        : savedFeedback ? info.connection_checked
+	            ? "Proxy profile saved. Server connection checked; forwarding and login were not tested."
+	            : "Proxy profile saved." : editorOpen ? info.test_result || "" : ""
     signal editorOpening()
     readonly property var inspection: ({editor_open: editorOpen, dirty: dirty,
         activate: activateOnSave, field_errors: info.field_errors || ({})})
     readonly property var contextActions: editorOpen ? [
-        {id: "save", label: "Submit", role: "primary", enabled: canSubmit, busy: info.busy}
-    ] : [{id: "check", label: "Check secret storage", enabled: !info.busy, busy: false}]
-
+	    {id: "save", label: "Submit", role: "primary", enabled: canSubmit, busy: info.busy},
+	    {id: "test-connection", label: "Test connection", enabled: !info.busy && !info.secret_busy
+	        && !!endpointDraft().host, busy: info.busy}
+	] : [{id: "check", label: "Check secret storage", enabled: !info.secret_busy && !info.busy,
+	    busy: !!info.secret_busy || !!info.busy}]
     function send(payload) {
         const owner = commands.itemAt(0)
         if (owner) owner.send(payload)
@@ -69,7 +76,6 @@ ScrollView {
             editorOpen = false
             activateOnSave = false
             openingBaseline = null
-            clearPassword = false
             clearFieldErrors()
             if (passwordField.item) passwordField.item.clear()
         } else if (!info.busy && info.error.length) Qt.callLater(function() {
@@ -90,7 +96,7 @@ ScrollView {
         }
     }
     function openEditor(activate) {
-        if (info.busy || !interactionActive || editorOpen) return false
+        if (info.busy || info.secret_busy || !interactionActive || editorOpen) return false
         editorOpening()
         activateOnSave = !!activate
         editorOpen = true
@@ -98,25 +104,25 @@ ScrollView {
         editorError = ""
         clearFieldErrors()
         applyingSnapshot = true
-        if (protocolField.item) protocolField.item.text = info.endpoint.protocol || "http"
+        if (protocolField.item) protocolField.item.currentIndex = Math.max(0, protocols.indexOf(info.endpoint.protocol || "http"))
         if (hostField.item) hostField.item.text = info.endpoint.host || ""
         if (portField.item) portField.item.text = info.endpoint.port || ""
+        authentication = !!info.config.username
         if (usernameField.item) usernameField.item.text = info.config.username || ""
         if (passwordField.item) passwordField.item.clear()
         applyingSnapshot = false
-        openingBaseline = {protocol: protocolField.item ? protocolField.item.text : "http",
+        openingBaseline = {protocol: endpointDraft().protocol,
             host: hostField.item ? hostField.item.text : "", port: portField.item ? portField.item.text : "",
-            username: usernameField.item ? usernameField.item.text : ""}
-        clearPassword = false
+            username: usernameField.item ? usernameField.item.text : "", authentication: authentication}
         editRevision++
+        fieldsChanged("authentication")
         Qt.callLater(function() { if (root.editorOpen) root.focusFirst() })
         return true
     }
     function closeEditor() {
-        if (info.busy) return false
+        if (info.busy || info.secret_busy) return false
         editorOpen = false
         activateOnSave = false
-        clearPassword = false
         openingBaseline = null
         editorError = ""
         if (passwordField.item) passwordField.item.clear()
@@ -125,22 +131,23 @@ ScrollView {
         return true
     }
     function discardDraft() { closeEditor() }
-    function draftUsername() { return clearPassword ? "" : usernameField.item ? usernameField.item.text : "" }
+    function draftUsername() { return authentication && usernameField.item ? usernameField.item.text : "" }
+    function draftPassword() { return authentication && passwordField.item ? passwordField.item.text : "" }
     function endpointDraft() {
-        return {protocol: protocolField.item ? protocolField.item.text : "",
+        return {protocol: protocolField.item ? protocols[protocolField.item.currentIndex] || "http" : "http",
             host: hostField.item ? hostField.item.text : "", port: portField.item ? portField.item.text : ""}
     }
     function fieldsChanged(field) {
-        if (applyingSnapshot || info.busy) return
-        if (field === "password" && passwordField.item && passwordField.item.text.length) clearPassword = false
+        if (applyingSnapshot || info.busy || info.secret_busy) return
+        editorError = ""
         savedFeedback = false
         editRevision++
         touched = Object.assign({}, touched, {[field]: true})
         send({action: "validate", revision: info.revision, endpoint: endpointDraft(),
-            username: draftUsername(), password: passwordField.item ? passwordField.item.text : "", clear_password: clearPassword})
+            username: draftUsername(), password: draftPassword(), authentication: authentication, clear_password: clearPassword})
     }
     function chooseMode(index) {
-        if (info.busy) return
+        if (info.busy || info.secret_busy) return
         const modes = ["system", "direct", "custom"]
         const mode = modes[index]
         if (!mode || mode === info.config.mode) return
@@ -152,13 +159,13 @@ ScrollView {
         send({action: "mode", revision: info.revision, config: {mode: mode}})
     }
     function dispatchAction(id) {
-        if (!interactionActive || info.busy) return false
-        if (id === "check" && !editorOpen) { send({action: "check", revision: info.revision}); return true }
-        if (id !== "save" || !editorOpen) return false
+        if (!interactionActive || info.busy || info.secret_busy) return false
+        if (id === "check" && !editorOpen) { send({action: "unlock"}); return true }
+        if ((id !== "save" && id !== "test-connection") || !editorOpen) return false
         submitted = true
         editorError = ""
-        send({action: "save", revision: info.revision, endpoint: endpointDraft(),
-            username: draftUsername(), password: passwordField.item ? passwordField.item.text : "",
+        send({action: id === "save" ? "save" : "test-connection", revision: info.revision, endpoint: endpointDraft(),
+            username: draftUsername(), password: draftPassword(), authentication: authentication,
             clear_password: clearPassword, activate: activateOnSave})
         return true
     }
@@ -229,11 +236,6 @@ ScrollView {
             visible: root.editorOpen
             Layout.fillWidth: true; Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth; Layout.minimumWidth: 0
             spacing: runixControlStyle.formRowSpacing
-            Label {
-                Layout.fillWidth: true
-                text: "Save checks the proxy server connection for up to 3 seconds. HTTPS checks its certificate. Forwarding and login are not tested."
-                color: runixControlStyle.secondary; wrapMode: Text.Wrap
-            }
             component FieldRow: GridLayout {
                 id: row
                 required property string label
@@ -266,19 +268,30 @@ ScrollView {
                         objectName: row.name
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        sourceComponent: runixTextFieldComponent
+                        sourceComponent: row.key === "protocol" ? runixComboBoxComponent
+                            : row.key === "authentication" ? runixCheckBoxComponent : runixTextFieldComponent
                         onLoaded: {
                             row.fieldRef.item = item
-                            root.prepare(item, row.label)
-                            if (row.key === "password") item.echoMode = TextInput.Password
-                            if (row.key === "port") item.inputMethodHints = Qt.ImhDigitsOnly
-                            item.placeholderText = row.placeholder
-                            item.enabled = Qt.binding(function() { return !root.info.busy
-                                && (row.key !== "username" && row.key !== "password"
-                                    || root.info.auth_available && !root.clearPassword) })
-                            item.errorText = Qt.binding(function() { return root.fieldError(row.key) })
+                            root.prepare(item, row.key === "authentication" ? "Use username and password" : row.label)
+                            if (row.key === "protocol") {
+                                item.model = ["HTTP", "HTTPS", "SOCKS5", "SOCKS5H"]
+                                item.activated.connect(function() { root.fieldsChanged(row.key) })
+                            } else if (row.key === "authentication") {
+                                item.text = "Use username and password"
+                                item.checked = Qt.binding(function() { return root.authentication })
+                                item.toggled.connect(function() {
+                                    root.authentication = item.checked
+                                    if (!item.checked && passwordField.item) passwordField.item.clear()
+                                    root.fieldsChanged("authentication")
+                                })
+                            } else {
+                                if (row.key === "password") item.echoMode = TextInput.Password
+                                if (row.key === "port") item.inputMethodHints = Qt.ImhDigitsOnly
+                                item.placeholderText = Qt.binding(function() { return row.placeholder })
+                                item.errorText = Qt.binding(function() { return root.fieldError(row.key) })
+                                item.textChanged.connect(function() { root.fieldsChanged(row.key) })
+                            }
                             item.Accessible.description = Qt.binding(function() { return root.fieldError(row.key) })
-                            item.textChanged.connect(function() { root.fieldsChanged(row.key) })
                         }
                     }
                     Label {
@@ -292,50 +305,42 @@ ScrollView {
                             if (fieldLoader.item && fieldLoader.item.activeFocus && visible) root.reveal(fieldLoader.item)
                         }
                     }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: row.key === "password" && root.authentication
+                        text: root.info.has_password && root.info.config.username === root.draftUsername()
+                            && JSON.stringify(root.info.endpoint) === JSON.stringify(root.endpointDraft())
+                            && (!passwordField.item || !passwordField.item.text.length)
+                            ? "Your password is stored in your " + (root.info.secret_mode === "local"
+                                ? "runix database." : "system keyring.")
+                            : "Your password will be stored in your " + (root.info.secret_mode === "local"
+                                ? "runix database." : "system keyring.")
+                        color: runixControlStyle.secondary
+                        wrapMode: Text.Wrap
+                    }
                 }
             }
             FieldRow { label: "Protocol"; name: "network-proxy-protocol"; key: "protocol"; placeholder: "http"; fieldRef: protocolField }
             FieldRow { label: "Host"; name: "network-proxy-host"; key: "host"; placeholder: "proxy.example.com"; fieldRef: hostField }
-            FieldRow { label: "Port (optional)"; name: "network-proxy-port"; key: "port"; placeholder: "Default port"; fieldRef: portField }
-            FieldRow { label: "Username"; name: "network-proxy-username"; key: "username"; placeholder: "Optional"; fieldRef: usernameField }
-            FieldRow { label: "Password"; name: "network-proxy-password"; key: "password"; placeholder: root.info.has_password ? "Saved password will be kept" : "Optional"; fieldRef: passwordField }
-            Label {
-                Layout.fillWidth: true
-                text: "Use http, https, socks5 or socks5h. Leave Port empty to use the protocol's default."
-                color: runixControlStyle.secondary; wrapMode: Text.Wrap
+            FieldRow {
+                label: "Port (optional)"; name: "network-proxy-port"; key: "port"; fieldRef: portField
+                placeholder: root.endpointDraft().protocol === "https" ? "443"
+                    : root.endpointDraft().protocol === "http" ? "80" : "1080"
             }
-            Label {
-                Layout.fillWidth: true
-                text: root.info.has_password ? "Leave the password empty to keep it. Enter a new password to replace it."
-                    : "Passwords are stored only in Secret Service."
-                color: runixControlStyle.secondary; wrapMode: Text.Wrap
+            FieldRow {
+                label: "Authentication"; name: "network-proxy-authentication"; key: "authentication"
+                placeholder: ""; fieldRef: authenticationField
             }
-            Label {
-                Layout.fillWidth: true; visible: !root.info.auth_available
-                text: "Secret Service is unavailable. You can still save a proxy without authentication."
-                color: runixControlStyle.secondary; wrapMode: Text.Wrap
+            FieldRow {
+                visible: root.authentication
+                label: "Username"; name: "network-proxy-username"; key: "username"; placeholder: "Required"; fieldRef: usernameField
             }
-            Loader {
-                objectName: "network-proxy-clear-password"
-                sourceComponent: runixCheckBoxComponent
-                onLoaded: {
-                    item.text = "Remove saved credentials"
-                    item.enabled = Qt.binding(function() {
-                        return !root.info.busy && root.info.auth_available
-                            && (root.info.has_password || root.info.config.username.length > 0)
-                    })
-                    item.checked = Qt.binding(function() { return root.clearPassword })
-                    item.toggled.connect(function() {
-                        root.clearPassword = item.checked
-                        if (item.checked && passwordField.item) passwordField.item.clear()
-                        root.fieldsChanged("username")
-                    })
-                }
-            }
-            Label {
-                objectName: "network-proxy-guidance"
-                Layout.fillWidth: true; visible: root.info.warning.length > 0
-                text: root.info.warning; textFormat: Text.PlainText; color: runixControlStyle.secondary; wrapMode: Text.Wrap
+            FieldRow {
+                visible: root.authentication
+                label: "Password"; name: "network-proxy-password"; key: "password"; fieldRef: passwordField
+                placeholder: root.info.has_password && root.info.config.username === root.draftUsername()
+                    && JSON.stringify(root.info.endpoint) === JSON.stringify(root.endpointDraft())
+                    ? "Saved password will be kept" : "Required"
             }
         }
     }
@@ -386,7 +391,7 @@ ScrollView {
                 item.model = ["From environment", "No proxy", "Custom proxy"]
                 item.Accessible.name = "Proxy"
                 item.currentIndex = Math.max(0, ["system", "direct", "custom"].indexOf(root.info.config.mode))
-                item.enabled = Qt.binding(function() { return !root.info.busy && !root.editorOpen })
+                item.enabled = Qt.binding(function() { return !root.info.busy && !root.info.secret_busy && !root.editorOpen })
                 item.activated.connect(root.chooseMode)
             }
         }
@@ -414,17 +419,19 @@ ScrollView {
                 root.configureControl = item
                 item.text = "Configure proxy"
                 item.enabled = Qt.binding(function() {
-                    return !root.info.busy && !root.editorOpen && root.info.config.mode === "custom"
+                    return !root.info.busy && !root.info.secret_busy && !root.editorOpen
+                        && root.info.config.mode === "custom"
                 })
                 item.clicked.connect(function() { root.openEditor(false) })
             }
         }
     }
-    property var protocolField: ({item: null})
-    property var hostField: ({item: null})
-    property var portField: ({item: null})
-    property var usernameField: ({item: null})
-    property var passwordField: ({item: null})
+    property QtObject protocolField: QtObject { property Item item: null }
+    property QtObject hostField: QtObject { property Item item: null }
+    property QtObject portField: QtObject { property Item item: null }
+    property QtObject usernameField: QtObject { property Item item: null }
+    property QtObject passwordField: QtObject { property Item item: null }
+    property QtObject authenticationField: QtObject { property Item item: null }
     Component.onCompleted: updateActive()
     Component.onDestruction: send({action: "active", active: false})
 }

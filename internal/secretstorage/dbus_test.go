@@ -1,4 +1,4 @@
-package networksettings
+package secretstorage
 
 import (
 	"bufio"
@@ -8,11 +8,15 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/suite"
 )
+
+type secretStorageSuite struct{ suite.Suite }
 
 type fakeSecretService struct {
 	mu   sync.Mutex
@@ -84,7 +88,7 @@ func (f *fakeProperties) Get(iface, property string) (dbus.Variant, error) {
 	return dbus.Variant{}, errors.New("unknown property")
 }
 
-func (s *settingsSuite) TestSecretServiceProtocolOnPrivateBus() {
+func (s *secretStorageSuite) TestSecretServiceProtocolOnPrivateBus() {
 	t := s.T()
 	cmd := exec.CommandContext(t.Context(), "dbus-daemon", "--session", "--nofork", "--print-address=1")
 	stdout, err := cmd.StdoutPipe()
@@ -92,15 +96,14 @@ func (s *settingsSuite) TestSecretServiceProtocolOnPrivateBus() {
 	require.NoError(t, cmd.Start())
 	address, err := bufio.NewReader(stdout).ReadString('\n')
 	require.NoError(t, err)
-	address = strings.TrimSpace(address)
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", strings.TrimSpace(address))
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	t.Setenv("DBUS_SESSION_BUS_ADDRESS", address)
 	conn, err := dbus.ConnectSessionBus()
 	require.NoError(t, err)
 	defer conn.Close()
 	_, err = conn.RequestName(secretBus, dbus.NameFlagDoNotQueue)
 	require.NoError(t, err)
-	fake := &fakeSecretService{item: &fakeSecretItem{service: nil}}
+	fake := &fakeSecretService{item: &fakeSecretItem{}}
 	fake.item.service = fake
 	collection := &fakeSecretCollection{service: fake}
 	require.NoError(t, conn.ExportAll(fake, servicePath, serviceIface))
@@ -108,11 +111,14 @@ func (s *settingsSuite) TestSecretServiceProtocolOnPrivateBus() {
 	props := &fakeProperties{}
 	require.NoError(t, conn.ExportAll(props, defaultCollection, "org.freedesktop.DBus.Properties"))
 	require.NoError(t, conn.ExportAll(fake.item, dbus.ObjectPath("/item/1"), "org.freedesktop.Secret.Item"))
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	backend := dbusSecrets{}
 	id := "runix-proxy-test-reference"
-	require.NoError(t, backend.Put(ctx, id, "http://proxy.example:8080", "alice", "protocol-test-password"))
+	require.NoError(t, backend.Put(ctx, id, Record{
+		Label:      "runix proxy credentials",
+		Attributes: map[string]string{"endpoint": "http://proxy.example:8080", "username": "alice"},
+	}, "protocol-test-password"))
 	password, found, err := backend.Get(ctx, id)
 	require.NoError(t, err)
 	require.True(t, found)
@@ -136,3 +142,5 @@ func (s *settingsSuite) TestSecretServiceProtocolOnPrivateBus() {
 	require.NoError(t, err)
 	require.False(t, found)
 }
+
+func TestSecretStorageSuite(t *testing.T) { suite.Run(t, new(secretStorageSuite)) }

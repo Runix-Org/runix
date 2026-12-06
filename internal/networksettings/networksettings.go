@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"runix/internal/preferences"
+	"runix/internal/secretstorage"
 )
 
 const (
@@ -49,15 +50,29 @@ type Manager struct {
 	client      *http.Client
 	dynamic     *dynamicTransport
 	secrets     secretStore
+	shared      *secretstorage.Manager
 	closed      bool
 	warning     string
+	ready       chan struct{}
+	wake        chan struct{}
 	subscribers map[chan struct{}]struct{}
 }
 
-func New(store preferences.Values) (*Manager, error) { return newManager(store, dbusSecrets{}) }
+func New(store preferences.Values, secrets *secretstorage.Manager) (*Manager, error) {
+	if secrets == nil {
+		return nil, errors.New("network settings require shared secret storage")
+	}
+	m, err := newManager(store, sharedSecretStore{manager: secrets})
+	if m != nil {
+		m.shared = secrets
+	}
+	return m, err
+}
+
 func newManager(store preferences.Values, secrets secretStore) (*Manager, error) {
 	m := &Manager{
 		config: Config{Mode: "system"}, secrets: secrets,
+		ready: make(chan struct{}), wake: make(chan struct{}),
 		subscribers: make(map[chan struct{}]struct{}),
 	}
 	m.dynamic = &dynamicTransport{}
@@ -278,12 +293,53 @@ func (m *Manager) SubscribeConfig() (<-chan struct{}, func()) {
 	}
 }
 
+// WaitReady defers a request until active proxy credentials are cached or access was attempted.
+func (m *Manager) WaitReady(ctx context.Context) error {
+	for {
+		m.mu.RLock()
+		if m.closed {
+			m.mu.RUnlock()
+			return errors.New("network settings manager is closed")
+		}
+		if m.config.Mode != "custom" || m.config.Username == "" || m.password != "" {
+			m.mu.RUnlock()
+			return nil
+		}
+		shared, wake := m.shared, m.wake
+		m.mu.RUnlock()
+		if shared == nil {
+			return errors.New("proxy credentials are unavailable")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-wake:
+			continue
+		case <-shared.Ready():
+		}
+		if err := shared.WaitReady(ctx); err != nil {
+			if errors.Is(err, secretstorage.ErrUnavailable) || errors.Is(err, secretstorage.ErrCollection) ||
+				errors.Is(err, secretstorage.ErrLocked) || errors.Is(err, secretstorage.ErrCancelled) {
+				return err
+			}
+			if errors.Is(err, secretstorage.ErrMissing) {
+				return errors.New("proxy credentials are missing; re-enter the password in Settings")
+			}
+			return errors.New("proxy credentials are unavailable; unlock Secret Service or retry in Settings")
+		}
+		return m.loadSavedCredentials(ctx)
+	}
+}
+
 func (m *Manager) Close() {
 	m.saveMu.Lock()
 	defer m.saveMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.closed = true
+	if !m.closed {
+		m.closed = true
+		close(m.wake)
+	}
 	for ch := range m.subscribers {
 		delete(m.subscribers, ch)
 		close(ch)
@@ -309,6 +365,9 @@ func (m *Manager) loadSavedCredentials(ctx context.Context) error {
 	if !strings.HasPrefix(id, credentialPrefix(c)) {
 		return errors.New("proxy credentials unavailable")
 	}
+	if password != "" {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	p, ok, err := m.secrets.Get(ctx, id)
@@ -333,7 +392,7 @@ func (m *Manager) loadSavedCredentials(ctx context.Context) error {
 
 func (m *Manager) State(ctx context.Context) (s State, err error) {
 	m.mu.RLock()
-	c, id, warning := m.config, m.secretID, m.warning
+	c, id, warning, password := m.config, m.secretID, m.warning, m.password
 	m.mu.RUnlock()
 	s = State{Config: c}
 	defer func() {
@@ -344,15 +403,23 @@ func (m *Manager) State(ctx context.Context) (s State, err error) {
 			s.Warning += warning
 		}
 	}()
+	if c.Username != "" && strings.HasPrefix(id, credentialPrefix(c)) && password != "" {
+		s.AuthAvailable = true
+		s.HasPassword = true
+		return s, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	avail, locked, e := m.secrets.Probe(ctx)
 	if e != nil || !avail {
-		s.Warning = "Secret Service unavailable; install or start GNOME Keyring or KWallet."
+		s.Warning = secretstorage.ErrUnavailable.Error()
+		if errors.Is(e, secretstorage.ErrCollection) {
+			s.Warning = secretstorage.ErrCollection.Error()
+		}
 		return s, nil
 	}
 	if locked {
-		s.Warning = "Secret Service is locked; unlock the existing keyring/wallet without a prompt."
+		s.Warning = secretstorage.ErrLocked.Error()
 		return s, nil
 	}
 	s.AuthAvailable = true
@@ -363,10 +430,25 @@ func (m *Manager) State(ctx context.Context) (s State, err error) {
 		s.Warning = "Saved proxy credentials are missing. Enter the password again."
 		return s, nil
 	}
-	p, ok, e := m.secrets.Get(ctx, id)
+	var p string
+	var ok bool
+	if c.Mode == "custom" || m.shared == nil {
+		p, ok, e = m.secrets.Get(ctx, id)
+	} else {
+		p, ok, e = m.shared.GetUncached(ctx, id)
+	}
 	if e != nil {
 		s.AuthAvailable = false
-		s.Warning = "Secret Service is unavailable or locked; unlock the existing keyring/wallet without a prompt."
+		s.Warning = secretstorage.ErrUnavailable.Error()
+		if errors.Is(e, secretstorage.ErrCollection) {
+			s.Warning = secretstorage.ErrCollection.Error()
+		}
+		if errors.Is(e, secretstorage.ErrLocked) {
+			s.Warning = secretstorage.ErrLocked.Error()
+		}
+		if errors.Is(e, secretstorage.ErrMissing) {
+			s.Warning = "Saved proxy credentials are missing. Enter the password again."
+		}
 		return s, nil
 	}
 	s.HasPassword = ok && p != ""
@@ -412,21 +494,43 @@ func (m *Manager) Save(ctx context.Context, c Config, password string, clear boo
 			if e != nil {
 				return errors.New("could not update Secret Service credentials")
 			}
-			writeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			e = m.secrets.Put(writeCtx, id, c.URL, c.Username, password)
-			cancel()
-			if e != nil {
-				return errors.New("could not update Secret Service credentials")
-			}
 			next, staged = password, true
 		} else if strings.HasPrefix(oldID, credentialPrefix(c)) && credentialID(oldC) == credentialID(c) {
 			id, next = oldID, oldPass
 			if next == "" {
-				readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-				p, ok, e := m.secrets.Get(readCtx, id)
-				cancel()
-				if e != nil || !ok {
-					return errors.New("saved proxy credentials are unavailable; enter the password again")
+				var p string
+				var ok bool
+				var e error
+				if m.shared != nil {
+					readSaved := func() {
+						readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+						p, ok, e = m.shared.Get(readCtx, id)
+						cancel()
+					}
+					readSaved()
+					if errors.Is(e, secretstorage.ErrLocked) {
+						e = m.shared.Unlock(ctx)
+						if e == nil {
+							readSaved()
+						}
+					}
+				} else {
+					readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+					p, ok, e = m.secrets.Get(readCtx, id)
+					cancel()
+				}
+				if errors.Is(e, secretstorage.ErrMissing) {
+					return errors.New("saved proxy credentials are missing; enter the password again")
+				}
+				if errors.Is(e, secretstorage.ErrUnavailable) || errors.Is(e, secretstorage.ErrCollection) ||
+					errors.Is(e, secretstorage.ErrLocked) || errors.Is(e, secretstorage.ErrCancelled) {
+					return e
+				}
+				if e != nil {
+					return errors.New("saved proxy credentials are unavailable; check Secret Service access")
+				}
+				if !ok {
+					return errors.New("saved proxy credentials are missing; enter the password again")
 				}
 				next = p
 			}
@@ -439,7 +543,7 @@ func (m *Manager) Save(ctx context.Context, c Config, password string, clear boo
 	if e != nil {
 		return e
 	}
-	e = m.store.Update(func(v map[string]json.RawMessage) error {
+	change := func(v map[string]json.RawMessage) error {
 		var merged map[string]json.RawMessage
 		if len(v[preferenceKey]) != 0 {
 			_ = json.Unmarshal(v[preferenceKey], &merged)
@@ -454,29 +558,58 @@ func (m *Manager) Save(ctx context.Context, c Config, password string, clear boo
 		for key, value := range known {
 			merged[key] = value
 		}
-		v[preferenceKey], e = json.Marshal(merged)
-		if e != nil {
-			return e
+		updated, err := json.Marshal(merged)
+		if err != nil {
+			return err
 		}
+		v[preferenceKey] = updated
 		if id == "" {
 			delete(v, secretRefKey)
 		} else {
 			v[secretRefKey], _ = json.Marshal(id)
 		}
 		return nil
-	})
-	if e != nil {
+	}
+	var remove []string
+	if oldID != "" && oldID != id {
+		remove = append(remove, oldID)
+	}
+	if m.shared != nil {
+		secret := ""
 		if staged {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = m.secrets.Delete(ctx, id)
+			secret = password
+		}
+		record := secretstorage.Record{
+			Label:      "runix proxy credentials",
+			Attributes: map[string]string{"endpoint": c.URL, "username": c.Username},
+		}
+		e = m.shared.Commit(ctx, id, record, secret, remove, change)
+	} else {
+		if staged {
+			e = m.secrets.Put(ctx, id, c.URL, c.Username, password)
+		}
+		if e == nil {
+			e = m.store.Update(change)
+		}
+	}
+	if e != nil {
+		if m.shared == nil && staged {
+			cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = m.secrets.Delete(cleanup, id)
 			cancel()
 		}
 		return e
 	}
+	savedPassword := next
+	if c.Mode != "custom" {
+		savedPassword = ""
+	}
 	m.mu.Lock()
 	m.config = c
+	close(m.wake)
+	m.wake = make(chan struct{})
 	m.secretID = id
-	m.password = next
+	m.password = savedPassword
 	m.warning = ""
 	m.dynamic.set(prepared)
 	for ch := range m.subscribers {
@@ -486,7 +619,14 @@ func (m *Manager) Save(ctx context.Context, c Config, password string, clear boo
 		}
 	}
 	m.mu.Unlock()
-	if oldID != "" && oldID != id {
+	if id != "" && m.shared != nil {
+		if c.Mode == "custom" && savedPassword != "" {
+			m.shared.Cache(id, savedPassword)
+		} else {
+			m.shared.Forget(id)
+		}
+	}
+	if m.shared == nil && oldID != "" && oldID != id {
 		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		cleanupErr := m.secrets.Delete(cleanup, oldID)
 		cancel()

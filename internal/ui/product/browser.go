@@ -132,8 +132,16 @@ func installBrowserSettings(engine *qml.QQmlApplicationEngine, browsers *desktop
 			URL    string `json:"url"`
 		}
 		if json.Unmarshal([]byte(command), &sourceCommand) == nil && sourceCommand.Action != "" {
-			if sourceCommand.Action != "open-license-source" || b.sourcePending ||
-				!b.openApprovedLicenseSource(sourceCommand.ID, sourceCommand.URL, report) {
+			switch sourceCommand.Action {
+			case "open-license-source":
+				if !b.openApprovedLicenseSource(sourceCommand.ID, sourceCommand.URL, report) {
+					return false
+				}
+			case "open-url":
+				if !b.openExternalURL(sourceCommand.URL, report) {
+					return false
+				}
+			default:
 				return false
 			}
 			b.refresh()
@@ -202,6 +210,11 @@ func (b *browserSettings) openApprovedLicenseSource(id, address string, report f
 		parsed.Host == "" || parsed.User != nil {
 		return false
 	}
+	return b.openExternalURL(address, report)
+}
+
+// openExternalURL is the product UI route for HTTP(S) links without a browser override.
+func (b *browserSettings) openExternalURL(address string, report func(string, error)) bool {
 	if b.stopped || b.sourcePending {
 		return false
 	}
@@ -212,13 +225,13 @@ func (b *browserSettings) openApprovedLicenseSource(id, address string, report f
 	}
 	b.sourcePending = true
 	ctx, cancel := context.WithTimeout(b.ctx, desktop.HandoffTimeout)
+	request := desktop.URLRequest{
+		DefaultBrowserID: b.preference.ID(), Generation: b.browsers.Snapshot().Generation, URL: address,
+	}
 	b.worker.Add(1)
 	go func() {
 		defer b.worker.Done()
 		defer cancel()
-		request := desktop.URLRequest{
-			DefaultBrowserID: b.preference.ID(), Generation: b.browsers.Snapshot().Generation, URL: address,
-		}
 		_, openErr := b.browsers.Open(ctx, request)
 		mainthread.Start(func() {
 			if b.stopped {
@@ -226,7 +239,7 @@ func (b *browserSettings) openApprovedLicenseSource(id, address string, report f
 			}
 			b.sourcePending = false
 			if openErr != nil && b.ctx.Err() == nil {
-				report("Could not open license source", openErr)
+				report("Could not open link", openErr)
 			}
 			b.refresh()
 		})

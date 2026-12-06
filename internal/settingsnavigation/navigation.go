@@ -94,6 +94,12 @@ var settings = []Setting{
 		Route: Route{Page: General, Anchor: "formatting-locale"},
 	},
 	{
+		ID: "secret-storage", Label: "Secret storage", Category: "General",
+		Description: "Choose where runix stores saved secrets; system keyring or local database",
+		Keywords:    []string{"secrets", "secret service", "keyring", "password storage", "database", "credential"},
+		Route:       Route{Page: General, Anchor: "secret-storage"},
+	},
+	{
 		ID: "login", Label: "Start at login", Description: "Open runix when you sign in", Category: "General",
 		Keywords: []string{"startup", "autostart", "запуск", "автозапуск"},
 		Route:    Route{Page: General, Anchor: "login"},
