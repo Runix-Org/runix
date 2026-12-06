@@ -29,7 +29,8 @@ Item {
         const selected = (info.trashRows || []).find(row => String(row.id) === String(info.trashSelected || ""))
         return selected ? Number(selected.revision) || 0 : 0
     }
-    readonly property var sectionLabels: rows.map(row => String(row.section || ""))
+    readonly property var sectionLabels: rows.map((row, index) =>
+        index === 0 || rows[index - 1].section !== row.section ? String(row.section || "") : "")
     readonly property int selectedIndex: rowKeys.indexOf(String(targetID || ""))
     readonly property bool collectionInputAllowed: !!owner && root.visible && !editorMode
         && owner.active && (owner.currentScreen.type === "notes-list" || trashMode) && owner.actionInputAllowed

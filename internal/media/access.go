@@ -225,15 +225,35 @@ func (s *Store) ReleaseNoteHolds(ctx context.Context, holds ...*NoteHold) error 
 	return nil
 }
 
+type CollectionResult struct {
+	Attachments int
+	Objects     int
+	Bytes       int64
+	Deferred    bool
+}
+
+// CollectUnused collects a caller-selected bounded batch and returns object/link counts.
 func (s *Store) CollectUnused(ctx context.Context, nowMS int64, attachmentLimit, objectLimit int) (int, int, error) {
+	result, err := s.collect(ctx, nowMS, false, attachmentLimit, objectLimit)
+	return result.Attachments, result.Objects, err
+}
+
+// Collect removes eligible unused media in one bounded maintenance transaction.
+func (s *Store) Collect(ctx context.Context, nowMS int64, background bool) (CollectionResult, error) {
+	return s.collect(ctx, nowMS, background, GCAttachmentBatch, GCObjectBatch)
+}
+
+func (s *Store) collect(
+	ctx context.Context, nowMS int64, background bool, attachmentLimit, objectLimit int,
+) (CollectionResult, error) {
 	if attachmentLimit <= 0 || attachmentLimit > GCAttachmentBatch {
 		attachmentLimit = GCAttachmentBatch
 	}
 	if objectLimit <= 0 || objectLimit > GCObjectBatch {
 		objectLimit = GCObjectBatch
 	}
-	var attachments, objects int
-	err := s.data.Write(ctx, func(tx *sql.Tx) error {
+	var result CollectionResult
+	collectTx := func(tx *sql.Tx) error {
 		if err := validateMediaOwners(ctx, tx); err != nil {
 			return err
 		}
@@ -289,7 +309,7 @@ func (s *Store) CollectUnused(ctx context.Context, nowMS int64, attachmentLimit,
 				`DELETE FROM note_attachments WHERE id=? AND detached_ms IS NOT NULL`, l.id); err != nil {
 				return err
 			}
-			attachments++
+			result.Attachments++
 		}
 		objectArgs := make([]any, 0, len(r.Holds)+1)
 		objectWhere := ""
@@ -301,30 +321,34 @@ func (s *Store) CollectUnused(ctx context.Context, nowMS int64, attachmentLimit,
 		}
 		objectArgs = append(objectArgs, objectLimit)
 		rows, err = tx.QueryContext(ctx,
-			`SELECT id FROM media_objects WHERE NOT EXISTS(`+
+			`SELECT id,size_bytes FROM media_objects WHERE NOT EXISTS(`+
 				`SELECT 1 FROM note_attachments a WHERE a.media_id=media_objects.id)`+objectWhere+` LIMIT ?`,
 			objectArgs...)
 		if err != nil {
 			return err
 		}
-		ids := make([]string, 0)
+		type object struct {
+			id   string
+			size int64
+		}
+		ids := make([]object, 0)
 		for rows.Next() {
-			var id string
-			if err = rows.Scan(&id); err != nil {
+			var item object
+			if err = rows.Scan(&item.id, &item.size); err != nil {
 				rows.Close()
 				return err
 			}
-			ids = append(ids, id)
+			ids = append(ids, item)
 		}
 		if err = rows.Err(); err != nil {
 			rows.Close()
 			return err
 		}
 		rows.Close()
-		for _, id := range ids {
+		for _, item := range ids {
 			res, e := tx.ExecContext(ctx,
 				`DELETE FROM media_objects WHERE id=? AND NOT EXISTS(`+
-					`SELECT 1 FROM note_attachments a WHERE a.media_id=media_objects.id)`, id)
+					`SELECT 1 FROM note_attachments a WHERE a.media_id=media_objects.id)`, item.id)
 			if e != nil {
 				return e
 			}
@@ -332,14 +356,27 @@ func (s *Store) CollectUnused(ctx context.Context, nowMS int64, attachmentLimit,
 			if e != nil {
 				return e
 			}
-			objects += int(n)
+			if n > 0 {
+				result.Objects += int(n)
+				result.Bytes += item.size
+			}
 		}
 		return nil
-	})
-	if err != nil {
-		return 0, 0, err
 	}
-	return attachments, objects, nil
+	var admitted bool
+	var err error
+	if background {
+		admitted, err = s.data.BackgroundWrite(ctx, collectTx)
+		if !admitted && err == nil {
+			result.Deferred = true
+		}
+	} else {
+		err = s.data.Write(ctx, collectTx)
+	}
+	if err != nil {
+		return CollectionResult{}, err
+	}
+	return result, nil
 }
 
 func sqlPlaceholders(n int) string { return strings.TrimSuffix(strings.Repeat("?,", n), ",") }

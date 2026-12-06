@@ -865,9 +865,6 @@ ApplicationWindow {
                             Layout.minimumWidth: 0
                             sourceComponent: runixSettingsSectionComponent
                             onLoaded: {
-                                item.title = "Content"
-                                item.description = "Choose the language for application names and descriptions. "
-                                    + "Date and number formats stay unchanged. Missing translations use original text."
                                 item.contentComponent = languageRow
                             }
                         }
@@ -877,8 +874,6 @@ ApplicationWindow {
                             Layout.minimumWidth: 0
                             sourceComponent: runixSettingsSectionComponent
                             onLoaded: {
-                                item.title = "Formatting"
-                                item.description = "Choose date, time and number formats. Application names and the interface language stay unchanged."
                                 item.contentComponent = formattingRow
                             }
                         }
@@ -888,7 +883,6 @@ ApplicationWindow {
                             Layout.minimumWidth: 0
                             sourceComponent: runixSettingsSectionComponent
                             onLoaded: {
-                                item.title = "Startup"
                                 item.contentComponent = loginRow
                             }
                         }
@@ -898,7 +892,6 @@ ApplicationWindow {
                             Layout.minimumWidth: 0
                             sourceComponent: runixSettingsSectionComponent
                             onLoaded: {
-                                item.title = "Launcher"
                                 item.contentComponent = layoutRow
                             }
                         }
@@ -908,8 +901,6 @@ ApplicationWindow {
                             Layout.minimumWidth: 0
                             sourceComponent: runixSettingsSectionComponent
                             onLoaded: {
-                                item.title = "Search"
-                                item.description = "Clear search ranking preferences without changing Favorites, aliases or launch history."
                                 item.contentComponent = rankingResetRow
                             }
                         }
@@ -921,13 +912,8 @@ ApplicationWindow {
                             onLoaded: {
                                 item.label = "Content language"
                                 item.anchorId = "content-language"
-                                item.description = "Restart runix to apply a saved change."
                                 item.pending = Qt.binding(function() { return !!generalPage.languageInfo.pending })
-                                item.status = Qt.binding(function() {
-                                    return generalPage.languageInfo.restart_required
-                                        ? "Restart required. Running language: " + generalPage.languageLabel(
-                                            generalPage.languageInfo.effective) : "Changes apply after an explicit restart."
-                                })
+                                item.status = "Choose the language for application names and descriptions. Restart required."
                                 item.errorText = Qt.binding(function() {
                                     return generalPage.languageInfo.operation_error || generalPage.languageInfo.error || ""
                                 })
@@ -945,13 +931,11 @@ ApplicationWindow {
                         Loader {
                             sourceComponent: runixSettingsRowComponent
                             onLoaded: {
-                                item.label = "Reset Search Ranking"
+                                item.label = "Search ranking"
                                 item.anchorId = "reset-search-ranking"
-                                item.description = "Remove learned search ranking for all items."
                                 item.pending = Qt.binding(function() { return !!owner.rankingResetInfo.pending })
-                                item.status = Qt.binding(function() {
-                                    return owner.rankingResetInfo.error ? "The ranking was not reset." : ""
-                                })
+                                item.status = "Reset the order of search results learned from your choices. "
+                                    + "Favorites, aliases and launch history will not change."
                                 item.errorText = Qt.binding(function() { return owner.rankingResetInfo.error || "" })
                                 item.editorComponent = resetRankingButton
                                 item.revealRequested.connect(generalPage.reveal)
@@ -964,7 +948,7 @@ ApplicationWindow {
                             objectName: "settings-ranking-reset"
                             sourceComponent: runixButtonComponent
                             onLoaded: {
-                                item.text = "Reset Search Ranking…"
+                                item.text = "Reset search ranking"
                                 item.enabled = Qt.binding(function() { return owner.rankingResetInfo.known
                                     && !owner.rankingResetInfo.pending })
                                 item.busy = Qt.binding(function() { return !!owner.rankingResetInfo.pending })
@@ -984,18 +968,18 @@ ApplicationWindow {
                             onLoaded: {
                                 item.label = "Formatting locale"
                                 item.anchorId = "formatting-locale"
-                                item.description = "Choose date, time and number formats. Saving applies after an explicit restart."
                                 item.pending = Qt.binding(function() { return !!generalPage.formattingInfo.pending })
                                 item.status = Qt.binding(function() {
                                     const info = generalPage.formattingInfo
                                     const selected = info.preview || {}
                                     const running = info.running_preview || {}
                                     const restart = info.restart_required
-                                        ? "Restart required. Running " + generalPage.formattingLabel(info.effective) + ": "
-                                            + (running.date || "") + " · " + (running.number || "") + ". " : ""
-                                    return restart + "Selected preview: " + (selected.date || "") + " · "
-                                        + (selected.date_time || "") + " · " + (selected.number || "") + " · "
-                                        + (selected.percent || "") + (info.status ? " · " + info.status : "")
+                                        ? "\nRunning " + generalPage.formattingLabel(info.effective) + ": "
+                                            + (running.date_time || "") + " · " + (running.number || "") : ""
+                                    return "Choose date, time and number formats. Restart required.\n"
+                                        + "Preview: " + (selected.date_time || "") + " · " + (selected.number || "")
+                                        + " · " + (selected.percent || "") + restart
+                                        + (info.status ? "\n" + info.status : "")
                                 })
                                 item.errorText = Qt.binding(function() {
                                     return generalPage.formattingInfo.operation_error || generalPage.formattingInfo.error || ""
@@ -1083,11 +1067,8 @@ ApplicationWindow {
                         Loader {
                             sourceComponent: runixSettingsRowComponent
                             onLoaded: {
-                                item.label = "Start at login"
+                                item.label = "Startup"
                                 item.anchorId = "login"
-                                item.description = "Start runix hidden through XDG autostart. Your session must run "
-                                    + "XDG autostart entries. Saving a shortcut does not enable this. "
-                                    + "Remove duplicate runix startup lines yourself."
                                 item.errorText = Qt.binding(function() {
                                     return owner.shortcutInfo.autostart ? owner.shortcutInfo.autostart.error || "" : ""
                                 })
@@ -1120,10 +1101,9 @@ ApplicationWindow {
                         Loader {
                             sourceComponent: runixSettingsRowComponent
                             onLoaded: {
-                                item.label = "Launcher layout"
+                                item.label = "Launcher window"
                                 item.anchorId = "launcher-layout"
-                                item.description = "Restore the launcher's default size and position. "
-                                    + "Settings keeps its own layout. Other settings do not change."
+                                item.status = "Restore the default window size and position."
                                 item.editorComponent = layoutEditor
                                 item.revealRequested.connect(generalPage.reveal)
                             }
@@ -1133,7 +1113,7 @@ ApplicationWindow {
                         id: layoutEditor
                         Action {
                             objectName: "settings-window-reset"
-                            text: "Reset launcher layout"
+                            text: "Reset size and position"
                             onClicked: generalPage.dispatchAction("reset-launcher-layout")
                         }
                     }

@@ -61,14 +61,18 @@ func NewMediaRuntime() *MediaRuntime {
 func (s *Store) MediaAdmission() *MediaRuntime { return s.media }
 
 // Store owns physical connections and admission. Callbacks must not reenter this owner.
-// A future maintenance caller must flush domain workers BEFORE acquiring admission.
+// Maintenance flushes domain workers BEFORE acquiring ordinary admission.
 // Borrowers must join their workers before the owner closes.
 type Store struct {
-	db     *sql.DB
-	gate   chan struct{}
-	closed bool
-	path   string
-	media  *MediaRuntime
+	db                    *sql.DB
+	gate                  chan struct{}
+	closed                bool
+	path                  string
+	media                 *MediaRuntime
+	maintenance           sync.Mutex
+	maintained            bool
+	backgroundSuspensions int
+	freeSpace             func(string) (int64, error)
 }
 
 // FilePath returns the file backing this owner for coordinated maintenance.
@@ -210,6 +214,12 @@ func (s *Store) Read(ctx context.Context, fn func(*sql.Tx) error) error {
 func (s *Store) BackgroundWrite(ctx context.Context, fn func(*sql.Tx) error) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
+	s.maintenance.Lock()
+	suspended := s.backgroundSuspensions > 0
+	s.maintenance.Unlock()
+	if suspended {
+		return false, nil
+	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -219,6 +229,12 @@ func (s *Store) BackgroundWrite(ctx context.Context, fn func(*sql.Tx) error) (bo
 		return false, nil
 	}
 	defer func() { <-s.gate }()
+	s.maintenance.Lock()
+	suspended = s.backgroundSuspensions > 0
+	s.maintenance.Unlock()
+	if suspended {
+		return false, nil
+	}
 	if s.closed {
 		return false, ErrClosed
 	}
@@ -269,9 +285,12 @@ func (s *Store) Close(ctx context.Context) error {
 		return err
 	}
 	defer func() { <-s.gate }()
+	s.maintenance.Lock()
 	if s.closed {
+		s.maintenance.Unlock()
 		return nil
 	}
 	s.closed = true
+	s.maintenance.Unlock()
 	return s.db.Close()
 }

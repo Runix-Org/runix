@@ -471,12 +471,14 @@ func Run(args []string, options Options) error {
 	stopTray := func() {}
 	stopThemeHelp := func() {}
 	stopNotesRetention := func() {}
+	stopDataMaintenance := func() {}
 	var lifecycle *launcher.Adapter
 	stop := func() {
 		if stopped {
 			return
 		}
 		stopped = true
+		stopDataMaintenance()
 		stopNotesRetention()
 		if launches != nil {
 			launches.stop()
@@ -611,6 +613,11 @@ func Run(args []string, options Options) error {
 		return err
 	}
 	stopNotesRetention = startNotesRetention(noteStore, storage.State)
+	stopDataMaintenance, err = installDataMaintenance(app, data, noteStore)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Could not start DATA maintenance: %s\n", err)
+		stopDataMaintenance = func() {}
+	}
 	launches.prepareNavigation = func(ctx context.Context, destination string) error {
 		if strings.HasPrefix(destination, "notes-") || strings.HasPrefix(destination, "note:") {
 			return notesUI.Prepare(ctx, destination)

@@ -522,3 +522,57 @@ func (s *editorSuite) TestUnchangedFlushPreservesCommittedTimestamp() {
 	s.Equal(note.UpdatedMS, snapshot.Note.UpdatedMS)
 	s.Equal("committed source", snapshot.Content)
 }
+
+func (s *editorSuite) TestMaintenanceReadinessTracksSessionWorkAndQuiesceFlush() {
+	s.True(s.owner.MaintenanceReady())
+	session, err := s.owner.Open(s.ctx, "")
+	s.Require().NoError(err)
+	s.True(s.owner.MaintenanceReady())
+	s.Require().NoError(session.Edit("dirty content"))
+	s.False(s.owner.MaintenanceReady())
+
+	resume, err := s.owner.Quiesce(s.ctx)
+	s.Require().NoError(err)
+	s.False(s.owner.MaintenanceReady())
+	s.Equal(Clean, session.Snapshot().State)
+	s.Equal("dirty content", session.Snapshot().Note.Content)
+	resume()
+	s.True(s.owner.MaintenanceReady())
+
+	preparation, err := session.BeginPreparation(s.ctx)
+	s.Require().NoError(err)
+	s.False(s.owner.MaintenanceReady())
+	preparation.Finish()
+	s.True(s.owner.MaintenanceReady())
+
+	s.Require().NoError(session.Edit("save error"))
+	s.owner.save = func(context.Context, Note, []PendingAttachment) (Note, error) {
+		return Note{}, context.DeadlineExceeded
+	}
+	s.True(s.clock.fireNext())
+	s.waitState(session, SaveError)
+	s.False(s.owner.MaintenanceReady())
+	s.owner.save = s.store.SaveWithAttachments
+	s.NoError(session.Flush(s.ctx))
+	s.True(s.owner.MaintenanceReady())
+}
+
+func (s *editorSuite) TestMaintenanceReadinessRejectsRunningSave() {
+	session, err := s.owner.Open(s.ctx, "")
+	s.Require().NoError(err)
+	started := make(chan struct{})
+	allowSave := make(chan struct{})
+	originalSave := s.owner.save
+	s.owner.save = func(ctx context.Context, note Note, pending []PendingAttachment) (Note, error) {
+		close(started)
+		<-allowSave
+		return originalSave(ctx, note, pending)
+	}
+	s.Require().NoError(session.Edit("save in progress"))
+	s.True(s.clock.fireNext())
+	<-started
+	s.False(s.owner.MaintenanceReady())
+	close(allowSave)
+	s.NoError(session.Flush(s.ctx))
+	s.True(s.owner.MaintenanceReady())
+}

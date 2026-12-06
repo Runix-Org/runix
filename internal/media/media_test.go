@@ -303,3 +303,75 @@ func (s *mediaSuite) TestCollectionBatchAndDatabaseIntegrity() {
 		return rows.Err()
 	}))
 }
+
+func (s *mediaSuite) TestCollectReportsOnlyDeletedObjectBytesAndHonorsBackgroundDeferral() {
+	s.addNote("byte-note-a")
+	s.addNote("byte-note-b")
+	first, err := Prepare([]byte("logical-size"), "png", 1, 1)
+	s.Require().NoError(err)
+	shared := s.put("byte-note-a", "byte-link-a", first)
+	s.Require().NoError(s.data.Write(s.ctx, func(tx *sql.Tx) error {
+		return s.store.Attach(s.ctx, tx, "byte-note-b", "byte-link-b", shared.ID, "shared.png", time.Now().UnixMilli())
+	}))
+	second, err := Prepare([]byte("remove-me"), "png", 1, 1)
+	s.Require().NoError(err)
+	s.put("byte-note-a", "byte-link-c", second)
+	detached := time.Now().Add(-48 * time.Hour).UnixMilli()
+	s.Require().NoError(s.data.Write(s.ctx, func(tx *sql.Tx) error {
+		_, updateErr := tx.ExecContext(s.ctx,
+			`UPDATE note_attachments SET detached_ms=? WHERE id IN ('byte-link-a','byte-link-c')`, detached)
+		return updateErr
+	}))
+
+	result, err := s.store.Collect(s.ctx, time.Now().UnixMilli(), false)
+	s.Require().NoError(err)
+	s.Equal(2, result.Attachments)
+	s.Equal(1, result.Objects)
+	s.Equal(int64(len("remove-me")), result.Bytes)
+	s.False(result.Deferred)
+
+	other, err := Prepare([]byte("deferred"), "png", 1, 1)
+	s.Require().NoError(err)
+	s.put("byte-note-a", "byte-link-d", other)
+	release := s.data.SuspendBackground()
+	deferred, err := s.store.Collect(s.ctx, time.Now().UnixMilli(), true)
+	release()
+	s.Require().NoError(err)
+	s.True(deferred.Deferred)
+	s.Zero(deferred.Attachments)
+	s.Zero(deferred.Objects)
+	s.Zero(deferred.Bytes)
+}
+
+func (s *mediaSuite) TestCollectPublishesZeroCountsAfterTransactionRollback() {
+	s.addNote("rollback-note")
+	prepared, err := Prepare([]byte("rollback payload"), "png", 1, 1)
+	s.Require().NoError(err)
+	s.put("rollback-note", "rollback-link", prepared)
+	s.Require().NoError(s.data.Write(s.ctx, func(tx *sql.Tx) error {
+		if _, updateErr := tx.ExecContext(s.ctx,
+			`UPDATE note_attachments SET detached_ms=? WHERE id='rollback-link'`,
+			time.Now().Add(-48*time.Hour).UnixMilli()); updateErr != nil {
+			return updateErr
+		}
+		_, triggerErr := tx.ExecContext(s.ctx, `CREATE TRIGGER fail_gc_delete BEFORE DELETE ON media_objects `+
+			`BEGIN SELECT RAISE(ABORT,'collection failed'); END`)
+		return triggerErr
+	}))
+	result, err := s.store.Collect(s.ctx, time.Now().UnixMilli(), false)
+	s.Error(err)
+	s.Equal(CollectionResult{}, result)
+	s.Require().NoError(s.data.Read(s.ctx, func(tx *sql.Tx) error {
+		var links, objects int
+		if queryErr := tx.QueryRowContext(s.ctx,
+			`SELECT count(*) FROM note_attachments WHERE id='rollback-link'`).Scan(&links); queryErr != nil {
+			return queryErr
+		}
+		if err := tx.QueryRowContext(s.ctx, `SELECT count(*) FROM media_objects`).Scan(&objects); err != nil {
+			return err
+		}
+		s.Equal(1, links)
+		s.Equal(1, objects)
+		return nil
+	}))
+}

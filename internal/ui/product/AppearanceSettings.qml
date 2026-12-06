@@ -189,8 +189,7 @@ ScrollView {
         }
     }
     function label(theme) {
-        return theme ? (theme.name || "Unnamed theme") + " — "
-            + (theme.author || theme.author_username || "No author provided") + " — " + theme.id : ""
+        return theme ? (theme.name || "Unnamed theme") + " — " + theme.id : ""
     }
     function openExport(appearanceName) {
         root.appearance.exportTheme(appearanceName,
