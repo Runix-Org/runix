@@ -14,6 +14,7 @@ import (
 	"github.com/mappu/miqt/qt6/qml"
 	"runix/internal/confirmation"
 	"runix/internal/launchable"
+	"runix/internal/search"
 	"runix/internal/ui/icons"
 	"runix/internal/ui/searchview"
 	"runix/internal/usage"
@@ -143,17 +144,12 @@ func (a *aliasAdapter) command(c aliasCommand) bool {
 		return false
 	}
 	switch c.Action {
-	case "open":
+	case "open", "open-note":
 		if a.editor.active || !s.Known() || s.Operation().Pending || s.Operation().ID != c.Operation {
 			return false
 		}
-		d, ok := a.results.CaptureTarget(c.ID, c.Generation)
+		r, t, ok := a.captureAliasTarget(c)
 		if !ok {
-			return false
-		}
-		r, t, ok := a.catalog().Lookup(c.ID)
-		if !ok || r.CatalogGeneration != d.CatalogGeneration || r.ProviderID != d.ProviderID ||
-			!aliasEligible(t.Identity) {
 			return false
 		}
 		v, editing := s.Get(t.Identity)
@@ -168,17 +164,12 @@ func (a *aliasAdapter) command(c aliasCommand) bool {
 		}
 		a.publish()
 		return true
-	case "remove":
+	case "remove", "remove-note":
 		if a.editor.active || !s.Known() || s.Operation().Pending || s.Operation().ID != c.Operation {
 			return false
 		}
-		d, ok := a.results.CaptureTarget(c.ID, c.Generation)
+		_, t, ok := a.captureAliasTarget(c)
 		if !ok {
-			return false
-		}
-		r, t, ok := a.catalog().Lookup(c.ID)
-		if !ok || r.CatalogGeneration != d.CatalogGeneration || r.ProviderID != d.ProviderID ||
-			!aliasEligible(t.Identity) {
 			return false
 		}
 		if _, ok := s.Get(t.Identity); !ok {
@@ -260,6 +251,23 @@ func (a *aliasAdapter) command(c aliasCommand) bool {
 	}
 }
 
+// Notes list/editor Actions capture their own current host context. Root Actions
+// additionally validate the accepted search projection before resolving the catalog.
+func (a *aliasAdapter) captureAliasTarget(c aliasCommand) (search.Record, launchable.Target, bool) {
+	if c.Action == "open-note" || c.Action == "remove-note" {
+		id := launchable.Identity{ProviderID: "note", ItemID: c.ID}
+		r, t, ok := a.catalog().Lookup(id.String())
+		return r, t, ok && t.Identity == id && aliasEligible(id)
+	}
+	d, ok := a.results.CaptureTarget(c.ID, c.Generation)
+	if !ok {
+		return search.Record{}, launchable.Target{}, false
+	}
+	r, t, ok := a.catalog().Lookup(c.ID)
+	return r, t, ok && r.CatalogGeneration == d.CatalogGeneration &&
+		r.ProviderID == d.ProviderID && aliasEligible(t.Identity)
+}
+
 func aliasValidationMessage(err error) string {
 	switch {
 	case strings.Contains(err.Error(), "empty"):
@@ -290,7 +298,7 @@ func (a *aliasAdapter) setSaveError(err error) {
 
 func aliasEligible(i launchable.Identity) bool {
 	switch i.ProviderID {
-	case "desktop", "shortcut", "runix":
+	case "desktop", "shortcut", "runix", "note":
 		return i.ItemID != ""
 	default:
 		return false

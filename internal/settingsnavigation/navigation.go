@@ -205,6 +205,24 @@ var settings = []Setting{
 		Route:       Route{Page: Shortcut, Anchor: "command-translate"},
 	},
 	{
+		ID: "command-notes-search", Label: "Search Notes command hotkey", Category: "Keyboard shortcut",
+		Description: "Assign a hotkey to search Notes",
+		Keywords:    []string{"notes", "search", "hotkey", "заметки", "поиск заметок"},
+		Route:       Route{Page: Shortcut, Anchor: "command-notes-search"},
+	},
+	{
+		ID: "command-notes-create", Label: "Create Note command hotkey", Category: "Keyboard shortcut",
+		Description: "Assign a hotkey to create a note",
+		Keywords:    []string{"notes", "create", "new note", "hotkey", "создать заметку"},
+		Route:       Route{Page: Shortcut, Anchor: "command-notes-create"},
+	},
+	{
+		ID: "command-notes-open-last", Label: "Open Last Note command hotkey", Category: "Keyboard shortcut",
+		Description: "Assign a hotkey to open the most recently opened note",
+		Keywords:    []string{"notes", "recent", "last note", "hotkey", "последняя заметка"},
+		Route:       Route{Page: Shortcut, Anchor: "command-notes-open-last"},
+	},
+	{
 		ID: "default-browser", Label: "Default browser", Description: "Choose the default browser", Category: "Browser",
 		Keywords: []string{"browser", "браузер"}, Route: Route{Page: Browser, Anchor: "default-browser"},
 	},

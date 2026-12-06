@@ -90,7 +90,7 @@ func (a *favoriteAdapter) set(command favoriteCommand) bool {
 		return false
 	}
 	switch target.Identity.ProviderID {
-	case "desktop", "shortcut", "runix":
+	case "desktop", "shortcut", "runix", "note":
 	default:
 		return false
 	}

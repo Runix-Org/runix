@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -28,6 +29,7 @@ import (
 	"runix/internal/hotkeysettings"
 	"runix/internal/launchable"
 	"runix/internal/networksettings"
+	"runix/internal/notes"
 	"runix/internal/notificationdesktop"
 	"runix/internal/notifications"
 	"runix/internal/preferences"
@@ -45,6 +47,7 @@ import (
 	"runix/internal/ui/icons"
 	"runix/internal/ui/launcher"
 	"runix/internal/ui/localeformat"
+	"runix/internal/ui/notesview"
 	"runix/internal/ui/notificationview"
 	"runix/internal/ui/searchview"
 	"runix/internal/ui/shared"
@@ -285,6 +288,24 @@ func Run(args []string, options Options) error {
 		deleteEngine()
 		return componentErr
 	}
+	var noteProvider *notes.Provider
+	var notesUI *notesview.Adapter
+	noteStore, notesErr := notes.Open(ctx, data, func(notes.Change) {
+		if noteProvider != nil {
+			if refreshErr := noteProvider.Refresh(); refreshErr != nil {
+				fmt.Fprintf(os.Stderr, "Could not refresh notes: %s\n", refreshErr)
+			}
+		}
+		mainthread.Start(func() {
+			if !stopped && notesUI != nil {
+				notesUI.Refresh()
+			}
+		})
+	})
+	if dataErr != nil {
+		notesErr = dataErr
+	}
+	noteProvider = notes.NewProvider(noteStore, notesErr)
 	shortcutProvider := shortcuts.NewProvider(data, dataErr,
 		desktopProvider.Browsers(), defaultBrowserID, func(id launchable.Identity) {
 			if _, forgetErr := history.ForgetQueryPreferences(id); forgetErr != nil {
@@ -295,6 +316,7 @@ func Run(args []string, options Options) error {
 		desktopProvider,
 		runixcommands.NewProvider(),
 		shortcutProvider,
+		noteProvider,
 	)
 	if registryErr != nil {
 		cancel()
@@ -415,6 +437,7 @@ func Run(args []string, options Options) error {
 		{"settingsScreenIcon", "runix-settings"},
 		{"historyScreenIcon", "runix-notifications"},
 		{"translateScreenIcon", "runix-translate"},
+		{"notesScreenIcon", "runix-note"},
 	} {
 		value := qt.NewQVariant14(iconSource.URL(icon.name, ""))
 		engine.RootContext().SetContextProperty2(icon.property, value)
@@ -445,6 +468,12 @@ func Run(args []string, options Options) error {
 			return
 		}
 		stopped = true
+		if launches != nil {
+			launches.stop()
+		}
+		if notesUI != nil {
+			notesUI.Stop()
+		}
 		if translationUI != nil {
 			translationUI.Stop()
 		}
@@ -484,9 +513,6 @@ func Run(args []string, options Options) error {
 		stopTray()
 		stopWindowRules()
 		cancel()
-		if launches != nil {
-			launches.stop()
-		}
 		if shortcutForm != nil {
 			shortcutForm.stop()
 		}
@@ -514,6 +540,9 @@ func Run(args []string, options Options) error {
 		stop()
 		engine.Delete()
 		results.Delete()
+		if notesUI != nil {
+			notesUI.Delete()
+		}
 		if calculatorUI != nil {
 			calculatorUI.delete()
 		}
@@ -565,6 +594,19 @@ func Run(args []string, options Options) error {
 	calculatorUI = installCalculatorView(engine, calculatorRuntime, currencyService, notificationService, displayFormat)
 	networkUI = installNetworkSettings(engine, networkManager, notificationService)
 	launches = installLaunch(engine, results, lifecycle, registry, notificationService)
+	notesUI, err = notesview.Install(engine, noteStore, notesErr, history, notificationService, confirmationService)
+	if err != nil {
+		return err
+	}
+	launches.prepareNavigation = func(ctx context.Context, destination string) error {
+		if strings.HasPrefix(destination, "notes-") || strings.HasPrefix(destination, "note:") {
+			return notesUI.Prepare(ctx, destination)
+		}
+		return nil
+	}
+	launches.finishNavigation = func() { notesUI.CancelPrepared("") }
+	stopQuitGuard := installNotesQuitGuard(app, notesUI, lifecycle)
+	defer stopQuitGuard()
 	favorites = installFavorites(engine, history, results, registry.Catalog)
 	aliases = installAliases(engine, history, results, registry.Catalog, iconSource)
 	aliases.confirmation = confirmationService
@@ -668,6 +710,27 @@ func Run(args []string, options Options) error {
 	stopDebug = debugCleanup
 	launches.setNavigationHandler(func(destination string) bool {
 		navigation := ""
+		if strings.HasPrefix(destination, "notes-") || strings.HasPrefix(destination, "note:") {
+			guardDestination := destination
+			if destination == "notes-open-last" && notesUI.PreparedID() == "" {
+				guardDestination = "notes-search"
+			}
+			guard := qml.NewQQmlExpression2(engine.RootContext(), root,
+				fmt.Sprintf("canOpenNotesFromCommand(%q)", guardDestination))
+			allowed := guard.Evaluate()
+			runtime.SetFinalizer(allowed, nil)
+			canOpen := !guard.HasError() && allowed.ToBool()
+			allowed.Delete()
+			guard.Delete()
+			if !canOpen {
+				return false
+			}
+			notesType := "notes-list"
+			if notesUI.PreparedID() != "" {
+				notesType = "notes-editor"
+			}
+			navigation = fmt.Sprintf("openPreparedNotes(%q, %q)", notesType, notesUI.PreparedID())
+		}
 		switch destination {
 		case "settings":
 			navigation = "openSettingsFromCommand()"
@@ -678,7 +741,9 @@ func Run(args []string, options Options) error {
 		case "translate":
 			navigation = "openTranslateFromCommand()"
 		default:
-			return false
+			if navigation == "" {
+				return false
+			}
 		}
 		if stopped {
 			return false
@@ -695,7 +760,25 @@ func Run(args []string, options Options) error {
 			fmt.Fprintf(os.Stderr, "internal command navigation failed: %s\n", qmlError.ToString())
 			return false
 		}
-		return value.ToBool()
+		opened := value.ToBool()
+		if opened && (strings.HasPrefix(destination, "notes-") || strings.HasPrefix(destination, "note:")) &&
+			!notesUI.CommitNavigation(destination) {
+			rollback := qml.NewQQmlExpression2(engine.RootContext(), root, "popScreen(currentScreen.id)")
+			result := rollback.Evaluate()
+			runtime.SetFinalizer(result, nil)
+			result.Delete()
+			rollback.Delete()
+			return false
+		}
+		if opened && destination == "notes-open-last" {
+			id := (launchable.Identity{ProviderID: "note", ItemID: notesUI.CurrentID()}).String()
+			if _, target, ok := registry.Catalog().Lookup(id); ok {
+				history.Success(launchable.Activation{Target: target, Query: launchable.QueryContext{
+					EventRevision: history.NextLearningRevision(),
+				}})
+			}
+		}
+		return opened
 	})
 	lifecycle.SetNavigationHandler(func(section string) bool {
 		if stopped {

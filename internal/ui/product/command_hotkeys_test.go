@@ -19,6 +19,22 @@ type commandHotkeySuite struct{ suite.Suite }
 func TestCommandHotkeySuite(t *testing.T) { suite.Run(t, new(commandHotkeySuite)) }
 
 func (s *commandHotkeySuite) TestSerializedShowExactTargetAndAcknowledgedUsage() {
+	s.runSerializedCommand("translate")
+}
+
+func (s *commandHotkeySuite) TestNotesSearchHotkeyAcknowledgement() {
+	s.runSerializedCommand("notes-search")
+}
+
+func (s *commandHotkeySuite) TestNotesCreateHotkeyAcknowledgement() {
+	s.runSerializedCommand("notes-create")
+}
+
+func (s *commandHotkeySuite) TestNotesOpenLastHotkeyAcknowledgement() {
+	s.runSerializedCommand("notes-open-last")
+}
+
+func (s *commandHotkeySuite) runSerializedCommand(itemID string) {
 	if runQtTestSubprocess(s.T()) {
 		return
 	}
@@ -66,7 +82,7 @@ Window {
 	opened, counted := 0, 0
 	active := false
 	a.setNavigationHandler(func(destination string) bool {
-		s.Equal("translate", destination)
+		s.Equal(itemID, destination)
 		if active {
 			return false
 		}
@@ -75,16 +91,16 @@ Window {
 		return true
 	})
 	a.controller.SetSuccessHandler(func(event launchable.Activation) {
-		s.Equal(launchable.Identity{ProviderID: "runix", ItemID: "translate"}, event.Target.Identity)
+		s.Equal(launchable.Identity{ProviderID: "runix", ItemID: itemID}, event.Target.Identity)
 		s.Equal(launchable.QueryContext{}, event.Query)
 		counted++
 	})
-	assignment := hotkeysettings.Assignment{Action: "command", ProviderID: "runix", ItemID: "translate"}
+	assignment := hotkeysettings.Assignment{Action: "command", ProviderID: "runix", ItemID: itemID}
 	current := true
 	valid := func() bool { return current }
 	focused := 0
 	activate := func(destination string, guard func() bool) {
-		s.Equal("translate", destination)
+		s.Equal(itemID, destination)
 		s.True(guard())
 		focused++
 	}

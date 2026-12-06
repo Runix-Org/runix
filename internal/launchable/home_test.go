@@ -14,6 +14,23 @@ type HomeSuite struct{ suite.Suite }
 
 func TestHomeSuite(t *testing.T) { suite.Run(t, new(HomeSuite)) }
 
+func (s *HomeSuite) TestNotesRequireFavoriteOrSuccessfulOpeningOnHome() {
+	app := homeRecord("desktop", "app", "Application")
+	unopened := homeRecord("note", "new", "Unopened note")
+	opened := homeRecord("note", "opened", "Opened note")
+	pinned := homeRecord("note", "pinned", "Pinned note")
+	catalog := &Catalog{records: []search.Record{unopened, app, opened, pinned}}
+	rows := catalog.Home(context.Background(), []Identity{{"note", "pinned"}},
+		map[string]int64{opened.ID: 1}, nil)
+	s.Require().Len(rows, 3)
+	s.Equal(pinned.ID, rows[0].ID)
+	s.Equal("Favorites", rows[0].Section)
+	s.Equal(opened.ID, rows[1].ID)
+	s.Equal("Suggestions", rows[1].Section)
+	s.Equal(app.ID, rows[2].ID)
+	s.Equal("All Items", rows[2].Section)
+}
+
 func homeRecord(provider, item, title string) search.Record {
 	return search.Record{
 		ID: (Identity{provider, item}).String(), ProviderID: provider, DisplayID: item,

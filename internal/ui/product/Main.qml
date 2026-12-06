@@ -110,13 +110,19 @@ ApplicationWindow {
     readonly property var currentScreen: screenStack.length
         ? {id: screenStack[screenStack.length - 1].id, type: screenStack[screenStack.length - 1].type}
         : {id: 0, type: "search"}
+    readonly property bool notesOpen: currentScreen.type === "notes-list" || currentScreen.type === "notes-editor"
+    readonly property var notesInfo: notesPanel.item ? notesPanel.item.info : ({id: "", busy: false})
+    readonly property string notesIcon: notesScreenIcon
     readonly property string screenTitle: currentScreen.type === "translate-comparison" ? "Compare Translations"
         : currentScreen.type === "translate" ? "Translate"
+        : currentScreen.type === "notes-list" ? "Search Notes"
+        : currentScreen.type === "notes-editor" ? "Note"
         : currentScreen.type === "notifications-history" ? "Notifications History"
         : currentScreen.type === "shortcut-form" ? shortcutFormLabel
         : currentScreen.type === "alias-editor" ? aliasFormLabel : onboarding ? "Shortcut setup" : "Search"
     readonly property string screenIcon: translateOpen ? translateScreenIcon : historyOpen ? historyScreenIcon
-        : shortcutFormOpen ? shortcutFormIcon : aliasFormOpen ? aliasFormInfo.icon : searchScreenIcon
+        : notesOpen ? notesScreenIcon : shortcutFormOpen ? shortcutFormIcon
+        : aliasFormOpen ? aliasFormInfo.icon : searchScreenIcon
     readonly property bool historyOpen: currentScreen.type === "notifications-history"
     property int historyRequestEpoch: -1
     readonly property bool translateOpen: currentScreen.type === "translate" || currentScreen.type === "translate-comparison"
@@ -129,10 +135,12 @@ ApplicationWindow {
             && !(settingsWindow && settingsWindow.nativePopupActive)
             && !(currentScreen.type === "shortcut-form" && shortcutFormInfo.busy)
             && !(currentScreen.type === "alias-editor" && aliasFormInfo.busy)
+            && !(currentScreen.type === "notes-editor" && notesInfo.busy)
             && !screenStack.some(entry => entry.type === type)
     }
     function currentFocusControl() {
         return aliasFormOpen && aliasForm.item ? aliasForm.item.focusControl
+            : notesOpen && notesPanel.item ? notesPanel.item.focusControl
             : shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
             : translateOpen && translatePanel.item ? translatePanel.item.focusControl
             : historyOpen && historyPanel.item ? historyPanel.item.focusControl
@@ -215,7 +223,8 @@ ApplicationWindow {
         }
     }
     function pushScreen(type, domainInstance) {
-        if (!["notifications-history", "shortcut-form", "alias-editor", "translate", "translate-comparison"].includes(type)
+        if (!["notifications-history", "shortcut-form", "alias-editor", "translate", "translate-comparison",
+                "notes-list", "notes-editor"].includes(type)
                 || !screenEntryAllowed(type)) return 0
         const callerState = captureScreenState()
         const entries = screenStack.slice()
@@ -254,6 +263,7 @@ ApplicationWindow {
         if (actionPanel.item && actionPanel.item.opened) { actionPanel.item.close(); return true }
         if (currentScreen.type === "shortcut-form") return leaveShortcutForm()
         if (currentScreen.type === "alias-editor") return leaveAliasForm()
+        if (currentScreen.type === "notes-editor") return notesPanel.item && notesPanel.item.leave()
         if (currentScreen.type === "search") { requestVisibility("hide"); return true }
         return popScreen(currentScreen.id)
     }
@@ -272,6 +282,37 @@ ApplicationWindow {
         if (translatePanel.item.info.active) return true
         popScreen(instance)
         return false
+    }
+    function canOpenNotesFromCommand(destination) {
+        if (!notesPanel.item || screenStack.some(entry => entry.type === "notes-editor")) return false
+        const type = destination === "notes-search" ? "notes-list" : "notes-editor"
+        return screenEntryAllowed(type)
+    }
+    function openPreparedNotes(type, id) {
+        if (!screenEntryAllowed(type)) return false
+        useFeedbackHost(window)
+        return pushScreen(type, id || "") !== 0
+    }
+    function requestNoteOpen(id) {
+        if (!id || !actionInputAllowed || launchInfo.busy
+                || screenStack.some(entry => entry.type === "notes-editor")) return false
+        closeActions()
+        launchRepeater.itemAt(0).send({action: "note", id: id})
+        return true
+    }
+    function requestNotesCommand(command) {
+        if (!command || !actionInputAllowed || launchInfo.busy) return false
+        if (command.indexOf("note:") === 0) return requestNoteOpen(command.slice(5))
+        closeActions()
+        launchRepeater.itemAt(0).send({action: command})
+        return true
+    }
+    function requestNoteAlias(id, remove) {
+        if (!notesOpen || !id || !actionInputAllowed || aliasInfo.pending) return false
+        closeActions()
+        aliasBridge.itemAt(0).send({action: remove ? "remove-note" : "open-note", id: id,
+            operation: aliasInfo.operation})
+        return true
     }
     function canRequestDesktopNotification() {
         return !onboarding && !aliasFormOpen && !shortcutInfo.recording && !confirmationActive && !nativePopupActive
@@ -520,7 +561,8 @@ ApplicationWindow {
     property var actionHost: runixActionHostComponent.createObject(contentItem, {host: window})
     readonly property var actionsPanel: actionPanel.item
     readonly property string actionInteraction: notificationFocused ? "detail"
-        : aliasFormOpen || shortcutFormOpen || currentScreen.type === "translate" ? "form" : "list"
+        : aliasFormOpen || shortcutFormOpen || currentScreen.type === "translate"
+            || currentScreen.type === "notes-editor" ? "form" : "list"
     readonly property var contextActions: actionHost ? actionHost.actions : []
     readonly property var baseContextActions: actionHost ? actionHost.compose(rawBaseContextActions) : []
     readonly property string actionSurface: notificationFocused ? "notification-details"
@@ -571,6 +613,7 @@ ApplicationWindow {
             shortcutFormInfo.revision, shortcutFormInfo.busy, shortcutFormInfo.private_supported])
         : actionSurface === "notifications-history" ? (historyPanel.item ? historyPanel.item.actionRevision : "")
         : actionSurface === "translate" ? (translatePanel.item ? translatePanel.item.contextKey : "")
+        : notesOpen && notesPanel.item ? notesPanel.item.contextKey
         : actionSurface === "shortcut" ? JSON.stringify([onboarding, shortcutInfo.saved, shortcutInfo.candidate,
             shortcutInfo.can_save, shortcutInfo.recording, shortcutInfo.capabilities, shortcutInfo.revision,
             shortcutInfo.backend_generation, shortcutInfo.target_revision, shortcutInfo.pending]) : "")
@@ -614,6 +657,8 @@ ApplicationWindow {
         return values.find(value => value.enabled && !value.busy) || null
     }
     readonly property var rawBaseContextActions: {
+        if (notesOpen && notesPanel.item)
+            return notesPanel.item.actions.map(value => Object.assign({}, value, {context: actionContextKey}))
         if (actionSurface === "translate" && translatePanel.item)
             return translatePanel.item.actions.map(function(value) {
                 return Object.assign({}, value, {context: actionContextKey})
@@ -645,7 +690,7 @@ ApplicationWindow {
             const ready = searchInfo.activation_enabled && !searchInfo.loading
             const values = [action("primary", searchInfo.primary_action || "Open item",
                 ready, launchInfo.busy, false, "primary")]
-            if (["desktop", "shortcut", "runix"].indexOf(searchInfo.selected_provider) >= 0) {
+            if (["desktop", "shortcut", "runix", "note"].indexOf(searchInfo.selected_provider) >= 0) {
                 const pin = action(searchInfo.selected_pinned ? "unpin" : "pin",
                     searchInfo.selected_pinned ? "Unpin from Favorites" : "Pin to Favorites",
                     ready && favoriteInfo.known && !shortcutDeletion.busy && !aliasInfo.pending,
@@ -702,6 +747,7 @@ ApplicationWindow {
                 : historyOpen && historyPanel.item ? historyPanel.item.selectedEntry : notifications.item.currentEntry
             return notifications.item.dispatchFor(captured.notificationAction, entry)
         }
+        if (notesOpen && notesPanel.item) return notesPanel.item.dispatch(current.id)
         if (actionSurface === "search" && searchPresentationPending) return false
         if (actionSurface === "search" && current.id === "configure-settings") {
             if (onboarding || !searchContext || !isSettingsCommand(searchInfo)
@@ -853,6 +899,7 @@ ApplicationWindow {
     }
     onVisibleChanged: {
         if (!visible) {
+            if (notesPanel.item) notesPanel.item.request("hide")
             const entries = screenStack.slice()
             entries[entries.length - 1] = Object.assign({}, entries[entries.length - 1], {state: captureScreenState()})
             screenStack = entries
@@ -1018,6 +1065,15 @@ ApplicationWindow {
         anchors.topMargin: window.actionSurface === "search" ? 0 : runixControlStyle.contentInset
         anchors.bottomMargin: 0
         spacing: 8
+        Loader {
+            id: notesPanel
+            objectName: "notes-panel"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: window.notesOpen
+            sourceComponent: runixNotesComponent
+            onLoaded: item.owner = window
+        }
         Loader {
             id: translatePanel
             objectName: "translate-panel"
@@ -1419,7 +1475,7 @@ ApplicationWindow {
             item.contextKey = Qt.binding(function() { return window.actionContextKey })
             item.allowed = Qt.binding(function() { return window.contextualInputAllowed && !window.onboarding })
             item.fallbackFocus = Qt.binding(function() {
-                return window.translateOpen && translatePanel.item ? translatePanel.item.focusControl : launcher.query
+                return window.transientFallbackFocus
             })
             item.bottomInset = Qt.binding(function() { return contextFooter.height + 16 })
             item.host = window.actionHost

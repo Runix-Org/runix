@@ -52,6 +52,9 @@ func (s *NavigationSuite) TestCommandHotkeySearchRoutesAreBoundedAndCanonical() 
 		"create shortcut command hotkey",
 		"notification history command hotkey",
 		"translate command hotkey",
+		"notes search command hotkey",
+		"notes create command hotkey",
+		"notes last note command hotkey",
 	} {
 		results := Search(query)
 		s.Require().NotEmpty(results)

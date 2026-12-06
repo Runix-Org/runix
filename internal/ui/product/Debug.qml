@@ -292,6 +292,27 @@ Item {
         target: debug.find("translate-panel", window.contentItem).item
         function onSnapshotInfoChanged() { Qt.callLater(debug.registerTranslateControls) }
     }
+    function registerNotesControls() {
+        const source = control("notes-source")
+        if (source) semanticDebug.registerControl("notes-source", source, "textbox", "Note Markdown",
+            ["focus", "select"], null, true, window)
+        if (control("notes-query")) register("notes-query", "textbox", "Search Notes", ["focus", "replace", "select"])
+        for (const id of ["notes-mode", "notes-retry"])
+            if (control(id)) register(id, "button", id === "notes-mode" ? "Edit or preview" : "Retry save", ["focus"])
+        const panel = control("notes-panel")
+        if (control("notes-results")) {
+            const results = register("notes-results", "list", "Notes", ["focus", "select"])
+            results.select = function(text) {
+                const index = Number(text)
+                if (!panel || !Number.isInteger(index) || index < 0 || index >= panel.rows.length) return false
+                return panel.request("select", {id: panel.rows[index].id})
+            }
+        }
+    }
+    Connections {
+        target: debug.find("notes-panel", window.contentItem)
+        function onLoaded() { Qt.callLater(debug.registerNotesControls) }
+    }
     function registerAliasFormControls() {
         register("alias-form-input", "textbox", "Alias", ["focus", "replace", "select"])
     }
@@ -386,6 +407,7 @@ Item {
                         : window.shortcutFormOpen ? (window.shortcutFormInfo.editing ? "edit-shortcut" : "create-shortcut")
                         : window.onboarding ? "onboarding"
                         : window.translateOpen ? (comparisonOpen ? "translate-comparison" : "translate")
+                        : window.notesOpen ? window.currentScreen.type
                         : window.historyOpen ? "notifications-history" : "search",
                     ready: window.shortcutStartupResolved,
                     navigation: {current_id: window.currentScreen.id, current_type: window.currentScreen.type,
@@ -394,6 +416,7 @@ Item {
                     ranking_reset: window.rankingResetInfo,
                     calculator: window.calculatorInfo,
                     notification_history: window.historyInfo,
+                    notes: control("notes-panel") ? control("notes-panel").inspect() : null,
                     translation: {active: !!window.translateInfo.active, state: window.translateInfo.state,
                         contextKey: window.translateInfo.contextKey, provider: window.translateInfo.provider,
                         sourceLanguage: window.translateInfo.sourceLanguage, targetLanguage: window.translateInfo.targetLanguage,
@@ -435,7 +458,12 @@ Item {
                         modal: window.confirmationActive || (window.feedbackHost === settingsWindow
                             ? settingsWindow.nativePopupActive : window.nativePopupActive),
                         recording: !!window.shortcutInfo.recording,
-                        descriptors: (window.feedbackHost === settingsWindow ? settingsWindow.contextActions : window.contextActions)},
+                        descriptors: (window.feedbackHost === settingsWindow ? settingsWindow.contextActions
+                            : window.contextActions).map(function(value) {
+                                const descriptor = Object.assign({}, value)
+                                delete descriptor.context // Already reported once as action_context.key.
+                                return descriptor
+                            })},
                     rendering: {frames: frames, frame_swapped: frames > 0, requests: frameRequests,
                                 renderer_api: debug.GraphicsInfo.api},
                     launcher: {visible: window.visible, width: window.width, height: window.height,
@@ -507,6 +535,7 @@ Item {
         registerAliasFormControls()
         registerShortcutFormControls()
         registerTranslateControls()
+        registerNotesControls()
         registerHistoryControls()
         const confirmation = control("confirmation-dialog")
         semanticDebug.registerControl("confirmation-cancel", confirmation.cancelControl,

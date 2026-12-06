@@ -111,7 +111,7 @@ func (a *rankingResetAdapter) set(command rankingResetCommand) bool {
 	_, target, ok := a.catalog().Lookup(command.ID)
 	if !ok || target.Generation != displayed.CatalogGeneration ||
 		target.Identity.ProviderID != "desktop" && target.Identity.ProviderID != "shortcut" &&
-			target.Identity.ProviderID != "runix" {
+			target.Identity.ProviderID != "runix" && target.Identity.ProviderID != "note" {
 		return false
 	}
 	_, err := a.history.ResetRanking(target.Identity)

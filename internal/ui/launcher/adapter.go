@@ -64,6 +64,12 @@ func (a *Adapter) SetNavigationHandler(handler func(string) bool) {
 	a.navigation = handler
 }
 
+// CancelQuit reopens lifecycle admission after a guarded Quit was refused.
+// Call on the GUI thread while the application and its models are still alive.
+func (a *Adapter) CancelQuit() {
+	a.quitting.Store(false)
+}
+
 // HideAfterLaunch synchronously hides without restoring the previously focused client.
 // It cancels owned activation work so it cannot later show or refocus the window.
 // Call on the GUI thread.

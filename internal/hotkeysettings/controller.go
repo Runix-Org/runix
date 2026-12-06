@@ -657,6 +657,12 @@ func targetName(target Assignment) string {
 		return "Notifications History"
 	case "translate":
 		return "Translate"
+	case "notes-search":
+		return "Search Notes"
+	case "notes-create":
+		return "Create Note"
+	case "notes-open-last":
+		return "Open Last Note"
 	}
 	return "this command"
 }

@@ -52,8 +52,11 @@ func (a *shortcutAdapter) targetTitle(target hotkeysettings.Assignment) string {
 }
 
 func (a *shortcutAdapter) choices() []hotkeyChoice {
-	choices := make([]hotkeyChoice, 0, 5)
-	for _, id := range [...]string{"toggle", "settings", "create-shortcut", "notifications-history", "translate"} {
+	choices := make([]hotkeyChoice, 0, 8)
+	for _, id := range [...]string{
+		"toggle", "settings", "create-shortcut", "notifications-history", "translate",
+		"notes-search", "notes-create", "notes-open-last",
+	} {
 		target := hotkeysettings.Assignment{Action: "toggle"}
 		identity := ""
 		if id != "toggle" {

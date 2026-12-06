@@ -1,6 +1,7 @@
 package product
 
 import (
+	"context"
 	"encoding/json"
 	"runtime"
 
@@ -16,13 +17,15 @@ import (
 
 // launchAdapter keeps Qt presentation and window policy outside the launch controller.
 type launchAdapter struct {
-	controller       *launchable.LaunchController
-	model            *qt.QAbstractListModel
-	notifications    notifications.Publisher
-	commandGuard     func() bool
-	commandActivated func(string)
-	stopped          bool
-	value            struct {
+	controller        *launchable.LaunchController
+	model             *qt.QAbstractListModel
+	notifications     notifications.Publisher
+	commandGuard      func() bool
+	commandActivated  func(string)
+	prepareNavigation func(context.Context, string) error
+	finishNavigation  func()
+	stopped           bool
+	value             struct {
 		Busy bool `json:"busy"`
 	}
 }
@@ -62,6 +65,7 @@ func installLaunch(
 		var command struct {
 			Action  string `json:"action"`
 			Visible bool   `json:"visible"`
+			ID      string `json:"id"`
 		}
 		if json.Unmarshal([]byte(value.ToString()), &command) != nil {
 			return false
@@ -69,9 +73,13 @@ func installLaunch(
 		switch command.Action {
 		case "visibility":
 			a.controller.VisibilityChanged(command.Visible)
-		case "notifications-history":
+		case "notifications-history", "notes-search", "notes-create", "notes-open-last", "note":
 			catalog := registry.Catalog()
-			id := (launchable.Identity{ProviderID: "runix", ItemID: "notifications-history"}).String()
+			identity := launchable.Identity{ProviderID: "runix", ItemID: command.Action}
+			if command.Action == "note" {
+				identity = launchable.Identity{ProviderID: "note", ItemID: command.ID}
+			}
+			id := identity.String()
 			_, target, ok := catalog.Lookup(id)
 			if !ok {
 				return false
@@ -90,6 +98,9 @@ func installLaunch(
 		if !outcome.State.Busy {
 			a.commandGuard = nil
 			a.commandActivated = nil
+			if a.finishNavigation != nil {
+				a.finishNavigation()
+			}
 		}
 		a.value.Busy = outcome.State.Busy
 		if outcome.State.Phase == "failed" {
@@ -111,7 +122,15 @@ func installLaunch(
 			lifecycle.HideAfterLaunch()
 		}
 	}
-	a.controller = launchable.NewLaunchController(registry.Execute, mainthread.Start, changed)
+	a.controller = launchable.NewLaunchController(func(ctx context.Context, target launchable.Target) (
+		launchable.ExecutionResult, error,
+	) {
+		result, err := registry.Execute(ctx, target)
+		if err == nil && a.prepareNavigation != nil && result.Navigation != "" {
+			err = a.prepareNavigation(ctx, result.Navigation)
+		}
+		return result, err
+	}, mainthread.Start, changed)
 	results.SetSelectionHandler(a.controller.Select)
 	lifecycle.SetBeforeShow(func() {
 		if a.controller.BeforeShow() {

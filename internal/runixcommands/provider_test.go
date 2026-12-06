@@ -85,6 +85,24 @@ func (s *ProviderSuite) TestAliasesRankingAndValidatedNavigation() {
 	s.Equal("translate", openedTranslate.Navigation)
 	translateTarget.Generation++
 	_, translateErr = registry.Execute(context.Background(), translateTarget)
+	for _, command := range []struct{ id, query string }{
+		{"notes-search", "поиск заметок"},
+		{"notes-create", "создать заметку"},
+		{"notes-open-last", "последняя заметка"},
+	} {
+		results := catalog.Search(context.Background(), command.query, personalization)
+		s.Require().NotEmpty(results, command.id)
+		identity := launchable.Identity{ProviderID: "runix", ItemID: command.id}
+		s.Equal(identity.String(), results[0].ID)
+		_, target, found := catalog.Lookup(results[0].ID)
+		s.Require().True(found)
+		result, executeErr := registry.Execute(context.Background(), target)
+		s.Require().NoError(executeErr)
+		s.Equal(command.id, result.Navigation)
+		target.Generation++
+		_, executeErr = registry.Execute(context.Background(), target)
+		s.Error(executeErr)
+	}
 	s.Error(translateErr)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

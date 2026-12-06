@@ -36,7 +36,7 @@ func (c *Catalog) Home(
 		}
 	}
 	policy := search.DefaultPolicy()
-	items := make([]homeItem, len(c.records))
+	items := make([]homeItem, 0, len(c.records))
 	for i := range c.records {
 		if ctx.Err() != nil {
 			return nil
@@ -46,11 +46,15 @@ func (c *Catalog) Home(
 		if !favorite {
 			position = -1
 		}
+		// Unopened notes belong in Search Notes, not a dump of every note in Root.
+		if record.ProviderID == "note" && !favorite && counts[record.ID] <= 0 {
+			continue
+		}
 		time, known := lastSuccess[record.ID]
-		items[i] = homeItem{
+		items = append(items, homeItem{
 			index: i, title: policy.Normalize(record.Title), favorite: position,
 			count: counts[record.ID], time: time, known: known,
-		}
+		})
 	}
 	slices.SortFunc(items, func(a, b homeItem) int {
 		aFavorite, bFavorite := a.favorite >= 0, b.favorite >= 0

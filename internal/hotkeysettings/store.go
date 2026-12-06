@@ -72,7 +72,8 @@ func (a Assignment) Validate() error {
 
 func permanentCommand(id string) bool {
 	switch id {
-	case "settings", "create-shortcut", "notifications-history", "translate":
+	case "settings", "create-shortcut", "notifications-history", "translate",
+		"notes-search", "notes-create", "notes-open-last":
 		return true
 	}
 	return false

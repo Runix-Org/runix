@@ -57,6 +57,31 @@ func (p *Provider) Start(ctx context.Context, publish func(launchable.ProviderUp
 			{Kind: search.FieldKeyword, Value: "перевод"},
 			{Kind: search.FieldKeyword, Value: "переводчик"},
 		},
+	}, {
+		ID: "notes-search", Title: "Search Notes", IconName: "runix-note",
+		Type: "Command", PrimaryAction: "Search Notes",
+		Fields: []search.Field{
+			{Kind: search.FieldName, Value: "Search Notes"},
+			{Kind: search.FieldKeyword, Value: "notes"},
+			{Kind: search.FieldKeyword, Value: "заметки"},
+			{Kind: search.FieldKeyword, Value: "поиск заметок"},
+		},
+	}, {
+		ID: "notes-create", Title: "Create Note", IconName: "runix-note",
+		Type: "Command", PrimaryAction: "Create Note",
+		Fields: []search.Field{
+			{Kind: search.FieldName, Value: "Create Note"},
+			{Kind: search.FieldKeyword, Value: "new note"},
+			{Kind: search.FieldKeyword, Value: "создать заметку"},
+		},
+	}, {
+		ID: "notes-open-last", Title: "Open Last Note", IconName: "runix-note",
+		Type: "Command", PrimaryAction: "Open Last Note",
+		Fields: []search.Field{
+			{Kind: search.FieldName, Value: "Open Last Note"},
+			{Kind: search.FieldKeyword, Value: "recent note"},
+			{Kind: search.FieldKeyword, Value: "последняя заметка"},
+		},
 	}}, nil)
 	if err != nil {
 		return err
@@ -71,7 +96,8 @@ func (p *Provider) Execute(ctx context.Context, id string, generation uint64) (l
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	valid := id == "settings" || id == "create-shortcut" || id == "notifications-history" || id == "translate"
+	valid := id == "settings" || id == "create-shortcut" || id == "notifications-history" ||
+		id == "translate" || id == "notes-search" || id == "notes-create" || id == "notes-open-last"
 	if !p.started || p.closed || !valid || generation != 1 {
 		return launchable.ExecutionResult{}, errors.New("internal command selection is stale")
 	}

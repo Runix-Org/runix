@@ -50,6 +50,9 @@ func (s *controllerSuite) TestCollectionRejectsDuplicateTargetsAndTriggers() {
 		ID: "runix:command:runix:translate", Action: "command", ProviderID: "runix", ItemID: "missing",
 		Preferred: trigger(combo('x')), Enabled: true, Activation: "press",
 	}).Validate())
+	for _, id := range []string{"notes-search", "notes-create", "notes-open-last"} {
+		s.NoError(testAssignment(id, combo('n')).Validate())
+	}
 }
 
 func testAssignment(item string, combination waylandhotkey.Combination) Assignment {
