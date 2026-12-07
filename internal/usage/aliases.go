@@ -2,15 +2,11 @@ package usage
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 
-	"runix/internal/datadb"
 	"runix/internal/launchable"
 )
-
-const createAliasPreferences = datadb.AliasPreferencesTable
 
 // AliasConflictError reports the saved alias that owns a requested canonical key.
 type AliasConflictError struct {
@@ -20,19 +16,6 @@ type AliasConflictError struct {
 
 func (e *AliasConflictError) Error() string {
 	return fmt.Sprintf("alias is already assigned to %s/%s", e.Identity.ProviderID, e.Identity.ItemID)
-}
-
-func validateAliasSchema(ctx context.Context, tx *sql.Tx) error {
-	var definition string
-	if err := tx.QueryRowContext(ctx,
-		"SELECT sql FROM sqlite_schema WHERE name='alias_preferences' AND type='table'").Scan(&definition); err != nil {
-		return err
-	}
-	if definition != createAliasPreferences {
-		return errors.New("state database has an incompatible alias_preferences table")
-	}
-	_, err := loadAliases(ctx, tx)
-	return err
 }
 
 func loadAliases(ctx context.Context, q queryer) (aliases map[launchable.Identity]Alias, err error) {

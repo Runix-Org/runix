@@ -139,7 +139,7 @@ func Install(engine *qml.QQmlApplicationEngine, hyprland, hidden bool) (*Adapter
 			return false
 		}
 		command := value.ToString()
-		if command != "hide" && command != "show" && command != "toggle" {
+		if !isActivationCommand(command) {
 			return false
 		}
 		return a.Request(command)

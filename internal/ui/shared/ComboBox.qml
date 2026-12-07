@@ -11,39 +11,51 @@ ComboBox {
     property Item invokingFocusItem: null
     property string filterText: ""
     property int searchHighlight: -1
-    property string searchHighlightIdentity: ""
+    property var indexedModel: []
     property var visibleModelIndices: []
 
     function modelText(index) {
-        if (index < 0 || index >= count) return ""
-        return textRole ? model[index][textRole] : model[index]
+        return index >= 0 && model && index < model.length ? (textRole ? model[index][textRole] : model[index]) : ""
     }
-    function rebuildVisibleModel() {
-        const oldText = searchHighlightIdentity || modelText(searchHighlight)
-        const viewportPosition = searchList.indexAt(1, 1)
-        const viewportRow = viewportPosition >= 0 ? searchList.itemAtIndex(viewportPosition) : null
-        const viewportIdentity = viewportRow ? modelText(viewportRow.modelData) : ""
-        const viewportOffset = viewportRow ? viewportRow.y - searchList.contentY : 0
+    function identityAt(source, index) {
+        if (!source || index < 0 || index >= source.length) return undefined
+        const role = valueRole || textRole
+        return role ? source[index][role] : source[index]
+    }
+    function rebuildVisibleModel(preserveViewport) {
+        const oldKey = identityAt(indexedModel, searchHighlight)
+        const row = preserveViewport && popup.opened
+            ? searchList.itemAt(searchList.contentX + 1, searchList.contentY + 1) : null
+        const topKey = row ? identityAt(indexedModel, row.modelData) : undefined
+        const offset = row ? searchList.contentY - row.y : 0
+        const source = model || []
         const next = []
         const needle = filterText.trim().toLocaleLowerCase()
-        for (let i = 0; i < count; ++i) {
-            const text = searchRole ? model[i][searchRole] : modelText(i)
-            if (String(text).toLocaleLowerCase().includes(needle)) next.push(i)
+        let highlight = -1
+        let top = -1
+        for (let i = 0; i < source.length; ++i) {
+            const role = searchRole || textRole
+            if (needle && !String(role ? source[i][role] : source[i]).toLocaleLowerCase().includes(needle)) continue
+            const key = identityAt(source, i)
+            if (key === oldKey) highlight = i
+            if (key === topKey) top = next.length
+            next.push(i)
         }
+        indexedModel = source
         visibleModelIndices = next
-        let keep = -1
-        if (oldText) keep = next.find(index => modelText(index) === oldText)
-        searchHighlight = keep >= 0 ? keep : next.length ? next[0] : -1
-        if (viewportIdentity && popup.visible) {
-            Qt.callLater(function() {
-                const originalIndex = visibleModelIndices.find(index => modelText(index) === viewportIdentity)
-                const rowIndex = visibleModelIndices.indexOf(originalIndex)
-                const row = rowIndex >= 0 ? searchList.itemAtIndex(rowIndex) : null
-                if (row) searchList.contentY = Math.max(0, row.y - viewportOffset)
-            })
-        }
+        searchHighlight = highlight >= 0 ? highlight : next.length ? next[0] : -1
+        if (popup.opened) Qt.callLater(function() {
+            if (!popup.opened || visibleModelIndices !== next) return
+            if (top < 0) {
+                if (searchHighlight >= 0) searchList.positionViewAtIndex(next.indexOf(searchHighlight), ListView.Contain)
+                return
+            }
+            searchList.positionViewAtIndex(top, ListView.Beginning)
+            const anchor = searchList.itemAtIndex(top)
+            if (anchor) searchList.contentY = Math.max(searchList.originY, Math.min(anchor.y + offset,
+                searchList.originY + searchList.contentHeight - searchList.height))
+        })
     }
-    onSearchHighlightChanged: searchHighlightIdentity = modelText(searchHighlight)
     function activateSearchIndex(index) {
         if (index < 0 || index >= count) return
         currentIndex = index
@@ -57,9 +69,9 @@ ComboBox {
         searchHighlight = visibleModelIndices[position]
         searchList.positionViewAtIndex(position, ListView.Contain)
     }
-    onCountChanged: if (searchable) rebuildVisibleModel()
-    onModelChanged: if (searchable) rebuildVisibleModel()
-    onFilterTextChanged: if (searchable) rebuildVisibleModel()
+    onSearchableChanged: if (searchable) rebuildVisibleModel(false)
+    onModelChanged: if (searchable) rebuildVisibleModel(true)
+    onFilterTextChanged: if (searchable) rebuildVisibleModel(false)
 
     contentItem: Item {
         implicitWidth: displayLabel.implicitWidth
@@ -107,59 +119,54 @@ ComboBox {
                 : control.hovered ? runixControlStyle.hoverBorder : runixControlStyle.fieldBorder
         }
     }
-    delegate: ItemDelegate {
+    component ChoiceRow: ItemDelegate {
         id: row
-        required property int index
-        required property var model
-        required property var modelData
-        width: control.popup.width
-        height: 36
-        text: control.textRole ? model[control.textRole] : modelData
-        highlighted: control.highlightedIndex === index
+        required property bool currentChoice
+        height: Math.max(36, implicitContentHeight + topPadding + bottomPadding)
         contentItem: Text {
             text: row.text
             textFormat: Text.PlainText
-            color: !row.enabled ? runixControlStyle.disabled : runixControlStyle.text
+            font: row.font
+            color: runixControlStyle.foreground(row)
             verticalAlignment: Text.AlignVCenter
             leftPadding: 24
             rightPadding: 8
             elide: Text.ElideRight
         }
-        background: Item {
-            Rectangle {
-                anchors.fill: parent
-                color: row.highlighted ? runixControlStyle.selectedRow : "transparent"
-            }
-            Rectangle {
-                anchors.fill: parent
-                color: row.hovered && !row.highlighted && row.enabled ? runixControlStyle.hover : "transparent"
-            }
+        background: Rectangle {
+            color: row.highlighted ? runixControlStyle.selectedRow : runixControlStyle.wash(row)
             Loader {
                 anchors.left: parent.left
                 anchors.leftMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
                 width: 16; height: 16
-                active: row.index === control.currentIndex
+                active: row.currentChoice
                 sourceComponent: runixIconComponent
                 onLoaded: { item.name = "check"; item.size = 16; item.color = Qt.binding(() => row.enabled ? runixControlStyle.focus : runixControlStyle.disabled) }
             }
         }
     }
+    delegate: ChoiceRow {
+        required property int index
+        required property var model
+        required property var modelData
+        width: standardList.width
+        text: control.textRole ? model[control.textRole] : modelData
+        highlighted: control.highlightedIndex === index
+        currentChoice: index === control.currentIndex
+    }
     popup: Popup {
         id: comboPopup
         y: control.height
         width: control.width
-        implicitHeight: control.searchable
-            ? filterField.height + runixControlStyle.spacing + Math.min(searchList.contentHeight, 8 * 36) + 8
-            : contentItem.implicitHeight
+        implicitHeight: contentItem.implicitHeight + topPadding + bottomPadding
         margins: runixControlStyle.spacing
-        height: Math.min(implicitHeight, Math.max(0, control.Window.window.height - margins * 2))
+        height: Math.min(implicitHeight, Math.max(0, (control.Window.window ? control.Window.window.height : 0) - margins * 2))
         padding: 4
         onAboutToShow: {
             control.invokingFocusItem = control.Window.activeFocusItem
             if (control.searchable) {
                 control.filterText = ""
-                control.rebuildVisibleModel()
                 control.searchHighlight = control.currentIndex
             }
         }
@@ -174,7 +181,7 @@ ComboBox {
         }
         contentItem: Item {
             implicitHeight: control.searchable
-                ? filterField.height + runixControlStyle.spacing + Math.min(searchList.contentHeight, 8 * 36) + 8
+                ? filterField.height + runixControlStyle.spacing + Math.min(searchList.contentHeight, 8 * 36)
                 : standardList.contentHeight
             ListView {
                 id: standardList
@@ -192,12 +199,13 @@ ComboBox {
                 anchors.right: parent.right
                 anchors.top: parent.top
                 height: item ? item.implicitHeight : runixControlStyle.fieldHeight
-                visible: control.searchable
+                active: control.searchable
+                visible: active
                 sourceComponent: runixTextFieldComponent
                 onLoaded: {
                     item.objectName = "comboSearchField"
                     item.placeholderText = "Search"
-                    item.Accessible.name = control.Accessible.name
+                    item.Accessible.name = Qt.binding(() => control.Accessible.name)
                     item.Keys.pressed.connect(function(event) {
                         if (filterField.item.inputMethodComposing) return
                         if (event.key === Qt.Key_Down) { control.moveSearchHighlight(1); event.accepted = true }
@@ -228,44 +236,14 @@ ComboBox {
                 anchors.topMargin: filterField.height + runixControlStyle.spacing
                 anchors.bottom: parent.bottom
                 clip: true
-                model: control.searchable ? control.visibleModelIndices : null
-                delegate: ItemDelegate {
-                    id: searchRow
+                model: control.searchable && comboPopup.visible ? control.visibleModelIndices : null
+                delegate: ChoiceRow {
                     required property int modelData
                     width: searchList.width
-                    height: 36
+                    currentChoice: modelData === control.currentIndex
                     highlighted: control.searchHighlight === modelData
                     text: control.modelText(modelData)
                     onClicked: control.activateSearchIndex(modelData)
-                    contentItem: Text {
-                        text: searchRow.text
-                        textFormat: Text.PlainText
-                        color: runixControlStyle.text
-                        verticalAlignment: Text.AlignVCenter
-                        leftPadding: 24
-                        rightPadding: 8
-                        elide: Text.ElideRight
-                    }
-                    background: Item {
-                        Rectangle {
-                            anchors.fill: parent
-                            color: searchRow.highlighted ? runixControlStyle.selectedRow : "transparent"
-                        }
-                        Rectangle {
-                            anchors.fill: parent
-                            color: searchRow.hovered && !searchRow.highlighted && searchRow.enabled
-                                ? runixControlStyle.hover : "transparent"
-                        }
-                        Loader {
-                            anchors.left: parent.left
-                            anchors.leftMargin: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 16; height: 16
-                            active: searchRow.modelData === control.currentIndex
-                            sourceComponent: runixIconComponent
-                            onLoaded: { item.name = "check"; item.size = 16; item.color = Qt.binding(() => searchRow.enabled ? runixControlStyle.focus : runixControlStyle.disabled) }
-                        }
-                    }
                 }
                 ScrollBar.vertical: runixScrollBarComponent.createObject(null)
             }

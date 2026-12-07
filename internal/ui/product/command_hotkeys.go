@@ -6,6 +6,40 @@ import (
 	"runix/internal/ui/launcher"
 )
 
+func (a *shortcutAdapter) dispatchActivation(
+	lifecycle *launcher.Adapter, launches *launchAdapter, registry *launchable.Registry,
+	assignment hotkeysettings.Assignment, activationContext hotkeysettings.ActivationContext, current func() bool,
+) {
+	if a.recording || a.draining || !current() {
+		return
+	}
+	activation := a.native.PrepareActivation(activationContext, "runix")
+	switch assignment.Action {
+	case "command":
+		activate := func(destination string, valid func() bool) {
+			window := "runix-policy-window"
+			if destination == "settings" {
+				window = "runix-settings-window"
+			}
+			activation.ActivateWindow(window, valid)
+		}
+		if launches.requestCommandHotkey(lifecycle, registry, assignment, current, activate) {
+			return
+		}
+	case "toggle":
+		if assignment.ValidateTarget() == nil && lifecycle.RequestGuarded("toggle", current, func(show bool) {
+			if show {
+				activation.ActivateWindow("runix-policy-window", current)
+			} else {
+				activation.Cancel()
+			}
+		}) {
+			return
+		}
+	}
+	activation.Cancel()
+}
+
 // requestCommandHotkey reserves the shared lifecycle before showing, then submits
 // the captured catalog target through ordinary acknowledged command activation.
 func (a *launchAdapter) requestCommandHotkey(

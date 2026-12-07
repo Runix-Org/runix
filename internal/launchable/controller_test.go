@@ -5,8 +5,10 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 	"runix/internal/querykey"
 )
@@ -221,64 +223,53 @@ func (s *LaunchControllerSuite) TestVisibilityRevisionSuppressesHideButKeepsRese
 }
 
 func (s *LaunchControllerSuite) TestStopCancelsWorkerAndInvalidatesQueuedCallback() {
-	h := s.newHarness()
-	started := make(chan struct{})
-	c := NewLaunchController(func(ctx context.Context, _ Target) (ExecutionResult, error) {
-		close(started)
-		<-ctx.Done()
-		return ExecutionResult{}, ctx.Err()
-	}, h.post, h.changed)
-	defer c.Stop()
-	c.SetCatalog(controllerCatalog(1, "app.desktop"))
-	s.True(c.Submit(controllerID("app.desktop"), 1, QueryContext{}))
-	s.waitStarted(started)
-	select {
-	case <-h.callbacks:
-		s.FailNow("callback queued before worker cancellation")
-	case <-time.After(20 * time.Millisecond):
-	}
-	before := len(h.outcomes)
-	c.Stop()
-	select {
-	case callback := <-h.callbacks:
+	synctest.Test(s.T(), func(t *testing.T) {
+		h := s.newHarness()
+		var handoffErr error
+		c := NewLaunchController(func(ctx context.Context, _ Target) (ExecutionResult, error) {
+			<-ctx.Done()
+			handoffErr = ctx.Err()
+			return ExecutionResult{}, handoffErr
+		}, h.post, h.changed)
+		defer c.Stop()
+		c.SetCatalog(controllerCatalog(1, "app.desktop"))
+		require.True(t, c.Submit(controllerID("app.desktop"), 1, QueryContext{}))
+		synctest.Wait()
+		require.Empty(t, h.callbacks, "callback queued before worker cancellation")
+		before := len(h.outcomes)
+		c.Stop()
+		require.ErrorIs(t, handoffErr, context.Canceled)
+		require.Len(t, h.callbacks, 1, "Stop returned before completion was posted")
+		callback := <-h.callbacks
 		callback()
-	case <-time.After(time.Second):
-		s.FailNow("completion callback was not queued")
-	}
-	s.Len(h.outcomes, before)
-	s.Equal("submitting", c.state.Phase)
-	s.True(c.state.Busy)
+		require.Len(t, h.outcomes, before)
+		require.Equal(t, "submitting", c.state.Phase)
+		require.True(t, c.state.Busy)
+	})
 }
 
 func (s *LaunchControllerSuite) TestHandoffReceivesFiveSecondDeadline() {
-	h := s.newHarness()
-	deadlines := make(chan time.Time, 1)
-	release := make(chan struct{})
-	var once sync.Once
-	c := NewLaunchController(func(ctx context.Context, _ Target) (ExecutionResult, error) {
-		deadline, ok := ctx.Deadline()
-		s.True(ok)
-		deadlines <- deadline
-		select {
-		case <-release:
-			return ExecutionResult{}, nil
-		case <-ctx.Done():
+	synctest.Test(s.T(), func(t *testing.T) {
+		h := s.newHarness()
+		var deadline time.Time
+		c := NewLaunchController(func(ctx context.Context, _ Target) (ExecutionResult, error) {
+			deadline, _ = ctx.Deadline()
+			<-ctx.Done()
 			return ExecutionResult{}, ctx.Err()
-		}
-	}, h.post, h.changed)
-	defer c.Stop()
-	defer once.Do(func() { close(release) })
-	c.SetCatalog(controllerCatalog(4, "app.desktop"))
-	s.True(c.Submit(controllerID("app.desktop"), 4, QueryContext{}))
-	select {
-	case deadline := <-deadlines:
-		delta := time.Until(deadline)
-		s.InDelta(5*time.Second, delta, float64(500*time.Millisecond))
-	case <-time.After(time.Second):
-		s.FailNow("handoff did not receive deadline")
-	}
-	once.Do(func() { close(release) })
-	h.deliver(s)
+		}, h.post, h.changed)
+		defer c.Stop()
+		c.SetCatalog(controllerCatalog(4, "app.desktop"))
+		start := time.Now()
+		require.True(t, c.Submit(controllerID("app.desktop"), 4, QueryContext{}))
+		synctest.Wait()
+		require.Equal(t, start.Add(5*time.Second), deadline)
+		// Blocking advances virtual time to the actual handoff deadline.
+		callback := <-h.callbacks
+		callback()
+		require.Equal(t, deadline, time.Now())
+		require.Equal(t, "failed", c.state.Phase)
+		require.False(t, c.state.Busy)
+	})
 }
 
 func (s *LaunchControllerSuite) TestAccountingSurvivesCatalogVisibilityAndQueuedDelivery() {

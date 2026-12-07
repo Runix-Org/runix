@@ -1,7 +1,6 @@
 """Tooling regressions only: no Qt process, compositor IPC or native input."""
 
 import base64
-import copy
 import json
 from pathlib import Path
 import tempfile
@@ -166,20 +165,25 @@ class ProductVerificationTests(unittest.TestCase):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
                 self.session.output = Path(root)
                 self.session.launches = Path(root) / "launches.jsonl"
-                snapshot = copy.deepcopy(search_snapshot())
+                snapshot = search_snapshot()
                 snapshot["search"]["state"].update(loading=False, activation_enabled=True,
                                                     generation=1, applied_generation=1)
-                snapshot["window"] = {"visible": False}
+                snapshot["window"] = {"visible": True}
+                self.session.report["checks"].clear()
                 self.session.window.snapshot.side_effect = None
                 self.session.window.snapshot.return_value = snapshot
                 self.session.window.client.return_value = None
 
                 def launched(*args, **kwargs):
                     self.session.launches.write_text('["alpha"]\n')
+                    # The helper can finish before the launcher hides.
+                    hidden = dict(snapshot, window={"visible": False})
+                    self.session.window.snapshot.side_effect = [snapshot, hidden]
 
                 self.session.key = Mock(side_effect=launched)
                 self.session.click = Mock(side_effect=launched)
-                self.session.activate(mode)
+                with patch("native_capture.time.sleep"):
+                    self.session.activate(mode)
                 if mode == "keyboard":
                     self.session.key.assert_called_once_with("Return", window="launcher")
                     self.session.click.assert_not_called()
@@ -188,7 +192,25 @@ class ProductVerificationTests(unittest.TestCase):
                     self.session.key.assert_not_called()
                 retained = json.loads((Path(root) / "after-launch.json").read_text())
                 self.assertFalse(retained["window"]["visible"])
-                self.assertEqual(self.session.report["checks"][-1]["status"], "passed")
+                self.assertEqual([(c["name"], c["status"]) for c in self.session.report["checks"]],
+                                 [("safe_activation", "passed")])
+
+    def test_activation_rejects_unsafe_selection_before_sending_input(self):
+        cases = {"different fixture": {"selected_id": "other"}, "still loading": {"loading": True},
+                 "disabled": {"activation_enabled": False}, "stale results": {"applied_generation": 1}}
+        with tempfile.TemporaryDirectory() as root:
+            self.session.launches = Path(root) / "launches.jsonl"
+            for name, change in cases.items():
+                with self.subTest(name=name):
+                    snapshot = search_snapshot()
+                    snapshot["search"]["state"].update(loading=False, activation_enabled=True,
+                                                        generation=2, applied_generation=2)
+                    snapshot["search"]["state"].update(change)
+                    self.session.window.snapshot.return_value = snapshot
+                    with patch.object(self.session, "key", side_effect=AssertionError("unsafe key input")), \
+                            patch.object(self.session, "click", side_effect=AssertionError("unsafe pointer input")):
+                        with self.assertRaises(RuntimeError):
+                            self.session.activate("keyboard")
 
 
 class ReportVerificationTests(unittest.TestCase):
@@ -198,15 +220,20 @@ class ReportVerificationTests(unittest.TestCase):
                 "desktop_handoff": {"status": "passed"}, "captures": []}
 
     def test_incomplete_evidence_cannot_be_consumed_as_a_pass(self):
-        for field in ("status", "checks", "cleanup", "desktop_handoff"):
-            with self.subTest(field=field), tempfile.TemporaryDirectory() as root:
-                report = self.report()
-                if field == "status":
-                    report[field] = "failed"
-                elif field == "checks":
-                    report[field][0]["status"] = "incomplete"
-                else:
-                    report[field]["status"] = "failed"
+        cleanup = self.report()["cleanup"]
+        cases = {
+            "overall failure": {"status": "failed"},
+            "no observations": {"checks": []},
+            "partially complete": {"checks": [{"name": "first", "status": "passed"},
+                                              {"name": "second", "status": "incomplete"}]},
+            "cleanup failed": {"cleanup": dict(cleanup, status="failed")},
+            "child still running": {"cleanup": dict(cleanup, child_reaped=False)},
+            "private state remains": {"cleanup": dict(cleanup, disposable_state_removed=False)},
+            "handoff failed": {"desktop_handoff": {"status": "failed"}},
+        }
+        for name, change in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
+                report = dict(self.report(), **change)
                 (Path(root) / "report.json").write_text(json.dumps(report))
                 with self.assertRaises(RuntimeError):
                     verified_report(root)

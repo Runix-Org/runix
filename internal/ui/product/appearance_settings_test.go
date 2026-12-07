@@ -239,7 +239,8 @@ const themeDraftDriver = `
                 const previewRow = settings.find("settings-theme-preview-row", settings.contentItem)
                 const plainPreviewRow = settings.find("settings-theme-preview-plain-row", settings.contentItem)
                 if (!previewRow || previewRow.controlStyle === runixControlStyle
-                        || previewRow.controlStyle.appearance.effectiveAppearance !== targetMode
+                        || !Qt.colorEqual(previewRow.controlStyle.text, panel.editorAppearance.foregrounds.primary)
+                        || !Qt.colorEqual(previewRow.controlStyle.selectedRow, panel.editorAppearance.surfaces.selected)
                         || previewRow.badges.length !== 1 || previewRow.accessories.length !== 2
                         || !plainPreviewRow || plainPreviewRow.badges.length !== 0
                         || plainPreviewRow.accessories.length !== 1 || plainPreviewRow.markerText !== "") {

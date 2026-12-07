@@ -12,9 +12,11 @@ import (
 
 	"runix/internal/confirmation"
 	"runix/internal/desktop"
+	"runix/internal/launchable"
 	"runix/internal/notifications"
 	"runix/internal/shortcutform"
 	"runix/internal/shortcuts"
+	"runix/internal/ui/searchview"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
@@ -29,8 +31,8 @@ type shortcutFormAdapter struct {
 	defaultID           func() string
 	defaultReady        func() bool
 	publisher           notifications.Publisher
-	capture             func(string, uint64) (shortcuts.Shortcut, error)
-	recapture           func(string) (shortcuts.Shortcut, error)
+	results             *searchview.Adapter
+	catalog             func() *launchable.Catalog
 	ctx                 context.Context
 	cancel              context.CancelFunc
 	previewCancel       context.CancelFunc
@@ -73,13 +75,14 @@ type shortcutFormCommand struct {
 
 func installShortcutForm(engine *qml.QQmlApplicationEngine, provider *shortcuts.Provider,
 	browsers *desktop.Browsers, defaultID func() string, defaultReady func() bool,
+	results *searchview.Adapter, catalog func() *launchable.Catalog,
 	publisher notifications.Publisher, confirmations *confirmation.Service,
 ) *shortcutFormAdapter {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &shortcutFormAdapter{
 		state: shortcutform.New(), provider: provider, browsers: browsers,
 		defaultID: defaultID, defaultReady: defaultReady, publisher: publisher,
-		confirmation: confirmations, ctx: ctx, cancel: cancel,
+		confirmation: confirmations, ctx: ctx, cancel: cancel, results: results, catalog: catalog,
 	}
 	const snapshotRole = int(qt.UserRole) + 1
 	const commandRole = snapshotRole + 1
@@ -133,6 +136,26 @@ func (a *shortcutFormAdapter) refresh() {
 	a.publish()
 }
 
+func (a *shortcutFormAdapter) captureSelected(id string, generation uint64) (shortcuts.Shortcut, error) {
+	displayed, ok := a.results.CaptureTarget(id, generation)
+	if !ok {
+		return shortcuts.Shortcut{}, errors.New("shortcut selection is stale")
+	}
+	_, target, ok := a.catalog().Lookup(id)
+	if !ok || target.Identity.ProviderID != a.provider.ID() || target.Generation != displayed.CatalogGeneration {
+		return shortcuts.Shortcut{}, errors.New("shortcut selection changed; select it again")
+	}
+	return a.provider.Capture(target.Identity.ItemID, target.Generation)
+}
+
+func (a *shortcutFormAdapter) recapture(id string) (shortcuts.Shortcut, error) {
+	_, target, ok := a.catalog().Lookup(id)
+	if !ok || target.Identity.ProviderID != a.provider.ID() {
+		return shortcuts.Shortcut{}, errors.New("shortcut changed or was deleted")
+	}
+	return a.provider.Capture(target.Identity.ItemID, target.Generation)
+}
+
 func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
 	if a.editingPaused != nil && a.editingPaused() && command.Action != "leave" {
 		return
@@ -144,10 +167,7 @@ func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
 			a.cancelLeave()
 		}
 	case "open-edit", "open-delete":
-		if a.capture == nil {
-			return
-		}
-		item, err := a.capture(command.TargetID, command.Generation)
+		item, err := a.captureSelected(command.TargetID, command.Generation)
 		if err != nil {
 			a.publisher.Create(notifications.Message{
 				Source: "shortcut", Group: "open", Severity: notifications.Error,

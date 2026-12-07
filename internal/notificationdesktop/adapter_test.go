@@ -407,12 +407,17 @@ func (suite *desktopSuite) TestPrivateBusMissingNotificationOwnerDegradesSafely(
 		t.Fatal(err)
 	}
 	s := newHiddenService(t)
-	a := Start(s)
 	id, ok := s.Create(notifications.Message{Severity: notifications.Warning, Title: "retained", Message: "internal"})
 	if !ok {
 		t.Fatal("create failed")
 	}
-	time.Sleep(80 * time.Millisecond)
+	// The single worker can dequeue the second warning only after handling the first.
+	_, ok = s.Create(notifications.Message{Severity: notifications.Warning, Title: "next"})
+	suite.Require().True(ok)
+	suite.Require().Len(s.DesktopEvents(), 2)
+	a := Start(s)
+	t.Cleanup(a.Stop)
+	waitFor(t, func() bool { return len(s.DesktopEvents()) == 0 })
 	a.Stop()
 	if len(b.daemon.snapshot()) != 0 {
 		t.Fatal("notified without daemon owner")

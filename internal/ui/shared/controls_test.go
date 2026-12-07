@@ -74,6 +74,11 @@ ApplicationWindow {
     property int clickSerial: 0
     property real clickX: 0
     property real clickY: 0
+    property var topKey: null
+    property real topOffset: 0
+    function results() {
+        return choice.item.popup.contentItem.children.find(item => item.objectName === "comboSearchResults")
+    }
     function clickChoice(index) {
         const point = choice.item.popup.contentItem.mapToItem(window.contentItem,
             choice.item.width / 2, index * 36 + 18)
@@ -326,7 +331,41 @@ ApplicationWindow {
                 if (!popupProbe.item.overlayFocusBlocked(field.item)) {
                     window.finish("modal popup did not block restoration to background focus"); return
                 }
+                modalLayer.visible = false
+                popupLayer.visible = false
+                choice.item.searchable = true
+                choice.item.textRole = "label"
+                choice.item.valueRole = "id"
+                choice.item.model = Array.from({length: 80}, (_, id) => ({id: id, label: "Same name"}))
+                choice.item.currentIndex = 25
+                choice.item.popup.open()
+                break
+            case 17:
+                results().positionViewAtIndex(38, ListView.Beginning)
+                results().contentY += 5
+                break
+            case 18: {
+                const list = results()
+                const row = list.itemAt(1, list.contentY + 1)
+                if (!row || row.modelData < 30) { window.finish("could not scroll the catalog"); return }
+                window.topKey = choice.item.model[row.modelData].id
+                window.topOffset = list.contentY - row.y
+                choice.item.model = Array.from(choice.item.model).reverse()
+                break
+            }
+            case 19: {
+                const list = results()
+                const row = list.itemAt(1, list.contentY + 1)
+                if (!row || choice.item.model[row.modelData].id !== window.topKey
+                        || Math.abs(list.contentY - row.y - window.topOffset) > 1) {
+                    window.finish("catalog reorder lost the visible row or its scroll offset"); return
+                }
+                choice.item.activateSearchIndex(choice.item.searchHighlight)
+                if (window.activations !== 5 || choice.item.currentValue !== 25) {
+                    window.finish("catalog reorder selected another item with the same label"); return
+                }
                 window.finish("ok")
+            }
             }
         }
     }

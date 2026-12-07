@@ -13,8 +13,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 	"github.com/woozymasta/transitext"
 	"github.com/woozymasta/transitext/providers/yandexfree"
@@ -302,39 +304,40 @@ func (s *integrationSuite) TestManagerCommittedProxyAndDirectUpdateRemainObserva
 }
 
 func (s *integrationSuite) TestHTTPPacingWaitHonorsCancellation() {
-	calls := 0
-	transport := &pacedTransport{
-		next: integrationRoundTripper(func(*http.Request) (*http.Response, error) {
-			calls++
-			return integrationResponse(http.StatusOK, `{"code":200,"text":["ok"],"lang":"en-ru"}`), nil
-		}),
-		token: make(chan struct{}, 1), last: time.Now(),
-	}
-	transport.token <- struct{}{}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		"https://translate.yandex.net/api/v1/tr.json/translate", nil)
-	s.Require().NoError(err)
-	done := make(chan error, 1)
-	go func() {
-		response, requestErr := transport.RoundTrip(request)
-		if response != nil {
-			if closeErr := response.Body.Close(); requestErr == nil {
-				requestErr = closeErr
-			}
+	synctest.Test(s.T(), func(t *testing.T) {
+		transport := &pacedTransport{
+			next: integrationRoundTripper(func(*http.Request) (*http.Response, error) {
+				t.Error("canceled request reached the underlying transport")
+				return nil, http.ErrNotSupported
+			}),
+			token: make(chan struct{}, 1), last: time.Now(),
 		}
-		done <- requestErr
-	}()
-	time.Sleep(20 * time.Millisecond)
-	cancel()
-	select {
-	case requestErr := <-done:
-		s.ErrorIs(requestErr, context.Canceled)
-	case <-time.After(time.Second):
-		s.FailNow("paced request did not stop after cancellation")
-	}
-	s.Zero(calls)
+		transport.token <- struct{}{}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/translate", nil)
+		done := make(chan error, 1)
+		go func() {
+			response, err := transport.RoundTrip(req)
+			if response != nil {
+				if closeErr := response.Body.Close(); closeErr != nil {
+					t.Errorf("close response body: %v", closeErr)
+				}
+			}
+			done <- err
+		}()
+
+		// The token is available; the worker is blocked on the pacing interval.
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.Canceled)
+		default:
+			t.Fatal("cancellation did not release the request before the pacing interval elapsed")
+		}
+	})
 }
 
 type integrationTranslator struct{ result transitext.Result }
@@ -349,8 +352,4 @@ type integrationRoundTripper func(*http.Request) (*http.Response, error)
 
 func (f integrationRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
-}
-
-func integrationResponse(status int, body string) *http.Response {
-	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
 }

@@ -12,12 +12,13 @@ import (
 
 	"runix/internal/activation"
 	"runix/internal/commands"
+	"runix/internal/localipc"
 )
 
 // route forwards once a listener exists, or retains the election lock for a new primary.
 // Only failed connections are retried: a lost reply must never execute toggle twice.
 func route(ctx context.Context, path string, request commands.Request) (*os.File, error) {
-	if !filepath.IsAbs(path) || !validPrivateDirectory(filepath.Dir(path)) {
+	if _, err := localipc.CheckPrivateDirectory(filepath.Dir(path)); err != nil {
 		return nil, errors.New("activation socket needs an absolute path in a user-owned 0700 directory")
 	}
 	if _, err := commands.Resolve(request); err != nil {

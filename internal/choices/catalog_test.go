@@ -18,6 +18,9 @@ func (s *catalogSuite) TestFilteringAndOwnership() {
 	catalog := New(input)
 	input[0].Terms[0] = "changed"
 	s.Equal("english", catalog.Filter("")[0].ID)
+	whitespaceRows := catalog.Filter("\u00a0 \t")
+	s.Require().Len(whitespaceRows, 2)
+	s.Equal("english", whitespaceRows[0].ID)
 	for _, query := range []string{"englsh", "en", "anglai"} {
 		s.Require().Len(catalog.Filter(query), 1)
 		s.Equal("english", catalog.Filter(query)[0].ID)

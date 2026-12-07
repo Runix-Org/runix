@@ -791,19 +791,17 @@ ApplicationWindow {
                 currentIndex: ["general", "appearance", "shortcut", "network", "calculator", "translator", "notes", "storage", "about"].indexOf(settings.page)
                 ScrollView {
                     id: generalPage
-                    property var languageInfo: ({choices: [], committed: "en", effective: "en"})
-                    property var languageBox: null
-                    property var formattingInfo: ({choices: [], committed: "system", effective: "system"})
-                    property var formattingBox: null
+                    property var languageInfo: ({committed: "en", effective: "en"})
+                    property var languageChoices: []
+                    property var formattingInfo: ({committed: "system", effective: "system"})
+                    property var formattingChoices: []
                     Repeater {
                         id: formattingCommands
                         model: formattingLocaleState
                         delegate: Item {
                             readonly property var info: JSON.parse(model.snapshot)
-                            onInfoChanged: {
-                                generalPage.formattingInfo = info
-                                if (generalPage.formattingBox) generalPage.formattingBox.refresh()
-                            }
+                            onInfoChanged: generalPage.formattingInfo = info
+                            Component.onCompleted: generalPage.formattingChoices = JSON.parse(model.choices)
                             function send(value) { model.command = JSON.stringify(value) }
                         }
                     }
@@ -812,10 +810,8 @@ ApplicationWindow {
                         model: contentLanguageState
                         delegate: Item {
                             readonly property var info: JSON.parse(model.snapshot)
-                            onInfoChanged: {
-                                generalPage.languageInfo = info
-                                if (generalPage.languageBox) generalPage.languageBox.refresh()
-                            }
+                            onInfoChanged: generalPage.languageInfo = info
+                            Component.onCompleted: generalPage.languageChoices = JSON.parse(model.choices)
                             function send(value) { model.command = JSON.stringify(value) }
                         }
                     }
@@ -948,10 +944,6 @@ ApplicationWindow {
                             }
                         }
                     }
-                    function languageLabel(code) {
-                        const choice = (languageInfo.choices || []).find(value => value.code === code)
-                        return choice ? choice.label : code
-                    }
                     Component {
                         id: rankingResetRow
                         Loader {
@@ -1017,76 +1009,65 @@ ApplicationWindow {
                         }
                     }
                     function formattingLabel(code) {
-                        const choice = (formattingInfo.choices || []).find(value => value.code === code)
+                        const choice = formattingChoices.find(value => value.code === code)
                         return choice ? choice.label : code
+                    }
+                    component RestartablePicker: Loader {
+                        id: picker
+                        required property string label
+                        required property string guidance
+                        required property string invalidLabel
+                        required property var info
+                        required property var choices
+                        signal chosen(string code)
+                        sourceComponent: runixComboBoxComponent
+                        function refresh() {
+                            if (!item) return
+                            item.currentIndex = info.invalid ? -1 : item.indexOfValue(info.committed)
+                            item.displayText = info.invalid ? invalidLabel : item.currentIndex >= 0
+                                ? item.textAt(item.currentIndex) : info.committed
+                        }
+                        onInfoChanged: refresh()
+                        onChoicesChanged: if (item) { item.model = choices; refresh() }
+                        onLoaded: {
+                            item.Accessible.name = label
+                            item.Accessible.description = Qt.binding(() => picker.info.error || picker.guidance)
+                            item.searchable = true
+                            item.textRole = "label"
+                            item.valueRole = "code"
+                            item.searchRole = "search"
+                            item.model = choices
+                            item.enabled = Qt.binding(() => !picker.info.pending)
+                            item.activated.connect(function(index) {
+                                const choice = picker.choices[index]
+                                if (choice && !picker.info.pending) picker.chosen(choice.code)
+                                picker.refresh()
+                            })
+                            refresh()
+                        }
                     }
                     Component {
                         id: formattingEditor
-                        Loader {
-                            id: formattingPicker
+                        RestartablePicker {
                             objectName: "settings-formatting-locale"
-                            sourceComponent: runixComboBoxComponent
-                            onLoaded: {
-                                generalPage.formattingBox = formattingPicker
-                                item.Accessible.name = "Formatting locale"
-                                item.Accessible.description = Qt.binding(function() {
-                                    return generalPage.formattingInfo.error || "Choose a format locale. Restart to apply."
-                                })
-                                item.searchable = true
-                                item.textRole = "label"
-                                item.searchRole = "search"
-                                item.enabled = Qt.binding(function() { return !generalPage.formattingInfo.pending })
-                                item.activated.connect(function(index) {
-                                    const choice = generalPage.formattingInfo.choices[index]
-                                    if (choice && !generalPage.formattingInfo.pending)
-                                        formattingCommands.itemAt(0).send({action: "save", code: choice.code})
-                                    refresh()
-                                })
-                                refresh()
-                            }
-                            function refresh() {
-                                if (!item) return
-                                const info = generalPage.formattingInfo
-                                if (JSON.stringify(item.model) !== JSON.stringify(info.choices)) item.model = info.choices
-                                item.currentIndex = info.invalid ? -1 : info.choices.findIndex(value => value.code === info.committed)
-                                item.displayText = info.invalid ? "Invalid saved value; choose a supported locale"
-                                    : generalPage.formattingLabel(info.committed)
-                            }
+                            label: "Formatting locale"
+                            guidance: "Choose a format locale. Restart to apply."
+                            invalidLabel: "Invalid saved value; choose a supported locale"
+                            choices: generalPage.formattingChoices
+                            info: generalPage.formattingInfo
+                            onChosen: code => formattingCommands.itemAt(0).send({action: "save", code: code})
                         }
                     }
                     Component {
                         id: languageEditor
-                        Loader {
-                            id: languagePicker
+                        RestartablePicker {
                             objectName: "settings-content-language"
-                            sourceComponent: runixComboBoxComponent
-                            onLoaded: {
-                                generalPage.languageBox = languagePicker
-                                item.Accessible.name = "Content language"
-                                item.Accessible.description = Qt.binding(function() {
-                                    return generalPage.languageInfo.error || "Choose a language. Restart to apply."
-                                })
-                                item.searchable = true
-                                item.textRole = "label"
-                                item.searchRole = "search"
-                                item.enabled = Qt.binding(function() { return !generalPage.languageInfo.pending })
-                                item.activated.connect(function(index) {
-                                    const choice = generalPage.languageInfo.choices[index]
-                                    if (choice && !generalPage.languageInfo.pending)
-                                        languageCommands.itemAt(0).send({action: "save", code: choice.code})
-                                    refresh()
-                                })
-                                refresh()
-                            }
-                            function refresh() {
-                                if (!item) return
-                                const info = generalPage.languageInfo
-                                if (JSON.stringify(item.model) !== JSON.stringify(info.choices)) item.model = info.choices
-                                item.currentIndex = info.invalid ? -1 : info.choices.findIndex(
-                                    value => value.code === info.committed)
-                                item.displayText = info.invalid ? "Invalid saved value; using English"
-                                    : generalPage.languageLabel(info.committed)
-                            }
+                            label: "Content language"
+                            guidance: "Choose a language. Restart to apply."
+                            invalidLabel: "Invalid saved value; using English"
+                            choices: generalPage.languageChoices
+                            info: generalPage.languageInfo
+                            onChosen: code => languageCommands.itemAt(0).send({action: "save", code: code})
                         }
                     }
                     Component {

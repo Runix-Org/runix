@@ -365,7 +365,7 @@ Item {
                 onLoaded: {
                     item.source = Qt.binding(() => root.contextIcon)
                     item.size = 20
-                    item.color = Qt.binding(() => root.controlStyle.appearance.foregrounds["secondary-icon"])
+                    item.color = Qt.binding(() => root.controlStyle.secondaryIcon)
                 }
                 Accessible.ignored: true
             }

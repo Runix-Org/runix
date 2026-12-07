@@ -19,13 +19,16 @@ func OpenPreferences(ctx context.Context, data *datadb.Store) (*PreferenceStore,
 		return nil, errors.New("preferences need an open DATA store")
 	}
 	if err := data.Read(ctx, func(tx *sql.Tx) error {
-		if err := validateFavoriteSchema(ctx, tx); err != nil {
+		if err := datadb.ValidatePreferenceTables(ctx, tx); err != nil {
 			return err
 		}
-		if err := validateAliasSchema(ctx, tx); err != nil {
+		if _, err := loadFavorites(ctx, tx); err != nil {
 			return err
 		}
-		return validateBrowserSchema(ctx, tx)
+		if _, err := loadAliases(ctx, tx); err != nil {
+			return err
+		}
+		return validateBrowserValues(ctx, tx)
 	}); err != nil {
 		return nil, fmt.Errorf("validate DATA preferences: %w", err)
 	}

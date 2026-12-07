@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"runix/internal/frecency"
 	"runix/internal/search"
 
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -299,25 +301,24 @@ func (s *LaunchableSuite) TestCatalogSearchUsesRelevanceBeforeCountsAndKeepsStab
 }
 
 func (s *LaunchableSuite) TestUnchangedSnapshotAndIconOnlyUpdates() {
-	p := &testProvider{id: "icons"}
-	r, err := NewRegistry(p)
-	s.Require().NoError(err)
-	defer r.Close()
-	updates := make(chan Update, 8)
-	s.Require().NoError(r.Start(context.Background(), func(update Update) { updates <- update }))
-	snapshot := testSnapshot(1, "one")
-	p.emit(ProviderUpdate{Snapshot: snapshot})
-	initial := s.update(updates)
-	p.emit(ProviderUpdate{Snapshot: snapshot})
-	select {
-	case <-updates:
-		s.FailNow("unchanged snapshot emitted an update")
-	case <-time.After(30 * time.Millisecond):
-	}
-	p.emit(ProviderUpdate{Snapshot: snapshot, InvalidatedIcons: []string{"theme:app", "theme:app", "theme:other"}})
-	iconUpdate := s.update(updates)
-	s.Same(initial.Catalog, iconUpdate.Catalog)
-	s.ElementsMatch([]string{"theme:app", "theme:other"}, iconUpdate.InvalidatedIcons)
+	synctest.Test(s.T(), func(t *testing.T) {
+		p := &testProvider{id: "icons"}
+		r, err := NewRegistry(p)
+		require.NoError(t, err)
+		defer r.Close()
+		updates := make(chan Update, 8)
+		require.NoError(t, r.Start(t.Context(), func(update Update) { updates <- update }))
+		snapshot := testSnapshot(1, "one")
+		p.emit(ProviderUpdate{Snapshot: snapshot})
+		initial := <-updates
+		p.emit(ProviderUpdate{Snapshot: snapshot})
+		synctest.Wait()
+		require.Empty(t, updates, "unchanged snapshot emitted an update")
+		p.emit(ProviderUpdate{Snapshot: snapshot, InvalidatedIcons: []string{"theme:app", "theme:app", "theme:other"}})
+		iconUpdate := <-updates
+		require.Same(t, initial.Catalog, iconUpdate.Catalog)
+		require.ElementsMatch(t, []string{"theme:app", "theme:other"}, iconUpdate.InvalidatedIcons)
+	})
 }
 
 func (s *LaunchableSuite) TestRegistryCloseCancelsAndJoinsExecution() {

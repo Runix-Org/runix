@@ -70,10 +70,14 @@ func init() {
 	if err != nil || os.WriteFile(os.Getenv("RUNIX_REPORT"), data, 0o600) != nil {
 		os.Exit(4)
 	}
+	hold := os.Getenv("RUNIX_HOLD")
 	for {
-		// #nosec G703 -- this is the parent test's private release marker.
-		if _, err = os.Stat(os.Getenv("RUNIX_RELEASE")); err == nil {
+		// Removing either the hold file or the fixture directory releases the child.
+		// #nosec G703 -- this is the parent test's private hold file.
+		if _, err = os.Stat(hold); os.IsNotExist(err) {
 			os.Exit(0)
+		} else if err != nil {
+			os.Exit(8)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -85,7 +89,8 @@ type LaunchSuite struct{ launchFixtures }
 
 func TestLaunchSuite(t *testing.T) { suite.Run(t, new(LaunchSuite)) }
 
-func (s *launchFixtures) fixture() (Entry, []string, string, string) {
+func (s *launchFixtures) fixture() (Entry, []string, string, func() error) {
+	s.T().Helper()
 	directory := s.T().TempDir()
 	binary, err := os.Executable()
 	s.Require().NoError(err)
@@ -93,7 +98,8 @@ func (s *launchFixtures) fixture() (Entry, []string, string, string) {
 	s.Require().NoError(os.Symlink(binary, filepath.Join(directory, "app")))
 	s.Require().NoError(os.Symlink(binary, filepath.Join(directory, "xdg-terminal-exec")))
 	report := filepath.Join(directory, "report")
-	release := filepath.Join(directory, "release")
+	hold := filepath.Join(directory, "hold")
+	s.Require().NoError(os.WriteFile(hold, nil, 0o600))
 	entry := Entry{
 		Type: "Application", Path: directory,
 		Exec: ExecValue{Decoded: `app -test.run=TestDesktopLaunchHelper -- "two words" "" %c`},
@@ -101,11 +107,10 @@ func (s *launchFixtures) fixture() (Entry, []string, string, string) {
 	}
 	environment := []string{
 		"PATH=" + directory, "RUNIX_LAUNCH_HELPER=1", "RUNIX_REPORT=" + report,
-		"RUNIX_RELEASE=" + release, "RUNIX_SESSION_VALUE=session kept",
+		"RUNIX_HOLD=" + hold, "RUNIX_SESSION_VALUE=session kept",
 		"XDG_ACTIVATION_TOKEN=stale", "DESKTOP_STARTUP_ID=stale",
 	}
-	s.T().Cleanup(func() { _ = os.WriteFile(release, nil, 0o600) })
-	return entry, environment, report, release
+	return entry, environment, report, func() error { return os.Remove(hold) }
 }
 
 func (s *launchFixtures) capture(path string) launchReport {
@@ -117,8 +122,9 @@ func (s *launchFixtures) capture(path string) launchReport {
 	return report
 }
 
-func (s *launchFixtures) finish(report launchReport, release string) {
-	s.Require().NoError(os.WriteFile(release, nil, 0o600))
+func (s *launchFixtures) finish(report launchReport, release func() error) {
+	s.T().Helper()
+	s.Require().NoError(release())
 	s.Require().Eventually(func() bool {
 		_, err := os.Stat("/proc/" + strconv.Itoa(report.PID))
 		return os.IsNotExist(err)
@@ -126,30 +132,21 @@ func (s *launchFixtures) finish(report launchReport, release string) {
 }
 
 func (s *LaunchSuite) TestContentLanguageExecSubstitutionsPreserveChildLocale() {
-	directory := s.T().TempDir()
-	binary, err := os.Executable()
-	s.Require().NoError(err)
-	s.Require().NoError(os.Symlink(binary, filepath.Join(directory, "app")))
-	reportPath := filepath.Join(directory, "report")
-	releasePath := filepath.Join(directory, "release")
-	s.T().Cleanup(func() { _ = os.WriteFile(releasePath, nil, 0o600) })
+	fixture, environment, reportPath, release := s.fixture()
 	data := "[Desktop Entry]\nType=Application\nName=Base\nName[ru]=Русское\n" +
 		"Name[en]=English\nIcon=base-icon\nIcon[en]=selected-icon\n" +
 		"Exec=app\\s-test.run=TestDesktopLaunchHelper\\s--\\s%c\\s%i\n"
 	entry, parseErr := Parse([]byte(data), Source{
-		ID: "test.desktop", Path: filepath.Join(directory, "test.desktop"),
+		ID: "test.desktop", Path: filepath.Join(fixture.Path, "test.desktop"),
 	}, Environment{Lang: "ru_RU.UTF-8", ContentLanguage: "en"})
 	s.Require().NoError(parseErr)
-	environment := []string{
-		"PATH=" + directory, "RUNIX_LAUNCH_HELPER=1", "RUNIX_REPORT=" + reportPath,
-		"RUNIX_RELEASE=" + releasePath, "LANG=ru_RU.UTF-8",
-	}
+	environment = append(environment, "LANG=ru_RU.UTF-8")
 	s.Require().NoError(launchExec(context.Background(), entry, environment))
 	report := s.capture(reportPath)
 	s.Equal([]string{"-test.run=TestDesktopLaunchHelper", "--", "English", "--icon", "selected-icon"},
 		report.Args)
 	s.Equal("ru_RU.UTF-8", report.Locale)
-	s.finish(report, releasePath)
+	s.finish(report, release)
 }
 
 func (s *LaunchSuite) TestDirectHandoffSurvivesCancellationAndReaps() {
@@ -234,5 +231,5 @@ func (s *LaunchSuite) TestApplicationSurvivesLauncherExit() {
 		return os.IsNotExist(err)
 	}, 10*time.Second, 10*time.Millisecond)
 	s.NoError(syscall.Kill(report.PID, 0), "application must outlive its launcher")
-	s.Require().NoError(os.WriteFile(release, nil, 0o600))
+	s.Require().NoError(release())
 }

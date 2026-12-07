@@ -119,6 +119,7 @@ func Run(
 	var labConfirmation *labConfirmationAdapter
 	var detail *detailview.Adapter
 	defer func() {
+		appearance.Stop()
 		stopDebug()
 		if labConfirmation != nil {
 			labConfirmation.Stop()
@@ -286,6 +287,7 @@ func Run(
 	stopTray := tray.Install(lifecycle.Request)
 	defer stopTray()
 	app.OnAboutToQuit(func() {
+		appearance.Stop()
 		results.Stop()
 		grid.Stop()
 		form.Stop()

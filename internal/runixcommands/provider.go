@@ -12,9 +12,9 @@ import (
 
 // Provider owns the immutable internal command catalog; GUI adapters perform navigation.
 type Provider struct {
-	mu      sync.Mutex
-	started bool
-	closed  bool
+	mu       sync.Mutex
+	snapshot *launchable.Snapshot
+	closed   bool
 }
 
 func NewProvider() *Provider { return &Provider{} }
@@ -26,13 +26,22 @@ func (p *Provider) Start(ctx context.Context, publish func(launchable.ProviderUp
 		return err
 	}
 	p.mu.Lock()
-	if p.started || p.closed {
+	if p.snapshot != nil || p.closed {
 		p.mu.Unlock()
 		return errors.New("internal command provider is already started or closed")
 	}
-	p.started = true
+	snapshot, err := commandSnapshot()
+	p.snapshot = snapshot
 	p.mu.Unlock()
-	snapshot, err := launchable.NewSnapshot(1, []launchable.Item{{
+	if err != nil {
+		return err
+	}
+	publish(launchable.ProviderUpdate{Snapshot: snapshot})
+	return nil
+}
+
+func commandSnapshot() (*launchable.Snapshot, error) {
+	return launchable.NewSnapshot(1, []launchable.Item{{
 		ID: "settings", Title: "Settings", Subtitle: "runix settings", IconName: "runix-settings",
 		Type: "Command", PrimaryAction: "Open settings",
 		Fields: []search.Field{
@@ -83,11 +92,6 @@ func (p *Provider) Start(ctx context.Context, publish func(launchable.ProviderUp
 			{Kind: search.FieldKeyword, Value: "последняя заметка"},
 		},
 	}}, nil)
-	if err != nil {
-		return err
-	}
-	publish(launchable.ProviderUpdate{Snapshot: snapshot})
-	return nil
 }
 
 func (p *Provider) Execute(ctx context.Context, id string, generation uint64) (launchable.ExecutionResult, error) {
@@ -96,9 +100,7 @@ func (p *Provider) Execute(ctx context.Context, id string, generation uint64) (l
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	valid := id == "settings" || id == "create-shortcut" || id == "notifications-history" ||
-		id == "translate" || id == "notes-search" || id == "notes-create" || id == "notes-open-last"
-	if !p.started || p.closed || !valid || generation != 1 {
+	if p.closed || !p.snapshot.Matches(id, generation) {
 		return launchable.ExecutionResult{}, errors.New("internal command selection is stale")
 	}
 	return launchable.ExecutionResult{Navigation: id}, nil

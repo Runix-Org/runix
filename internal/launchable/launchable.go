@@ -102,6 +102,15 @@ func (s *Snapshot) Generation() uint64 {
 	return s.generation
 }
 
+// Matches reports whether this snapshot contains id at generation.
+func (s *Snapshot) Matches(id string, generation uint64) bool {
+	if s == nil || s.generation != generation {
+		return false
+	}
+	_, ok := s.ids[id]
+	return ok
+}
+
 func (s *Snapshot) Items() []Item {
 	if s == nil {
 		return nil
@@ -166,20 +175,7 @@ func (c *Catalog) Records() []search.Record {
 }
 
 func (c *Catalog) Search(ctx context.Context, q string, personalization search.Personalization) []search.Record {
-	if c == nil || c.index == nil {
-		return nil
-	}
-	r := c.index.SearchWithUsage(ctx, q, personalization)
-	for i := range r {
-		fields := r[i].Fields
-		titleRanges, aliasRanges := r[i].TitleRanges, r[i].AliasRanges
-		class, repair, repairKind := r[i].RelevanceClass, r[i].Repair, r[i].RepairKind
-		r[i] = c.byID[r[i].ID]
-		r[i].Fields = fields
-		r[i].TitleRanges, r[i].AliasRanges = titleRanges, aliasRanges
-		r[i].RelevanceClass, r[i].Repair, r[i].RepairKind = class, repair, repairKind
-	}
-	return r
+	return c.SearchWithAliases(ctx, q, "", personalization, nil)
 }
 
 // SearchWithAliases ranks strict saved-alias matches and restores current catalog presentation.
@@ -190,16 +186,7 @@ func (c *Catalog) SearchWithAliases(
 		return nil
 	}
 	r := c.index.SearchWithAliases(ctx, q, aliasKey, personalization, aliases)
-	for i := range r {
-		fields, aliasMatch := r[i].Fields, r[i].AliasMatch
-		titleRanges, aliasRanges := r[i].TitleRanges, r[i].AliasRanges
-		class, repair, repairKind := r[i].RelevanceClass, r[i].Repair, r[i].RepairKind
-		r[i] = c.byID[r[i].ID]
-		r[i].Fields = fields
-		r[i].TitleRanges, r[i].AliasRanges = titleRanges, aliasRanges
-		r[i].AliasMatch = aliasMatch
-		r[i].RelevanceClass, r[i].Repair, r[i].RepairKind = class, repair, repairKind
-	}
+	c.applyPresentation(r)
 	return r
 }
 
@@ -211,17 +198,22 @@ func (c *Catalog) Explain(
 		return nil, nil
 	}
 	rows, explanations := c.index.Explain(ctx, q, aliasKey, personalization, aliases)
-	for index := range rows {
-		fields, aliasMatch := rows[index].Fields, rows[index].AliasMatch
-		titleRanges, aliasRanges := rows[index].TitleRanges, rows[index].AliasRanges
-		class, repair, repairKind := rows[index].RelevanceClass, rows[index].Repair, rows[index].RepairKind
-		rows[index] = c.byID[rows[index].ID]
-		rows[index].Fields = fields
-		rows[index].TitleRanges, rows[index].AliasRanges = titleRanges, aliasRanges
-		rows[index].AliasMatch = aliasMatch
-		rows[index].RelevanceClass, rows[index].Repair, rows[index].RepairKind = class, repair, repairKind
-	}
+	c.applyPresentation(rows)
 	return rows, explanations
+}
+
+// The index can be reused across presentation-only changes. Keep match evidence
+// from this query, but take display metadata and activation generation from this catalog.
+func (c *Catalog) applyPresentation(rows []search.Record) {
+	for i := range rows {
+		match := &rows[i]
+		current := c.byID[match.ID]
+		current.Fields, current.AliasMatch = match.Fields, match.AliasMatch
+		current.TitleRanges, current.AliasRanges = match.TitleRanges, match.AliasRanges
+		current.RelevanceClass = match.RelevanceClass
+		current.Repair, current.RepairKind = match.Repair, match.RepairKind
+		*match = current
+	}
 }
 
 // Loading reports providers that have not published an initial snapshot yet.
@@ -493,15 +485,11 @@ func (r *Registry) Execute(ctx context.Context, t Target) (ExecutionResult, erro
 	current, ok := r.catalog.targets[key]
 	p := r.providers[t.Identity.ProviderID]
 	source := r.snapshots[t.Identity.ProviderID]
-	if !ok || current.Generation != t.Generation || p == nil || source == nil ||
-		source.Generation() != t.Generation {
+	if !ok || current.Generation != t.Generation || p == nil || !source.Matches(t.Identity.ItemID, t.Generation) {
 		r.mu.Unlock()
 		return ExecutionResult{}, errors.New("launch target is stale")
 	}
-	if _, exists := source.ids[t.Identity.ItemID]; !exists {
-		r.mu.Unlock()
-		return ExecutionResult{}, errors.New("launch target is stale")
-	}
+
 	r.executions.Add(1)
 	root := r.root
 	r.mu.Unlock()

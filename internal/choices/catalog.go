@@ -4,6 +4,7 @@ package choices
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"runix/internal/search"
 )
@@ -91,7 +92,7 @@ func (c *Catalog) Filter(query string) []Item {
 	if c == nil {
 		return nil
 	}
-	if query == "" {
+	if strings.TrimSpace(query) == "" {
 		return cloneItems(c.items)
 	}
 	matches := c.index.Search(context.Background(), query)

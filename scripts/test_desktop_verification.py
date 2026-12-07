@@ -65,10 +65,16 @@ class DesktopVerificationTests(unittest.TestCase):
         self.assertFalse(any(call[:2] == ("hyprctl", "repl") for call in self.calls))
 
     def test_vanished_or_reused_target_is_never_focused(self):
-        self.clients[0]["pid"] = 11
-        report = self.run_restore()
-        self.assertEqual(report["status"], "failed")
-        self.assertFalse(any(call[:2] == ("hyprctl", "repl") for call in self.calls))
+        candidates = {"vanished": [], "address reused": [dict(self.clients[0], pid=11)],
+                      "moved workspace": [dict(self.clients[0], workspace={"id": 8})]}
+        for name, clients in candidates.items():
+            with self.subTest(name=name):
+                self.calls.clear()
+                self.clients = clients
+                report = self.run_restore()
+                self.assertEqual(report["status"], "failed")
+                self.assertFalse(any(call[:2] in (("hyprctl", "repl"), ("hyprctl", "dispatch"))
+                                     for call in self.calls))
 
     def test_remaining_owned_client_blocks_restoration(self):
         self.clients.append({"address": "0xaaa", "pid": 90, "workspace": {"id": 2}})
@@ -87,15 +93,18 @@ class DesktopVerificationTests(unittest.TestCase):
         self.assertTrue(report["errors"])
 
     def test_final_cursor_mismatch_is_reported(self):
-        def mismatch(*args):
-            value = self.transport(*args)
-            if args[:3] == ("hyprctl", "-j", "cursorpos") and len(self.calls) > 5:
-                return '{"x":90,"y":90}'
-            return value
-        with patch.object(desktop, "command", side_effect=mismatch):
-            report = self.state.restore(90)
-        self.assertEqual(report["status"], "failed")
-        self.assertFalse(report["cursor_restored"])
+        # A miss on either axis alone must fail. Model the observed position,
+        # not how many IPC queries the restore operation uses to reach it.
+        for x, y in ((14, 34), (12, 32)):
+            with self.subTest(observed=(x, y)):
+                def mismatch(*args):
+                    if args[:3] == ("hyprctl", "-j", "cursorpos"):
+                        return json.dumps({"x": x, "y": y})
+                    return self.transport(*args)
+                with patch.object(desktop, "command", side_effect=mismatch):
+                    report = self.state.restore(90)
+                self.assertEqual(report["status"], "failed")
+                self.assertFalse(report["cursor_restored"])
 
     def test_cursor_motion_cannot_hide_final_focus_loss(self):
         def focus_changes(*args):

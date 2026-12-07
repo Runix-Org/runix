@@ -174,11 +174,11 @@ func initialize(ctx context.Context, db *sql.DB) error {
 	if err = validateTable(ctx, tx, "settings", preferences.SettingsTable); err != nil {
 		return err
 	}
+	if err = ValidatePreferenceTables(ctx, tx); err != nil {
+		return err
+	}
 	for _, table := range []struct{ name, definition string }{
 		{"shortcuts", ShortcutsTable},
-		{"favorite_preferences", FavoritePreferencesTable},
-		{"alias_preferences", AliasPreferencesTable},
-		{"browser_preference", BrowserPreferenceTable},
 		{"tray_color_preference", TrayColorPreferenceTable},
 		{"appearance_preference", AppearancePreferenceTable},
 		{"notes", NotesTable},
@@ -204,6 +204,21 @@ func validateTable(ctx context.Context, tx *sql.Tx, name, expected string) error
 	}
 	if definition != expected {
 		return fmt.Errorf("data storage has an incompatible %s table", name)
+	}
+	return nil
+}
+
+// ValidatePreferenceTables checks the DATA-owned preference table definitions in tx.
+// It is shared by database initialization and preference borrowers.
+func ValidatePreferenceTables(ctx context.Context, tx *sql.Tx) error {
+	for _, table := range []struct{ name, definition string }{
+		{"favorite_preferences", FavoritePreferencesTable},
+		{"alias_preferences", AliasPreferencesTable},
+		{"browser_preference", BrowserPreferenceTable},
+	} {
+		if err := validateTable(ctx, tx, table.name, table.definition); err != nil {
+			return err
+		}
 	}
 	return nil
 }

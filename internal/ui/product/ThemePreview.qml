@@ -7,7 +7,8 @@ Rectangle {
     objectName: "settings-theme-preview"
     property var appearance: activeAppearance
     readonly property var previewStyle: runixControlStyleComponent.createObject(root,
-        {appearance: Qt.binding(() => root.appearance)})
+        {foregrounds: Qt.binding(() => root.appearance.foregrounds),
+         surfaces: Qt.binding(() => root.appearance.surfaces)})
     implicitHeight: content.implicitHeight + 2
     radius: previewStyle.settingsGroupRadius
     border.width: 1

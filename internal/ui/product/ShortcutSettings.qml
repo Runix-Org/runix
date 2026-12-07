@@ -94,7 +94,7 @@ ScrollView {
             const alias = aliases[choice.identity] || ""
             const effective = choice.effective_label || choice.description
                 || (choice.assigned ? "Saved; not confirmed" : "Not assigned")
-            return {label: choice.title + " — " + effective,
+            return {id: choice.id, label: choice.title + " — " + effective,
                 search: choice.title + " " + alias + " " + (choice.saved_label || "") + " " + effective}
         })
         if (JSON.stringify(assignmentControl.item.model) !== JSON.stringify(labels)) assignmentControl.item.model = labels
@@ -306,6 +306,7 @@ ScrollView {
                 item.Accessible.name = "Hotkey assignment"
                 item.searchable = true
                 item.textRole = "label"
+                item.valueRole = "id"
                 item.searchRole = "search"
                 item.enabled = Qt.binding(function() { return !root.info.busy && !root.info.recording })
                 item.activated.connect(function(index) {

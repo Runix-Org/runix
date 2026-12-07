@@ -22,9 +22,9 @@ TextField {
         color: controlStyle.caret
         visible: control.cursorVisible && control.enabled && !control.readOnly
     }
-    selectionColor: controlStyle.appearance.surfaces.selection
+    selectionColor: controlStyle.selection
     selectedTextColor: controlStyle.selectedText
-    palette.highlight: controlStyle.appearance.surfaces.selection
+    palette.highlight: controlStyle.selection
     palette.highlightedText: controlStyle.selectedText
     implicitHeight: Math.max(controlStyle.fieldHeight, contentHeight + topPadding + bottomPadding)
     padding: launcherSearch ? 12 : search ? 9 : 6

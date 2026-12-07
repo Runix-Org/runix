@@ -13,6 +13,24 @@ import (
 	"time"
 )
 
+// CheckPrivateDirectory inspects an absolute directory without following a final symlink.
+// A listener keeps the returned identity to detect replacement before locking.
+func CheckPrivateDirectory(path string) (os.FileInfo, error) {
+	if !filepath.IsAbs(path) {
+		return nil, errors.New("local socket directory requires an absolute path")
+	}
+	// #nosec G703 -- Inspect the configured directory's identity and ownership before use.
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return nil, errors.New("local socket directory must be a private 0700 directory")
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(stat.Uid) != os.Getuid() {
+		return nil, errors.New("local socket directory must be owned by this user")
+	}
+	return info, nil
+}
+
 // Listen creates a private Unix socket at path and serves up to four connections at once.
 // It removes only stale sockets owned by this user; active and non-socket endpoints are preserved.
 // The returned function cancels handlers, closes the listener, joins workers, and removes
@@ -22,13 +40,9 @@ func Listen(path string, serve func(context.Context, net.Conn)) (func(), error) 
 		return nil, errors.New("local socket requires an absolute path and handler")
 	}
 	parent := filepath.Dir(path)
-	st, err := os.Lstat(parent)
-	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 || st.Mode().Perm() != 0o700 {
-		return nil, errors.New("local socket directory must be a private 0700 directory")
-	}
-	stat, ok := st.Sys().(*syscall.Stat_t)
-	if !ok || int(stat.Uid) != os.Getuid() {
-		return nil, errors.New("local socket directory must be owned by this user")
+	st, err := CheckPrivateDirectory(parent)
+	if err != nil {
+		return nil, err
 	}
 	lockDir, lockErr := os.Open(parent)
 	if lockErr != nil {

@@ -227,7 +227,7 @@ Item {
                         if (modelData.kind === "icon") {
                             item.name = Qt.binding(() => accessorySlot.modelData.name || "info")
                             item.color = Qt.binding(() => row.presentationEnabled
-                                ? row.controlStyle.appearance.foregrounds["secondary-icon"] : row.controlStyle.disabled)
+                                ? row.controlStyle.secondaryIcon : row.controlStyle.disabled)
                         } else {
                             item.text = Qt.binding(() => accessorySlot.modelData.text || "")
                             if (modelData.kind === "keycaps") {
