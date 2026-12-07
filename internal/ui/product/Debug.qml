@@ -23,6 +23,7 @@ Item {
     property int frameRequests: 0
     property int settingsFrames: 0
     property int settingsFrameRequests: 0
+	property var storageInfo: ({})
     Repeater {
         id: confirmationFixtures
         model: confirmationFixtureState
@@ -147,6 +148,7 @@ Item {
         function onPageChanged() {
             Qt.callLater(debug.registerShortcutControls)
             Qt.callLater(debug.registerLicenseControls)
+	        Qt.callLater(debug.registerStorageSettingsControls)
         }
         function onCurrentScreenChanged() { Qt.callLater(debug.registerLicenseControls) }
         function onActionContextKeyChanged() {
@@ -220,6 +222,24 @@ Item {
         if (!control("settings-notes-retention")) return
         const choice = register("settings-notes-retention", "combobox", "Keep deleted notes", ["focus"])
         choice.readValue = function() { return control("settings-notes-retention").displayText }
+    }
+    function registerStorageSettingsControls() {
+        for (const id of ["settings-storage-automatic", "settings-storage-refresh",
+                          "settings-storage-collect", "settings-storage-compact"])
+            if (control(id)) register(id, id.indexOf("automatic") >= 0 ? "switch" : "button", id, ["focus"])
+        const toggle = control("settings-storage-automatic")
+        if (toggle) semanticDebug.controls["settings-storage-automatic"].readValue = function() { return !!toggle.checked }
+    }
+    Connections {
+        target: debug.find("settings-storage-panel", settingsWindow.contentItem)
+        function onLoaded() { Qt.callLater(debug.registerStorageSettingsControls) }
+        function onItemChanged() {
+            if (!control("settings-storage-panel")) {
+                for (const id of ["settings-storage-automatic", "settings-storage-refresh",
+                                  "settings-storage-collect", "settings-storage-compact"])
+                    delete semanticDebug.controls[id]
+            }
+        }
     }
     Connections {
         target: debug.find("settings-notes-panel", settingsWindow.contentItem)
@@ -507,6 +527,9 @@ Item {
                         notes: {retention_days: window.notesInfo.retentionDays,
                             ready: !!window.notesInfo.retentionReady, busy: !!window.notesInfo.retentionBusy,
                             error: window.notesInfo.retentionError || ""},
+	                        storage: settingsWindow.storageInfo,
+	                        data_editing_paused: settingsWindow.dataEditingPaused,
+	                        data_editors_busy: settingsWindow.dataEditorsBusy,
                         translator: translator && translator.inspect ? translator.inspect() : null,
                         content_language: {
                             info: {committed: settingsWindow.contentLanguageInfo.committed,
@@ -604,9 +627,6 @@ Item {
         register("settings-shortcut", "button", "Keyboard shortcut", ["focus", "activate"], function() {
             control("settings-shortcut").clicked()
         })
-        register("settings-browser", "button", "Browser", ["focus", "activate"], function() {
-            control("settings-browser").clicked()
-        })
         register("settings-network", "button", "Network", ["focus", "activate"], function() {
             control("settings-network").clicked()
         })
@@ -655,6 +675,7 @@ Item {
             window.update()
         }, false)
         registerHostControls()
+        Qt.callLater(debug.registerBrowserControls)
         semanticDebug.controls["render-frame"].handleAction = function(request) {
             if (request.action !== "activate")
                 return semanticDebug.fail("unsupported_action", "This control does not support this action")

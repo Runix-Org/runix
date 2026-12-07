@@ -64,13 +64,13 @@ const settingsSearchDriver = `
                 const row = list.itemAtIndex(0)
                 if (!row) return
                 click(row)
-                if (settings.page !== "browser") {
+                if (settings.page !== "general") {
                     fail("pointer result did not navigate to Default browser"); return
                 }
                 stage = 3
                 break
             case 3:
-                if (settings.page !== "browser" || settings.highlightedAnchor !== "default-browser") return
+                if (settings.page !== "general" || settings.highlightedAnchor !== "default-browser") return
                 if (settings.searching
                         || !settings.find("settings-default-browser", settings.contentItem).activeFocus) {
                     fail("result did not exit search and focus its real anchor"); return
@@ -137,11 +137,11 @@ const settingsSearchDriver = `
                 stage++
                 break
             case 10:
-                if (window.confirmationActive || settings.page !== "browser") return
+                if (window.confirmationActive || settings.page !== "general") return
                 if (settings.searching || settings.dirty) { fail("Discard did not complete search route"); return }
                 if (settings.nativePopupActive || settings.highlightedAnchor !== "default-browser"
                         || !settings.find("settings-default-browser", settings.contentItem).activeFocus) return
-                if (settings.requestNavigation({action: "route", route: {page: "browser", anchor: "missing"}})) {
+                if (settings.requestNavigation({action: "route", route: {page: "general", anchor: "missing"}})) {
                     fail("missing target was accepted"); return
                 }
                 Qt.quit()

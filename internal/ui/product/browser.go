@@ -36,6 +36,8 @@ type browserSettings struct {
 	changed       func()
 	ctx           context.Context
 	sourcePending bool
+	saving        bool
+	editingPaused func() bool
 }
 
 func installBrowserSettings(engine *qml.QQmlApplicationEngine, browsers *desktop.Browsers,
@@ -138,7 +140,7 @@ func installBrowserSettings(engine *qml.QQmlApplicationEngine, browsers *desktop
 			return true
 		}
 		id := value.ToString()
-		if !state.Ready {
+		if !state.Ready || b.editingPaused != nil && b.editingPaused() {
 			return false
 		}
 		valid := id == ""
@@ -150,6 +152,7 @@ func installBrowserSettings(engine *qml.QQmlApplicationEngine, browsers *desktop
 			return false
 		}
 		state.Busy = true
+		b.saving = true
 		b.refresh()
 		b.worker.Add(1)
 		go func() {
@@ -160,6 +163,7 @@ func installBrowserSettings(engine *qml.QQmlApplicationEngine, browsers *desktop
 					return
 				}
 				state.Busy = false
+				b.saving = false
 				state.Error = ""
 				if saveErr != nil {
 					report("Could not save the default browser", saveErr)
@@ -202,7 +206,7 @@ func (b *browserSettings) openApprovedLicenseSource(id, address string, report f
 		return false
 	}
 	if b.preference == nil {
-		report("Open Browser Settings and choose an available default browser",
+		report("Open General Settings and choose an available default browser",
 			fmt.Errorf("browser settings are unavailable"))
 		return false
 	}

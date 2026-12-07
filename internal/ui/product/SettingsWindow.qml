@@ -112,11 +112,17 @@ ApplicationWindow {
     readonly property bool inputAllowed: actionInputAllowed
     readonly property Item transientFallbackFocus: actionFocusControl
     onNativePopupActiveChanged: if (!nativePopupActive) Qt.callLater(owner.restoreConfirmationFocus)
-    readonly property var currentPanel: page === "appearance" ? appearanceSettings.item
-        : page === "network" ? networkSettings.item : page === "browser" ? browserSettings.item
-        : page === "calculator" ? calculatorSettings.item : page === "translator" ? translatorSettings.item
-        : page === "notes" ? notesSettings.item : page === "about" ? aboutSettings.item : page === "shortcut" ? shortcutSettings.item
-        : generalPage
+	readonly property bool dataEditingPaused: !!owner.dataEditingPaused
+	readonly property var storageInfo: currentPanel && currentPanel.info ? currentPanel.info : ({})
+	readonly property bool dataEditorsBusy: !!focusedEditState && !!focusedEditState.pending
+	    || page !== "storage" && !!currentPanel && (!!currentPanel.dirty
+	        || !!currentPanel.info && !!currentPanel.info.busy || !!currentPanel.mutationBusy)
+	readonly property var currentPanel: page === "appearance" ? appearanceSettings.item
+        : page === "network" ? networkSettings.item
+	    : page === "calculator" ? calculatorSettings.item : page === "translator" ? translatorSettings.item
+	    : page === "notes" ? notesSettings.item : page === "storage" ? storageSettings.item
+	    : page === "about" ? aboutSettings.item : page === "shortcut" ? shortcutSettings.item
+	    : generalPage
     readonly property var actionFocusControl: searching ? settingsSearch.item
         : currentPanel && currentPanel.actionFocusControl ? currentPanel.actionFocusControl : categoryPicker.item
     readonly property string actionContextKey: owner.notificationFocused && owner.feedbackHost === settings
@@ -127,12 +133,12 @@ ApplicationWindow {
     readonly property string actionInteraction: owner.notificationFocused && owner.feedbackHost === settings
         ? owner.actionInteraction : currentScreen.type.indexOf("third-party-") === 0 ? "list"
         : currentScreen.type === "settings" ? "settings" : "form"
-    readonly property var baseContextActions: {
-        if (searching) return []
-        const panel = currentPanel
-        if (page === "shortcut") return panel ? panel.contextActions : []
-        return panel && panel.contextActions ? panel.contextActions : []
-    }
+	readonly property var baseContextActions: {
+	    if (searching || owner.dataEditingPaused && page !== "storage") return []
+	    const panel = currentPanel
+	    if (page === "shortcut") return panel ? panel.contextActions : []
+	    return panel && panel.contextActions ? panel.contextActions : []
+	}
     readonly property var rawContextActions: {
         if (owner.notificationFocused && owner.feedbackHost === settings) return owner.rawContextActions
         if (owner.feedbackHost !== settings) return baseContextActions
@@ -520,6 +526,8 @@ ApplicationWindow {
             "rate-updates": "settings-calculator-interval", "appearance-mode": "settings-appearance-mode",
             "calculator-runtime": "settings-calculator-probe", "refresh-rates": "settings-calculator-refresh",
             "notes-retention": "settings-notes-retention",
+            "storage-automatic": "settings-storage-automatic", "storage-unused-media": "settings-storage-collect",
+            "storage-compact": "settings-storage-compact",
             "light-theme": "settings-light-theme", "dark-theme": "settings-dark-theme",
             "improve-contrast": "settings-improve-contrast", "theme-problems": "settings-theme-problems",
             "background-mode": "settings-background-mode", "background-transparency": "settings-background-transparency",
@@ -759,7 +767,7 @@ ApplicationWindow {
                                     anchors.leftMargin: 8
                                     sourceComponent: runixButtonComponent
                                     onLoaded: {
-                                        const icons = {general: "settings", appearance: "palette", shortcut: "keyboard", browser: "globe",
+                                        const icons = {general: "settings", appearance: "palette", shortcut: "keyboard",
                                             network: "network", calculator: "calculator", translator: "languages", about: "info"}
                                         item.text = category.modelData.label
                                         item.iconOnly = true
@@ -775,11 +783,12 @@ ApplicationWindow {
                     }
                 }
             }
-            StackLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.minimumWidth: 0
-                currentIndex: ["general", "appearance", "shortcut", "browser", "network", "calculator", "translator", "notes", "about"].indexOf(settings.page)
+	        StackLayout {
+	            Layout.fillWidth: true
+	            Layout.fillHeight: true
+	            Layout.minimumWidth: 0
+	            enabled: settings.page === "storage" || !owner.dataEditingPaused
+                currentIndex: ["general", "appearance", "shortcut", "network", "calculator", "translator", "notes", "storage", "about"].indexOf(settings.page)
                 ScrollView {
                     id: generalPage
                     property var languageInfo: ({choices: [], committed: "en", effective: "en"})
@@ -890,10 +899,10 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
                             Layout.minimumWidth: 0
-                            sourceComponent: runixSettingsSectionComponent
-                            onLoaded: {
-                                item.contentComponent = layoutRow
-                            }
+                            id: browserSettings
+                            objectName: "settings-browser-panel"
+                            sourceComponent: runixBrowserSettingsComponent
+                            onLoaded: item.revealRequested.connect(generalPage.reveal)
                         }
                         Loader {
                             Layout.fillWidth: true
@@ -901,7 +910,24 @@ ApplicationWindow {
                             Layout.minimumWidth: 0
                             sourceComponent: runixSettingsSectionComponent
                             onLoaded: {
-                                item.contentComponent = rankingResetRow
+                                item.title = "Reset"
+                                item.contentComponent = resetRows
+                            }
+                        }
+                    }
+                    Component {
+                        id: resetRows
+                        ColumnLayout {
+                            spacing: 0
+                            Loader {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                sourceComponent: layoutRow
+                            }
+                            Loader {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                sourceComponent: rankingResetRow
                             }
                         }
                     }
@@ -931,6 +957,7 @@ ApplicationWindow {
                         Loader {
                             sourceComponent: runixSettingsRowComponent
                             onLoaded: {
+                                item.separator = true
                                 item.label = "Search ranking"
                                 item.anchorId = "reset-search-ranking"
                                 item.pending = Qt.binding(function() { return !!owner.rankingResetInfo.pending })
@@ -1163,12 +1190,6 @@ ApplicationWindow {
                     }
                 }
                 Loader {
-                    id: browserSettings
-                    objectName: "settings-browser-panel"
-                    sourceComponent: settings.page === "browser" ? runixBrowserSettingsComponent : null
-                    onLoaded: Qt.callLater(settings.restoreView)
-                }
-                Loader {
                     id: networkSettings
                     objectName: "settings-network-panel"
                     sourceComponent: settings.page === "network" ? runixNetworkSettingsComponent : null
@@ -1215,6 +1236,12 @@ ApplicationWindow {
                     sourceComponent: settings.page === "notes" ? runixNotesSettingsComponent : null
                     onLoaded: Qt.callLater(settings.restoreView)
                 }
+	                Loader {
+	                    id: storageSettings
+	                    objectName: "settings-storage-panel"
+	                    sourceComponent: settings.page === "storage" ? runixStorageSettingsComponent : null
+	                    onLoaded: Qt.callLater(settings.restoreView)
+	                }
                 Loader {
                     id: aboutSettings
                     objectName: "settings-about-panel"

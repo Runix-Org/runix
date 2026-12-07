@@ -35,7 +35,7 @@ func (s *browserRowSuite) TestLicenseSourceRequiresAllowlistedHTTPURL() {
 	s.NotEmpty(components[0].URLs)
 	s.False(owner.openApprovedLicenseSource(components[0].ID, components[0].URLs[0], report),
 		"an approved URL still needs the installed browser owner")
-	s.Contains(strings.Join(reports, "\n"), "Browser Settings")
+	s.Contains(strings.Join(reports, "\n"), "General Settings")
 }
 
 func (s *browserRowSuite) TestRefreshPendingFailureAndUnavailableChoice() {

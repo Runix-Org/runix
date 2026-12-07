@@ -59,6 +59,21 @@ ApplicationWindow {
         requestScreenExit(currentScreen.id)
     }
     property var launchInfo: ({busy: false})
+    property bool dataEditingPaused: false
+    readonly property bool dataEditorsBusy: !!favoriteInfo.pending || !!aliasInfo.pending
+        || !!shortcutFormInfo.busy || !!shortcutDeletion.busy || !!aliasFormInfo.busy
+        || !!shortcutInfo.busy || !!shortcutInfo.recording
+        || !!notesInfo.trashBusy || !!notesInfo.retentionBusy || !!notesInfo.imageBusy || inputComposing
+        || activeAppearance.mutationBusy || !!(settingsWindow && (settingsWindow.dataEditorsBusy
+            || settingsWindow.contentLanguageInfo.pending || settingsWindow.formattingLocaleInfo.pending))
+    readonly property bool dataEditorsReady: !dataEditingPaused && !dataEditorsBusy
+        && !shortcutFormInfo.dirty && !aliasFormInfo.dirty
+    function pauseDataEditors() {
+        if (dataEditorsBusy) return false
+        if (notesInfo.state === "save_error") return false
+        dataEditingPaused = true
+        return true
+    }
     property bool shortcutStarted: false
     property bool shortcutStartupResolved: false
     property int searchResetSignal: 0
@@ -132,6 +147,8 @@ ApplicationWindow {
     readonly property bool translationPopupActive: !!translatePanel.item && translatePanel.item.popupOpen
     property var pendingScreenRestore: null
     function screenEntryAllowed(type) {
+        if (dataEditingPaused && (type === "shortcut-form" || type === "alias-editor"
+                || type.indexOf("notes-") === 0)) return false
         return window.visible && !onboarding && !confirmationActive && !nativePopupActive
             && !translationPopupActive && !notificationFocused && !shortcutInfo.recording
             && !(settingsWindow && settingsWindow.nativePopupActive)
@@ -576,7 +593,14 @@ ApplicationWindow {
         : aliasFormOpen || shortcutFormOpen || currentScreen.type === "translate"
             || currentScreen.type === "notes-editor" ? "form" : "list"
     readonly property var contextActions: actionHost ? actionHost.actions : []
-    readonly property var baseContextActions: actionHost ? actionHost.compose(rawBaseContextActions) : []
+    readonly property var baseContextActions: actionHost ? actionHost.compose(rawBaseContextActions.map(value =>
+        dataEditingPaused && dataMutationAction(value.id) ? Object.assign({}, value, {enabled: false}) : value)) : []
+    function dataMutationAction(id) {
+        if (notesOpen) return ["copy-markdown", "copy-plain", "mode", "recently-deleted"].indexOf(id) < 0
+        if (aliasFormOpen || shortcutFormOpen) return id !== "cancel-alias"
+        return ["pin", "unpin", "assign-alias", "edit-alias", "remove-alias", "edit-shortcut", "delete-shortcut",
+            "assign-hotkey", "edit-hotkey"].indexOf(id) >= 0
+    }
     readonly property string actionSurface: notificationFocused ? "notification-details"
         : onboarding ? "shortcut"
         : currentScreen.type === "shortcut-form" ? "create-shortcut"
@@ -606,7 +630,8 @@ ApplicationWindow {
         && !nativePopupActive && !(settingsWindow && settingsWindow.nativePopupActive)
         && !translationPopupActive
         && !confirmationActive && !shortcutInfo.recording && !inputComposing
-    readonly property string actionContextKey: currentScreen.id + ":" + actionSurface + ":" + actionEpoch + ":" + (actionSurface === "notification-details"
+    readonly property string actionContextKey: currentScreen.id + ":" + actionSurface + ":" + actionEpoch
+        + ":" + dataEditingPaused + ":" + (actionSurface === "notification-details"
         ? JSON.stringify([notifications.item.expanded.id, notifications.item.expanded.action_revision])
         : actionSurface === "search"
         ? JSON.stringify(selectedTarget.kind === "calculator"
@@ -753,6 +778,7 @@ ApplicationWindow {
         return actionHost && actionHost.dispatch(captured, key)
     }
     function executeContextAction(current, captured) {
+        if (dataEditingPaused && dataMutationAction(current.id)) return false
         if (captured.notificationAction) {
             if (!notifications.item || !current.notificationAction) return false
             const entry = notificationFocused ? notifications.item.expanded
@@ -856,6 +882,7 @@ ApplicationWindow {
         }
     }
     function shortcutRequest(action, target) {
+        if (dataEditingPaused) return
         const panel = shortcutPanel.itemAt(0)
         if (panel) panel.request(action, target)
     }
@@ -1120,6 +1147,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: window.aliasFormOpen
+            enabled: !window.dataEditingPaused
             sourceComponent: runixAliasFormComponent
             onLoaded: {
                 item.interactionActive = Qt.binding(function() {
@@ -1135,6 +1163,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: window.shortcutFormOpen
+            enabled: !window.dataEditingPaused
             sourceComponent: runixShortcutFormComponent
             onLoaded: {
                 item.interactionActive = Qt.binding(function() {

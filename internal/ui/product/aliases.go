@@ -49,6 +49,7 @@ type aliasAdapter struct {
 	cancel                  context.CancelFunc
 	workers                 sync.WaitGroup
 	stopped                 bool
+	editingPaused           func() bool
 	confirmation            *confirmation.Service
 	exitCancel              context.CancelFunc
 	exitID                  uint64
@@ -140,7 +141,8 @@ func aliasDirty(baseline, text string) bool {
 
 func (a *aliasAdapter) command(c aliasCommand) bool {
 	s := a.history.Aliases()
-	if a.stopped || a.history.Favorites().Operation().Pending {
+	if a.stopped || a.history.Favorites().Operation().Pending ||
+		a.editingPaused != nil && a.editingPaused() && c.Action != "cancel" {
 		return false
 	}
 	switch c.Action {

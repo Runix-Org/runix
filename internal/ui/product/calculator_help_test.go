@@ -211,7 +211,7 @@ func (s *calculatorHelpSuite) TestSubmittedFailureDoesNotRetryAndLaterClickIsAll
 	entries := service.Snapshot()
 	s.Require().Len(entries, 1)
 	s.Equal("Could not open Calculator help", entries[0].Title)
-	s.Contains(entries[0].Message, "Browser Settings")
+	s.Contains(entries[0].Message, "General Settings")
 	s.Require().NoError(h.preference.Save(s.T().Context(), "b.desktop"))
 	s.True(h.open())
 	s.idle(h)

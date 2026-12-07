@@ -42,9 +42,13 @@ func (s *settingsWindowSuite) TestThirdPartyLicenseListDetailAndStackReturn() {
 	s.runSettingsWindow(thirdPartyLicenseDriver)
 }
 
-func (s *settingsWindowSuite) runSettingsWindow(driver string) {
+func (s *settingsWindowSuite) TestStorageRouteLoadsRealSnapshotAndControls() {
+	s.runSettingsWindow(storageSettingsDriver)
+}
+
+func (s *settingsWindowSuite) runSettingsWindow(driver string) string {
 	if runQtTestSubprocess(s.T()) {
-		return
+		return ""
 	}
 	root, err := os.MkdirTemp("", "runix-settings-window-")
 	s.Require().NoError(err)
@@ -132,6 +136,7 @@ func (s *settingsWindowSuite) runSettingsWindow(driver string) {
 			"Assign Hotkey navigation must not create assignment intent")
 		s.NoError(data.Close(ctx))
 	}
+	return root
 }
 
 const settingsWindowDriver = `
@@ -190,15 +195,16 @@ const settingsWindowDriver = `
                 stage++
                 break
             case 4:
-                if (!settings.requestNavigation({action: "route", route: {page: "browser"}})) {
-                    fail("Browser route was rejected"); return
+                if (!settings.requestNavigation({action: "route", route: {
+                    page: "general", anchor: "default-browser"}})) {
+                    fail("Default browser route was rejected"); return
                 }
                 stage++
                 break
             case 5:
-                if (settings.page !== "browser" || settings.screenStack.length !== 1) return
+                if (settings.page !== "general" || settings.screenStack.length !== 1) return
                 const initialScreens = settings.screenStack.length
-                if (!settings.requestNavigation({action: "route", route: {page: "browser"}})
+                if (!settings.requestNavigation({action: "route", route: {page: "general", anchor: "default-browser"}})
                         || settings.screenStack.length !== initialScreens) {
                     fail("category navigation created a screen"); return
                 }
@@ -257,12 +263,12 @@ const settingsWindowDriver = `
                         || window.confirmationActive) {
                     fail("invalid route changed or blocked the network draft"); return
                 }
-                settings.requestNavigation({action: "route", route: {page: "browser"}})
+                settings.requestNavigation({action: "route", route: {page: "general", anchor: "default-browser"}})
                 stage++
                 break
             case 12:
                 if (!window.confirmationActive) return
-                if (settings.pendingNavigation.command.route.page !== "browser") {
+                if (settings.pendingNavigation.command.route.page !== "general") {
                     fail("network route confirmation lost destination"); return
                 }
                 confirmationDialog.item.cancelControl.clicked()
@@ -274,7 +280,7 @@ const settingsWindowDriver = `
                         || find("network-proxy-host", settings.contentItem).text !== "127.0.0.1") {
                     fail("Keep editing did not retain the network draft"); return
                 }
-                settings.requestNavigation({action: "route", route: {page: "browser"}})
+                settings.requestNavigation({action: "route", route: {page: "general", anchor: "default-browser"}})
                 stage++
                 break
             case 14:
@@ -283,7 +289,7 @@ const settingsWindowDriver = `
                 stage++
                 break
             case 15:
-                if (window.confirmationActive || settings.page !== "browser") return
+                if (window.confirmationActive || settings.page !== "general") return
                 if (settings.currentPanel.dirty) { fail("Discard did not reset the network draft"); return }
                 if (!window.requestSettingsRoute("appearance")) return
                 stage++
@@ -609,3 +615,37 @@ const thirdPartyLicenseDriver = `
     }
 }
 `
+
+const storageSettingsDriver = `
+    Timer {
+        interval: 20
+        running: true
+        repeat: true
+        property int ticks: 0
+        property var settings: null
+        function fail(message) {
+            console.error("Storage settings regression: " + message)
+            Qt.exit(80)
+        }
+        onTriggered: {
+            if (++ticks > 500) { fail("timed out"); return }
+            if (!settings) {
+                if (!window.shortcutStartupResolved || window.searchInfo.loading || !window.visible) return
+                if (!window.requestSettingsRoute("storage")) { fail("Storage route was rejected"); return }
+                settings = window.settingsWindow
+                return
+            }
+            if (!settings.visible || settings.page !== "storage") return
+            if (!settings.storageInfo || !settings.storageInfo.statsReady) return
+            if (!settings.storageInfo.stats || settings.storageInfo.stats.MainBytes <= 0) {
+                fail("DATA snapshot did not report the physical main file")
+                return
+            }
+            for (const id of ["settings-storage-automatic", "settings-storage-refresh",
+                              "settings-storage-collect", "settings-storage-compact"])
+                if (!settings.find(id, settings.contentItem)) { fail("missing Storage control " + id); return }
+            if (settings.dataEditingPaused) { fail("edit admission remained paused without an operation"); return }
+            Qt.exit(0)
+        }
+    }
+}`

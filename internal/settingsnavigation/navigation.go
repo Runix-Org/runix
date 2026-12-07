@@ -17,11 +17,11 @@ const (
 	General    Page = "general"
 	Appearance Page = "appearance"
 	Shortcut   Page = "shortcut"
-	Browser    Page = "browser"
 	Network    Page = "network"
 	Calculator Page = "calculator"
 	Translator Page = "translator"
 	Notes      Page = "notes"
+	Storage    Page = "storage"
 	About      Page = "about"
 )
 
@@ -59,11 +59,11 @@ var pages = []PageInfo{
 	{General, "General", "settings"},
 	{Appearance, "Appearance", "appearance"},
 	{Shortcut, "Keyboard shortcut", "keyboard"},
-	{Browser, "Browser", "browser"},
 	{Network, "Network", "network"},
 	{Calculator, "Calculator", "calculator"},
 	{Translator, "Translator", "translate"},
 	{Notes, "Notes", "note"},
+	{Storage, "Storage", "database"},
 	{About, "About", "info"},
 }
 
@@ -228,8 +228,9 @@ var settings = []Setting{
 		Route:       Route{Page: Shortcut, Anchor: "command-notes-open-last"},
 	},
 	{
-		ID: "default-browser", Label: "Default browser", Description: "Choose the default browser", Category: "Browser",
-		Keywords: []string{"browser", "браузер"}, Route: Route{Page: Browser, Anchor: "default-browser"},
+		ID: "default-browser", Label: "Default browser", Category: "General",
+		Description: "Choose the default browser for runix. This does not change your system default.",
+		Keywords:    []string{"browser", "браузер"}, Route: Route{Page: General, Anchor: "default-browser"},
 	},
 	{
 		ID: "proxy-mode", Label: "Proxy mode",
@@ -327,6 +328,34 @@ var settings = []Setting{
 			"trash", "retention", "recently deleted", "restore", "корзина", "хранение", "удаленные заметки",
 		},
 		Route: Route{Page: Notes, Anchor: "notes-retention"},
+	},
+	{
+		ID: "storage-maintenance", Label: "Storage maintenance", Category: "Storage",
+		Description: "View DATA database and media use; clean unused media or compact the database",
+		Keywords: []string{
+			"data", "database", "sqlite", "wal", "media", "images", "unused media", "compact", "compaction",
+			"automatic maintenance", "storage size", "free pages", "space", "хранилище", "данные",
+			"база данных", "медиа", "изображения", "очистка", "сжатие", "свободное место",
+		},
+		Route: Route{Page: Storage, Anchor: "storage-maintenance"},
+	},
+	{
+		ID: "storage-automatic", Label: "Automatic maintenance", Category: "Storage",
+		Description: "Run bounded unused-media cleanup and incremental work while idle",
+		Keywords:    []string{"automatic cleanup", "idle", "автоматическое обслуживание"},
+		Route:       Route{Page: Storage, Anchor: "storage-automatic"},
+	},
+	{
+		ID: "storage-unused-media", Label: "Clean unused media", Category: "Storage",
+		Description: "Remove unused original images while retaining trash and Undo-held media",
+		Keywords:    []string{"unused images", "garbage collection", "очистить медиа"},
+		Route:       Route{Page: Storage, Anchor: "storage-unused-media"},
+	},
+	{
+		ID: "storage-compact", Label: "Compact database", Category: "Storage",
+		Description: "Confirm a DATA rebuild and view measured physical size reduction",
+		Keywords:    []string{"vacuum", "compaction", "сжать базу"},
+		Route:       Route{Page: Storage, Anchor: "storage-compact"},
 	},
 	{
 		ID: "third-party-licenses", Label: "Third-party licenses", Category: "About",
@@ -448,6 +477,13 @@ func Resolve(route Route) (Route, error) {
 		return Route{}, fmt.Errorf("%w: %q", ErrUnknownPage, route.Page)
 	}
 	validObject := route.Page == Appearance && (route.Object == "problems" || route.Object == "themes")
+	if route.Page == About {
+		id, detail := strings.CutPrefix(route.Object, "licenses/")
+		validObject = route.Object == "licenses" || detail && licenses.Contains(id)
+	}
+	if route.Object != "" && !validObject {
+		return Route{}, fmt.Errorf("%w: object %q", ErrUnknownTarget, route.Object)
+	}
 	if route.Page == About {
 		id, detail := strings.CutPrefix(route.Object, "licenses/")
 		validObject = route.Object == "licenses" || detail && licenses.Contains(id)

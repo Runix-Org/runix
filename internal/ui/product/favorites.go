@@ -19,11 +19,12 @@ type favoriteCommand struct {
 }
 
 type favoriteAdapter struct {
-	model    *qt.QAbstractListModel
-	history  *usage.Session
-	results  *searchview.Adapter
-	catalog  func() *launchable.Catalog
-	previous *usage.PreferenceSnapshot
+	model         *qt.QAbstractListModel
+	history       *usage.Session
+	results       *searchview.Adapter
+	catalog       func() *launchable.Catalog
+	previous      *usage.PreferenceSnapshot
+	editingPaused func() bool
 }
 
 func installFavorites(engine *qml.QQmlApplicationEngine, history *usage.Session,
@@ -77,6 +78,9 @@ func installFavorites(engine *qml.QQmlApplicationEngine, history *usage.Session,
 }
 
 func (a *favoriteAdapter) set(command favoriteCommand) bool {
+	if a.editingPaused != nil && a.editingPaused() {
+		return false
+	}
 	preferences := a.history.Favorites()
 	if !preferences.Known() || preferences.Operation().Pending || preferences.Operation().ID != command.Operation {
 		return false

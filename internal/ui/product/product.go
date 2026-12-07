@@ -51,6 +51,7 @@ import (
 	"runix/internal/ui/notificationview"
 	"runix/internal/ui/searchview"
 	"runix/internal/ui/shared"
+	"runix/internal/ui/storagesettings"
 	"runix/internal/ui/translationsettings"
 	"runix/internal/ui/translationview"
 	"runix/internal/ui/tray"
@@ -436,6 +437,8 @@ func Run(args []string, options Options) error {
 	var historyUI *historyview.Adapter
 	var translationUI *translationview.Adapter
 	var translatorSettingsUI *translationsettings.Adapter
+	var storageUI *storagesettings.Adapter
+	maintenanceHost := &dataEditorHost{engine: engine}
 	iconSource := icons.New(nil, nil)
 	formIcon := qt.NewQVariant14(iconSource.URL("runix-shortcut", ""))
 	engine.RootContext().SetContextProperty2("shortcutFormIcon", formIcon)
@@ -478,6 +481,9 @@ func Run(args []string, options Options) error {
 			return
 		}
 		stopped = true
+		if storageUI != nil {
+			storageUI.Stop()
+		}
 		stopDataMaintenance()
 		stopNotesRetention()
 		if launches != nil {
@@ -567,6 +573,9 @@ func Run(args []string, options Options) error {
 		if translatorSettingsUI != nil {
 			translatorSettingsUI.Delete()
 		}
+		if storageUI != nil {
+			storageUI.Delete()
+		}
 		state.model.Delete()
 	}()
 	if err = windowpolicy.Install(engine); err != nil {
@@ -613,10 +622,14 @@ func Run(args []string, options Options) error {
 		return err
 	}
 	stopNotesRetention = startNotesRetention(noteStore, storage.State)
-	stopDataMaintenance, err = installDataMaintenance(app, data, noteStore)
+	coordinator, maintenanceStop, maintenanceErr := installDataMaintenance(app, data, noteStore, maintenanceHost)
+	stopDataMaintenance = maintenanceStop
+	if maintenanceErr != nil {
+		fmt.Fprintf(os.Stderr, "Could not start DATA maintenance: %s\n", maintenanceErr)
+	}
+	storageUI, err = storagesettings.Install(engine, coordinator, maintenanceErr, confirmationService)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Could not start DATA maintenance: %s\n", err)
-		stopDataMaintenance = func() {}
+		return err
 	}
 	launches.prepareNavigation = func(ctx context.Context, destination string) error {
 		if strings.HasPrefix(destination, "notes-") || strings.HasPrefix(destination, "note:") {
@@ -629,6 +642,8 @@ func Run(args []string, options Options) error {
 	defer stopQuitGuard()
 	favorites = installFavorites(engine, history, results, registry.Catalog)
 	aliases = installAliases(engine, history, results, registry.Catalog, iconSource)
+	aliases.editingPaused = func() bool { return maintenanceHost.paused }
+	favorites.editingPaused = aliases.editingPaused
 	aliases.confirmation = confirmationService
 	aliases.confirmationChanged = confirmationUI.refresh
 	rankingReset = installRankingReset(
@@ -670,6 +685,7 @@ func Run(args []string, options Options) error {
 		}, notificationService, confirmationService, registry.Catalog)
 	browserPreferences = installBrowserSettings(engine, desktopProvider.Browsers(), notificationService,
 		preferenceStore, preferenceErr)
+	browserPreferences.editingPaused = aliases.editingPaused
 	calculatorUI.help = &manualHelp{
 		server: &calculatormanual.Server{}, browsers: desktopProvider.Browsers(),
 		preference: browserPreferences.preference, publisher: notificationService,
@@ -679,7 +695,7 @@ func Run(args []string, options Options) error {
 		preference: browserPreferences.preference, publisher: notificationService,
 		topic: "Theme", source: "appearance",
 		retryMessage:    "Click Theme help again to retry.",
-		settingsMessage: "Check Browser Settings, then click Theme help again to retry.",
+		settingsMessage: "Check Default browser in General Settings, then click Theme help again to retry.",
 	}
 	appearance.SetHelpOpener(themeHelp.open)
 	stopThemeHelp = themeHelp.stop
@@ -687,6 +703,11 @@ func Run(args []string, options Options) error {
 		defaultBrowserID, func() bool { return browserPreferences.preference != nil },
 		notificationService, confirmationService)
 	shortcutForm.confirmationChanged = confirmationUI.refresh
+	shortcutForm.editingPaused = aliases.editingPaused
+	maintenanceHost.pending = func() bool {
+		return stopped || browserPreferences.saving ||
+			history.Aliases().Operation().Pending || history.Favorites().Operation().Pending
+	}
 	shortcutForm.capture = func(id string, generation uint64) (shortcuts.Shortcut, error) {
 		displayed, ok := results.CaptureTarget(id, generation)
 		if !ok {
@@ -722,6 +743,7 @@ func Run(args []string, options Options) error {
 		return fmt.Errorf("load launcher QML: no root object; see Qt errors above")
 	}
 	root := engine.RootObjects()[0]
+	maintenanceHost.root = root
 	debugCleanup, err := installDebug(engine, root, options.DebugOptions,
 		confirmationService, notificationService, &searchInput)
 	if err != nil {

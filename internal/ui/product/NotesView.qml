@@ -311,11 +311,13 @@ Item {
     Shortcut {
         sequence: "Ctrl+S"; autoRepeat: false
         enabled: root.visible && root.editorMode && owner.actionInputAllowed && !owner.actionsPanel.opened
+            && !owner.dataEditingPaused
         onActivated: root.request("retry")
     }
     Shortcut {
         sequence: "Ctrl+N"; autoRepeat: false
         enabled: root.visible && !root.trashMode && owner.actionInputAllowed && !owner.actionsPanel.opened
+            && !owner.dataEditingPaused
         onActivated: root.dispatch("create")
     }
     ColumnLayout {
@@ -402,7 +404,7 @@ Item {
                 item.sourceEditor.objectName = "notes-source"
                 item.sourceEditor.Accessible.name = "Note Markdown"
                 item.ownerID = Qt.binding(() => root.info.id || "")
-                item.readOnly = Qt.binding(() => !!root.info.busy)
+                item.readOnly = Qt.binding(() => !!root.info.busy || !!owner && owner.dataEditingPaused)
                 item.insertionEnabled = true
                 item.imagePasteRequested.connect((start, end) => root.request("paste", {start: start, end: end}))
                 item.sourceEditor.inputMethodComposingChanged.connect(function() {

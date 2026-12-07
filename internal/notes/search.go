@@ -83,13 +83,14 @@ func (s *Store) Search(
 		rows, err := tx.QueryContext(ctx, `SELECT n.id,n.title,n.created_ms,n.updated_ms,n.revision,
 			COALESCE(f.position,-1),COALESCE(a.alias_key,''),COALESCE(t.title_norm,''),
 			COALESCE(t.snippet,''),
-			CASE WHEN ?='' THEN 0 ELSE instr(t.body_norm,?)>0 END,
-			n.id IN (SELECT id FROM notes_search WHERE notes_search MATCH ?)
+			CASE WHEN ?='' THEN 0
+				WHEN n.id IN (SELECT id FROM notes_search WHERE notes_search MATCH ?) THEN 1
+				ELSE instr(t.body_norm,?)>0 END
 			FROM notes n
 			LEFT JOIN notes_search_text t ON t.id=n.id
 			LEFT JOIN favorite_preferences f ON f.provider_id='note' AND f.item_id=n.id
 			LEFT JOIN alias_preferences a ON a.provider_id='note' AND a.item_id=n.id
-			WHERE n.deleted_ms IS NULL`, query, query, "body : ("+match+")")
+			WHERE n.deleted_ms IS NULL`, query, "body : ("+match+")", query)
 		if err != nil {
 			return err
 		}
@@ -100,16 +101,16 @@ func (s *Store) Search(
 			}
 			var value scoredNote
 			var alias, title string
-			var bodyLiteral, bodyTokens bool
+			var bodyMatch bool
 			if err := rows.Scan(&value.result.ID, &value.result.Title, &value.result.CreatedMS,
 				&value.result.UpdatedMS, &value.result.Revision, &value.favoritePosition,
-				&alias, &title, &value.result.Snippet, &bodyLiteral, &bodyTokens); err != nil {
+				&alias, &title, &value.result.Snippet, &bodyMatch); err != nil {
 				return err
 			}
 			value.result.Favorite = value.favoritePosition >= 0
 			if query != "" {
 				value.result.Rank = noteRank(
-					query, queryTokens, queryRunes, technical, aliasQuery, alias, title, bodyLiteral || bodyTokens,
+					query, queryTokens, queryRunes, technical, aliasQuery, alias, title, bodyMatch,
 				)
 				if value.result.Rank == 0 {
 					continue

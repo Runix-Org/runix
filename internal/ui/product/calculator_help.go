@@ -38,7 +38,7 @@ func (h *manualHelp) open() bool {
 		return false
 	}
 	if h.browsers == nil || h.preference == nil || h.server == nil {
-		h.failed("Open Browser Settings and choose an available default browser.", nil)
+		h.failed("Open General Settings and choose an available default browser.", nil)
 		return false
 	}
 	request := desktop.URLRequest{
@@ -62,7 +62,7 @@ func (h *manualHelp) open() bool {
 			if _, err = h.browsers.Open(ctx, request); err != nil && ctx.Err() != context.Canceled {
 				message := h.settingsMessage
 				if message == "" {
-					message = "Check Browser Settings, then click Calculator help to try again."
+					message = "Check Default browser in General Settings, then click Calculator help to try again."
 				}
 				h.failed(message, err)
 			}
@@ -93,8 +93,8 @@ func (h *manualHelp) failed(message string, err error) {
 		Source: source, Group: "help", Severity: notifications.Error,
 		Title: "Could not open " + topic + " help", Message: message, SessionDetails: details,
 		Actions: []notifications.Action{{
-			ID: "open-browser-settings", Label: "Open Browser Settings",
-			Kind: "settings", Section: "browser", Enabled: true,
+			ID: "open-browser-settings", Label: "Open General Settings",
+			Kind: "settings", Section: "general#default-browser", Enabled: true,
 		}},
 	})
 }

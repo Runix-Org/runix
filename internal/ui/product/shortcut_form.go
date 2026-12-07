@@ -44,6 +44,7 @@ type shortcutFormAdapter struct {
 	previewBrowserHint  string
 	workers             sync.WaitGroup
 	stopped             bool
+	editingPaused       func() bool
 	confirmation        *confirmation.Service
 	leaveCancel         context.CancelFunc
 	leaveID             uint64
@@ -133,6 +134,9 @@ func (a *shortcutFormAdapter) refresh() {
 }
 
 func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
+	if a.editingPaused != nil && a.editingPaused() && command.Action != "leave" {
+		return
+	}
 	capabilities := a.capabilities(command.BrowserID, command.URL, command.Private)
 	switch command.Action {
 	case "open":
@@ -181,7 +185,7 @@ func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
 
 func (a *shortcutFormAdapter) leave(instance, revision uint64, navigation string) {
 	if navigation != "back" && navigation != "notifications-history" && navigation != "general" &&
-		navigation != "appearance" && navigation != "shortcut" && navigation != "browser" &&
+		navigation != "appearance" && navigation != "shortcut" &&
 		navigation != "network" && navigation != "calculator" {
 		return
 	}
