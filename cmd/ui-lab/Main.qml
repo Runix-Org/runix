@@ -13,6 +13,7 @@ ApplicationWindow {
     property var searchItem: null
     property var tableItem: null
     property var detailItem: null
+    property var detailSpecimenItem: null
     property var searchInfo: ({})
     property var tableInfo: ({})
     property int modeRevision: 1
@@ -37,22 +38,26 @@ ApplicationWindow {
         || specimenMode === "form" && !!formItem && formItem.composing
     readonly property bool contextualInputAllowed: visible && !confirmationActive && !nativePopupActive
         && !inputComposing && specimenMode !== "gallery"
-    readonly property string actionInteraction: specimenMode === "form" ? "form" : detailContext ? "detail" : "list"
+    readonly property string actionInteraction: specimenMode === "form" ? "form"
+        : specimenMode === "detail" || detailContext ? "detail" : "list"
     readonly property string screenTitle: specimenMode === "form" ? "Form specimen"
         : specimenMode === "table" ? "Table specimen" : specimenMode === "gallery" ? "Control specimens"
+        : specimenMode === "detail" ? "Detail specimen"
         : detailContext ? "Detail specimen" : "Search specimen"
     readonly property string screenIcon: "runix-icon:" + (specimenMode === "table" ? "table-2"
-        : specimenMode === "form" || detailContext ? "file-text" : "search")
+        : specimenMode === "form" || specimenMode === "detail" || detailContext ? "file-text" : "search")
     readonly property string actionContextKey: JSON.stringify([modeRevision, specimenMode, detailContext,
         specimenMode === "form" && formItem ? formItem.info.revision : 0,
-        specimenMode === "table" ? tableInfo : [searchInfo.selected_id, searchInfo.generation,
-            searchInfo.applied_generation, searchInfo.loading]])
+        specimenMode === "detail" ? "detail-specimen" : specimenMode === "table" ? tableInfo
+            : [searchInfo.selected_id, searchInfo.generation, searchInfo.applied_generation, searchInfo.loading]])
     readonly property var rawContextActions: {
         if (specimenMode === "gallery") return []
         if (specimenMode === "form") return [{id: "submit", role: "primary", label: "Submit",
             enabled: !!formItem && !formItem.info.busy, busy: !!formItem && !!formItem.info.busy}]
         if (specimenMode === "table") return [{id: "open-table", role: "primary", label: "Open record",
             enabled: !!tableInfo.selected_id}]
+        if (specimenMode === "detail") return [{id: "copy-detail-source",
+            label: "Copy technical source", enabled: !!detailSpecimenItem}]
         if (detailContext) return [{id: "copy-detail", role: "primary", label: "Copy selection",
             enabled: !!detailItem && detailItem.focusControl.selectedText.length > 0}]
         return [{id: "open-search", role: "primary", label: "Open record",
@@ -69,6 +74,8 @@ ApplicationWindow {
         else if (current.id === "open-table" && tableItem) tableItem.activate()
         else if (current.id === "open-search" && searchItem) searchItem.activateCaptured()
         else if (current.id === "copy-detail" && detailItem) detailItem.copyContent()
+        else if (current.id === "copy-detail-source" && detailSpecimenItem)
+            detailSpecimenItem.copyValue(detailSpecimenItem.source.text)
         else return false
         return true
     }
@@ -124,6 +131,7 @@ ApplicationWindow {
         modeRevision++
         const target = mode === "form" && formItem ? formItem.initialFocus
             : mode === "table" && tableItem ? tableItem.view
+            : mode === "detail" && detailSpecimenLoader.item ? detailSpecimenLoader.item.view.focusControl
             : mode === "gallery" && controlsGallery.item ? controlsGallery.item.firstInput : searchInput
         launcher.query = target
         if (target) target.forceActiveFocus(Qt.TabFocusReason)
@@ -265,9 +273,11 @@ ApplicationWindow {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: contextFooter.top
-        anchors.margins: runixControlStyle.contentInset
+        anchors.margins: window.specimenMode === "detail" ? 0 : runixControlStyle.contentInset
         spacing: runixControlStyle.spacing
         RowLayout {
+            Layout.leftMargin: window.specimenMode === "detail" ? runixControlStyle.contentInset : 0
+            Layout.rightMargin: window.specimenMode === "detail" ? runixControlStyle.contentInset : 0
             Label {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
@@ -285,8 +295,7 @@ ApplicationWindow {
         }
         ColumnLayout {
             id: appearanceControls
-            Layout.fillWidth: true
-            visible: galleryMode.checked
+            visible: galleryMode.checked && specimenMode !== "detail"
             function save(key, value) {
                 if (activeAppearance.mutationBusy) return
                 const next = Object.assign({}, activeAppearance.preferences)
@@ -453,6 +462,8 @@ ApplicationWindow {
             }
         }
         RowLayout {
+            Layout.leftMargin: window.specimenMode === "detail" ? runixControlStyle.contentInset : 0
+            Layout.rightMargin: window.specimenMode === "detail" ? runixControlStyle.contentInset : 0
             Action {
                 id: searchMode
                 text: "Search"
@@ -477,12 +488,82 @@ ApplicationWindow {
                 checked: window.specimenMode === "gallery"
                 onClicked: window.requestMode("gallery")
             }
+            Action {
+                id: detailMode
+                text: "Detail"
+                checked: window.specimenMode === "detail"
+                onClicked: window.requestMode("detail")
+            }
             Component.onCompleted: {
                 if (typeof semanticDebug === "undefined") return
                 window.registerControl("search-mode", searchMode, "button", "Search mode", ["activate"], function() { searchMode.clicked() }, false)
                 window.registerControl("table-mode", tableMode, "button", "Table mode", ["activate"], function() { tableMode.clicked() }, false)
                 window.registerControl("form-mode", formMode, "button", "Form mode", ["activate"], function() { formMode.clicked() }, false)
                 window.registerControl("gallery-mode", galleryMode, "button", "Control specimens", ["activate"], function() { galleryMode.clicked() }, false)
+                window.registerControl("detail-mode", detailMode, "button", "Detail specimen", ["activate"],
+                    function() { detailMode.clicked() }, false)
+            }
+        }
+        Loader {
+            id: detailSpecimenLoader
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: window.specimenMode === "detail"
+            active: true
+            sourceComponent: detailSpecimenComponent
+            onLoaded: { detailSpecimenItem = item; registerDetail() }
+            onVisibleChanged: registerDetail()
+            function registerDetail() {
+                if (typeof semanticDebug === "undefined") return
+                if (!visible || !item) {
+                    for (const id of ["detail-specimen", "detail-identifier", "detail-identifier-copy",
+                            "detail-unbroken", "detail-unbroken-copy", "detail-source", "detail-source-copy", "detail-link"])
+                        delete semanticDebug.controls[id]
+                    return
+                }
+                window.registerControl("detail-specimen", item.view.focusControl, "detail", "Detail specimen",
+                    ["focus", "scroll"], null, false)
+                semanticDebug.controls["detail-specimen"].scroll = function(value) {
+                    if (value === "top") { item.view.scrollTo(0); return true }
+                    if (value === "bottom") {
+                        item.view.scrollTo(item.view.scrollView.contentHeight)
+                        return true
+                    }
+                    const y = Number(value)
+                    if (!isFinite(y) || y < 0) return false
+                    item.view.scrollTo(y)
+                    return true
+                }
+                semanticDebug.controls["detail-specimen"].inspect = function() {
+                    return {content_y: item.view.scrollView.contentY,
+                        content_height: item.view.scrollView.contentHeight,
+                        viewport: item.view.scrollView.height, feedback: item.feedback}
+                }
+                for (const pair of [["detail-identifier", item.identifier],
+                        ["detail-unbroken", item.unbroken], ["detail-source", item.source]]) {
+                    const block = pair[1]
+                    const editor = block.editor
+                    window.registerControl(pair[0], editor, "text", block.label,
+                        ["focus", "select"], null, false)
+                    semanticDebug.controls[pair[0]].readValue = function() { return "" }
+                    semanticDebug.controls[pair[0]].select = function(value) {
+                        if (value !== "all") return false
+                        editor.selectAll()
+                        return true
+                    }
+                    semanticDebug.controls[pair[0]].inspect = function() {
+                        return {text: editor.text, selection_start: editor.selectionStart,
+                            selection_end: editor.selectionEnd, cursor_position: editor.cursorPosition,
+                            block_x: block.x, block_width: block.width,
+                            copy_rail_width: block.reservedCopyWidth,
+                            copy_visible: block.copyRevealed,
+                            copy_opacity: block.copyRevealed ? 1 : 0}
+                    }
+                    window.registerControl(pair[0] + "-copy", block.copyControl, "button",
+                        block.copyLabel, ["activate"], function() { block.copyControl.clicked() }, false)
+                }
+                window.registerControl("detail-link", item.linkControl, "link", "Open the specimen reference",
+                    ["focus", "activate"], function() { item.linkControl.clicked() }, false)
             }
         }
         Loader {
@@ -510,7 +591,7 @@ ApplicationWindow {
             delegate: ColumnLayout {
                 id: screen
                 Layout.fillWidth: true
-                visible: !formMode.checked && !galleryMode.checked
+                visible: window.specimenMode === "search" || window.specimenMode === "table"
                 Layout.fillHeight: true
                 readonly property var info: JSON.parse(model.snapshot)
                 readonly property var query: queryLoader.item
@@ -768,6 +849,7 @@ ApplicationWindow {
         }
         RowLayout {
             Layout.alignment: Qt.AlignRight
+            Layout.rightMargin: window.specimenMode === "detail" ? runixControlStyle.contentInset : 0
             Label {
                 id: captureStatus
                 property int requestRevision: 0
@@ -818,6 +900,17 @@ ApplicationWindow {
                         mode: window.specimenMode, context: window.actionContextKey}
                 }
             }
+        }
+    }
+    Loader {
+        parent: contextFooter.item ? contextFooter.item.statusControl : window.contentItem
+        anchors.fill: parent
+        visible: window.specimenMode === "detail" && !!window.detailSpecimenItem
+            && window.detailSpecimenItem.feedback.length > 0
+        sourceComponent: runixDetailStatusComponent
+        onLoaded: {
+            item.text = Qt.binding(() => window.detailSpecimenItem ? window.detailSpecimenItem.feedback : "")
+            item.kind = "blue"
         }
     }
     Loader {

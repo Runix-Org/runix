@@ -51,6 +51,7 @@ Item {
                 item.state = model
                 item.contentID = "selected-record"
                 item.contentID = ""
+                model.command = JSON.stringify({op: "copy", text: "raw/path  α\nsecond\tline"})
             }
         }
     }
@@ -60,4 +61,6 @@ Item {
 	s.Empty(adapter.info.ID)
 	s.Equal("plain", adapter.info.Format)
 	s.NotContains(adapter.info.HTML, "Old selected content")
+	s.Equal("raw/path  α\nsecond\tline", qt.QGuiApplication_Clipboard().Text())
+	s.Equal("Value copied.", adapter.info.CopyStatus)
 }

@@ -90,6 +90,9 @@ QtObject {
     readonly property int settingsRowMinHeight: 44
     readonly property int settingsDescriptionGap: 4
     readonly property int settingsSectionSize: 14
+    readonly property int detailInset: 24
+    readonly property int detailTitleSize: 24
+    readonly property int detailArtworkSize: 64
 
     function foreground(control) { return control.enabled ? text : disabled }
 

@@ -17,6 +17,9 @@ var document []byte
 //go:embed ControlsGallery.qml
 var controlsGallery []byte
 
+//go:embed DetailSpecimen.qml
+var detailSpecimen []byte
+
 type command struct {
 	HyprlandWindow   bool
 	DebugSocket      string
@@ -79,6 +82,7 @@ func (command *command) Run() error {
 		IconThemes:       []string{"runix-a", "runix-b"},
 		DetailContent:    detailFixture,
 		ControlsGallery:  controlsGallery,
+		DetailSpecimen:   detailSpecimen,
 		DetailLink:       func(url string) { fmt.Printf("Allowed detail link: %s\n", url) },
 	}
 	index := search.NewIndex(searchFixture(iconRefs), search.DefaultPolicy())

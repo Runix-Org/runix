@@ -25,6 +25,7 @@ type snapshot struct {
 	HTML       string `json:"html"`
 	LinkStatus string `json:"link_status"`
 	LastLink   string `json:"last_link"`
+	CopyStatus string `json:"copy_status"`
 }
 
 // Adapter owns the GUI-thread detail model. Link dispatch never runs before validation.
@@ -78,9 +79,10 @@ func Install(
 			return false
 		}
 		var command struct {
-			Op  string `json:"op"`
-			ID  string `json:"id"`
-			URL string `json:"url"`
+			Op   string `json:"op"`
+			ID   string `json:"id"`
+			URL  string `json:"url"`
+			Text string `json:"text"`
 		}
 		if json.Unmarshal([]byte(value.ToString()), &command) != nil {
 			return false
@@ -99,7 +101,15 @@ func Install(
 				return false
 			}
 			a.info = snapshot{ID: command.ID, Format: format, HTML: html}
+		case "copy":
+			if command.Text == "" {
+				return false
+			}
+			qt.QGuiApplication_Clipboard().SetText(command.Text)
+			a.info.LinkStatus = ""
+			a.info.CopyStatus = "Value copied."
 		case "link":
+			a.info.CopyStatus = ""
 			if err := ValidateLink(command.URL); err != nil {
 				a.info.LinkStatus = "Link rejected: " + err.Error()
 			} else {

@@ -47,6 +47,7 @@ type Options struct {
 	DetailContent    func(string) (string, string)
 	DetailLink       func(string)
 	ControlsGallery  []byte
+	DetailSpecimen   []byte
 }
 
 // Run owns the GUI thread until explicit quit. Call once from main.
@@ -249,6 +250,17 @@ func Run(
 			return fmt.Errorf("load controls gallery: %s", gallery.ErrorString())
 		}
 		engine.RootContext().SetContextProperty("controlsGalleryComponent", gallery.QObject)
+	}
+	if len(options.DetailSpecimen) > 0 {
+		component := qml.NewQQmlComponent2(engine.QQmlEngine)
+		component.SetParent(engine.QObject)
+		componentURL := qt.NewQUrl3("qrc:/runix/ui-lab/DetailSpecimen.qml")
+		component.SetData(options.DetailSpecimen, componentURL)
+		componentURL.Delete()
+		if !component.IsReady() {
+			return fmt.Errorf("load detail specimen: %s", component.ErrorString())
+		}
+		engine.RootContext().SetContextProperty("detailSpecimenComponent", component.QObject)
 	}
 	url := qt.NewQUrl3("qrc:/runix/ui-lab/Main.qml")
 	defer url.Delete()

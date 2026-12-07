@@ -135,9 +135,11 @@ ApplicationWindow {
         : currentScreen.type === "notes-editor" ? "Note"
         : currentScreen.type === "notes-trash" ? "Recently Deleted"
         : currentScreen.type === "notifications-history" ? "Notifications History"
+        : currentScreen.type === "application-preview" ? "Application Preview"
         : currentScreen.type === "shortcut-form" ? shortcutFormLabel
         : currentScreen.type === "alias-editor" ? aliasFormLabel : onboarding ? "Shortcut setup" : "Search"
     readonly property string screenIcon: translateOpen ? translateScreenIcon : historyOpen ? historyScreenIcon
+        : applicationPreviewOpen ? applicationPreviewInfo.preview ? applicationPreviewInfo.preview.icon : ""
         : notesOpen ? notesScreenIcon : shortcutFormOpen ? shortcutFormIcon
         : aliasFormOpen ? aliasFormInfo.icon : searchScreenIcon
     readonly property bool historyOpen: currentScreen.type === "notifications-history"
@@ -158,6 +160,7 @@ ApplicationWindow {
             && !screenStack.some(entry => entry.type === type)
     }
     function currentFocusControl() {
+        if (applicationPreviewOpen && applicationPreviewPanel.item) return applicationPreviewPanel.item.focusControl
         return aliasFormOpen && aliasForm.item ? aliasForm.item.focusControl
             : notesOpen && notesPanel.item ? notesPanel.item.focusControl
             : shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
@@ -244,7 +247,7 @@ ApplicationWindow {
     }
     function pushScreen(type, domainInstance) {
         if (!["notifications-history", "shortcut-form", "alias-editor", "translate", "translate-comparison",
-                "notes-list", "notes-editor", "notes-trash"].includes(type)
+                "notes-list", "notes-editor", "notes-trash", "application-preview"].includes(type)
                 || !screenEntryAllowed(type)) return 0
         const callerState = captureScreenState()
         const entries = screenStack.slice()
@@ -263,6 +266,8 @@ ApplicationWindow {
         screenStack = screenStack.slice(0, -1)
         actionEpoch++
         if (removed.type === "translate" && translatePanel.item) translatePanel.item.request("end")
+        if (removed.type === "application-preview" && applicationPreviewBridge.count)
+            applicationPreviewBridge.itemAt(0).send({action: "clear"})
         scheduleScreenRestore(screenStack[screenStack.length - 1].state)
         return true
     }
@@ -400,6 +405,29 @@ ApplicationWindow {
     property var favoriteInfo: ({known: false, pending: false, operation: 0})
     property var aliasInfo: ({known: false, pending: false, operation: 0})
     property var rankingResetInfo: ({known: false, pending: false, operation: 0, revision: 0, error: ""})
+    readonly property bool applicationPreviewOpen: currentScreen.type === "application-preview"
+    property var applicationPreviewInfo: ({sequence: 0, preview: null})
+    Repeater {
+        id: applicationPreviewBridge
+        model: applicationPreviewState
+        delegate: Item {
+            readonly property var info: JSON.parse(model.snapshot)
+            function send(value) { model.command = JSON.stringify(value) }
+            onInfoChanged: window.applicationPreviewInfo = info
+            Component.onCompleted: window.applicationPreviewInfo = info
+        }
+    }
+    function openApplicationPreview() {
+        if (!screenEntryAllowed("application-preview") || !applicationPreviewBridge.count
+                || searchInfo.selected_provider !== "desktop" || searchInfo.loading) return false
+        const sequence = applicationPreviewInfo.sequence
+        applicationPreviewBridge.itemAt(0).send({action: "open", id: searchInfo.selected_id,
+            generation: searchInfo.applied_generation})
+        if (applicationPreviewInfo.sequence === sequence || !applicationPreviewInfo.preview) return false
+        if (pushScreen("application-preview", applicationPreviewInfo.sequence)) return true
+        applicationPreviewBridge.itemAt(0).send({action: "clear"})
+        return false
+    }
     Repeater {
         id: aliasBridge
         model: aliasState
@@ -589,7 +617,7 @@ ApplicationWindow {
     property int actionEpoch: 0
     property var actionHost: runixActionHostComponent.createObject(contentItem, {host: window})
     readonly property var actionsPanel: actionPanel.item
-    readonly property string actionInteraction: notificationFocused ? "detail"
+    readonly property string actionInteraction: notificationFocused || applicationPreviewOpen ? "detail"
         : aliasFormOpen || shortcutFormOpen || currentScreen.type === "translate"
             || currentScreen.type === "notes-editor" ? "form" : "list"
     readonly property var contextActions: actionHost ? actionHost.actions : []
@@ -694,6 +722,8 @@ ApplicationWindow {
         return values.find(value => value.enabled && !value.busy) || null
     }
     readonly property var rawBaseContextActions: {
+        if (applicationPreviewOpen && applicationPreviewPanel.item)
+            return applicationPreviewPanel.item.actions.map(value => Object.assign({}, value, {context: actionContextKey}))
         if (notesOpen && notesPanel.item)
             return notesPanel.item.actions.map(value => Object.assign({}, value, {context: actionContextKey}))
         if (actionSurface === "translate" && translatePanel.item)
@@ -727,6 +757,8 @@ ApplicationWindow {
             const ready = searchInfo.activation_enabled && !searchInfo.loading
             const values = [action("primary", searchInfo.primary_action || "Open item",
                 ready, launchInfo.busy, false, "primary")]
+            if (searchInfo.selected_provider === "desktop")
+                values.push(action("preview-application", "Preview", ready, launchInfo.busy))
             if (["desktop", "shortcut", "runix", "note"].indexOf(searchInfo.selected_provider) >= 0) {
                 const pin = action(searchInfo.selected_pinned ? "unpin" : "pin",
                     searchInfo.selected_pinned ? "Unpin from Favorites" : "Pin to Favorites",
@@ -786,6 +818,7 @@ ApplicationWindow {
             return notifications.item.dispatchFor(captured.notificationAction, entry)
         }
         if (notesOpen && notesPanel.item) return notesPanel.item.dispatch(current.id)
+        if (applicationPreviewOpen && applicationPreviewPanel.item) return applicationPreviewPanel.item.dispatch(current.id)
         if (actionSurface === "search" && searchPresentationPending) return false
         if (actionSurface === "search" && current.id === "configure-settings") {
             if (onboarding || !searchContext || !isSettingsCommand(searchInfo)
@@ -806,6 +839,8 @@ ApplicationWindow {
                 const list = resultsItem()
                 if (!list) return false
                 list.activateCaptured({id: searchInfo.selected_id, generation: searchInfo.applied_generation})
+            } else if (current.id === "preview-application") {
+                return openApplicationPreview()
             } else if (current.id === "pin" || current.id === "unpin") {
                 favoriteBridge.itemAt(0).send({id: searchInfo.selected_id,
                     generation: searchInfo.applied_generation, operation: favoriteInfo.operation,
@@ -1117,6 +1152,19 @@ ApplicationWindow {
         anchors.topMargin: window.actionSurface === "search" ? 0 : runixControlStyle.contentInset
         anchors.bottomMargin: 0
         spacing: 8
+        Loader {
+            id: applicationPreviewPanel
+            objectName: "application-preview-panel"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: window.applicationPreviewOpen
+            sourceComponent: window.applicationPreviewOpen ? runixApplicationPreviewComponent : null
+            onLoaded: {
+                item.owner = window
+                item.preview = Qt.binding(function() { return window.applicationPreviewInfo.preview })
+                Qt.callLater(window.restoreFormOrSearchFocus)
+            }
+        }
         Loader {
             id: notesPanel
             objectName: "notes-panel"

@@ -331,6 +331,10 @@ func Run(args []string, options Options) error {
 	delivery.results = results
 	life.adapters.add(results.Stop)
 	life.afterEngine.add(results.Delete)
+	applicationPreview := installApplicationPreview(
+		engine, results, registry.Catalog, desktopProvider, iconSource, notificationService,
+	)
+	life.adapters.add(applicationPreview.stop)
 	if err = windowpolicy.Install(engine); err != nil {
 		return err
 	}

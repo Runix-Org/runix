@@ -138,9 +138,26 @@ Item {
                 "button", "Submit", ["focus"], null, false, host)
         }
     }
+    function registerApplicationPreviewControls() {
+        for (const id of Object.keys(semanticDebug.controls)) {
+            if (id.indexOf("application-preview-value-") === 0 || id.indexOf("application-preview-copy-") === 0)
+                delete semanticDebug.controls[id]
+        }
+        const panel = control("application-preview-panel")
+        if (!window.applicationPreviewOpen || !panel || !panel.inspect) return
+        for (const id of panel.inspect().field_ids || []) {
+            const valueID = "application-preview-value-" + id
+            const copyID = "application-preview-copy-" + id
+            if (control(valueID))
+                semanticDebug.registerControl(valueID, control(valueID), "textbox", "Application field",
+                    ["focus", "select"], null, true, window)
+            if (control(copyID)) register(copyID, "button", "Copy application field", ["focus"])
+        }
+    }
     Connections {
         target: debug.window
         function onActionSurfaceChanged() { Qt.callLater(debug.registerFooterControls) }
+        function onApplicationPreviewOpenChanged() { Qt.callLater(debug.registerApplicationPreviewControls) }
         function onOnboardingChanged() { Qt.callLater(debug.registerShortcutControls) }
     }
     Connections {
@@ -430,6 +447,10 @@ Item {
         target: debug.find("notifications-history-panel", window.contentItem)
         function onLoaded() { debug.registerHistoryControls() }
     }
+    Connections {
+        target: debug.find("application-preview-panel", window.contentItem)
+        function onLoaded() { Qt.callLater(debug.registerApplicationPreviewControls) }
+    }
     Component.onCompleted: {
         semanticDebug.window = window
         semanticDebug.windowID = "runix"
@@ -462,6 +483,7 @@ Item {
                         : window.onboarding ? "onboarding"
                         : window.translateOpen ? (comparisonOpen ? "translate-comparison" : "translate")
                         : window.notesOpen ? window.currentScreen.type
+                        : window.applicationPreviewOpen ? "application-preview"
                         : window.historyOpen ? "notifications-history" : "search",
                     ready: window.shortcutStartupResolved,
                     navigation: {current_id: window.currentScreen.id, current_type: window.currentScreen.type,
@@ -472,6 +494,8 @@ Item {
                     notification_history: control("notifications-history-panel")
                         ? control("notifications-history-panel").inspect() : window.historyInfo,
                     notes: control("notes-panel") ? control("notes-panel").inspect() : null,
+                    application_preview: window.applicationPreviewOpen && control("application-preview-panel")
+                        ? control("application-preview-panel").inspect() : null,
                     translation: {active: !!window.translateInfo.active, state: window.translateInfo.state,
                         contextKey: window.translateInfo.contextKey, provider: window.translateInfo.provider,
                         sourceLanguage: window.translateInfo.sourceLanguage, targetLanguage: window.translateInfo.targetLanguage,

@@ -44,6 +44,9 @@ var notesSettingsDocument []byte
 //go:embed StorageSettings.qml
 var storageSettingsDocument []byte
 
+//go:embed ApplicationPreview.qml
+var applicationPreviewDocument []byte
+
 // productResource registers a component without creating its visual tree.
 // The engine owns the component on both successful and failed installation.
 type productResource struct {
@@ -76,6 +79,10 @@ func installProductComponents(engine *qml.QQmlApplicationEngine) error {
 		{"runixNetworkSettingsComponent", "NetworkSettings.qml", "general settings", networkSettingsDocument},
 		{"runixShortcutFormComponent", "ShortcutForm.qml", "shortcut form", shortcutFormDocument},
 		{"runixAliasFormComponent", "AliasForm.qml", "alias form", aliasFormDocument},
+		{
+			"runixApplicationPreviewComponent", "ApplicationPreview.qml",
+			"application preview", applicationPreviewDocument,
+		},
 		{"runixTranslateComponent", "TranslateView.qml", "Translate", translateDocument},
 		{"runixNotesComponent", "NotesView.qml", "Notes", notesDocument},
 		{"runixNotesSettingsComponent", "NotesSettings.qml", "Notes settings", notesSettingsDocument},

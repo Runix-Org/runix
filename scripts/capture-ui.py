@@ -14,7 +14,7 @@ import time
 sys.dont_write_bytecode = True
 
 from wayland_pointer import Pointer
-from native_capture import NativeWindow, command, wait_for, write_json
+from native_capture import NativeWindow, command, ipc, wait_for, write_json
 from current_product_fixture import initialize_product_settings
 
 
@@ -42,6 +42,7 @@ STATES = {
     "recorder": "gallery-recorder", "tags": "gallery-tag",
     "diagnostics": "gallery-inspection",
     "selected": None, "virtualized": None, "table": None, "form": None, "geometry": None,
+    "detail": None,
 }
 REVISION = "1298a944166d53d59e6211609366cbfdd08da623"
 
@@ -61,7 +62,29 @@ def fixture(config, name):
 
 
 class Lab(NativeWindow):
+    def __init__(self, path, process, detail_capture=False, scale=1.0):
+        super().__init__(path, process)
+        self.detail_capture = detail_capture
+        self.detail_active = False
+        self.detail_geometry = (round(640 * scale), round(420 * scale))
+        self.detail_placed = False
+
+    def snapshot(self):
+        if not self.detail_capture:
+            return super().snapshot()
+        targets = ["capture-status", "appearance-status", "context-actions-toggle", "screen-back"]
+        if self.detail_active:
+            targets += ["detail-specimen", "detail-identifier", "detail-identifier-copy",
+                        "detail-unbroken", "detail-unbroken-copy", "detail-source", "detail-source-copy", "detail-link"]
+        snapshots = [ipc(self.path, "snapshot", target=target) for target in targets]
+        result = snapshots[0]
+        result["controls"] = [control for snapshot in snapshots for control in snapshot["controls"]]
+        result["snapshot_scope"] = "targeted-detail-controls-nonatomic"
+        return result
+
     def geometry_ready(self):
+        if self.detail_capture:
+            return self.detail_geometry_ready()
         client = self.client()
         snapshot = self.snapshot()
         status = next(entry["model"] for entry in snapshot["controls"] if entry["id"] == "capture-status")
@@ -74,6 +97,28 @@ class Lab(NativeWindow):
             self._geometry, self._geometry_since = signature, now
         return (status["resize_status"].startswith("Hyprland command accepted")
                 and status["frame_swapped"] and now - self._geometry_since >= 0.3)
+
+    def detail_geometry_ready(self):
+        if not self.detail_placed:
+            selector = json.dumps("pid:" + str(self.process.pid))
+            if not self.client()["floating"]:
+                command("hyprctl", "dispatch", "hl.dsp.window.float({window=" + selector + "})")
+                wait_for(lambda: self.client()["floating"], "the owned floating laboratory window")
+            width, height = self.detail_geometry
+            command("hyprctl", "dispatch", "hl.dsp.window.resize({window=" + selector
+                    + f",x={width},y={height},relative=false" + "})")
+            command("hyprctl", "dispatch", "hl.dsp.window.center({window=" + selector + "})")
+            self.detail_placed = True
+        client = self.client()
+        snapshot = self.snapshot()
+        status = next(entry["model"] for entry in snapshot["controls"] if entry["id"] == "capture-status")
+        signature = (tuple(client["at"]), tuple(client["size"]), snapshot["window"]["width"],
+                     snapshot["window"]["height"])
+        now = time.monotonic()
+        if signature != getattr(self, "_geometry", None):
+            self._geometry, self._geometry_since = signature, now
+        return (tuple(client["size"]) == self.detail_geometry and status["frame_swapped"]
+                and now - self._geometry_since >= 0.3)
 
     def frame(self):
         controls = self.controls()
@@ -126,6 +171,10 @@ def prepare(lab, state, pointer, monitors):
         lab.action("form-mode")
         lab.action("form-name", "focus")
         lab.key("Return", "CTRL")
+    elif state == "detail":
+        lab.action("detail-mode")
+        lab.detail_active = True
+        lab.frame()
     elif state == "geometry":
         lab.action("geometry-open")
     return target
@@ -151,7 +200,7 @@ def capture(args):
         empty = root / "empty"
         empty.mkdir()
         env.update(XDG_DATA_DIRS=str(empty), QT_QPA_PLATFORM="wayland", QT_QUICK_BACKEND="software",
-                   QT_SCALE_FACTOR="1")
+                   QT_SCALE_FACTOR=str(args.scale))
         env.pop("QT_SCREEN_SCALE_FACTORS", None)
         identity, appearance = THEMES[args.theme]
         if identity is None:
@@ -159,16 +208,19 @@ def capture(args):
         initialize_product_settings(binary, root, env, appearance, identity, extra_args=())
         endpoint = root / "debug.sock"
         with (output / "lab.log").open("w") as log:
-            process = subprocess.Popen([str(binary), "--hyprland-window", "--debug-socket", str(endpoint),
+            args_window = [] if args.state == "detail" else ["--hyprland-window"]
+            process = subprocess.Popen([str(binary), *args_window, "--debug-socket", str(endpoint),
                                         "--activation-socket", str(root / "activation.sock")],
                                        cwd=empty, env=env, stdout=log, stderr=log)
             try:
-                lab = Lab(endpoint, process)
+                lab = Lab(endpoint, process, detail_capture=args.state == "detail", scale=args.scale)
                 wait_for(lambda: endpoint.exists() and lab.client(), "the mapped native laboratory window")
                 wait_for(lab.geometry_ready, "settled native window geometry")
                 command("hyprctl", "dispatch", "hl.dsp.focus({window="
                         + json.dumps("pid:" + str(process.pid)) + "})")
                 wait_for(lambda: endpoint.exists() and lab.ready(), "the focused native laboratory window")
+                lab.action("gallery-mode")
+                lab.frame()
                 lab.action("appearance-" + appearance, "select", identity)
                 lab.action("appearance-mode", "select", appearance)
                 if args.correction == "on":
@@ -236,6 +288,7 @@ def capture(args):
                         format=1, theme=identity, upstream_revision=REVISION if identity[0:8] != "imports/" else None,
                         fixture=args.theme if identity.startswith("imports/") else None,
                         state=args.state, requested_theme=args.theme, switch_theme=args.switch_theme,
+                        requested_scale=args.scale,
                         correction=effective["preferences"]["improve_contrast"],
                         toggle_correction=args.toggle_correction, screenshot=str(image),
                         evidence="native-wayland-real-input" if args.state in
@@ -265,6 +318,8 @@ if __name__ == "__main__":
     parser.add_argument("--theme", choices=THEMES, default="sonoma-dark")
     parser.add_argument("--correction", choices=("off", "on"), default="off")
     parser.add_argument("--state", choices=STATES, default="default")
+    parser.add_argument("--scale", type=float, choices=(1.0, 1.5, 2.0), default=1.0,
+                        help="Process-local Qt interface scale for the isolated laboratory")
     parser.add_argument("--switch-theme", choices=[key for key, value in THEMES.items() if value[0]],
                         help="Change the theme live after preparing the state")
     parser.add_argument("--toggle-correction", action="store_true", help="Toggle correction with the state active")
