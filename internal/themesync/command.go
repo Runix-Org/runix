@@ -11,15 +11,44 @@ import (
 	"strings"
 
 	"runix/internal/theme"
+
+	"github.com/spf13/cobra"
 )
 
 // Command inventories by default; replacing the bundle requires --write.
 type Command struct {
-	Checkout    string `help:"Read a complete clean local upstream checkout." placeholder:"PATH"`
-	Archive     string `help:"Read the full pinned official archive; verify its SHA-256." placeholder:"PATH"`
-	Revision    string `default:"1298a944166d53d59e6211609366cbfdd08da623" help:"Expected full checkout commit hash."`
-	Destination string `default:"data/themes/bundled" help:"Bundle directory to compare or replace."`
-	Write       bool   `help:"Replace bundled data after validation and the inventory report. Default: report only."`
+	Checkout    string
+	Archive     string
+	Revision    string
+	Destination string
+	Write       bool
+}
+
+// NewCommand builds the inventory CLI without performing work until execution.
+func NewCommand(output io.Writer) *cobra.Command {
+	command := &Command{}
+	root := &cobra.Command{
+		Use:          "theme-sync",
+		Short:        "Inventory upstream themes safely.",
+		Long:         "Compare a local upstream source with bundled themes. No data changes without --write.",
+		SilenceUsage: true, SilenceErrors: true,
+		Example: "  theme-sync --checkout /tmp/ray-so\n" +
+			"  theme-sync --archive /tmp/raycast.tar.gz --write",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return command.Run(cmd.Context(), output)
+		},
+	}
+	root.Flags().StringVar(&command.Checkout, "checkout", "", "Read a complete clean local upstream checkout.")
+	root.Flags().StringVar(&command.Archive, "archive", "",
+		"Read the full pinned official archive and verify its SHA-256.")
+	root.Flags().StringVar(&command.Revision, "revision", "1298a944166d53d59e6211609366cbfdd08da623",
+		"Expected full checkout commit hash.")
+	root.Flags().StringVar(&command.Destination, "destination", "data/themes/bundled",
+		"Bundle directory to compare or replace.")
+	root.Flags().BoolVar(&command.Write, "write", false,
+		"Replace bundled data after validation and the inventory report. Default: report only.")
+	return root
 }
 
 // Run reports all changes before any replacement, with no runtime download behavior.

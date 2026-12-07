@@ -2,9 +2,14 @@
 
 package cli
 
-import "runix/internal/ui/product"
+import (
+	"github.com/spf13/cobra"
+	"runix/internal/ui/product"
+)
 
 type debugOptions struct{}
+
+func (*debugOptions) configureDebug(*cobra.Command) {}
 
 func (*Command) hasDebugOption() bool {
 	return false

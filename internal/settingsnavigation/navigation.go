@@ -17,7 +17,6 @@ const (
 	General    Page = "general"
 	Appearance Page = "appearance"
 	Shortcut   Page = "shortcut"
-	Network    Page = "network"
 	Calculator Page = "calculator"
 	Translator Page = "translator"
 	Notes      Page = "notes"
@@ -59,7 +58,6 @@ var pages = []PageInfo{
 	{General, "General", "settings"},
 	{Appearance, "Appearance", "appearance"},
 	{Shortcut, "Keyboard shortcut", "keyboard"},
-	{Network, "Network", "network"},
 	{Calculator, "Calculator", "calculator"},
 	{Translator, "Translator", "translate"},
 	{Notes, "Notes", "note"},
@@ -233,28 +231,19 @@ var settings = []Setting{
 		Keywords:    []string{"browser", "браузер"}, Route: Route{Page: General, Anchor: "default-browser"},
 	},
 	{
-		ID: "proxy-mode", Label: "Proxy mode",
-		Description: "Choose how network traffic uses a proxy", Category: "Network",
-		Keywords: []string{"proxy", "прокси"}, Route: Route{Page: Network, Anchor: "proxy-mode"},
+		ID: "proxy-mode", Label: "Proxy",
+		Description: "Choose how runix connects to the internet.", Category: "General › Network",
+		Keywords: []string{"proxy", "прокси"}, Route: Route{Page: General, Anchor: "proxy-mode"},
 	},
 	{
 		ID: "proxy-configure", Label: "Custom proxy",
-		Description: "Configure the saved custom proxy profile", Category: "Network",
+		Description: "Configure the saved custom proxy profile", Category: "General › Network",
 		Keywords: []string{
 			"proxy", "прокси", "custom", "protocol", "host", "port", "профиль", "протокол", "узел", "порт",
 			"secret storage", "secret service", "check secret storage",
 			"хранилище секретов", "проверить хранилище секретов",
 		},
-		Route: Route{Page: Network, Anchor: "proxy-configure"},
-	},
-	{
-		ID: "proxy-status", Label: "Proxy status",
-		Description: "View proxy save and connection status, including secret-storage checks", Category: "Network",
-		Keywords: []string{
-			"proxy", "прокси", "connection", "подключение", "check secret storage",
-			"secret service", "хранилище секретов",
-		},
-		Route: Route{Page: Network, Anchor: "proxy-status"},
+		Route: Route{Page: General, Anchor: "proxy-configure"},
 	},
 	{
 		ID: "rate-updates", Label: "Automatic rate updates",

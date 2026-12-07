@@ -1,11 +1,14 @@
 // ui-lab exercises the Go/QML bridge independently of the product launcher.
 package main
 
-import "github.com/alecthomas/kong"
+import (
+	"fmt"
+	"os"
+)
 
 func main() {
-	context := kong.Parse(&command{},
-		kong.Name("ui-lab"),
-		kong.Description("Run the development UI laboratory."))
-	context.FatalIfErrorf(context.Run())
+	if err := newCommand().Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
 }

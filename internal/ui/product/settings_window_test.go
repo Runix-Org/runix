@@ -240,22 +240,22 @@ const settingsWindowDriver = `
                 break
             case 10:
                 if (!settings.visible) return
-                if (!window.requestSettingsRoute("network")) { fail("Network route was rejected"); return }
+                if (!window.requestSettingsRoute("general#proxy-mode")) { fail("Proxy route was rejected"); return }
                 stage++
                 break
             case 11:
-                if (settings.page !== "network" || !settings.currentPanel.info
-                        || settings.currentPanel.info.busy) return
-                settings.currentPanel.openEditor(false)
+                const proxy = find("settings-network-panel", settings.contentItem)
+                if (settings.page !== "general" || !proxy || proxy.info.busy) return
+                proxy.openEditor(false)
                 if (settings.screenStack.length !== 2 || settings.currentScreen.type !== "network-profile") {
                     fail("Network editor did not push a profile screen"); return
                 }
                 const childID = settings.currentScreen.id
                 if (!settings.requestScreenExit(childID) || settings.screenStack.length !== 1
-                        || settings.page !== "network") {
-                    fail("Back did not restore the Network caller"); return
+                        || settings.page !== "general") {
+                    fail("Back did not restore the General caller"); return
                 }
-                settings.currentPanel.openEditor(false)
+                proxy.openEditor(false)
                 find("network-proxy-host", settings.contentItem).text = "127.0.0.1"
                 find("network-proxy-port", settings.contentItem).text = "1080"
                 if (!settings.dirty) { fail("network editor did not become dirty"); return }
@@ -276,7 +276,7 @@ const settingsWindowDriver = `
                 break
             case 13:
                 if (window.confirmationActive) return
-                if (!settings.visible || settings.page !== "network" || !settings.dirty
+                if (!settings.visible || settings.page !== "general" || !settings.dirty
                         || find("network-proxy-host", settings.contentItem).text !== "127.0.0.1") {
                     fail("Keep editing did not retain the network draft"); return
                 }

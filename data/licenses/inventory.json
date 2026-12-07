@@ -1,6 +1,7 @@
 [
   {"id":"go-runtime","name":"Go","purpose":"Runtime and standard library","distribution":"Bundled with the application","license":"BSD-3-Clause","urls":["https://go.dev/LICENSE"],"notices":["go-runtime.txt"]},
-  {"id":"kong","name":"Kong","purpose":"Command-line parsing","version":"1.17.0","distribution":"Bundled Go module","license":"MIT","urls":["https://github.com/alecthomas/kong"],"notices":["kong.txt"]},
+  {"id":"cobra","name":"Cobra","purpose":"Command-line parsing and help","version":"1.10.2","distribution":"Bundled Go module","license":"Apache-2.0","urls":["https://github.com/spf13/cobra"],"notices":["cobra.txt"]},
+  {"id":"pflag","name":"pflag","purpose":"Shared command-line and activation option parsing","version":"1.0.9","distribution":"Bundled Go module","license":"BSD-3-Clause","urls":["https://github.com/spf13/pflag"],"notices":["pflag.txt"]},
   {"id":"miqt","name":"MIQT","purpose":"Qt bindings","version":"0.15.0","distribution":"Bundled Go module; Qt libraries are separately installed system dependencies","license":"MIT","urls":["https://github.com/mappu/miqt"],"notices":["miqt.txt"]},
   {"id":"goldmark","name":"Goldmark","purpose":"Markdown parsing and safe shared preview","version":"1.8.2","distribution":"Bundled Go module","license":"MIT","urls":["https://github.com/yuin/goldmark"],"notices":["goldmark.txt"]},
   {"id":"qt","name":"Qt","purpose":"Native graphical application framework used through MIQT","version":"Target-system version; not asserted","distribution":"Separately installed system dependency","license":"LGPL-3.0 or GPL-3.0; module and distribution conditions require verification","urls":["https://www.qt.io/licensing/"],"notices":["native-license-scope.txt","lgpl-3.0.txt","gpl-3.0.txt","qt-gpl-exception.txt"]},

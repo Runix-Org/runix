@@ -1,11 +1,14 @@
 // ui-probe sends bounded semantic UI debug requests to a local laboratory.
 package main
 
-import "github.com/alecthomas/kong"
+import (
+	"fmt"
+	"os"
+)
 
 func main() {
-	context := kong.Parse(&command{},
-		kong.Name("ui-probe"),
-		kong.Description("Inspect or control a laboratory with semantic debugging enabled."))
-	context.FatalIfErrorf(context.Run())
+	if err := newCommand().Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
 }

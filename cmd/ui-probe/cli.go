@@ -1,27 +1,47 @@
 package main
 
-import "runix/internal/uidebug"
+import (
+	"github.com/spf13/cobra"
+	"runix/internal/uidebug"
+)
 
-type command struct {
-	Socket   string          `required:"" help:"Connect to an enabled UI debug socket." placeholder:"PATH"`
-	Snapshot snapshotCommand `cmd:"" help:"Read the current semantic UI snapshot."`
-	Action   actionCommand   `cmd:"" help:"Send an action to a registered UI control."`
-}
-
-type snapshotCommand struct{}
-
-func (snapshot *snapshotCommand) Run(command *command) error {
-	return sendRequest(command.Socket, uidebug.Request{Op: "snapshot"})
-}
-
-type actionCommand struct {
-	Target string `arg:"" help:"Registered control ID."`
-	Action string `arg:"" help:"Action supported by this control."`
-	Text   string `arg:"" optional:"" passthrough:"all" help:"Optional action text."`
-}
-
-func (action *actionCommand) Run(command *command) error {
-	return sendRequest(command.Socket, uidebug.Request{
-		Op: "action", Target: action.Target, Action: action.Action, Text: action.Text,
+func newCommand() *cobra.Command {
+	var socket string
+	root := &cobra.Command{
+		Use:          "ui-probe",
+		Short:        "Inspect or control a UI laboratory.",
+		Long:         "Send bounded semantic UI debug requests to a laboratory with debugging enabled.",
+		SilenceUsage: true, SilenceErrors: true,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	}
+	root.PersistentFlags().StringVar(&socket, "socket", "", "Connect to an enabled UI debug socket.")
+	_ = root.MarkPersistentFlagRequired("socket")
+	root.AddCommand(&cobra.Command{
+		Use:     "snapshot",
+		Short:   "Read the current semantic UI snapshot.",
+		Example: "  ui-probe --socket /tmp/runix-ui.sock snapshot",
+		Args:    cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return sendRequest(socket, uidebug.Request{Op: "snapshot"})
+		},
 	})
+	action := &cobra.Command{
+		Use:   "action TARGET ACTION [TEXT]",
+		Short: "Send an action to a registered UI control.",
+		Example: "  ui-probe --socket /tmp/runix-ui.sock action search-query replace hello\n" +
+			"  ui-probe --socket /tmp/runix-ui.sock action search-query replace \"-new text\"",
+		Args: cobra.RangeArgs(2, 3),
+		RunE: func(_ *cobra.Command, args []string) error {
+			text := ""
+			if len(args) == 3 {
+				text = args[2]
+			}
+			return sendRequest(socket, uidebug.Request{Op: "action", Target: args[0], Action: args[1], Text: text})
+		},
+	}
+	// Action text is opaque, including leading dashes and spaces in one argument.
+	action.Flags().SetInterspersed(false)
+	root.AddCommand(action)
+	return root
 }

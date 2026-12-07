@@ -107,18 +107,18 @@ const settingsSearchDriver = `
                 if (settings.currentPanel.scaleInfo.percent !== savedScale || settings.searching) {
                     fail("same-anchor navigation changed scale or retained search"); return
                 }
-                settings.requestNavigation({action: "route", route: {page: "network", anchor: "proxy-configure"}})
+                settings.requestNavigation({action: "route", route: {page: "general", anchor: "proxy-configure"}})
                 stage++
                 break
             case 8:
-                if (settings.page !== "network" || !settings.currentPanel.info
-                        || settings.currentPanel.info.busy) return
-                settings.currentPanel.openEditor(false)
+                const proxy = settings.find("settings-network-panel", settings.contentItem)
+                if (settings.page !== "general" || !proxy || proxy.info.busy) return
+                proxy.openEditor(false)
                 settings.find("network-proxy-host", settings.contentItem).text = "private-draft.invalid"
                 settings.focusSearch()
                 settings.updateSearch("custom proxy")
                 key(Qt.Key_Return)
-                if (!window.confirmationActive || settings.page !== "network" || !settings.dirty) {
+                if (!window.confirmationActive || settings.page !== "general" || !settings.dirty) {
                     fail("search bypassed dirty editor guard"); return
                 }
                 pendingClick = confirmationDialog.item.cancelControl

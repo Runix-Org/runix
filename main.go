@@ -1,16 +1,15 @@
 package main
 
 import (
-	"runix/internal/cli"
+	"fmt"
+	"os"
 
-	"github.com/alecthomas/kong"
+	"runix/internal/cli"
 )
 
 func main() {
-	context := kong.Parse(&cli.Command{},
-		kong.Name("runix"),
-		kong.Description("Show installed applications with a single runix instance.\n\n"+
-			"Examples:\n  runix\n  runix cmd full\n  runix control quit\n\n"+
-			"A cold invocation stays in the foreground. Later calls return after acceptance, not execution."))
-	context.FatalIfErrorf(context.Run())
+	if err := cli.NewCommand().Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
 }

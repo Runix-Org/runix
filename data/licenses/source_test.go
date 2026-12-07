@@ -24,7 +24,7 @@ func (s *InventorySuite) TestShippedInventoryCoverageAndLocalNotices() {
 		byID[component.ID] = component
 	}
 	for _, id := range []string{
-		"go-runtime", "kong", "miqt", "qt", "lucide-icons", "raycast-themes", "libqalculate",
+		"go-runtime", "cobra", "pflag", "miqt", "qt", "lucide-icons", "raycast-themes", "libqalculate",
 		"vendored-protocols", "gmp", "mpfr", "qt6core", "wayland-client", "xkbcommon", "fsnotify",
 		"dbus", "go-edlib", "fuzzy", "transitext", "x-sys", "x-text", "sqlite", "indirect-go-modules",
 	} {

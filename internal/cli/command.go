@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"strings"
 	"time"
 
 	"runix/internal/appsettings"
@@ -13,31 +12,43 @@ import (
 	"runix/internal/desktopintegration"
 	"runix/internal/ui/product"
 
-	"github.com/alecthomas/kong"
+	"github.com/spf13/cobra"
 )
 
 // Command configures product commands and instance lifecycle control.
 type Command struct {
-	commands.CLI
 	debugOptions
-	ActivationSocket          string   `help:"Use this private activation socket path." placeholder:"PATH"`
-	StartHidden               bool     `help:"Start a new instance hidden; only valid without a command."`
-	DisableDesktopIntegration bool     `help:"Disable desktop window control and runtime rules for a new instance."`
-	Launch                    struct{} `cmd:"" default:"withargs" hidden:""`
-	Control                   struct {
-		Operation string `arg:"" enum:"show,hide,toggle,quit" help:"Change visibility or quit the instance."`
-	} `cmd:"" help:"Control the instance, starting it if absent. Example: runix control quit."`
+	ActivationSocket          string
+	StartHidden               bool
+	DisableDesktopIntegration bool
 }
 
-// Run forwards to the existing primary or owns a newly elected product until it quits.
-func (command *Command) Run(parsed *kong.Context) error {
-	request := commands.Request{Kind: "control", Name: "show"}
-	bare := parsed.Command() == "launch"
-	if strings.HasPrefix(parsed.Command(), "cmd ") {
-		request = command.Request()
-	} else if !bare {
-		request.Name = command.Control.Operation
+// NewCommand constructs the product CLI without starting Qt or opening storage.
+func NewCommand() *cobra.Command {
+	options := &Command{}
+	root := &cobra.Command{
+		Use: "runix", Short: "Show installed applications with a single runix instance.",
+		Long: "Show installed applications with a single runix instance.\n\n" +
+			"A cold invocation stays in the foreground. Later calls return after acceptance, not execution.",
+		Example: "  runix\n  runix cmd full\n  runix cmd full --page settings",
+		Args:    cobra.NoArgs, SilenceUsage: true, SilenceErrors: true,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return options.run(commands.Request{Kind: "control", Name: "show"}, true)
+		},
 	}
+	flags := root.PersistentFlags()
+	flags.StringVar(&options.ActivationSocket, "activation-socket", "", "Use this private activation socket path.")
+	flags.BoolVar(&options.StartHidden, "start-hidden", false,
+		"Start a new instance hidden; only valid without a command.")
+	flags.BoolVar(&options.DisableDesktopIntegration, "disable-desktop-integration", false,
+		"Disable desktop window control and runtime rules for a new instance.")
+	root.AddCommand(commands.NewCLI(func(request commands.Request) error { return options.run(request, false) }))
+	options.configureDebug(root)
+	return root
+}
+
+// run forwards to the primary or owns a newly elected product until it quits.
+func (command *Command) run(request commands.Request, bare bool) error {
 	if command.StartHidden {
 		request = commands.Request{Kind: "control", Name: "noop"}
 	}

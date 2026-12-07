@@ -8,6 +8,9 @@ ScrollView {
         endpoint: ({protocol: "http", host: "", port: ""}), has_profile: false, summary: "No custom proxy is saved.",
         auth_available: false, has_password: false, warning: "", error: "", field_errors: ({})})
     property bool interactionActive: false
+    property bool embedded: false
+    signal revealRequested(var control)
+    readonly property Component settingsComponent: networkSection
     property bool editorOpen: false
     property bool activateOnSave: false
     property bool applyingSnapshot: false
@@ -69,7 +72,9 @@ ScrollView {
             clearPassword = false
             clearFieldErrors()
             if (passwordField.item) passwordField.item.clear()
-        } else if (!info.busy && info.error.length) Qt.callLater(function() { root.reveal(statusLabel) })
+        } else if (!info.busy && info.error.length) Qt.callLater(function() {
+            root.reveal(root.embedded && !root.editorOpen ? root.modeControl : statusLabel)
+        })
         const invalid = Number(info.invalid_submit || 0)
         if (invalid !== observedInvalidSubmit) {
             observedInvalidSubmit = invalid
@@ -160,6 +165,7 @@ ScrollView {
     function reveal(control) {
         Qt.callLater(function() {
             if (!control || !control.visible) return
+            if (embedded && !editorOpen) { revealRequested(control); return }
             let target = control
             for (let parent = control.parent; parent && parent !== content; parent = parent.parent) {
                 if (parent.proxyFieldGroup === true) { target = parent; break }
@@ -201,28 +207,16 @@ ScrollView {
         x: 4; y: 4
         width: Math.max(0, root.availableWidth - 8)
         spacing: runixControlStyle.formRowSpacing
-        Label { visible: !root.editorOpen; text: "Network"; font.pixelSize: runixControlStyle.titleSize; font.bold: true }
-        Label {
-            visible: !root.editorOpen
-            Layout.fillWidth: true
-            text: "Network settings apply to exchange rate updates."
-            color: runixControlStyle.secondary; wrapMode: Text.Wrap
-        }
         Loader {
-            visible: !root.editorOpen
+            active: !root.embedded
+            visible: !root.editorOpen && !root.embedded
             Layout.fillWidth: true; Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth; Layout.minimumWidth: 0
-            sourceComponent: runixSettingsSectionComponent
-            onLoaded: { item.description = "Choose how runix connects to network services."; item.contentComponent = modeSection }
-        }
-        Loader {
-            Layout.fillWidth: true; Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth; Layout.minimumWidth: 0
-            visible: !root.editorOpen
-            sourceComponent: runixSettingsSectionComponent
-            onLoaded: { item.description = "Saved custom proxy profile"; item.contentComponent = profileSection }
+            sourceComponent: networkSection
         }
         Label {
             id: statusLabel; objectName: "network-proxy-status"
-            Layout.fillWidth: true; text: root.operationMessage.length ? root.operationMessage : "No recent proxy operation."
+            Layout.fillWidth: true; visible: root.operationMessage.length > 0
+            text: root.operationMessage
             textFormat: Text.PlainText; wrapMode: Text.Wrap
             color: root.operationMessage.length ? runixControlStyle.text : runixControlStyle.secondary
         }
@@ -346,13 +340,39 @@ ScrollView {
         }
     }
     Component {
+        id: networkSection
+        Loader {
+            sourceComponent: runixSettingsSectionComponent
+            onLoaded: { item.title = "Network"; item.contentComponent = networkRows }
+        }
+    }
+    Component {
+        id: networkRows
+        ColumnLayout {
+            spacing: 0
+            Loader { Layout.fillWidth: true; Layout.minimumWidth: 0; sourceComponent: modeSection }
+            Loader { Layout.fillWidth: true; Layout.minimumWidth: 0; sourceComponent: profileSection }
+            Label {
+                Layout.fillWidth: true
+                Layout.margins: runixControlStyle.settingsRowInset
+                visible: root.info.warning.length > 0
+                text: root.info.warning
+                textFormat: Text.PlainText
+                color: runixControlStyle.secondary
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+    Component {
         id: modeSection
         Loader {
             sourceComponent: runixSettingsRowComponent
             onLoaded: {
-                item.label = "Mode"; item.anchorId = "proxy-mode"
-                item.description = "From environment, no proxy, or a saved custom proxy."
+                item.label = "Proxy"; item.anchorId = "proxy-mode"
+                item.status = "Choose how runix connects to the internet."
                 item.editorComponent = modeEditor
+                item.errorText = Qt.binding(function() { return root.info.error || "" })
+                item.revealRequested.connect(root.reveal)
             }
         }
     }
@@ -364,6 +384,7 @@ ScrollView {
             onLoaded: {
                 root.modeControl = item
                 item.model = ["From environment", "No proxy", "Custom proxy"]
+                item.Accessible.name = "Proxy"
                 item.currentIndex = Math.max(0, ["system", "direct", "custom"].indexOf(root.info.config.mode))
                 item.enabled = Qt.binding(function() { return !root.info.busy && !root.editorOpen })
                 item.activated.connect(root.chooseMode)
@@ -378,8 +399,9 @@ ScrollView {
                 item.label = "Custom proxy"
                 item.anchorId = "proxy-configure"
                 item.status = Qt.binding(function() { return root.info.has_profile ? root.info.summary : "No custom proxy is saved." })
-                item.description = Qt.binding(function() { return root.info.has_password ? "Authentication is configured." : "Authentication is optional." })
                 item.editorComponent = configureEditor
+                item.separator = true
+                item.revealRequested.connect(root.reveal)
             }
         }
     }
@@ -390,7 +412,10 @@ ScrollView {
             sourceComponent: runixButtonComponent
             onLoaded: {
                 root.configureControl = item
-                item.text = "Configure"
+                item.text = "Configure proxy"
+                item.enabled = Qt.binding(function() {
+                    return !root.info.busy && !root.editorOpen && root.info.config.mode === "custom"
+                })
                 item.clicked.connect(function() { root.openEditor(false) })
             }
         }

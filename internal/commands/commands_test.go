@@ -45,6 +45,8 @@ func (s *commandSuite) TestInvalidFullOptions() {
 		{"--help"},
 		{"-h"},
 		{"--unknown"},
+		{"unexpected"},
+		{"--", "--page", "settings"},
 		{"--page"},
 		{"--page", "bogus"},
 		{"--section"},

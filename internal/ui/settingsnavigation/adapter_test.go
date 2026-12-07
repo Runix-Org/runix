@@ -25,9 +25,9 @@ func (s *AdapterSuite) TestResolveDoesNotMutateStateAndAcceptsCurrentRoute() {
 	}))
 	s.Equal(before, state.Current())
 	s.True(adapter.dispatch(command{
-		Action: "route", Route: settingsnavigation.Route{Page: settingsnavigation.Network},
+		Action: "route", Route: settingsnavigation.Route{Page: settingsnavigation.Appearance},
 	}))
-	s.Equal(settingsnavigation.Network, state.Current().Route.Page)
+	s.Equal(settingsnavigation.Appearance, state.Current().Route.Page)
 	s.False(adapter.dispatch(command{Action: "back"}))
 	s.False(adapter.dispatch(command{Action: "forward"}))
 }
@@ -41,8 +41,9 @@ func (s *AdapterSuite) TestSearchStateDoesNotChangeRouteOrRevision() {
 	got := adapter.state()
 	s.Equal("proxy", got.SearchQuery)
 	s.Contains(got.SearchResults, settingsnavigation.SearchResult{
-		ID: "proxy-mode", Label: "Proxy mode", Description: "Choose how network traffic uses a proxy",
-		Path: "Network", Route: settingsnavigation.Route{Page: settingsnavigation.Network, Anchor: "proxy-mode"},
+		ID: "proxy-mode", Label: "Proxy", Description: "Choose how runix connects to the internet.",
+		Path:  "General › Network",
+		Route: settingsnavigation.Route{Page: settingsnavigation.General, Anchor: "proxy-mode"},
 	})
 	s.Equal(uint64(0), got.Revision)
 	s.Equal(before, state.Current())

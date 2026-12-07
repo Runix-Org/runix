@@ -150,6 +150,7 @@ ApplicationWindow {
             if (!form.item || form.item.info.busy) return
             switch (stage) {
             case 0:
+                if (field("configure").enabled) { fail("environment mode enabled Configure"); return }
                 choose(2)
                 if (!form.item.editorOpen || form.item.info.config.mode !== "system") {
                     fail("first custom selection changed policy"); return
@@ -213,12 +214,14 @@ ApplicationWindow {
                     || form.item.info.config.url !== reachableURL) {
                     fail("profile save did not activate and close"); return
                 }
+                if (!field("configure").enabled) { fail("custom mode disabled Configure"); return }
                 choose(1)
                 stage++
                 break
             case 9:
                 if (form.item.info.config.mode !== "direct") return
                 if (form.item.info.config.url !== reachableURL) { fail("mode switch deleted profile"); return }
+                if (field("configure").enabled) { fail("direct mode enabled Configure"); return }
                 form.item.openEditor(false)
                 endpoint(replacementURL)
                 form.item.dispatchAction("save")

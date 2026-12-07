@@ -4,8 +4,10 @@ package commands
 import (
 	"errors"
 	"fmt"
+	"io"
 
-	"github.com/alecthomas/kong"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"runix/internal/settingsnavigation"
 )
 
@@ -16,29 +18,40 @@ type Request struct {
 	Args []string `json:"args,omitempty"`
 }
 
-// CLI exposes the registered commands to Kong. Full is currently the sole command.
-type CLI struct {
-	Cmd struct {
-		Full *FullCommand `cmd:"" help:"Toggle the launcher, or show Settings with --page settings."`
-	} `cmd:"" help:"Run a registered command."`
-}
-
-// Request returns the selected registered command, or an empty request if none was selected.
-func (c *CLI) Request() Request {
-	if c != nil && c.Cmd.Full != nil {
-		return c.Cmd.Full.Request()
+// NewCLI constructs the registered product commands for both build variants.
+func NewCLI(run func(Request) error) *cobra.Command {
+	command := &cobra.Command{
+		Use: "cmd", Short: "Run a registered command.",
+		Example: "  runix cmd full\n  runix cmd full --page settings",
+		Args:    cobra.NoArgs,
+		RunE:    func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	return Request{}
+	var full FullCommand
+	child := &cobra.Command{
+		Use: "full", Short: "Toggle the launcher, or show Settings with --page settings.",
+		Example: "  runix cmd full\n  runix cmd full --page settings --section appearance\n" +
+			"  runix cmd full --page settings --anchor content-language",
+		Args: cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if err := full.Validate(); err != nil {
+				return err
+			}
+			return run(full.Request())
+		},
+	}
+	child.Flags().AddFlagSet(full.flags())
+	command.AddCommand(child)
+	return command
 }
 
 // FullCommand accepts optional settings navigation.
 type FullCommand struct {
-	Page    string `help:"Show Settings with --page settings."`
-	Section string `help:"Select appearance or shortcut; requires --page settings."`
-	Anchor  string `help:"Reveal a setting by its stable ID; requires --page settings."`
+	Page    string
+	Section string
+	Anchor  string
 }
 
-// Validate is shared by Kong's CLI and wire-option parsing.
+// Validate is shared by CLI and wire-option parsing.
 func (command FullCommand) Validate() error {
 	if command.Page != "" && command.Page != "settings" {
 		return fmt.Errorf("unknown page %q; use settings", command.Page)
@@ -82,16 +95,25 @@ func (command FullCommand) settingsRoute() settingsnavigation.Route {
 	return settingsnavigation.Route{Page: page, Anchor: command.Anchor}
 }
 
+func (command *FullCommand) flags() *pflag.FlagSet {
+	flags := pflag.NewFlagSet("full", pflag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.StringVar(&command.Page, "page", "", "Show Settings with --page settings.")
+	flags.StringVar(&command.Section, "section", "", "Select appearance or shortcut; requires --page settings.")
+	flags.StringVar(&command.Anchor, "anchor", "", "Reveal a setting by its stable ID; requires --page settings.")
+	return flags
+}
+
 func parseFullArgs(args []string) (FullCommand, error) {
 	var command FullCommand
-	parser, err := kong.New(&command, kong.NoDefaultHelp())
-	if err != nil {
+	flags := command.flags()
+	if err := flags.Parse(args); err != nil {
 		return command, err
 	}
-	if _, err = parser.Parse(args); err != nil {
-		return command, err
+	if flags.NArg() != 0 {
+		return command, errors.New("full does not accept positional arguments")
 	}
-	return command, nil
+	return command, command.Validate()
 }
 
 // Resolve validates a protocol request and returns the corresponding UI action.

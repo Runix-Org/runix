@@ -14,8 +14,8 @@ type NavigationSuite struct{ suite.Suite }
 func (s *NavigationSuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonyms() {
 	results := Search("proxy")
 	s.Require().NotEmpty(results)
-	s.Equal(Route{Page: Network, Anchor: "proxy-mode"}, results[0].Route)
-	s.Equal("Network", results[0].Path)
+	s.Equal(Route{Page: General, Anchor: "proxy-mode"}, results[0].Route)
+	s.Equal("General › Network", results[0].Path)
 	s.Equal("Start at login", Search("start at login")[0].Label)
 	s.Equal(Route{Page: General, Anchor: "login"}, Search("автозапуск")[0].Route)
 	s.Equal(Route{Page: Calculator, Anchor: "refresh-rates"}, Search("обновить курс")[0].Route)
@@ -30,10 +30,10 @@ func (s *NavigationSuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonym
 	s.Equal(Route{Page: Shortcut, Anchor: "toggle-shortcut"}, Search("remove shortcut")[0].Route)
 	s.Contains(Search("check secret storage"), SearchResult{
 		ID: "proxy-configure", Label: "Custom proxy", Description: "Configure the saved custom proxy profile",
-		Path: "Network", Route: Route{Page: Network, Anchor: "proxy-configure"},
+		Path: "General › Network", Route: Route{Page: General, Anchor: "proxy-configure"},
 	})
-	s.Equal(Route{Page: Network, Anchor: "proxy-configure"}, Search("protocol host")[0].Route)
-	s.Equal(Route{Page: Network, Anchor: "proxy-configure"}, Search("host profile")[0].Route)
+	s.Equal(Route{Page: General, Anchor: "proxy-configure"}, Search("protocol host")[0].Route)
+	s.Equal(Route{Page: General, Anchor: "proxy-configure"}, Search("host profile")[0].Route)
 	s.Equal(Route{Page: Appearance, Object: "themes", Anchor: "appearance-mode"}, Search("theme mode")[0].Route)
 	s.Equal(Route{Page: Appearance, Object: "themes", Anchor: "background-mode"},
 		Search("simulated transparency")[0].Route)
@@ -132,8 +132,12 @@ func (s *NavigationSuite) TestResolveRejectsUnavailableTargetsAndLegacyPage() {
 	}
 	_, err = Resolve(Route{Page: Appearance, Object: "themes", Anchor: "interface-scale"})
 	s.ErrorIs(err, ErrUnknownTarget)
-	for _, anchor := range []string{"proxy-mode", "proxy-configure", "proxy-status"} {
-		target := Route{Page: Network, Anchor: anchor}
+	_, err = Resolve(Route{Page: "network"})
+	s.ErrorIs(err, ErrUnknownPage)
+	_, err = Resolve(Route{Page: General, Anchor: "proxy-status"})
+	s.ErrorIs(err, ErrUnknownTarget)
+	for _, anchor := range []string{"proxy-mode", "proxy-configure"} {
+		target := Route{Page: General, Anchor: anchor}
 		resolved, resolveErr := Resolve(target)
 		s.Require().NoError(resolveErr)
 		s.Equal(target, resolved)
@@ -199,7 +203,7 @@ func (s *NavigationSuite) TestCategoryViewsRestoreAndObjectViewIsSeparate() {
 	s.Equal(View{}, state.Current().View)
 	appearanceView := View{Scroll: 0.8, FocusID: "interface-scale"}
 	state.SaveView(appearanceView)
-	_, err = state.Navigate(Route{Page: Network})
+	_, err = state.Navigate(Route{Page: Calculator})
 	s.Require().NoError(err)
 	_, err = state.Navigate(Route{Page: General})
 	s.Require().NoError(err)

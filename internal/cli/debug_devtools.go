@@ -6,11 +6,29 @@ import (
 	"errors"
 	"path/filepath"
 
+	"github.com/spf13/cobra"
+	"runix/internal/commands"
+
 	"runix/internal/ui/product"
 )
 
 type debugOptions struct {
-	DebugSocket string `help:"Enable product inspection on this private Unix socket." placeholder:"PATH"`
+	DebugSocket string
+}
+
+func (command *Command) configureDebug(root *cobra.Command) {
+	root.PersistentFlags().StringVar(&command.DebugSocket, "debug-socket", "",
+		"Enable product inspection on this private Unix socket.")
+	root.AddCommand(&cobra.Command{
+		Use:       "control <show|hide|toggle|quit>",
+		Short:     "Control the development instance, starting it if absent.",
+		Example:   "  runix control show\n  runix control quit",
+		ValidArgs: []string{"show", "hide", "toggle", "quit"},
+		Args:      cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),
+		RunE: func(_ *cobra.Command, args []string) error {
+			return command.run(commands.Request{Kind: "control", Name: args[0]}, false)
+		},
+	})
 }
 
 func (command *Command) hasDebugOption() bool {

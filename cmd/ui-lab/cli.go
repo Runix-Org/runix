@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/spf13/cobra"
 	"runix/internal/search"
 	"runix/internal/ui/qmlbridge"
 )
@@ -17,11 +18,37 @@ var document []byte
 var controlsGallery []byte
 
 type command struct {
-	HyprlandWindow   bool     `help:"Use Hyprland IPC to control window size, position and focus."`
-	DebugSocket      string   `help:"Enable the development debug socket at this private path." placeholder:"PATH"`
-	ActivationSocket string   `help:"Use this private activation path. By default, use a new temporary directory."`
-	StartHidden      bool     `help:"Start hidden and wait for an activation request."`
-	QtArgs           []string `arg:"" optional:"" passthrough:"partial" help:"Arguments to pass to Qt after --."`
+	HyprlandWindow   bool
+	DebugSocket      string
+	ActivationSocket string
+	StartHidden      bool
+	QtArgs           []string
+}
+
+func newCommand() *cobra.Command {
+	options := &command{}
+	root := &cobra.Command{
+		Use:          "ui-lab [flags] -- [Qt arguments...]",
+		Short:        "Run the development UI laboratory.",
+		Long:         "Run the development UI laboratory. Arguments after -- are passed to Qt.",
+		SilenceUsage: true, SilenceErrors: true,
+		Example: "  ui-lab -- --help\n" +
+			"  ui-lab --activation-socket /tmp/runix-ui.sock -- -platform offscreen",
+		Args: cobra.ArbitraryArgs,
+		RunE: func(_ *cobra.Command, args []string) error {
+			options.QtArgs = args
+			return options.Run()
+		},
+	}
+	root.Flags().BoolVar(&options.HyprlandWindow, "hyprland-window", false,
+		"Use Hyprland IPC to control window size, position, and focus.")
+	root.Flags().StringVar(&options.DebugSocket, "debug-socket", "",
+		"Enable the development debug socket at this private path.")
+	root.Flags().StringVar(&options.ActivationSocket, "activation-socket", "",
+		"Use this private activation path. By default, use a new temporary directory.")
+	root.Flags().BoolVar(&options.StartHidden, "start-hidden", false,
+		"Start hidden and wait for an activation request.")
+	return root
 }
 
 func (command *command) Run() error {

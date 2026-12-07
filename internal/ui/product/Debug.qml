@@ -191,7 +191,7 @@ Item {
     }
     function registerNetworkControls() {
         if (!control("settings-network-panel")) return
-        const mode = register("network-proxy-mode", "combobox", "Proxy mode", ["focus"])
+        const mode = register("network-proxy-mode", "combobox", "Proxy", ["focus"])
         mode.readValue = function() { return control("network-proxy-mode").displayText }
         for (const [id, label] of [["network-proxy-protocol", "Proxy protocol"], ["network-proxy-host", "Proxy host"],
                                    ["network-proxy-port", "Proxy port"]])
@@ -201,7 +201,7 @@ Item {
                                       "textbox", "Proxy username", ["focus"], null, true, settingsWindow)
         semanticDebug.registerControl("network-proxy-password", control("network-proxy-password"),
                                       "textbox", "Proxy password", ["focus"], null, true, settingsWindow)
-        register("network-proxy-configure", "button", "Configure custom proxy", ["focus"])
+        register("network-proxy-configure", "button", "Configure proxy", ["focus"])
         register("network-proxy-clear-password", "checkbox", "Remove saved credentials", ["focus"])
         register("network-proxy-guidance", "text", "Secret storage guidance", ["focus"])
         register("network-proxy-status", "text", "Proxy status", ["focus"])
@@ -262,7 +262,7 @@ Item {
     Connections {
         id: networkChanges
         target: debug.find("settings-network-panel", settingsWindow.contentItem)
-        function onLoaded() { debug.registerNetworkControls() }
+        function onLoaded() { Qt.callLater(debug.registerNetworkControls) }
         function onItemChanged() {
             if (!networkChanges.target.item) {
 				for (const name of ["network-proxy-mode", "network-proxy-protocol", "network-proxy-host",
@@ -627,9 +627,6 @@ Item {
         register("settings-shortcut", "button", "Keyboard shortcut", ["focus", "activate"], function() {
             control("settings-shortcut").clicked()
         })
-        register("settings-network", "button", "Network", ["focus", "activate"], function() {
-            control("settings-network").clicked()
-        })
         register("settings-calculator", "button", "Calculator", ["focus", "activate"], function() {
             control("settings-calculator").clicked()
         })
@@ -676,6 +673,7 @@ Item {
         }, false)
         registerHostControls()
         Qt.callLater(debug.registerBrowserControls)
+        Qt.callLater(debug.registerNetworkControls)
         semanticDebug.controls["render-frame"].handleAction = function(request) {
             if (request.action !== "activate")
                 return semanticDebug.fail("unsupported_action", "This control does not support this action")

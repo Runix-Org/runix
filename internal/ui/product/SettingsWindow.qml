@@ -118,7 +118,7 @@ ApplicationWindow {
 	    || page !== "storage" && !!currentPanel && (!!currentPanel.dirty
 	        || !!currentPanel.info && !!currentPanel.info.busy || !!currentPanel.mutationBusy)
 	readonly property var currentPanel: page === "appearance" ? appearanceSettings.item
-        : page === "network" ? networkSettings.item
+        : currentScreen.type === "network-profile" ? networkSettings.item
 	    : page === "calculator" ? calculatorSettings.item : page === "translator" ? translatorSettings.item
 	    : page === "notes" ? notesSettings.item : page === "storage" ? storageSettings.item
 	    : page === "about" ? aboutSettings.item : page === "shortcut" ? shortcutSettings.item
@@ -324,7 +324,7 @@ ApplicationWindow {
         }
         if (command.action === "route" && navigation.current
                 && sameRoute(navigation.current.route, command.route)
-                && !((page === "network" || page === "translator") && currentPanel && currentPanel.editorOpen)) {
+                && !((currentScreen.type === "network-profile" || page === "translator") && currentPanel && currentPanel.editorOpen)) {
             if (searching) clearSearch(false)
             revealRoute()
             return true
@@ -384,7 +384,7 @@ ApplicationWindow {
     function applyNavigation(command) {
         applyingNavigation = true
         if (!searching && screenStack.length === 1) saveView()
-        if ((page === "network" || page === "translator") && currentPanel && currentPanel.editorOpen && currentPanel.closeEditor)
+        if ((currentScreen.type === "network-profile" || page === "translator") && currentPanel && currentPanel.editorOpen && currentPanel.closeEditor)
             currentPanel.closeEditor()
         if (command.action === "pop") {
             const accepted = popScreen(command.instance)
@@ -522,7 +522,7 @@ ApplicationWindow {
             "command-notes-search": "shortcut-record", "command-notes-create": "shortcut-record",
             "command-notes-open-last": "shortcut-record",
             "default-browser": "settings-default-browser", "proxy-mode": "network-proxy-mode",
-            "proxy-configure": "network-proxy-configure", "proxy-status": "network-proxy-status",
+            "proxy-configure": "network-proxy-configure",
             "rate-updates": "settings-calculator-interval", "appearance-mode": "settings-appearance-mode",
             "calculator-runtime": "settings-calculator-probe", "refresh-rates": "settings-calculator-refresh",
             "notes-retention": "settings-notes-retention",
@@ -768,7 +768,7 @@ ApplicationWindow {
                                     sourceComponent: runixButtonComponent
                                     onLoaded: {
                                         const icons = {general: "settings", appearance: "palette", shortcut: "keyboard",
-                                            network: "network", calculator: "calculator", translator: "languages", about: "info"}
+                                            calculator: "calculator", translator: "languages", about: "info"}
                                         item.text = category.modelData.label
                                         item.iconOnly = true
                                         item.display = AbstractButton.TextBesideIcon
@@ -788,13 +788,15 @@ ApplicationWindow {
 	            Layout.fillHeight: true
 	            Layout.minimumWidth: 0
 	            enabled: settings.page === "storage" || !owner.dataEditingPaused
-                currentIndex: ["general", "appearance", "shortcut", "network", "calculator", "translator", "notes", "storage", "about"].indexOf(settings.page)
+                currentIndex: settings.currentScreen.type === "network-profile" ? 3
+                    : ["general", "appearance", "shortcut", "proxy-editor", "calculator", "translator", "notes", "storage", "about"].indexOf(settings.page)
                 ScrollView {
                     id: generalPage
                     property var languageInfo: ({committed: "en", effective: "en"})
                     property var languageChoices: []
                     property var formattingInfo: ({committed: "system", effective: "system"})
                     property var formattingChoices: []
+                    readonly property var info: ({busy: !!networkSettings.item && networkSettings.item.info.busy})
                     Repeater {
                         id: formattingCommands
                         model: formattingLocaleState
@@ -820,13 +822,15 @@ ApplicationWindow {
                         owner.shortcutInfo.recording, languageInfo.committed, languageInfo.effective,
                         languageInfo.pending, languageInfo.restart_required, languageInfo.operation_error,
                         formattingInfo.committed, formattingInfo.effective, formattingInfo.pending,
-                        formattingInfo.restart_required, formattingInfo.operation_error])
+                        formattingInfo.restart_required, formattingInfo.operation_error,
+                        networkSettings.item ? networkSettings.item.actionRevision : ""])
                     readonly property var contextActions: (languageInfo.restart_required ? [
                         {id: "settings-content-language-restart", label: "Restart",
                             enabled: !languageInfo.pending, busy: !!languageInfo.pending}] : []).concat(
                         formattingInfo.restart_required ? [{id: "settings-formatting-locale-restart", label: "Restart",
                             enabled: !formattingInfo.pending, busy: !!formattingInfo.pending}] : []).concat([
-                        {id: "reset-launcher-layout", label: "Reset launcher layout", enabled: true, busy: false}])
+                        {id: "reset-launcher-layout", label: "Reset launcher layout", enabled: true, busy: false}]).concat(
+                        networkSettings.item ? networkSettings.item.contextActions : [])
                     function dispatchAction(id) {
                         if (id === "settings-content-language-restart") {
                             if (!languageInfo.restart_required || languageInfo.pending) return false
@@ -835,7 +839,7 @@ ApplicationWindow {
                             if (!formattingInfo.restart_required || formattingInfo.pending) return false
                             formattingCommands.itemAt(0).send({action: "restart"})
                         } else if (id === "reset-launcher-layout") owner.resetLauncherLayout()
-                        else return false
+                        else return networkSettings.item ? networkSettings.item.dispatchAction(id) : false
                         return true
                     }
                     function reveal(control) {
@@ -899,6 +903,12 @@ ApplicationWindow {
                             objectName: "settings-browser-panel"
                             sourceComponent: runixBrowserSettingsComponent
                             onLoaded: item.revealRequested.connect(generalPage.reveal)
+                        }
+                        Loader {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
+                            Layout.minimumWidth: 0
+                            sourceComponent: networkSettings.item ? networkSettings.item.settingsComponent : null
                         }
                         Loader {
                             Layout.fillWidth: true
@@ -1173,9 +1183,13 @@ ApplicationWindow {
                 Loader {
                     id: networkSettings
                     objectName: "settings-network-panel"
-                    sourceComponent: settings.page === "network" ? runixNetworkSettingsComponent : null
+                    sourceComponent: settings.page === "general" ? runixNetworkSettingsComponent : null
                     onLoaded: {
-                        item.interactionActive = Qt.binding(function() { return settings.visible && settings.page === "network" })
+                        item.embedded = true
+                        item.interactionActive = Qt.binding(function() {
+                            return settings.visible && settings.page === "general" && !settings.searching
+                        })
+                        item.revealRequested.connect(generalPage.reveal)
                         item.editorOpening.connect(function() { settings.pushScreen("network-profile") })
                         item.editorOpenChanged.connect(function() { settings.syncEditorScreen("network-profile", item) })
                         Qt.callLater(settings.restoreView)
