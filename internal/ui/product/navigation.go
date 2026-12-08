@@ -241,6 +241,10 @@ func navigationScreen(destination, noteID string) (string, string) {
 		return "shortcut-form", ""
 	case "notifications-history", "translate":
 		return destination, ""
+	case "applications-search":
+		return "applications-search", ""
+	case "commands-search":
+		return "commands-search", ""
 	default:
 		if isNotesDestination(destination) {
 			if noteID != "" {
@@ -274,6 +278,10 @@ func (n *navigationAdapter) openChild(destination string) bool {
 		qmlMethod = "openNotificationsHistoryFromCommand()"
 	case "translate":
 		qmlMethod = "openTranslateFromCommand()"
+	case "applications-search":
+		qmlMethod = "openApplicationsSearchFromCommand()"
+	case "commands-search":
+		qmlMethod = "openCommandsSearchFromCommand()"
 	default:
 		if qmlMethod == "" {
 			return false

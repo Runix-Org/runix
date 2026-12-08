@@ -187,7 +187,10 @@ ScrollView {
     }
     function prepare(control, label) {
         control.Accessible.name = label
-        control.activeFocusChanged.connect(function() { if (control.activeFocus) reveal(control) })
+        control.activeFocusChanged.connect(function() {
+            if (control.activeFocus && (control.focusReason === Qt.TabFocusReason
+                    || control.focusReason === Qt.BacktabFocusReason)) reveal(control)
+        })
     }
     function focusFirst() {
         const control = protocolField.item

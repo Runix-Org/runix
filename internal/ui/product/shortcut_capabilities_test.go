@@ -36,7 +36,8 @@ ApplicationWindow {
                         description: "Desktop choice"}]}
                 break
             case 1:
-                if (page.chosenLabel !== "Super + P" || !page.feedbackError || !page.feedback
+                if (page.chosenLabel !== "Super + P" || page.recordControl.text !== "Super + P"
+                        || !page.feedbackError || !page.feedback
                         || page.registrationState !== "unconfirmed" || !action("assign").enabled
                         || action("configure") || !page.recorder.systemManaged) {
                     finish("unconfirmed chosen shortcut or v1 operations are wrong"); return

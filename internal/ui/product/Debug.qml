@@ -521,10 +521,14 @@ Item {
                         : window.translateOpen ? (comparisonOpen ? "translate-comparison" : "translate")
                         : window.notesOpen ? window.currentScreen.type
                         : window.applicationPreviewOpen ? "application-preview"
-                        : window.historyOpen ? "notifications-history" : "search",
+                        : window.historyOpen ? "notifications-history"
+                        : window.currentScreen.type === "applications-search" ? "applications-search"
+                        : window.currentScreen.type === "commands-search" ? "commands-search" : "search",
                     ready: window.shortcutStartupResolved,
                     navigation: {current_id: window.currentScreen.id, current_type: window.currentScreen.type,
                         stack: window.screenStack.map(function(screen) { return {id: screen.id, type: screen.type} })},
+                    search_scope: window.searchInfo.scope || "all",
+                    search_session_id: window.searchInfo.session_id || "",
                     hotkey_recovery: window.currentScreen.type === "hotkey-recovery" && recovery
                         ? recovery.inspect() : null,
                     search: results ? results.inspect() : null,
@@ -698,9 +702,6 @@ Item {
         })
         register("settings-appearance", "button", "Appearance", ["focus", "activate"], function() {
             control("settings-appearance").clicked()
-        })
-        register("settings-shortcut", "button", "Keyboard shortcut", ["focus", "activate"], function() {
-            control("settings-shortcut").clicked()
         })
         register("settings-calculator", "button", "Calculator", ["focus", "activate"], function() {
             control("settings-calculator").clicked()

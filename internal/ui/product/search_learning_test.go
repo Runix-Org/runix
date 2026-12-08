@@ -29,6 +29,9 @@ func (s *searchLearningSuite) TestRepairKindCarriesNonlearningActivationProvenan
 	s.Equal("layout", query.RepairKind)
 	s.Equal(captured.QueryRevision, query.QueryRevision)
 	s.Equal(captured.ProjectionRevision, query.ProjectionRevision)
+	captured.Scope = launchable.ScopeCommands
+	s.Equal(launchable.QueryContext{}, rootSearchQuery(captured, &usage.Session{}),
+		"specialized collections must never teach Root Search")
 }
 
 func (s *searchLearningSuite) TestPersonalizationKeepsOriginalQueryForLazyIntentCheck() {

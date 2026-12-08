@@ -351,33 +351,38 @@ func typeRank(kind string) int {
 
 // Search matches every normalized query token against independent typed values.
 func (i *Index) Search(ctx context.Context, query string) []Record {
-	return i.search(ctx, query, Personalization{}, false, "", nil, nil)
+	return i.search(ctx, query, Personalization{}, false, "", nil, nil, nil)
 }
 
-// SearchWithUsage applies product ties and time-decayed usage within ordinary classes.
 func (i *Index) SearchWithUsage(ctx context.Context, query string, personalization Personalization) []Record {
-	return i.search(ctx, query, personalization, true, "", nil, nil)
+	return i.search(ctx, query, personalization, true, "", nil, nil, nil)
 }
 
-// SearchWithAliases ranks strict saved-alias matches before textual matches.
 func (i *Index) SearchWithAliases(
 	ctx context.Context, query, aliasKey string, personalization Personalization, aliases AliasLookup,
 ) []Record {
-	return i.search(ctx, query, personalization, true, aliasKey, aliases, nil)
+	return i.search(ctx, query, personalization, true, aliasKey, aliases, nil, nil)
 }
 
-// Explain requests expensive evidence from the same matching and top-K path as product search.
+// SearchWithAliasesWhere limits matching and correction admission to eligible records.
+func (i *Index) SearchWithAliasesWhere(
+	ctx context.Context, query, aliasKey string, personalization Personalization, aliases AliasLookup,
+	eligible func(Record) bool,
+) []Record {
+	return i.search(ctx, query, personalization, true, aliasKey, aliases, eligible, nil)
+}
+
 func (i *Index) Explain(ctx context.Context, query, aliasKey string, personalization Personalization,
 	aliases AliasLookup,
 ) ([]Record, []Explanation) {
 	var explanations []Explanation
-	rows := i.search(ctx, query, personalization, true, aliasKey, aliases, &explanations)
+	rows := i.search(ctx, query, personalization, true, aliasKey, aliases, nil, &explanations)
 	return rows, explanations
 }
 
 func (i *Index) search(
 	ctx context.Context, query string, personalization Personalization, useUsage bool, aliasKey string,
-	aliases AliasLookup, explanations *[]Explanation,
+	aliases AliasLookup, eligible func(Record) bool, explanations *[]Explanation,
 ) []Record {
 	if i == nil {
 		return nil
@@ -408,7 +413,7 @@ func (i *Index) search(
 		!personalization.DisableLayout && !layoutURL(originalQuery)
 	strongLiteral := false
 	if canRepair {
-		strongLiteral = i.hasStrongLiteral(ctx, fullQuery, query, tokens, aliasKey, aliases, &scratch)
+		strongLiteral = i.hasStrongLiteral(ctx, fullQuery, query, tokens, aliasKey, aliases, eligible, &scratch)
 	}
 	scratch.allowTypos = canRepair && !strongLiteral && typoEnabled
 	repairFound := false
@@ -418,6 +423,9 @@ func (i *Index) search(
 			return nil
 		}
 		item := &i.records[n]
+		if eligible != nil && !eligible(item.record) {
+			continue
+		}
 		textQuality, ok := quality{}, len(tokens) == 0
 		scratch.ranges = scratch.ranges[:0]
 		var evidence []TokenEvidence
@@ -479,13 +487,15 @@ func (i *Index) search(
 		if canRepair {
 			var corrected worstHeap
 			if i.policy.LayoutEnabled {
-				corrected = i.layoutMatches(ctx, originalQuery, useUsage, explanations != nil)
+				corrected = i.layoutMatches(ctx, originalQuery, useUsage, explanations != nil, eligible)
 			}
 			if repairFound || len(corrected) != 0 {
 				if personalization.LayoutAllowed != nil && !personalization.LayoutAllowed(ctx, originalQuery) {
 					// A lazy special-mode veto must restore literal descriptions replaced by title repairs.
 					personalization.DisableLayout = true
-					return i.search(ctx, originalQuery, personalization, useUsage, aliasKey, aliases, explanations)
+					return i.search(
+						ctx, originalQuery, personalization, useUsage, aliasKey, aliases, eligible, explanations,
+					)
 				}
 				fallbackState = "used"
 				matches = mergeLayout(matches, corrected, i.policy.ResultLimit)
@@ -525,7 +535,7 @@ func (i *Index) search(
 // hasStrongLiteral establishes correction admission without subsequence or edit work.
 func (i *Index) hasStrongLiteral(
 	ctx context.Context, full, distinct string, tokens []queryToken, aliasKey string,
-	aliases AliasLookup, scratch *scoreScratch,
+	aliases AliasLookup, eligible func(Record) bool, scratch *scoreScratch,
 ) bool {
 	scratch.strongOnly = true
 	defer func() { scratch.strongOnly = false }()
@@ -534,6 +544,9 @@ func (i *Index) hasStrongLiteral(
 			return false
 		}
 		item := &i.records[n]
+		if eligible != nil && !eligible(item.record) {
+			continue
+		}
 		if aliasKey != "" && aliases != nil {
 			if alias, found := aliases(item.record); found && alias.Key != "" &&
 				strings.HasPrefix(alias.Key, aliasKey) {

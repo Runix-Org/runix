@@ -138,11 +138,15 @@ ApplicationWindow {
         : currentScreen.type === "notifications-history" ? "Notifications History"
         : currentScreen.type === "application-preview" ? "Application Details"
         : currentScreen.type === "hotkey-recovery" ? "Review shortcuts"
+        : currentScreen.type === "applications-search" ? "Search Applications"
+        : currentScreen.type === "commands-search" ? "Search Commands"
         : currentScreen.type === "shortcut-form" ? shortcutFormLabel
         : currentScreen.type === "alias-editor" ? aliasFormLabel : onboarding ? "Shortcut setup" : "Search"
     readonly property string screenIcon: translateOpen ? translateScreenIcon : historyOpen ? historyScreenIcon
         : applicationPreviewOpen ? applicationPreviewInfo.preview ? applicationPreviewInfo.preview.icon : ""
         : notesOpen ? notesScreenIcon : currentScreen.type === "hotkey-recovery" ? "keyboard"
+        : currentScreen.type === "applications-search" ? applicationsScreenIcon
+        : currentScreen.type === "commands-search" ? commandsScreenIcon
         : shortcutFormOpen ? shortcutFormIcon : aliasFormOpen ? aliasFormInfo.icon : searchScreenIcon
     readonly property bool historyOpen: currentScreen.type === "notifications-history"
     property int historyRequestEpoch: -1
@@ -152,6 +156,23 @@ ApplicationWindow {
     property var pendingScreenRestore: null
     property bool replacingSession: false
     property int retiringRoot: 0
+    function searchScope(type) {
+        return type === "applications-search" ? "applications"
+            : type === "commands-search" ? "commands"
+            : type === "search" ? "all" : ""
+    }
+    function activateSearchSession(screen) {
+        const scope = screen ? searchScope(screen.type) : ""
+        if (!scope || !searchContext) return false
+        selectedTarget = {kind: "launchable"}
+        searchContext.stateModel.command = JSON.stringify({op: "session", id: String(screen.id), scope: scope})
+        return true
+    }
+    function retireSearchSession(screen) {
+        if (!screen || !searchScope(screen.type) || !searchContext) return false
+        searchContext.stateModel.command = JSON.stringify({op: "retire-session", id: String(screen.id)})
+        return true
+    }
     function rootTargetAllowed(destination, type, domainInstance) {
         if (!screenEntryAllowed("", true) || inputComposing || dataEditingPaused
                 || shortcutFormInfo.busy || aliasFormInfo.busy || notesInfo.busy
@@ -175,6 +196,7 @@ ApplicationWindow {
     }
     function installNavigationRoot(destination, type, domainInstance) {
         const old = screenStack
+        for (const entry of old) retireSearchSession(entry)
         if (old.some(entry => entry.type === "translate") && translatePanel.item)
             translatePanel.item.request("end")
         if (old.some(entry => entry.type === "application-preview") && applicationPreviewBridge.count)
@@ -187,6 +209,7 @@ ApplicationWindow {
         screenStack = [{id: instance, type: type,
             domainInstance: type === "shortcut-form" ? Number(domainInstance) : domainInstance,
             destination: destination, state: null}]
+        activateSearchSession(screenStack[0])
         replacingSession = false
         retiringRoot = 0
         historyRequestEpoch = -1
@@ -204,6 +227,7 @@ ApplicationWindow {
     function resetEmptySession() {
         if (screenStack.length) return
         screenStack = [{id: nextScreenInstance++, type: "search", state: null}]
+        activateSearchSession(screenStack[0])
         pendingScreenRestore = null
         actionEpoch++
     }
@@ -240,7 +264,7 @@ ApplicationWindow {
         const state = {focus: focus, scroll: scroll,
             editor: focus && focus.cursorPosition !== undefined
                 ? {cursor: focus.cursorPosition, start: focus.selectionStart, end: focus.selectionEnd} : null}
-        if (currentScreen.type === "search" && resultsItem()) {
+        if (searchScope(currentScreen.type) && resultsItem()) {
             const list = resultsItem()
             state.search = {query: searchInfo.query, selected: searchInfo.selected_id,
                 index: searchInfo.selected_index, anchor: list.captureViewport(), target: selectedTarget}
@@ -275,7 +299,7 @@ ApplicationWindow {
             const index = searchInfo.row_ids.indexOf(saved.selected)
             const nearest = index >= 0 ? index : Math.min(Math.max(0, saved.index), searchInfo.row_ids.length - 1)
             if (nearest >= 0) resultsItem().select(nearest)
-            selectedTarget = saved.target.kind === "calculator" && calculatorInfo.visible
+            selectedTarget = currentScreen.type === "search" && saved.target.kind === "calculator" && calculatorInfo.visible
                 ? saved.target : {kind: "launchable"}
             resultsItem().restoreViewport(saved.anchor)
         }
@@ -316,9 +340,16 @@ ApplicationWindow {
         screenStack = entries
         return true
     }
+    function openApplicationsSearchFromCommand() {
+        return pushScreen("applications-search") !== 0
+    }
+    function openCommandsSearchFromCommand() {
+        return pushScreen("commands-search") !== 0
+    }
     function pushScreen(type, domainInstance) {
         if (!["notifications-history", "shortcut-form", "alias-editor", "translate", "translate-comparison",
-                "notes-list", "notes-editor", "notes-trash", "application-preview", "hotkey-recovery"].includes(type)
+                "applications-search", "commands-search", "notes-list", "notes-editor", "notes-trash",
+                "application-preview", "hotkey-recovery"].includes(type)
                 || !screenEntryAllowed(type)) return 0
         const callerState = captureScreenState()
         const entries = screenStack.slice()
@@ -327,6 +358,7 @@ ApplicationWindow {
         entries.push({id: instance, type: type, domainInstance: domainInstance, state: null})
         pendingScreenRestore = null
         screenStack = entries
+        activateSearchSession(entries[entries.length - 1])
         actionEpoch++
         scheduleScreenRestore(null)
         return instance
@@ -340,6 +372,8 @@ ApplicationWindow {
             return true
         }
         screenStack = screenStack.slice(0, -1)
+        retireSearchSession(removed)
+        activateSearchSession(screenStack[screenStack.length - 1])
         actionEpoch++
         if (removed.type === "translate" && translatePanel.item) translatePanel.item.request("end")
         if (removed.type === "hotkey-recovery") recoveryRequest("recovery-exit", null, String(removed.id))
@@ -437,7 +471,7 @@ ApplicationWindow {
         if (!row || shortcutInfo.busy || shortcutInfo.recording
                 || !recoveryCommandCurrent(String(currentScreen.id))) return false
         const target = row.target || ({})
-        if (target.kind === "toggle" || target.action === "toggle") return requestSettingsRoute("shortcut")
+        if (target.kind === "toggle" || target.action === "toggle") return requestSettingsRoute("general#toggle-shortcut")
         const choice = {id: String(row.id), identity: String(row.id), title: String(row.title || "Shortcut"),
             target: target, source_generation: Number(row.source_generation || 0)}
         rootHotkeyCaller = {instance: currentScreen.id, state: captureScreenState(), choice: choice,
@@ -558,8 +592,8 @@ ApplicationWindow {
         if (!rootHotkeyCaller) return true
         const current = rootHotkeyCaller.recovery
             ? window.recoveryCommandCurrent(String(rootHotkeyCaller.instance))
-            : window.visible && currentScreen.id === rootHotkeyCaller.instance && currentScreen.type === "search"
-                && searchInfo.query === rootHotkeyCaller.state.search.query
+            : window.visible && currentScreen.id === rootHotkeyCaller.instance
+                && searchScope(currentScreen.type) !== "" && searchInfo.query === rootHotkeyCaller.state.search.query
         if (current) return true
         rootHotkeyRequest("cancel")
         return false
@@ -686,7 +720,7 @@ ApplicationWindow {
     }
     readonly property var calculatorInfo: calculatorContext && calculatorContext.state
         ? JSON.parse(calculatorContext.state.snapshot) : ({visible: false})
-    readonly property bool calculatorPending: !!searchContext
+    readonly property bool calculatorPending: currentScreen.type === "search" && !!searchContext
         && (calculatorInfo.input_revision !== searchContext.calculatorInputRevision || calculatorInfo.status === "loading")
     readonly property bool searchPresentationPending: !!searchInfo.loading
         || (calculatorPending && presentedTargetKind === "calculator"
@@ -854,7 +888,9 @@ ApplicationWindow {
     readonly property string actionSurface: notificationFocused ? "notification-details"
         : onboarding ? "shortcut"
         : currentScreen.type === "shortcut-form" ? "create-shortcut"
-        : currentScreen.type === "translate-comparison" ? "translate" : currentScreen.type
+        : currentScreen.type === "translate-comparison" ? "translate"
+        : ["search", "applications-search", "commands-search"].includes(currentScreen.type) ? "search"
+        : currentScreen.type
     // Modal scrims opt into the guard; they remain above this nonmodal overlay.
     Overlay.modal: Rectangle {
         property bool runixModalGuard: true
@@ -1269,7 +1305,10 @@ ApplicationWindow {
             if (translatePanel.item) translatePanel.item.request("end")
         }
         if (!visible && retiringRoot) {
-            if (currentScreen.id === retiringRoot) screenStack = []
+            if (currentScreen.id === retiringRoot) {
+                retireSearchSession(currentScreen)
+                screenStack = []
+            }
             retiringRoot = 0
             resetEmptySession()
         }
@@ -1572,15 +1611,20 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 visible: window.actionSurface === "search"
                 readonly property bool loading: model.loading
+                readonly property bool unavailable: model.unavailable
                 Repeater {
                     model: searchState
                     delegate: ColumnLayout {
                         id: search
                         objectName: "search-state"
+                        readonly property var stateModel: model
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         readonly property var info: JSON.parse(model.snapshot)
-                        Component.onCompleted: window.searchContext = search
+                        Component.onCompleted: {
+                            window.searchContext = search
+                            window.activateSearchSession(window.screenStack[window.screenStack.length - 1])
+                        }
                         Component.onDestruction: { if (window.searchContext === search) window.searchContext = null }
                         property int consumedReplacementRevision: 0
                         property int consumedInitialResultRevision: -1
@@ -1598,6 +1642,7 @@ ApplicationWindow {
                         }
                         onInfoChanged: { observeSearch(); observeCalculator() }
                         function observeCalculator() {
+                            if (window.currentScreen.type !== "search") return
                             const info = window.calculatorInfo
                             if (info.replacement_revision > consumedReplacementRevision) {
                                 consumedReplacementRevision = info.replacement_revision
@@ -1621,15 +1666,17 @@ ApplicationWindow {
                         }
                         property int calculatorInputRevision: 0
                         readonly property bool calculatorActive: window.visible && catalog.visible
-                            && window.actionSurface === "search" && !window.onboarding
+                            && window.currentScreen.type === "search" && window.actionSurface === "search" && !window.onboarding
                         onCalculatorActiveChanged: updateCalculatorActive()
                         function submitQuery(text) {
                             if (text === info.query) return
-                            calculatorInputRevision++
+                            if (window.currentScreen.type === "search") {
+                                calculatorInputRevision++
+                                if (calculatorContext && calculatorContext.state)
+                                    calculatorContext.state.command = JSON.stringify({action: "query", text: text,
+                                        input_revision: calculatorInputRevision})
+                            }
                             window.selectedTarget = {kind: "launchable"}
-                            if (calculatorContext && calculatorContext.state)
-                                calculatorContext.state.command = JSON.stringify({action: "query", text: text,
-                                    input_revision: calculatorInputRevision})
                             model.command = JSON.stringify({op: "query", text: text})
                         }
                         function moveSelection(delta) {
@@ -1714,9 +1761,13 @@ ApplicationWindow {
                             onLoaded: {
                                 item.launcherSearch = true
                                 item.pageNavigation = true
-                                item.placeholderText = "Search applications, shortcuts and commands…"
+                                item.placeholderText = Qt.binding(() => window.currentScreen.type === "applications-search"
+                                    ? "Search applications…" : window.currentScreen.type === "commands-search"
+                                    ? "Search commands…" : "Search applications, shortcuts and commands…")
                                 item.editor.objectName = "search-query"
-                                item.editor.Accessible.name = "Search applications, shortcuts and commands"
+                                item.editor.Accessible.name = Qt.binding(() => window.currentScreen.type === "applications-search"
+                                    ? "Search applications" : window.currentScreen.type === "commands-search"
+                                    ? "Search commands" : "Search applications, shortcuts and commands")
                                 item.text = Qt.binding(function() { return search.info.query || "" })
                                 item.queryEdited.connect(function(text) { search.submitQuery(text) })
                                 item.moveRequested.connect(search.moveSelection)
@@ -1760,7 +1811,7 @@ ApplicationWindow {
                                 id: calculatorCard
                                 objectName: "calculator-card"
                                 Layout.fillWidth: true
-                                visible: !!window.calculatorPresentation.visible
+                                visible: window.currentScreen.type === "search" && !!window.calculatorPresentation.visible
                                 sourceComponent: runixCalculatorCardComponent
                                 onLoaded: {
                                     item.info = Qt.binding(function() { return window.calculatorPresentation })
@@ -1811,18 +1862,20 @@ ApplicationWindow {
                                     return window.calculatorPending
                                 })
                                 item.additionalResultsVisible = Qt.binding(function() {
-                                    return !!window.calculatorPresentation.visible
+                                    return window.currentScreen.type === "search" && !!window.calculatorPresentation.visible
                                 })
                                 item.visible = Qt.binding(function() {
-                                    return !window.calculatorPresentation.visible || results.item.info.count > 0
+                                    return window.currentScreen.type !== "search"
+                                        || !window.calculatorPresentation.visible || results.item.info.count > 0
                                         || results.item.searchProgressVisible
                                 })
                                 item.providerLoading = Qt.binding(function() { return catalog.loading })
+                                item.providerUnavailable = Qt.binding(function() { return catalog.unavailable })
                                 item.selectionVisible = Qt.binding(function() {
                                     return window.presentedTargetKind === "launchable"
                                 })
                                 item.onMoveBoundary = function(delta) {
-                                    if (delta < 0 && calculatorInfo.visible) {
+                                    if (delta < 0 && window.currentScreen.type === "search" && calculatorInfo.visible) {
                                         search.deliberateMoveRevision = search.calculatorInputRevision
                                         search.markSelectionMoved()
                                         window.selectedTarget = {kind: "calculator"}

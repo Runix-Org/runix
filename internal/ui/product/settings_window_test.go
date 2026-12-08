@@ -425,7 +425,9 @@ const hotkeyRoutesDriver = `
                 stage++; break
             case 2:
                 if (!settings.visible || !panel || info.selected_target.action !== "toggle") return
-                if (!info.saved || info.saved.action !== "toggle" || panel.target.action !== "toggle") {
+                const shortcutPanel = settings.find("settings-shortcut-panel", settings.contentItem)
+                if (!info.saved || info.saved.action !== "toggle"
+                        || !shortcutPanel || shortcutPanel.target.action !== "toggle") {
                     fail("Settings did not restore the main toggle editor"); return
                 }
                 for (const anchor of [
@@ -441,7 +443,8 @@ const hotkeyRoutesDriver = `
                 if (!window.requestSettingsRoute("shortcut")) { fail("public shortcut page rejected"); return }
                 stage++; break
             case 4:
-                if (settings.page !== "shortcut" || !panel || info.selected_target.action !== "toggle") return
+                if (settings.page !== "general" || settings.highlightedAnchor !== "toggle-shortcut"
+                        || !panel || info.selected_target.action !== "toggle") return
                 if (!info.saved || info.saved.action !== "toggle" || JSON.stringify(info.assignments) !== savedIntent) {
                     fail("reopening changed committed intent"); return
                 }

@@ -12,6 +12,14 @@ import (
 type rootNavigationSuite struct{ suite.Suite }
 
 func TestRootNavigationSuite(t *testing.T) { suite.Run(t, new(rootNavigationSuite)) }
+func (s *rootNavigationSuite) TestScopedCollectionRoutes() {
+	applicationsType, applicationsDomain := navigationScreen("applications-search", "")
+	s.Require().Equal("applications-search", applicationsType)
+	s.Require().Empty(applicationsDomain)
+	commandsType, commandsDomain := navigationScreen("commands-search", "")
+	s.Require().Equal("commands-search", commandsType)
+	s.Require().Empty(commandsDomain)
+}
 
 func (s *rootNavigationSuite) TestDirectHistoryChildShortcutAndRootCompletion() {
 	if runQtTestSubprocess(s.T()) {
@@ -163,13 +171,45 @@ const rootNavigationDriver = `
                 const stale = shortcutFormInfo.instance
                 const oldRoot = currentScreen.id
                 beginRootReplacement()
-                if (!installNavigationRoot("translate", "translate", "")) {
-                    fail("replacement Translate root setup rejected"); return
+                if (!installNavigationRoot("applications-search", "applications-search", "")) {
+                    fail("replacement applications root setup rejected"); return
                 }
                 syncFormScreen("shortcut-form", {active: false, instance: stale})
-                if (currentScreen.id === oldRoot || currentScreen.type !== "translate" || screenStack.length !== 1) {
+                if (currentScreen.id === oldRoot || currentScreen.type !== "applications-search"
+                        || screenStack.length !== 1) {
                     fail("stale completed form popped replacement root"); return
                 }
+                requestVisibility("show")
+                stage++; break
+            case 13:
+                if (!window.visible || currentScreen.type !== "applications-search"
+                        || searchInfo.scope !== "applications") return
+                if (screenStack.length !== 1 || contextFooter.item.backAvailable
+                        || searchContext.calculatorActive) {
+                    fail("direct Applications root has Back or calculator content"); return
+                }
+                searchContext.submitQuery("needle")
+                stage++; break
+            case 14:
+                if (searchInfo.query !== "needle" || searchInfo.loading) return
+                if (!openCommandsSearchFromCommand() || currentScreen.type !== "commands-search") {
+                    fail("Commands child entry rejected"); return
+                }
+                if (openCommandsSearchFromCommand()) {
+                    fail("repeated Commands destination was admitted"); return
+                }
+                stage++; break
+            case 15:
+                if (currentScreen.type !== "commands-search" || searchInfo.scope !== "commands"
+                        || !contextFooter.item.backAvailable) return
+                if (openApplicationsSearchFromCommand()) {
+                    fail("repeated Applications destination was admitted"); return
+                }
+                if (!popScreen(currentScreen.id)) { fail("Commands return rejected"); return }
+                stage = 18; break
+            case 18:
+                if (currentScreen.type !== "applications-search" || searchInfo.scope !== "applications"
+                        || searchInfo.query !== "needle") return
                 running = false
                 Qt.quit()
                 break

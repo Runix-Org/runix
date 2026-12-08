@@ -30,8 +30,8 @@ func (s *NavigationSuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonym
 	s.Equal(Route{Page: General, Anchor: "formatting-locale"}, Search("локаль формат")[0].Route)
 	s.Equal(Route{Page: Appearance, Anchor: "interface-scale"}, Search("restart required")[0].Route)
 	s.Equal(Route{Page: Appearance, Anchor: "tray-icon-color"}, Search("tray icon color")[0].Route)
-	s.Equal(Route{Page: Shortcut, Anchor: "toggle-shortcut"}, Search("check again")[0].Route)
-	s.Equal(Route{Page: Shortcut, Anchor: "toggle-shortcut"}, Search("remove shortcut")[0].Route)
+	s.Equal(Route{Page: General, Anchor: "toggle-shortcut"}, Search("check again")[0].Route)
+	s.Equal(Route{Page: General, Anchor: "toggle-shortcut"}, Search("remove shortcut")[0].Route)
 	s.Contains(Search("check secret storage"), SearchResult{
 		ID: "proxy-configure", Label: "Custom proxy", Description: "Configure the saved custom proxy profile",
 		Path: "General › Network", Route: Route{Page: General, Anchor: "proxy-configure"},
@@ -62,11 +62,7 @@ func (s *NavigationSuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonym
 func (s *NavigationSuite) TestShortcutSearchAndRoutesExposeOnlyMainToggle() {
 	results := Search("hotkey")
 	s.Require().NotEmpty(results)
-	for _, result := range results {
-		if result.Route.Page == Shortcut {
-			s.Equal("toggle-shortcut", result.Route.Anchor)
-		}
-	}
+	s.Equal(Route{Page: General, Anchor: "toggle-shortcut"}, results[0].Route)
 	for _, anchor := range []string{
 		"hotkey-assignments", "command-settings", "command-create-shortcut",
 		"command-notifications-history", "command-translate", "command-notes-search",
@@ -76,8 +72,9 @@ func (s *NavigationSuite) TestShortcutSearchAndRoutesExposeOnlyMainToggle() {
 		s.ErrorIs(err, ErrUnknownTarget)
 	}
 	for _, destination := range []string{"shortcut", "shortcut#toggle-shortcut"} {
-		_, err := ParseDestination(destination)
-		s.NoError(err)
+		resolved, err := ParseDestination(destination)
+		s.Require().NoError(err)
+		s.Equal(Route{Page: General, Anchor: "toggle-shortcut"}, resolved)
 	}
 }
 
@@ -112,7 +109,7 @@ func (s *NavigationSuite) TestSearchDeduplicatesStableRoutes() {
 func (s *NavigationSuite) TestResolveRejectsUnavailableTargetsAndLegacyPage() {
 	_, err := Resolve(Route{Page: "settings"})
 	s.ErrorIs(err, ErrUnknownPage)
-	for _, page := range []Page{Appearance, Shortcut} {
+	for _, page := range []Page{Appearance, General} {
 		resolved, resolveErr := Resolve(Route{Page: page})
 		s.Require().NoError(resolveErr)
 		s.Equal(page, resolved.Page)

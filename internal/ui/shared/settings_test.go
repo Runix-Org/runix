@@ -58,7 +58,7 @@ const settingsDriver = `import QtQuick
 import QtQuick.Controls
 ApplicationWindow {
     id: window
-    visible: true; width: 400; height: 300
+    visible: true; width: 800; height: 300
     property string outcome: "pending"
     property bool sendEscape: false
     property int stage: 0
@@ -75,10 +75,25 @@ ApplicationWindow {
         onLoaded: { item.editState = window.state; item.label = "Sample value" }
     }
     Loader { id: other; y: 80; width: 280; sourceComponent: runixTextFieldComponent }
-    Loader {
-        id: row; y: 120; width: 380
-        sourceComponent: runixSettingsRowComponent
-        onLoaded: item.label = "Sample setting"
+    Flickable {
+        id: viewport; x: 400; width: 380; height: 240
+        contentWidth: width; contentHeight: 1000; clip: true
+        Loader {
+            id: row; y: 120; width: 380
+            sourceComponent: runixSettingsRowComponent
+            onLoaded: {
+                item.label = "Sample setting"
+                item.editorComponent = rowEditor
+                item.revealRequested.connect(function(target) {
+                    viewport.contentY = target.mapToItem(viewport.contentItem, 0, 0).y
+                })
+            }
+        }
+    }
+    property var rowControl: null
+    Component {
+        id: rowEditor
+        Button { text: "Sample action"; Component.onCompleted: window.rowControl = this }
     }
     property real idleRowHeight: 0
     function require(condition, message) {
@@ -180,6 +195,33 @@ ApplicationWindow {
             case 8:
                 if (!window.require(row.item.implicitHeight === window.idleRowHeight,
                                     "completed save left extra feedback space")) return
+                other.item.forceActiveFocus(Qt.OtherFocusReason)
+                viewport.contentY = 350
+                window.rowControl.forceActiveFocus(Qt.ActiveWindowFocusReason)
+                window.stage++
+                break
+            case 9:
+                if (!window.require(window.rowControl.activeFocus && viewport.contentY === 350,
+                                    "window focus restoration changed manual scroll")) return
+                other.item.forceActiveFocus(Qt.OtherFocusReason)
+                window.rowControl.forceActiveFocus(Qt.MouseFocusReason)
+                window.stage++
+                break
+            case 10:
+                if (!window.require(viewport.contentY === 350, "pointer focus changed manual scroll")) return
+                other.item.forceActiveFocus(Qt.OtherFocusReason)
+                window.rowControl.forceActiveFocus(Qt.TabFocusReason)
+                window.stage++
+                break
+            case 11:
+                if (!window.require(viewport.contentY < 240, "Tab did not reveal the focused row")) return
+                other.item.forceActiveFocus(Qt.OtherFocusReason)
+                viewport.contentY = 350
+                window.rowControl.forceActiveFocus(Qt.BacktabFocusReason)
+                window.stage++
+                break
+            case 12:
+                if (!window.require(viewport.contentY < 240, "Shift+Tab did not reveal the focused row")) return
                 window.outcome = "ok"
                 Qt.quit()
             }

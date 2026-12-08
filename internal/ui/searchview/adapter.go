@@ -41,6 +41,8 @@ type snapshot struct {
 	Generation        uint64       `json:"generation"`
 	AppliedGeneration uint64       `json:"applied_generation"`
 	Query             string       `json:"query"`
+	SessionID         string       `json:"session_id"`
+	Scope             string       `json:"scope"`
 	QueryRevision     uint64       `json:"query_revision"`
 	RowsRevision      uint64       `json:"rows_revision"`
 	RevealRevision    uint64       `json:"reveal_revision"`
@@ -68,9 +70,17 @@ type Activation struct {
 	Record                            search.Record
 	Query                             string
 	QueryRevision, ProjectionRevision uint64
+	Scope                             launchable.Scope
 }
 
 type rangeJSON struct{ title, alias string }
+
+type collectionSession struct {
+	query    string
+	selected string
+	index    int
+	scope    string
+}
 
 // Adapter owns models and the search controller. All methods run on the GUI thread.
 type Adapter struct {
@@ -87,6 +97,8 @@ type Adapter struct {
 	stopped      bool
 	revealID     string
 	icons        *icons.Source
+	sessions     map[string]collectionSession
+	scopeChanged func(launchable.Scope)
 }
 
 // Install exposes searchState, searchRows and the embedded resultListComponent.
@@ -141,6 +153,7 @@ func Install(
 		var command struct {
 			Op         string `json:"op"`
 			Text       string `json:"text"`
+			Scope      string `json:"scope"`
 			Index      int    `json:"index"`
 			ID         string `json:"id"`
 			Generation uint64 `json:"generation"`
@@ -149,6 +162,14 @@ func Install(
 			return false
 		}
 		switch command.Op {
+		case "session":
+			return a.switchSession(command.ID, command.Scope)
+		case "retire-session":
+			delete(a.sessions, command.ID)
+			if a.value.SessionID == command.ID {
+				a.value.SessionID = ""
+			}
+			return true
 		case "reset":
 			a.Reset()
 			return true
@@ -492,6 +513,7 @@ func (a *Adapter) activateTarget(id string, generation uint64) bool {
 			captured := Activation{
 				Record: record, Query: a.value.Query,
 				QueryRevision: a.value.QueryRevision, ProjectionRevision: a.value.AppliedGeneration,
+				Scope: collectionScope(a.value.Scope),
 			}
 			a.selectRow(index)
 			a.value.ActivatedID = id
@@ -505,6 +527,61 @@ func (a *Adapter) activateTarget(id string, generation uint64) bool {
 // SetSelectionHandler observes stable selection changes on the GUI thread.
 func (a *Adapter) SetSelectionHandler(selected func(string)) {
 	a.selected = selected
+}
+
+// SetSessionScopeHandler selects the immutable search input before a session submits work.
+func (a *Adapter) SetSessionScopeHandler(changed func(launchable.Scope)) {
+	a.scopeChanged = changed
+}
+
+func collectionScope(scope string) launchable.Scope {
+	switch scope {
+	case "applications":
+		return launchable.ScopeApplications
+	case "commands":
+		return launchable.ScopeCommands
+	default:
+		return launchable.ScopeAll
+	}
+}
+
+// switchSession keeps only interaction state; all instances share the executable catalog and models.
+func (a *Adapter) switchSession(id, scope string) bool {
+	if id == "" || scope != "all" && scope != "applications" && scope != "commands" {
+		return false
+	}
+	if id == a.value.SessionID {
+		return scope == a.value.Scope
+	}
+	if saved, exists := a.sessions[id]; exists && saved.scope != scope {
+		return false
+	}
+	if a.sessions == nil {
+		a.sessions = make(map[string]collectionSession)
+	}
+	if a.value.SessionID != "" {
+		a.sessions[a.value.SessionID] = collectionSession{
+			query: a.value.Query, selected: a.value.SelectedID, index: a.value.SelectedIndex, scope: a.value.Scope,
+		}
+	}
+	saved, exists := a.sessions[id]
+	if !exists {
+		saved = collectionSession{index: -1, scope: scope}
+	}
+	a.selectRow(-1)
+	a.value.SessionID, a.value.Scope = id, scope
+	a.value.Query, a.value.SelectedID, a.value.SelectedIndex = saved.query, saved.selected, saved.index
+	a.value.QueryRevision++
+	a.value.ExactAliasID = ""
+	a.value.Loading = true
+	a.revealID = ""
+	if a.scopeChanged != nil {
+		a.scopeChanged(collectionScope(scope))
+	}
+	a.value.Generation = a.controller.Submit(saved.query)
+	a.value.ReceivedMS = time.Now().UnixMilli()
+	a.publish()
+	return true
 }
 
 // SetActivationEnabled changes submission availability without blocking navigation.

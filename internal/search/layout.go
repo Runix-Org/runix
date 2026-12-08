@@ -67,7 +67,9 @@ func layoutURL(query string) bool {
 		(strings.Contains(parsed.Hostname(), ".") || parsed.Hostname() == "localhost")
 }
 
-func (i *Index) layoutMatches(ctx context.Context, query string, useUsage, trace bool) worstHeap {
+func (i *Index) layoutMatches(
+	ctx context.Context, query string, useUsage, trace bool, eligible func(Record) bool,
+) worstHeap {
 	if layoutURL(query) {
 		return nil
 	}
@@ -89,6 +91,9 @@ func (i *Index) layoutMatches(ctx context.Context, query string, useUsage, trace
 			return nil
 		}
 		item := &i.records[n]
+		if eligible != nil && !eligible(item.record) {
+			continue
+		}
 		q, evidence, found := i.scoreRecord(ctx, item, full, distinct, tokens, &scratch, trace)
 		if found {
 			matches.offer(candidate{

@@ -57,6 +57,8 @@ func (s *SourceSuite) TestCacheEvictionNegativeEntriesAndExplicitRefresh() {
 	shortcut := source.URL("runix-shortcut", "")
 	s.Equal("runix-icon:link", shortcut)
 	s.Equal("runix-icon:settings", owned)
+	s.Equal("runix-icon:app-window", source.URL("runix-applications", ""))
+	s.Equal("runix-icon:keyboard", source.URL("runix-commands", ""))
 	s.Equal("runix-icon:runix", source.URL("runix-search", ""))
 	s.Equal(source.URL("runix-shortcut", ""), shortcut, "owned icon URL remains stable")
 	s.Equal(source.URL("", ""), fallback)

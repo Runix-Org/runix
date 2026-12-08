@@ -50,7 +50,8 @@ Control {
         target: row.Window.window
         function onActiveFocusItemChanged() {
             const item = row.Window.activeFocusItem
-            if (item && row.containsItem(item)) row.revealRequested(valueColumn)
+            if (item && (item.focusReason === Qt.TabFocusReason || item.focusReason === Qt.BacktabFocusReason)
+                    && row.containsItem(item)) row.revealRequested(valueColumn)
         }
     }
     background: Item {

@@ -12,6 +12,7 @@ FocusScope {
     property int delegateCount: collection.item ? collection.item.delegateCount : 0
     readonly property var view: collection.item ? collection.item.view : null
     property bool providerLoading: false
+    property bool providerUnavailable: false
     property bool selectionVisible: true
     property bool additionalResultsPending: false
     property bool additionalResultsVisible: false
@@ -195,15 +196,17 @@ FocusScope {
         id: emptyState
         anchors.fill: parent
         active: collection.item && collection.item.view.count === 0 && !root.additionalResultsVisible
-            && (root.presentedEmpty || root.searchProgressVisible || root.providerLoading)
+            && (root.presentedEmpty || root.searchProgressVisible || root.providerLoading || root.providerUnavailable)
         visible: active
         sourceComponent: runixEmptyStateComponent
         onLoaded: {
             item.kind = Qt.binding(() => root.searchProgressVisible || root.providerLoading ? "loading"
-                : root.presentedQuery ? "no-results" : "empty")
+                : root.providerUnavailable ? "error" : root.presentedQuery ? "no-results" : "empty")
             item.title = Qt.binding(() => root.searchProgressVisible ? "Searching…" : root.providerLoading
-                ? "Loading items…" : root.presentedQuery ? "No results" : "No items yet")
+                ? "Loading items…" : root.providerUnavailable ? "Could not load items"
+                : root.presentedQuery ? "No results" : "No items yet")
             item.description = Qt.binding(() => root.searchProgressVisible || root.providerLoading ? "Please wait."
+                : root.providerUnavailable ? "Check the item source and try again."
                 : root.presentedQuery ? "Try a different search." : "Available items will appear here.")
         }
     }

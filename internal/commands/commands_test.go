@@ -20,7 +20,7 @@ func (s *commandSuite) TestFullRoutes() {
 		{"toggle", FullCommand{}, "toggle"},
 		{"settings", FullCommand{Page: "settings"}, "settings"},
 		{"appearance", FullCommand{Page: "settings", Section: "appearance"}, "settings:appearance"},
-		{"shortcut", FullCommand{Page: "settings", Section: "shortcut"}, "settings:shortcut"},
+		{"shortcut", FullCommand{Page: "settings", Section: "shortcut"}, "settings:general#toggle-shortcut"},
 		{
 			"content-language",
 			FullCommand{Page: "settings", Anchor: "content-language"},
@@ -68,7 +68,7 @@ func (s *commandSuite) TestRepeatedSectionUsesLastChoice() {
 		"--page", "settings", "--section", "appearance", "--section", "shortcut",
 	}})
 	s.Require().NoError(err)
-	s.Equal("settings:shortcut", operation)
+	s.Equal("settings:general#toggle-shortcut", operation)
 }
 
 func (s *commandSuite) TestNoopControlDoesNotSelectVisibilityAction() {

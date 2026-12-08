@@ -22,6 +22,10 @@ func (s *shortcutSettingsSuite) TestChosenShortcutAndCapabilityDrivenFeedback() 
 	s.runShortcutSettings(shortcutCapabilityDriver)
 }
 
+func (s *shortcutSettingsSuite) TestEmbeddedWheelScrollsParent() {
+	s.runShortcutSettings(shortcutWheelDriver)
+}
+
 func (s *shortcutSettingsSuite) runShortcutSettings(driver string) {
 	if runQtTestSubprocess(s.T()) {
 		return

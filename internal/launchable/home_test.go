@@ -68,6 +68,29 @@ func (s *HomeSuite) TestHomeUsesWholeCatalogAndComposesOrderedSections() {
 	}
 }
 
+func (s *HomeSuite) TestHomeScopedIncludesEveryEligibleRecord() {
+	records := make([]search.Record, 0, 206)
+	for i := range 205 {
+		records = append(records, homeRecord("desktop", fmt.Sprintf("item-%03d", i), fmt.Sprintf("Item %03d", i)))
+	}
+	records = append(records, homeRecord("runix", "command", "Command"))
+	catalog := &Catalog{records: records}
+	counts := make(map[string]int64)
+	for i := range 8 {
+		counts[records[i].ID] = 1
+	}
+	rows := catalog.HomeScoped(context.Background(), ScopeApplications, nil, counts, nil)
+	s.Require().Len(rows, 205)
+	for i, row := range rows {
+		s.Equal("desktop", row.ProviderID)
+		if i < SuggestionsLimit {
+			s.Equal("Suggestions", row.Section)
+		} else {
+			s.Equal("All Items", row.Section)
+		}
+	}
+}
+
 func (s *HomeSuite) TestSuggestionsTieBreakAndRefillToFive() {
 	records := []search.Record{
 		homeRecord("z", "unknown", "Alpha"), homeRecord("a", "unknown", "Alpha"),

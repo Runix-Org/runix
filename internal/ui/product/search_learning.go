@@ -11,8 +11,8 @@ import (
 // rootSearchQuery authorizes learning only from the accepted permanent result projection.
 func rootSearchQuery(captured searchview.Activation, history *usage.Session) launchable.QueryContext {
 	record := captured.Record
-	if record.ProviderID == "" || record.DisplayID == "" || record.Section != "" ||
-		record.AliasMatch != search.NoAliasMatch ||
+	if captured.Scope != launchable.ScopeAll || record.ProviderID == "" || record.DisplayID == "" ||
+		record.Section != "" || record.AliasMatch != search.NoAliasMatch ||
 		record.RelevanceClass < 3 || record.RelevanceClass > 7 || captured.QueryRevision == 0 ||
 		captured.ProjectionRevision == 0 {
 		return launchable.QueryContext{}

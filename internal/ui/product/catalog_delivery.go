@@ -23,8 +23,8 @@ import (
 type catalogDelivery struct {
 	catalog            atomic.Pointer[launchable.Catalog]
 	input              atomic.Pointer[catalogSearch]
-	ready              chan struct{}
-	startupComplete    bool
+	scope              atomic.Uint32
+	inputChanged       chan struct{}
 	mu                 sync.Mutex
 	scheduled          bool
 	pendingCatalog     bool
@@ -60,28 +60,48 @@ func (d *catalogDelivery) capture(catalog *launchable.Catalog) *catalogSearch {
 	input := newCatalogSearch(catalog, d.history.Snapshot(), d.history.Favorites(), d.input.Load())
 	input.learning = d.history.QueryPreferences()
 	input.calculatorIntent = d.calculatorIntent
+	d.mu.Lock()
 	d.input.Store(input)
-	if !d.startupComplete && !input.catalog.Loading() && !input.history.Loading {
-		d.startupComplete = true
-		close(d.ready)
+	if d.inputChanged != nil {
+		close(d.inputChanged)
 	}
+	d.inputChanged = make(chan struct{})
+	d.mu.Unlock()
 	return input
 }
 
+func (d *catalogDelivery) selectScope(scope launchable.Scope) {
+	d.scope.Store(uint32(scope))
+	d.refreshState()
+}
+
+func (d *catalogDelivery) refreshState() {
+	catalog := d.catalog.Load()
+	scope := launchable.Scope(d.scope.Load())
+	d.state.loading = catalog.ScopeLoading(scope)
+	d.state.unavailable = catalog.ScopeUnavailable(scope)
+	d.state.refresh()
+}
+
 func (d *catalogDelivery) find(ctx context.Context, query string) []search.Record {
-	if search.DefaultPolicy().Normalize(query) == "" {
+	scope := launchable.Scope(d.scope.Load())
+	empty := search.DefaultPolicy().Normalize(query) == ""
+	for {
+		d.mu.Lock()
+		input, changed := d.input.Load(), d.inputChanged
+		d.mu.Unlock()
+		if ctx.Err() != nil {
+			return nil
+		}
+		if !empty || !input.catalog.ScopeLoading(scope) && !input.history.Loading {
+			return input.findScoped(ctx, query, scope)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-d.ready:
+		case <-changed:
 		}
 	}
-	select {
-	case <-ctx.Done():
-		return nil
-	default:
-	}
-	return d.input.Load().find(ctx, query)
 }
 
 func (d *catalogDelivery) activate(captured searchview.Activation) {
@@ -143,7 +163,7 @@ func (d *catalogDelivery) flushCatalog() {
 	if d.stopped() || current == nil {
 		return
 	}
-	d.state.loading = current.Loading()
+	d.refreshState()
 	d.launches.controller.SetCatalog(current)
 	d.browserPreferences.refresh()
 	d.capture(current)
@@ -162,7 +182,6 @@ func (d *catalogDelivery) flushCatalog() {
 	} else if iconsChanged {
 		d.results.RefreshIcons()
 	}
-	d.state.refresh()
 }
 
 // onHistoryChanged coalesces preference notifications while preserving projection ordering.

@@ -123,8 +123,7 @@ ApplicationWindow {
         : currentScreen.type === "network-profile" ? networkSettings.item
 	    : page === "calculator" ? calculatorSettings.item : page === "translator" ? translatorSettings.item
 	    : page === "notes" ? notesSettings.item : page === "storage" ? storageSettings.item
-	    : page === "about" ? aboutSettings.item : page === "shortcut" ? shortcutSettings.item
-	    : generalPage
+	    : page === "about" ? aboutSettings.item : generalPage
     readonly property var actionFocusControl: searching ? settingsSearch.item
         : currentPanel && currentPanel.actionFocusControl ? currentPanel.actionFocusControl : categoryPicker.item
     readonly property string actionContextKey: owner.notificationFocused && owner.feedbackHost === settings
@@ -138,7 +137,6 @@ ApplicationWindow {
 	readonly property var baseContextActions: {
 	    if (searching || owner.dataEditingPaused && page !== "storage") return []
 	    const panel = currentPanel
-	    if (page === "shortcut") return panel ? panel.contextActions : []
 	    return panel && panel.contextActions ? panel.contextActions : []
 	}
     readonly property var rawContextActions: {
@@ -563,10 +561,8 @@ ApplicationWindow {
             const notices = owner.feedbackFooter.notificationEntry
             return owner.dispatchNotificationAction(captured.notificationAction, notices)
         }
-        if (page === "shortcut") owner.shortcutRequest(current.id, owner.shortcutInfo.selected_target)
-        else if (currentPanel && currentPanel.dispatchAction) return currentPanel.dispatchAction(current.id)
-        else return false
-        return true
+        if (currentPanel && currentPanel.dispatchAction) return currentPanel.dispatchAction(current.id)
+        return false
     }
     function dispatchContextAction(captured, key) { return actionHost && actionHost.dispatch(captured, key) }
     function toggleActions() { if (actionHost) actionHost.toggleActions() }
@@ -768,7 +764,7 @@ ApplicationWindow {
                                     anchors.leftMargin: 8
                                     sourceComponent: runixButtonComponent
                                     onLoaded: {
-                                        const icons = {general: "settings", appearance: "palette", shortcut: "keyboard",
+                                        const icons = {general: "settings", appearance: "palette",
                                             calculator: "calculator", translator: "languages", about: "info"}
                                         item.text = category.modelData.label
                                         item.iconOnly = true
@@ -789,8 +785,8 @@ ApplicationWindow {
 	            Layout.fillHeight: true
 	            Layout.minimumWidth: 0
 	            enabled: settings.page === "storage" || !owner.dataEditingPaused
-                currentIndex: settings.currentScreen.type === "network-profile" ? 3
-                    : ["general", "appearance", "shortcut", "proxy-editor", "calculator", "translator", "notes", "storage", "about"].indexOf(settings.page)
+                currentIndex: settings.currentScreen.type === "network-profile" ? 2
+                    : ["general", "appearance", "proxy-editor", "calculator", "translator", "notes", "storage", "about"].indexOf(settings.page)
                 ScrollView {
                     id: generalPage
                     property var languageInfo: ({committed: "en", effective: "en"})
@@ -830,14 +826,16 @@ ApplicationWindow {
                         languageInfo.pending, languageInfo.restart_required, languageInfo.operation_error,
                         formattingInfo.committed, formattingInfo.effective, formattingInfo.pending,
                         formattingInfo.restart_required, formattingInfo.operation_error,
-                        networkSettings.item ? networkSettings.item.actionRevision : ""])
+                        networkSettings.item ? networkSettings.item.actionRevision : "",
+                        shortcutSettings.item ? shortcutSettings.item.actionRevision : ""])
                     readonly property var contextActions: (languageInfo.restart_required ? [
                         {id: "settings-content-language-restart", label: "Restart",
                             enabled: !languageInfo.pending, busy: !!languageInfo.pending}] : []).concat(
                         formattingInfo.restart_required ? [{id: "settings-formatting-locale-restart", label: "Restart",
                             enabled: !formattingInfo.pending, busy: !!formattingInfo.pending}] : []).concat([
                         {id: "reset-launcher-layout", label: "Reset launcher layout", enabled: true, busy: false}]).concat(
-                        networkSettings.item ? networkSettings.item.contextActions : [])
+                        networkSettings.item ? networkSettings.item.contextActions : []).concat(
+                        shortcutSettings.item ? shortcutSettings.item.contextActions : [])
                     function dispatchAction(id) {
                         if (id === "settings-content-language-restart") {
                             if (!languageInfo.restart_required || languageInfo.pending) return false
@@ -846,6 +844,8 @@ ApplicationWindow {
                             if (!formattingInfo.restart_required || formattingInfo.pending) return false
                             formattingCommands.itemAt(0).send({action: "restart"})
                         } else if (id === "reset-launcher-layout") owner.resetLauncherLayout()
+                        else if (shortcutSettings.item && shortcutSettings.item.contextActions.some(action => action.id === id))
+                            owner.shortcutRequest(id, shortcutSettings.item.target)
                         else return networkSettings.item ? networkSettings.item.dispatchAction(id) : false
                         return true
                     }
@@ -916,6 +916,29 @@ ApplicationWindow {
                             objectName: "settings-browser-panel"
                             sourceComponent: runixBrowserSettingsComponent
                             onLoaded: item.revealRequested.connect(generalPage.reveal)
+                        }
+                        Loader {
+                            id: shortcutSettings
+                            objectName: "settings-shortcut-panel"
+                            visible: false
+                            sourceComponent: settings.page === "general" ? runixShortcutSettingsComponent : null
+                            onLoaded: {
+                                item.embedded = true
+                                item.interactionActive = Qt.binding(function() {
+                                    return settings.visible && settings.page === "general" && !settings.searching
+                                })
+                                item.info = Qt.binding(function() { return owner.shortcutInfo })
+                                item.requested.connect(owner.shortcutRequest)
+                                item.revealRequested.connect(generalPage.reveal)
+                                Qt.callLater(item.syncTarget)
+                                Qt.callLater(settings.restoreView)
+                            }
+                        }
+                        Loader {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
+                            Layout.minimumWidth: 0
+                            sourceComponent: shortcutSettings.item ? shortcutSettings.item.settingsComponent : null
                         }
                         Loader {
                             Layout.fillWidth: true
@@ -1272,17 +1295,6 @@ ApplicationWindow {
 						item.navigate.connect(function(route) {
 							settings.requestNavigation({action: "route", route: route})
 						})
-                        Qt.callLater(settings.restoreView)
-                    }
-                }
-                Loader {
-                    id: shortcutSettings
-                    objectName: "settings-shortcut-panel"
-                    sourceComponent: settings.page === "shortcut" ? runixShortcutSettingsComponent : null
-                    onLoaded: {
-                        item.info = Qt.binding(function() { return owner.shortcutInfo })
-                        item.requested.connect(owner.shortcutRequest)
-                        Qt.callLater(item.syncTarget)
                         Qt.callLater(settings.restoreView)
                     }
                 }

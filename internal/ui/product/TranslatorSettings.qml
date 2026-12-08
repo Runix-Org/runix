@@ -444,7 +444,10 @@ Item {
                         item.Accessible.name = "Auto Reverse"
                         item.checked = Qt.binding(() => !!root.draft.auto_reverse)
                         item.enabled = Qt.binding(() => root.editorOpen && !root.info.busy)
-                        item.activeFocusChanged.connect(() => { if (item.activeFocus) root.reveal(item) })
+                        item.activeFocusChanged.connect(() => {
+                            if (item.activeFocus && (item.focusReason === Qt.TabFocusReason
+                                    || item.focusReason === Qt.BacktabFocusReason)) root.reveal(item)
+                        })
                         item.toggled.connect(() => {
                             root.draft = Object.assign({}, root.draft, {auto_reverse: item.checked})
                             root.draftRevision++
@@ -471,7 +474,10 @@ Item {
                         : parent.key === "preferred" ? "translator-preferred-language" : "translator-reverse-language")
                     item.text = Qt.binding(() => root.languageName(root.draft[parent.key], parent.key))
                     item.Accessible.name = Qt.binding(() => parent.label + ": " + item.text)
-                    item.activeFocusChanged.connect(() => { if (item.activeFocus) root.reveal(parent) })
+                    item.activeFocusChanged.connect(() => {
+                        if (item.activeFocus && (item.focusReason === Qt.TabFocusReason
+                                || item.focusReason === Qt.BacktabFocusReason)) root.reveal(parent)
+                    })
                     item.enabled = Qt.binding(() => root.editorOpen && !root.info.busy
                         && (parent.key !== "reverse" || !!root.draft.auto_reverse))
                     item.clicked.connect(() => root.openLanguageChoice(parent.key))

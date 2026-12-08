@@ -91,6 +91,21 @@ func commandSnapshot() (*launchable.Snapshot, error) {
 			{Kind: search.FieldKeyword, Value: "recent note"},
 			{Kind: search.FieldKeyword, Value: "последняя заметка"},
 		},
+	}, {
+		ID: "applications-search", Title: "Search Applications", IconName: "runix-applications",
+		Type: "Command", PrimaryAction: "Search Applications",
+		Fields: []search.Field{
+			{Kind: search.FieldName, Value: "Search Applications"},
+			{Kind: search.FieldKeyword, Value: "applications"},
+			{Kind: search.FieldKeyword, Value: "apps"},
+		},
+	}, {
+		ID: "commands-search", Title: "Search Commands", IconName: "runix-commands",
+		Type: "Command", PrimaryAction: "Search Commands",
+		Fields: []search.Field{
+			{Kind: search.FieldName, Value: "Search Commands"},
+			{Kind: search.FieldKeyword, Value: "commands"},
+		},
 	}}, nil)
 }
 

@@ -404,6 +404,8 @@ func (s *LaunchableSuite) TestProviderStartFailureRetainsOtherProviderResults() 
 	}
 	s.False(catalog.Loading())
 	s.True(catalog.Unavailable())
+	s.True(catalog.ScopeUnavailable(ScopeApplications))
+	s.False(catalog.ScopeUnavailable(ScopeCommands))
 	results := catalog.Search(context.Background(), "settings", search.Personalization{})
 	s.Require().Len(results, 1)
 	s.Equal((Identity{"runix", "settings"}).String(), results[0].ID)
@@ -425,6 +427,8 @@ func (s *LaunchableSuite) TestPendingProviderDoesNotHideUsableCommands() {
 	pending := s.update(updates).Catalog
 	s.True(pending.Loading())
 	s.False(pending.Unavailable())
+	s.True(pending.ScopeLoading(ScopeApplications))
+	s.False(pending.ScopeLoading(ScopeCommands))
 	results := pending.Search(context.Background(), "settings", search.Personalization{})
 	s.Require().Len(results, 1)
 	s.Equal((Identity{"runix", "settings"}).String(), results[0].ID)

@@ -21,7 +21,8 @@ Loader {
             if (editor.editState && !editor.item.inputMethodComposing) editor.editState.finish()
         }
         function onActiveFocusChanged() {
-            if (editor.item.activeFocus) editor.revealRequested(editor.item)
+            if (editor.item.activeFocus && (editor.item.focusReason === Qt.TabFocusReason
+                    || editor.item.focusReason === Qt.BacktabFocusReason)) editor.revealRequested(editor.item)
         }
     }
 }

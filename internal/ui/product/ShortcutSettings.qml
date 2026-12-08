@@ -6,6 +6,12 @@ ScrollView {
     id: root
     property var info: ({})
     property bool onboarding: false
+    property bool embedded: false
+    readonly property Component settingsComponent: shortcutSection
+    property bool interactionActive: true
+    onInteractionActiveChanged: if (interactionActive) Qt.callLater(root.syncTarget)
+    signal revealRequested(var control)
+    implicitHeight: contentHeight
     readonly property var target: ({action: "toggle"})
     readonly property bool selecting: !!info.selected_target && info.selected_target.action !== "toggle"
     readonly property var capabilities: info.capabilities || ({})
@@ -64,6 +70,10 @@ ScrollView {
         if (recordControl && recordControl.activeFocus) reveal(recordControl)
     }
     function reveal(control) {
+        if (embedded) {
+            revealRequested(control)
+            return
+        }
         const view = contentItem
         const point = control.mapToItem(view.contentItem, 0, 0)
         const top = view.contentY
@@ -83,7 +93,7 @@ ScrollView {
             cancelled: "Cancelled; retry when ready"})[value] || ""
     }
     function syncTarget() {
-        if (onboarding || info.busy || info.recording || !selecting) return
+        if (!interactionActive || onboarding || info.busy || info.recording || !selecting) return
         requested("select", target)
     }
     function syncRecorder() {
@@ -133,6 +143,13 @@ ScrollView {
             Layout.fillWidth: true
             Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
             Layout.minimumWidth: 0
+            active: !root.embedded
+            sourceComponent: shortcutSection
+        }
+    }
+    Component {
+        id: shortcutSection
+        Loader {
             sourceComponent: runixSettingsSectionComponent
             onLoaded: item.contentComponent = shortcutRow
         }
@@ -142,7 +159,7 @@ ScrollView {
         Loader {
             sourceComponent: runixSettingsRowComponent
             onLoaded: {
-                item.label = "Show or hide runix"
+                item.label = "Global shortcut"
                 item.anchorId = "toggle-shortcut"
                 item.status = Qt.binding(function() { return root.feedbackError ? "" : root.feedback })
                 item.errorText = Qt.binding(function() { return root.feedbackError ? root.feedback : "" })
@@ -156,25 +173,20 @@ ScrollView {
         ColumnLayout {
             spacing: runixControlStyle.spacing
             Loader {
-                objectName: "shortcut-chosen-keycaps"
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                sourceComponent: runixKeycapsComponent
-                onLoaded: {
-                    item.text = Qt.binding(function() { return root.chosenLabel || "Not assigned" })
-                    item.accessibleText = Qt.binding(function() { return item.text })
-                }
-            }
-            Loader {
                 objectName: "shortcut-record"
                 sourceComponent: runixButtonComponent
                 onLoaded: {
                     root.recordControl = item
-                    item.text = Qt.binding(function() { return root.systemManaged ? "Record preference"
-                        : root.saved ? "Change shortcut" : "Assign shortcut" })
+                    item.text = Qt.binding(function() { return root.chosenLabel || "Assign shortcut" })
+                    item.Accessible.name = Qt.binding(function() {
+                        return root.chosenLabel ? "Change shortcut: " + root.chosenLabel : "Assign shortcut"
+                    })
+                    item.contentItem = shortcutButtonContent.createObject(item)
+                    item.implicitHeight = Qt.binding(function() {
+                        return Math.max(36, item.contentItem.implicitHeight + item.topPadding + item.bottomPadding)
+                    })
                     item.enabled = Qt.binding(function() { return root.canRegister && !!root.capabilities.Keyboard })
                     item.clicked.connect(function() { root.requested("record", root.target) })
-                    item.activeFocusChanged.connect(function() { if (item.activeFocus) root.reveal(item) })
                 }
             }
             Repeater {
@@ -187,14 +199,12 @@ ScrollView {
                         item.enabled = Qt.binding(function() { return modelData.enabled })
                         item.objectName = "shortcut-" + modelData.id
                         item.clicked.connect(function() { root.requested(modelData.id, root.target) })
-                        item.activeFocusChanged.connect(function() { if (item.activeFocus) root.reveal(item) })
                     }
                 }
             }
             Label {
                 Layout.fillWidth: true
-                text: "Works while runix is running, even when hidden. Start at login is in General settings. "
-                    + "Quit disables the shortcut until you start runix again."
+                text: "Show or hide runix from any application, as long as runix is running."
                 color: runixControlStyle.secondary
                 wrapMode: Text.Wrap
             }
@@ -226,14 +236,17 @@ ScrollView {
                 color: runixControlStyle.secondary
                 wrapMode: Text.Wrap
             }
-            Label {
-                Layout.fillWidth: true
-                text: "Shortcuts use key symbols, not physical positions. The compositor decides how they match across layouts. "
-                    + "Recording uses the active layout's unshifted symbol. "
-                    + "Other apps' bindings that bypass shortcut inhibition cannot be suppressed."
-                color: runixControlStyle.secondary
-                wrapMode: Text.Wrap
-            }
         }
+    }
+    Component {
+        id: shortcutButtonContent
+        Loader {
+            sourceComponent: root.chosenLabel ? runixKeycapsComponent : shortcutButtonLabel
+            onLoaded: item.text = Qt.binding(function() { return root.chosenLabel || "Assign shortcut" })
+        }
+    }
+    Component {
+        id: shortcutButtonLabel
+        Label {}
     }
 }

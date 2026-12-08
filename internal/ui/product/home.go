@@ -88,8 +88,16 @@ func (s *catalogSearch) personalization(query string, nowMS int64) search.Person
 }
 
 func (s *catalogSearch) find(ctx context.Context, query string) []search.Record {
+	return s.findScoped(ctx, query, launchable.ScopeAll)
+}
+
+func (s *catalogSearch) findScoped(ctx context.Context, query string, scope launchable.Scope) []search.Record {
 	personalization := s.personalization(query, time.Now().UnixMilli())
-	rows := catalogResults(ctx, s.catalog, query, s.history, s.preferences, s.alias, personalization)
+	if scope != launchable.ScopeAll {
+		personalization.QueryStrength = nil
+		personalization.LayoutAllowed = nil
+	}
+	rows := catalogResultsScoped(ctx, s.catalog, query, scope, s.history, s.preferences, s.alias, personalization)
 	if s.aliasSource != nil {
 		aliasQuery, validAliasQuery := usage.NormalizeAliasQuery(query)
 		for index := range rows {
@@ -146,15 +154,24 @@ func catalogResults(ctx context.Context, catalog *launchable.Catalog, query stri
 	history *usage.Snapshot, preferences *usage.PreferenceSnapshot, aliases search.AliasLookup,
 	personalization search.Personalization,
 ) []search.Record {
+	return catalogResultsScoped(
+		ctx, catalog, query, launchable.ScopeAll, history, preferences, aliases, personalization,
+	)
+}
+
+func catalogResultsScoped(ctx context.Context, catalog *launchable.Catalog, query string, scope launchable.Scope,
+	history *usage.Snapshot, preferences *usage.PreferenceSnapshot, aliases search.AliasLookup,
+	personalization search.Personalization,
+) []search.Record {
 	if search.DefaultPolicy().Normalize(query) == "" {
 		favorites := make([]launchable.Identity, preferences.Len())
 		for index := range favorites {
 			favorites[index] = preferences.At(index)
 		}
-		return catalog.Home(ctx, favorites, history.Counts, history.LastSuccess)
+		return catalog.HomeScoped(ctx, scope, favorites, history.Counts, history.LastSuccess)
 	}
 	aliasQuery, _ := usage.NormalizeAliasQuery(query)
-	rows := catalog.SearchWithAliases(ctx, query, aliasQuery.Key, personalization, aliases)
+	rows := catalog.SearchScoped(ctx, scope, query, aliasQuery.Key, personalization, aliases)
 	for index := range rows {
 		record := &rows[index]
 		record.Pinned = preferences.Contains(launchable.Identity{

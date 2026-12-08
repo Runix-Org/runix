@@ -301,7 +301,7 @@ func Run(args []string, options Options) error {
 	life.afterEngine.add(state.model.Delete)
 	delivery := &catalogDelivery{
 		state: state, notifications: notificationService, stopped: life.isStopped,
-		calculatorIntent: calculatorSearchIntent(calculatorRuntime), ready: make(chan struct{}),
+		calculatorIntent: calculatorSearchIntent(calculatorRuntime),
 	}
 	history = usage.NewSession(stateEnv, func(context.Context) (usage.PreferenceStorage, error) {
 		return preferenceStore, preferenceErr
@@ -315,6 +315,8 @@ func Run(args []string, options Options) error {
 	for _, icon := range []struct{ property, name string }{
 		{"shortcutFormIcon", "runix-shortcut"},
 		{"searchScreenIcon", "runix-search"},
+		{"applicationsScreenIcon", "runix-applications"},
+		{"commandsScreenIcon", "runix-commands"},
 		{"settingsScreenIcon", "runix-settings"},
 		{"historyScreenIcon", "runix-notifications"},
 		{"translateScreenIcon", "runix-translate"},
@@ -329,6 +331,7 @@ func Run(args []string, options Options) error {
 		return err
 	}
 	delivery.results = results
+	results.SetSessionScopeHandler(delivery.selectScope)
 	life.adapters.add(results.Stop)
 	life.afterEngine.add(results.Delete)
 	applicationPreview := installApplicationPreview(

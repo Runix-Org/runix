@@ -195,6 +195,31 @@ func (s *TypoSuite) TestLiteralKeywordSuppressesTypoAndStrictAliasWinsWithoutRep
 		func(Record) (Alias, bool) { return Alias{Key: "firefox", Length: 7}, true }))
 }
 
+func (s *TypoSuite) TestScopedSearchFiltersAliasesAndCorrectionAdmission() {
+	index := NewIndex([]Record{
+		{ID: "desktop-typo", ProviderID: "desktop", Title: "Firefox"},
+		{ID: "desktop-alias", ProviderID: "desktop", Title: "Other"},
+		{
+			ID: "runix-literal", ProviderID: "runix", Title: "ignored",
+			Fields: []Field{{Kind: FieldName, Value: "friefox"}},
+		},
+	}, DefaultPolicy())
+	aliases := func(r Record) (Alias, bool) {
+		return Alias{Key: "browser", Length: 7}, r.ID == "runix-literal" || r.ID == "desktop-alias"
+	}
+	eligible := func(r Record) bool { return r.ProviderID == "desktop" }
+	rows := index.SearchWithAliasesWhere(context.Background(), "friefox", "", Personalization{}, nil, eligible)
+	s.Require().Len(rows, 1)
+	s.Equal("desktop-typo", rows[0].ID)
+	s.True(rows[0].Repair)
+	rows = index.SearchWithAliasesWhere(
+		context.Background(), "browser", "browser", Personalization{}, aliases, eligible,
+	)
+	s.Require().Len(rows, 1)
+	s.Equal("desktop-alias", rows[0].ID)
+	s.Equal(ExactAliasMatch, rows[0].AliasMatch)
+}
+
 func (s *TypoSuite) TestFullIdentityIsPreservedAcrossRepairedMatches() {
 	index := NewIndex([]Record{
 		{ID: "same", ProviderID: "a", DisplayID: "x", Title: "abxdxfzh"},

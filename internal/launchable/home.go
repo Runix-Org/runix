@@ -25,6 +25,13 @@ type homeItem struct {
 func (c *Catalog) Home(
 	ctx context.Context, favorites []Identity, counts, lastSuccess map[string]int64,
 ) []search.Record {
+	return c.HomeScoped(ctx, ScopeAll, favorites, counts, lastSuccess)
+}
+
+// HomeScoped composes all eligible records into Favorites, Suggestions, and All Items.
+func (c *Catalog) HomeScoped(
+	ctx context.Context, scope Scope, favorites []Identity, counts, lastSuccess map[string]int64,
+) []search.Record {
 	if c == nil || ctx.Err() != nil {
 		return nil
 	}
@@ -42,6 +49,9 @@ func (c *Catalog) Home(
 			return nil
 		}
 		record := &c.records[i]
+		if !scope.eligible(*record) {
+			continue
+		}
 		position, favorite := favoritePosition[record.ID]
 		if !favorite {
 			position = -1

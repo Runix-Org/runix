@@ -143,6 +143,10 @@ func ownedSemantic(name string) string {
 		return "languages"
 	case "runix-note":
 		return "file-text"
+	case "runix-applications":
+		return "app-window"
+	case "runix-commands":
+		return "keyboard"
 	case "runix-search":
 		return "runix"
 	}

@@ -132,6 +132,26 @@ func (s *Snapshot) Diagnostics() []Diagnostic {
 	return append([]Diagnostic(nil), s.diagnostics...)
 }
 
+// Scope selects a structural projection of the merged executable catalog.
+type Scope uint32
+
+const (
+	ScopeAll Scope = iota
+	ScopeApplications
+	ScopeCommands
+)
+
+func (s Scope) eligible(record search.Record) bool {
+	switch s {
+	case ScopeApplications:
+		return record.ProviderID == "desktop" && record.PrimaryAction != ""
+	case ScopeCommands:
+		return record.ProviderID == "runix" && record.PrimaryAction != ""
+	default:
+		return true
+	}
+}
+
 type (
 	// Provider owns discovery, source-generation validation, execution, and worker shutdown.
 	// Start installs a callback and starts background discovery without blocking on scans.
@@ -150,15 +170,18 @@ type (
 		Catalog          *Catalog
 		InvalidatedIcons []string
 	}
+
 	Catalog struct {
-		records     []search.Record
-		index       *search.Index
-		byID        map[string]search.Record
-		targets     map[string]Target
-		diagnostics []Diagnostic
-		generation  uint64
-		loading     bool
-		unavailable bool
+		records             []search.Record
+		index               *search.Index
+		byID                map[string]search.Record
+		targets             map[string]Target
+		diagnostics         []Diagnostic
+		generation          uint64
+		loading             bool
+		unavailable         bool
+		providerLoading     map[string]bool
+		providerUnavailable map[string]bool
 	}
 )
 
@@ -193,6 +216,22 @@ func (c *Catalog) SearchWithAliases(
 	return r
 }
 
+// SearchScoped limits matching, aliases, correction admission, and ranking to the scope.
+func (c *Catalog) SearchScoped(
+	ctx context.Context, scope Scope, q, aliasKey string, personalization search.Personalization,
+	aliases search.AliasLookup,
+) []search.Record {
+	if scope == ScopeAll {
+		return c.SearchWithAliases(ctx, q, aliasKey, personalization, aliases)
+	}
+	if c == nil || c.index == nil {
+		return nil
+	}
+	rows := c.index.SearchWithAliasesWhere(ctx, q, aliasKey, personalization, aliases, scope.eligible)
+	c.applyPresentation(rows)
+	return rows
+}
+
 // Explain returns opt-in ranking evidence and the same fresh presentation as SearchWithAliases.
 func (c *Catalog) Explain(
 	ctx context.Context, q, aliasKey string, personalization search.Personalization, aliases search.AliasLookup,
@@ -224,6 +263,41 @@ func (c *Catalog) Loading() bool { return c == nil || c.loading }
 
 // Unavailable reports failed providers without treating usable providers as failures.
 func (c *Catalog) Unavailable() bool { return c != nil && c.unavailable }
+
+// ScopeLoading reports whether the scope provider has published its first snapshot.
+func (c *Catalog) ScopeLoading(scope Scope) bool {
+	if c == nil {
+		return true
+	}
+	provider := scopeProvider(scope)
+	if provider == "" {
+		return c.loading
+	}
+	return c.providerLoading[provider]
+}
+
+// ScopeUnavailable reports startup failure for the scope provider only.
+func (c *Catalog) ScopeUnavailable(scope Scope) bool {
+	if c == nil {
+		return false
+	}
+	provider := scopeProvider(scope)
+	if provider == "" {
+		return c.unavailable
+	}
+	return c.providerUnavailable[provider]
+}
+
+func scopeProvider(scope Scope) string {
+	switch scope {
+	case ScopeApplications:
+		return "desktop"
+	case ScopeCommands:
+		return "runix"
+	default:
+		return ""
+	}
+}
 
 func (c *Catalog) Diagnostics() []Diagnostic {
 	if c == nil {
@@ -412,7 +486,10 @@ func (r *Registry) publishLoop() {
 }
 
 func buildCatalog(snaps map[string]*Snapshot, prev *Catalog) *Catalog {
-	c := &Catalog{byID: make(map[string]search.Record), targets: make(map[string]Target), generation: 1}
+	c := &Catalog{
+		byID: make(map[string]search.Record), targets: make(map[string]Target), generation: 1,
+		providerLoading: make(map[string]bool), providerUnavailable: make(map[string]bool),
+	}
 	pids := make([]string, 0, len(snaps))
 	for pid := range snaps {
 		pids = append(pids, pid)
@@ -422,12 +499,14 @@ func buildCatalog(snaps map[string]*Snapshot, prev *Catalog) *Catalog {
 		s := snaps[pid]
 		if s == nil {
 			c.loading = true
+			c.providerLoading[pid] = true
 			continue
 		}
 		for _, diagnostic := range s.diagnostics {
 			diagnostic.ProviderID = pid
 			if diagnostic.Code == "start" {
 				c.unavailable = true
+				c.providerUnavailable[pid] = true
 			}
 			c.diagnostics = append(c.diagnostics, diagnostic)
 		}

@@ -57,7 +57,6 @@ type PageInfo struct {
 var pages = []PageInfo{
 	{General, "General", "settings"},
 	{Appearance, "Appearance", "appearance"},
-	{Shortcut, "Keyboard shortcut", "keyboard"},
 	{Calculator, "Calculator", "calculator"},
 	{Translator, "Translator", "translate"},
 	{Notes, "Notes", "note"},
@@ -170,15 +169,15 @@ var settings = []Setting{
 		Route:       Route{Page: Appearance, Anchor: "theme-directory"},
 	},
 	{
-		ID: "toggle-shortcut", Label: "Keyboard shortcut",
-		Description: "Assign or change the shortcut to show or hide runix; remove, disable or retry it",
-		Category:    "Keyboard shortcut",
+		ID: "toggle-shortcut", Label: "Global shortcut",
+		Description: "Show or hide runix from any application, as long as runix is running.",
+		Category:    "General",
 		Keywords: []string{
-			"hotkey", "горячая клавиша", "сочетание", "remove shortcut", "check again",
+			"hotkey", "keyboard shortcut", "горячая клавиша", "сочетание", "remove shortcut", "check again",
 			"проверить снова", "удалить сочетание",
 			"show", "hide", "runix", "system shortcuts", "portal", "configure shortcuts", "системные сочетания",
 		},
-		Route: Route{Page: Shortcut, Anchor: "toggle-shortcut"},
+		Route: Route{Page: General, Anchor: "toggle-shortcut"},
 	},
 	{
 		ID: "default-browser", Label: "Default browser", Category: "General",
@@ -410,6 +409,15 @@ var (
 
 // Resolve validates settings routes and resolves setting anchors to their owning screen.
 func Resolve(route Route) (Route, error) {
+	if route.Page == Shortcut {
+		if route.Object != "" || route.Anchor != "" && route.Anchor != "toggle-shortcut" {
+			return Route{}, fmt.Errorf("%w: shortcut target", ErrUnknownTarget)
+		}
+		route.Page = General
+		if route.Anchor == "" {
+			route.Anchor = "toggle-shortcut"
+		}
+	}
 	known := false
 	for _, p := range pages {
 		if p.ID == route.Page {
