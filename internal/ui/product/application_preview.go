@@ -19,6 +19,7 @@ type applicationPreviewCommand struct {
 	Action     string `json:"action"`
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`
+	Instance   uint64 `json:"instance"`
 }
 
 type applicationPreviewField struct {
@@ -47,18 +48,20 @@ type applicationPreview struct {
 type applicationPreviewSnapshot struct {
 	Sequence uint64              `json:"sequence"`
 	Preview  *applicationPreview `json:"preview"`
+	Busy     bool                `json:"busy"`
 }
 
 type applicationPreviewAdapter struct {
-	model     *qt.QAbstractListModel
-	results   *searchview.Adapter
-	catalog   func() *launchable.Catalog
-	provider  *desktop.Provider
-	icons     *icons.Source
-	publisher *notifications.Service
-	sequence  uint64
-	preview   *applicationPreview
-	stopped   bool
+	model      *qt.QAbstractListModel
+	results    *searchview.Adapter
+	catalog    func() *launchable.Catalog
+	provider   *desktop.Provider
+	icons      *icons.Source
+	publisher  *notifications.Service
+	operations applicationPreviewOperations
+	sequence   uint64
+	preview    *applicationPreview
+	stopped    bool
 }
 
 func installApplicationPreview(engine *qml.QQmlApplicationEngine, results *searchview.Adapter,
@@ -87,7 +90,9 @@ func installApplicationPreview(engine *qml.QQmlApplicationEngine, results *searc
 		if !index.IsValid() || index.Row() != 0 || role != snapshotRole {
 			return qt.NewQVariant()
 		}
-		encoded, _ := json.Marshal(applicationPreviewSnapshot{Sequence: a.sequence, Preview: a.preview})
+		encoded, _ := json.Marshal(applicationPreviewSnapshot{
+			Sequence: a.sequence, Preview: a.preview, Busy: a.operations.busy,
+		})
 		return qt.NewQVariant14(string(encoded))
 	})
 	a.model.OnSetData(func(_ func(*qt.QModelIndex, *qt.QVariant, int) bool,
@@ -113,6 +118,7 @@ func (a *applicationPreviewAdapter) command(command applicationPreviewCommand) b
 	switch command.Action {
 	case "clear":
 		a.sequence++
+		a.operations.target = launchable.Target{}
 		a.preview = nil
 		a.publish()
 		return true
@@ -133,8 +139,12 @@ func (a *applicationPreviewAdapter) command(command applicationPreviewCommand) b
 		}
 		a.sequence++
 		a.preview = a.project(captured)
+		a.operations.target = target
+		a.operations.path = captured.Entry.Source.Path
 		a.publish()
 		return true
+	case "launch", "reveal":
+		return a.operate(command)
 	case "copy":
 		if a.preview == nil || command.Generation != a.sequence {
 			return false
@@ -324,6 +334,9 @@ func (a *applicationPreviewAdapter) report(err error) {
 }
 
 func (a *applicationPreviewAdapter) publish() {
+	if a.model == nil {
+		return
+	}
 	parent := qt.NewQModelIndex()
 	defer parent.Delete()
 	index := a.model.Index(0, 0, parent)
@@ -334,6 +347,7 @@ func (a *applicationPreviewAdapter) publish() {
 
 func (a *applicationPreviewAdapter) stop() {
 	a.stopped = true
+	a.operations.stop()
 	a.sequence++
 	a.preview = nil
 	if a.model != nil {

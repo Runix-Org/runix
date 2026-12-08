@@ -11,9 +11,9 @@ Item {
     readonly property var rows: {
         const values = fields.slice()
         for (const action of preview ? preview.actions || [] : []) {
-            for (const part of ["name", "id", "exec"]) {
+            for (const part of ["id", "exec"]) {
                 if (!action[part]) continue
-                const label = ({name: "Name", id: "ID", exec: "Launch Command"})[part]
+                const label = ({id: "ID", exec: "Launch Command"})[part]
                 values.push({id: "action:" + action.id + ":" + part, label: label,
                     value: action[part], copy_label: "Copy " + label,
                     section: "Desktop Action · " + action.id + " · " + action.name})
@@ -21,8 +21,13 @@ Item {
         }
         return values
     }
-    readonly property var actions: rows.map(row => ({id: "copy:" + row.id,
-        label: row.copy_label, group: row.section, enabled: true, busy: false})).concat(
+    readonly property bool operationBusy: !!owner && (!!owner.launchInfo.busy || !!owner.applicationPreviewInfo.busy)
+    readonly property var actions: (preview ? [
+        {id: "launch", label: "Launch Application", group: "Application", enabled: !operationBusy, busy: operationBusy},
+        {id: "reveal", label: "Show Desktop File in File Manager", group: "Application",
+            enabled: !operationBusy, busy: operationBusy}
+    ] : []).concat(rows.map(row => ({id: "copy:" + row.id,
+        label: row.copy_label, group: row.section, enabled: true, busy: false}))).concat(
             preview ? [{id: "copy:all", label: "Copy All Details", group: "Application Details",
                 enabled: true, busy: false}] : [])
     function field(id) { return fields.find(value => value.id === id) || {value: ""} }
@@ -33,6 +38,8 @@ Item {
     }
     function dispatch(actionID) {
         if (!owner || !actions.some(action => action.id === actionID)) return false
+        if (actionID === "launch" || actionID === "reveal")
+            return owner.operateApplicationPreview(actionID, sequence)
         return owner.copyApplicationPreview(actionID.slice(5), sequence)
     }
     function textProperties(field, label) {
@@ -65,9 +72,9 @@ Item {
             const content = document.item.contentItem
             header.createObject(content)
             description.createObject(content)
+            keywords.createObject(content)
             desktopEntry.createObject(content)
             desktopActions.createObject(content)
-            keywords.createObject(content)
         })
     }
     Component {
@@ -158,6 +165,11 @@ Item {
             required property var action
             width: parent.width
             spacing: runixControlStyle.formRowSpacing
+            Loader {
+                width: parent.width
+                height: item ? item.implicitHeight : 0
+                sourceComponent: runixDetailDividerComponent
+            }
             Row {
                 width: parent.width
                 spacing: runixControlStyle.spacing
@@ -172,17 +184,15 @@ Item {
                         item.size = runixControlStyle.resultIconSize
                     }
                 }
-                Loader {
+                Text {
                     width: Math.max(0, parent.width - (artwork.visible ? artwork.width + parent.spacing : 0))
-                    height: item ? item.implicitHeight : 0
-                    sourceComponent: runixDetailTextComponent
-                    onLoaded: {
-                        const id = "action:" + action.id + ":name"
-                        const field = root.rows.find(row => row.id === id)
-                        Object.assign(item, root.textProperties(field, ""))
-                        item.editor.font.weight = Font.DemiBold
-                        root.connectText(item, id)
-                    }
+                    text: action.name || action.id
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: runixControlStyle.text
+                    font.family: Qt.application.font.family
+                    font.pointSize: Qt.application.font.pointSize
+                    font.weight: Font.DemiBold
                 }
             }
             Repeater {

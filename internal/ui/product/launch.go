@@ -17,15 +17,19 @@ import (
 
 // launchAdapter keeps Qt presentation and window policy outside the launch controller.
 type launchAdapter struct {
-	controller        *launchable.LaunchController
-	model             *qt.QAbstractListModel
-	notifications     notifications.Publisher
-	commandGuard      func() bool
-	commandActivated  func(string)
-	prepareNavigation func(context.Context, string) error
-	finishNavigation  func()
-	stopped           bool
-	value             struct {
+	controller          *launchable.LaunchController
+	model               *qt.QAbstractListModel
+	notifications       notifications.Publisher
+	commandGuard        func() bool
+	commandActivated    func(string)
+	prepareNavigation   func(context.Context, string) error
+	finishNavigation    func()
+	screenInstance      uint64
+	interactionRevision uint64
+	visible             bool
+	externalGuard       func() bool
+	stopped             bool
+	value               struct {
 		Busy bool `json:"busy"`
 	}
 }
@@ -63,16 +67,26 @@ func installLaunch(
 			return false
 		}
 		var command struct {
-			Action  string `json:"action"`
-			Visible bool   `json:"visible"`
-			ID      string `json:"id"`
+			Action   string `json:"action"`
+			Visible  bool   `json:"visible"`
+			ID       string `json:"id"`
+			Instance uint64 `json:"instance"`
 		}
 		if json.Unmarshal([]byte(value.ToString()), &command) != nil {
 			return false
 		}
 		switch command.Action {
 		case "visibility":
+			if a.visible != command.Visible {
+				a.visible = command.Visible
+				a.interactionRevision++
+			}
 			a.controller.VisibilityChanged(command.Visible)
+		case "screen":
+			if a.screenInstance != command.Instance {
+				a.screenInstance = command.Instance
+				a.interactionRevision++
+			}
 		case "notifications-history", "notes-search", "notes-create", "notes-open-last", "note":
 			catalog := registry.Catalog()
 			identity := launchable.Identity{ProviderID: "runix", ItemID: command.Action}
@@ -95,20 +109,27 @@ func installLaunch(
 		if a.stopped {
 			return
 		}
+		current := a.externalCurrent()
+		fromDetail := a.externalGuard != nil
 		if !outcome.State.Busy {
 			a.commandGuard = nil
 			a.commandActivated = nil
+			a.externalGuard = nil
 			if a.finishNavigation != nil {
 				a.finishNavigation()
 			}
 		}
 		a.value.Busy = outcome.State.Busy
-		if outcome.State.Phase == "failed" {
+		if outcome.State.Phase == "failed" && current {
 			if a.notifications != nil {
-				a.notifications.Create(notifications.Message{
+				message := notifications.Message{
 					Source: "launch", Group: "execution", Severity: notifications.Error,
 					Title: "Could not launch item", SessionDetails: outcome.State.Error,
-				})
+				}
+				if fromDetail {
+					message.Message = "Reopen Preview and try again."
+				}
+				a.notifications.Create(message)
 			}
 		}
 		results.SetActivationEnabled(!outcome.State.Busy)
@@ -118,7 +139,7 @@ func installLaunch(
 		runtime.SetFinalizer(index, nil)
 		defer index.Delete()
 		a.model.DataChanged(index, index)
-		if outcome.Hide {
+		if outcome.Hide && current {
 			lifecycle.HideAfterLaunch()
 		}
 	}

@@ -14,16 +14,19 @@ Item {
     signal copyRequested(string value, string valueID)
     readonly property alias editor: value
     readonly property alias copyControl: copyButton.item
-    readonly property real reservedCopyWidth: copyEnabled ? runixControlStyle.fieldHeight + runixControlStyle.spacing : 0
+    readonly property real copyGlyphSize: Math.min(16, Math.round(valueMetrics.height * 0.75))
+    readonly property real copyTargetSize: Math.max(24, copyGlyphSize + runixControlStyle.spacing)
+    readonly property real reservedCopyWidth: copyEnabled ? copyTargetSize + runixControlStyle.spacing / 2 : 0
     readonly property bool stacked: !compact || width < runixControlStyle.formLabelWidth
         + runixControlStyle.formColumnGap + runixControlStyle.formControlMinWidth
     readonly property bool copyRevealed: hover.hovered || activeFocus || value.activeFocus
         || !!copyButton.item && copyButton.item.activeFocus
     visible: text.length > 0
     implicitHeight: text.length > 0 ? Math.max(value.y + Math.max(value.height,
-        copyEnabled ? runixControlStyle.fieldHeight : 0), caption.visible ? caption.height : 0) : 0
+        copyEnabled ? root.copyTargetSize : 0), caption.visible ? caption.height : 0) : 0
     implicitWidth: 280
     HoverHandler { id: hover }
+    FontMetrics { id: valueMetrics; font: value.font }
     Text {
         id: caption
         visible: root.label.length > 0
@@ -69,16 +72,19 @@ Item {
     }
     Loader {
         id: copyButton
-        anchors.right: parent.right
-        y: value.y
-        width: runixControlStyle.fieldHeight
-        height: runixControlStyle.fieldHeight
+        x: value.x + (root.compact && !root.stacked ? value.width : Math.min(value.width, value.contentWidth))
+            + runixControlStyle.spacing / 2
+        y: value.y + Math.max(0, (valueMetrics.height - height) / 2) - 2
+        width: root.copyTargetSize
+        height: root.copyTargetSize
         active: root.copyEnabled
         opacity: root.copyRevealed ? 1 : 0
         sourceComponent: runixButtonComponent
         onLoaded: {
             item.iconOnly = true
             item.iconName = "copy"
+            item.icon.width = Qt.binding(() => root.copyGlyphSize)
+            item.icon.height = Qt.binding(() => root.copyGlyphSize)
             item.text = Qt.binding(() => root.copyLabel)
             item.Accessible.name = Qt.binding(() => root.copyLabel)
             item.focusPolicy = Qt.TabFocus

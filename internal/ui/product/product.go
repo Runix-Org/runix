@@ -383,6 +383,8 @@ func Run(args []string, options Options) error {
 	life.adapters.add(networkUI.stop)
 	life.afterEngine.add(networkUI.delete)
 	launches := installLaunch(engine, results, lifecycle, registry, notificationService)
+	applicationPreview.operations.launches = launches
+	applicationPreview.operations.reveal = desktop.NewFileRevealer(os.Environ()).Reveal
 	life.admission.add(launches.stop)
 	delivery.launches = launches
 	notesUI, err = notesview.Install(

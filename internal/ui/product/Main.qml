@@ -436,6 +436,13 @@ ApplicationWindow {
         applicationPreviewBridge.itemAt(0).send({action: "copy", id: id, generation: sequence})
         return true
     }
+    function operateApplicationPreview(action, sequence) {
+        const page = screenStack[screenStack.length - 1]
+        if (!applicationPreviewOpen || !page || page.domainInstance !== sequence
+                || applicationPreviewInfo.sequence !== sequence || !applicationPreviewBridge.count) return false
+        applicationPreviewBridge.itemAt(0).send({action: action, generation: sequence, instance: page.id})
+        return true
+    }
     Repeater {
         id: aliasBridge
         model: aliasState
@@ -1025,9 +1032,11 @@ ApplicationWindow {
                 if (!info.busy) window.historyRequestEpoch = -1
             }
             function send(command) { model.command = JSON.stringify(command) }
+            Component.onCompleted: send({action: "screen", instance: window.currentScreen.id})
             Connections {
                 target: window
                 function onVisibleChanged() { send({action: "visibility", visible: window.visible}) }
+                function onCurrentScreenChanged() { send({action: "screen", instance: window.currentScreen.id}) }
             }
         }
     }
