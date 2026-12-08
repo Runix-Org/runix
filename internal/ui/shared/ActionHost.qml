@@ -1,3 +1,4 @@
+import Runix.Input 1.0
 import QtQuick
 import QtQuick.Window
 
@@ -21,7 +22,7 @@ Item {
     }
 
     function binding(role) {
-        if (role === "actions") return {sequences: ["Alt+A", "Alt+Ф"], hint: "Alt+A"}
+        if (role === "actions") return {sequences: ["Alt+A"], hint: "Alt+A"}
         if (role !== "primary" && role !== "secondary" || actionInteraction === "settings")
             return {sequences: [], hint: ""}
         if (actionInteraction === "form") return role === "primary"
@@ -97,11 +98,9 @@ Item {
         enabled: root.keyboardHost() && !(root.actionsPanel && root.actionsPanel.opened)
         onActivated: root.invokeRole("secondary")
     }
-    Shortcut {
-        sequences: root.binding("actions").sequences
-        context: Qt.WindowShortcut
+    PhysicalShortcut {
+        sequence: root.binding("actions").sequences[0]
         enabled: root.keyboardHost()
-        autoRepeat: false
         onActivated: root.toggleActions()
     }
 }

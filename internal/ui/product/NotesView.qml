@@ -1,3 +1,4 @@
+import Runix.Input 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -308,14 +309,14 @@ Item {
             focused: owner && owner.activeFocusItem ? owner.activeFocusItem.objectName : ""}
     }
     Timer { id: queryDelay; interval: 150; onTriggered: root.request(trashMode ? "trash-query" : "query", {query: queryEditor.text}) }
-    Shortcut {
-        sequence: "Ctrl+S"; autoRepeat: false
+    PhysicalShortcut {
+        sequence: "Ctrl+S"
         enabled: root.visible && root.editorMode && owner.actionInputAllowed && !owner.actionsPanel.opened
             && !owner.dataEditingPaused
         onActivated: root.request("retry")
     }
-    Shortcut {
-        sequence: "Ctrl+N"; autoRepeat: false
+    PhysicalShortcut {
+        sequence: "Ctrl+N"
         enabled: root.visible && !root.trashMode && owner.actionInputAllowed && !owner.actionsPanel.opened
             && !owner.dataEditingPaused
         onActivated: root.dispatch("create")

@@ -1,184 +1,220 @@
 import QtQuick
-import QtQuick.Controls
-import QtQuick.Layouts
 
 Item {
     id: root
     property var preview: null
     property var owner: null
-    readonly property Item focusControl: fieldsRepeater.count && fieldsRepeater.itemAt(0)
-        ? fieldsRepeater.itemAt(0).valueControl : null
-    property string focusedFieldID: ""
+    property double sequence: 0
+    readonly property Item focusControl: document.item ? document.item.focusControl : null
+    property var valueControls: ({})
+    readonly property var fields: preview ? preview.fields || [] : []
     readonly property var rows: {
-        if (!preview) return []
-        const values = (preview.fields || []).map(field => Object.assign({}, field,
-            {icon: field.id === "name" ? preview.icon : "", group: field.section}))
-        for (const action of preview.actions || []) {
-            for (const part of ["name", "id", "exec"])
-                values.push({id: "action:" + action.id + ":" + part,
-                    label: ({name: "Name", id: "ID", exec: "Exec"})[part], value: action[part],
-                    section: "Actions", group: "Actions · " + action.name,
-                    icon: part === "name" ? action.icon : "", startsAction: part === "name"})
+        const values = fields.slice()
+        for (const action of preview ? preview.actions || [] : []) {
+            for (const part of ["name", "id", "exec"]) {
+                if (!action[part]) continue
+                const label = ({name: "Name", id: "ID", exec: "Launch Command"})[part]
+                values.push({id: "action:" + action.id + ":" + part, label: label,
+                    value: action[part], copy_label: "Copy " + label,
+                    section: "Desktop Action · " + action.id + " · " + action.name})
+            }
         }
         return values
     }
     readonly property var actions: rows.map(row => ({id: "copy:" + row.id,
-        label: "Copy " + row.label, group: row.group, enabled: true, busy: false}))
+        label: row.copy_label, group: row.section, enabled: true, busy: false})).concat(
+            preview ? [{id: "copy:all", label: "Copy All Details", group: "Application Details",
+                enabled: true, busy: false}] : [])
+    function field(id) { return fields.find(value => value.id === id) || {value: ""} }
     function requestCopy(id) {
         if (!owner) return false
         const descriptor = owner.contextActions.find(action => action.id === "copy:" + id)
         return !!descriptor && owner.dispatchContextAction(descriptor, owner.actionContextKey)
     }
     function dispatch(actionID) {
-        const index = rows.findIndex(row => "copy:" + row.id === actionID)
-        if (index < 0) return false
-        const row = fieldsRepeater.itemAt(index)
-        if (!row || !row.valueControl) return false
-        const editor = row.valueControl
-        const cursor = editor.cursorPosition
-        const start = editor.selectionStart
-        const end = editor.selectionEnd
-        const scroll = scroller.contentItem.contentY
-        editor.selectAll()
-        editor.copy()
-        if (start !== end) editor.select(cursor === start ? end : start, cursor === start ? start : end)
-        else { editor.deselect(); editor.cursorPosition = cursor }
-        scroller.contentItem.contentY = scroll
-        Qt.callLater(function() { scroller.contentItem.contentY = scroll })
-        return true
+        if (!owner || !actions.some(action => action.id === actionID)) return false
+        return owner.copyApplicationPreview(actionID.slice(5), sequence)
     }
-    function reveal(item) {
-        if (!item) return
-        const view = scroller.contentItem
-        const top = item.mapToItem(content, 0, 0).y + content.y
-        const inset = runixControlStyle.spacing
-        const height = Math.min(item.height, Math.max(0, scroller.availableHeight - 2 * inset))
-        if (top - inset < view.contentY) view.contentY = Math.max(0, top - inset)
-        else if (top + height + inset > view.contentY + scroller.availableHeight)
-            view.contentY = Math.min(Math.max(0, view.contentHeight - scroller.availableHeight),
-                top + height + inset - scroller.availableHeight)
+    function textProperties(field, label) {
+        return {text: field.value, label: label, valueID: field.id, copyEnabled: true,
+            copyLabel: field.copy_label || "Copy " + field.label}
+    }
+    function connectText(item, id) {
+        item.editor.objectName = "application-preview-value-" + id
+        valueControls[id] = item.editor
+        if (item.copyControl) item.copyControl.objectName = "application-preview-copy-" + id
+        item.copyRequested.connect((value, valueID) => root.requestCopy(valueID))
     }
     function inspect() {
-        return {field_ids: rows.slice(0, 48).map(row => row.id),
-            scroll: scroller.contentItem.contentY, focused_field: focusedFieldID}
+        const view = document.item ? document.item.scrollView : null
+        return {field_ids: rows.slice(0, 48).map(row => row.id), scroll: view ? view.contentY : 0,
+            content_height: view ? view.contentHeight : 0, viewport_height: view ? view.height : 0,
+            selection: rows.slice(0, 48).filter(row => !!valueControls[row.id]).map(row => {
+                const editor = valueControls[row.id]
+                return {id: row.id, cursor: editor.cursorPosition, start: editor.selectionStart,
+                    end: editor.selectionEnd, focused: editor.activeFocus}
+            })}
     }
-    ScrollView {
-        id: scroller
+    Loader {
+        id: document
         anchors.fill: parent
-        contentWidth: availableWidth
-        rightPadding: effectiveScrollBarWidth
-        clip: true
-        ScrollBar.vertical: runixScrollBarComponent.createObject(null)
-        ColumnLayout {
-            id: content
-            width: scroller.availableWidth
+        active: root.preview !== null
+        sourceComponent: runixDetailViewComponent
+        onLoaded: Qt.callLater(function() {
+            if (!document.item || !root.preview) return
+            const content = document.item.contentItem
+            header.createObject(content)
+            description.createObject(content)
+            desktopEntry.createObject(content)
+            desktopActions.createObject(content)
+            keywords.createObject(content)
+        })
+    }
+    Component {
+        id: header
+        Loader {
+            width: parent.width
+            height: item ? item.implicitHeight : 0
+            sourceComponent: runixDetailHeaderComponent
+            onLoaded: {
+                item.title = Qt.binding(() => root.field("name").value)
+                item.subtitle = Qt.binding(() => root.field("generic-name").value !== root.field("name").value
+                    ? root.field("generic-name").value : "")
+                item.artwork = Qt.binding(() => root.preview ? root.preview.icon : "")
+                item.copyEnabled = true
+                item.titleValueID = "name"
+                item.subtitleValueID = "generic-name"
+                item.titleCopyLabel = "Copy Application Name"
+                item.subtitleCopyLabel = "Copy Generic Name"
+                item.titleEditor.objectName = "application-preview-value-name"
+                item.subtitleEditor.objectName = "application-preview-value-generic-name"
+                root.valueControls.name = item.titleEditor
+                root.valueControls["generic-name"] = item.subtitleEditor
+                if (item.titleCopyControl) item.titleCopyControl.objectName = "application-preview-copy-name"
+                if (item.subtitleCopyControl)
+                    item.subtitleCopyControl.objectName = "application-preview-copy-generic-name"
+                item.copyRequested.connect((value, id) => root.requestCopy(id))
+            }
+        }
+    }
+    Component {
+        id: description
+        Loader {
+            width: parent.width
+            height: visible && item ? item.implicitHeight : 0
+            visible: !!root.field("comment").value && root.field("comment").value !== root.field("name").value
+                && root.field("comment").value !== root.field("generic-name").value
+            sourceComponent: runixDetailTextComponent
+            onLoaded: {
+                Object.assign(item, root.textProperties(root.field("comment"), ""))
+                root.connectText(item, "comment")
+            }
+        }
+    }
+    Component {
+        id: desktopEntry
+        Loader {
+            width: parent.width
+            height: item ? item.implicitHeight : 0
+            sourceComponent: runixDetailSectionComponent
+            onLoaded: {
+                item.heading = "Desktop Entry"
+                for (const field of root.fields.filter(value => value.section === "Desktop Entry"))
+                    technicalField.createObject(item.contentItem, {field: field})
+            }
+        }
+    }
+    Component {
+        id: technicalField
+        Loader {
+            required property var field
+            width: parent.width
+            height: item ? item.implicitHeight : 0
+            sourceComponent: runixDetailTextComponent
+            onLoaded: {
+                Object.assign(item, root.textProperties(field, field.label))
+                item.technical = !["terminal", "dbus"].includes(field.id)
+                root.connectText(item, field.id)
+            }
+        }
+    }
+    Component {
+        id: desktopActions
+        Loader {
+            width: parent.width
+            height: visible && item ? item.implicitHeight : 0
+            visible: !!root.preview && (root.preview.actions || []).length > 0
+            sourceComponent: runixDetailSectionComponent
+            onLoaded: {
+                item.heading = "Desktop Actions"
+                for (const action of root.preview ? root.preview.actions || [] : [])
+                    declaredAction.createObject(item.contentItem, {action: action})
+            }
+        }
+    }
+    Component {
+        id: declaredAction
+        Column {
+            required property var action
+            width: parent.width
             spacing: runixControlStyle.formRowSpacing
-            Repeater {
-                id: fieldsRepeater
-                model: root.rows
-                delegate: ColumnLayout {
-                    id: fieldRow
-                    required property var modelData
-                    required property int index
-                    readonly property Item valueControl: valueText
-                    readonly property bool startsSection: index === 0
-                        || root.rows[index - 1].section !== modelData.section
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    Layout.topMargin: startsSection && index > 0 ? runixControlStyle.sectionSpacing
-                        : modelData.startsAction ? runixControlStyle.spacing : 0
-                    spacing: runixControlStyle.spacing
-                    Label {
-                        visible: fieldRow.startsSection
-                        Layout.fillWidth: true
-                        text: fieldRow.modelData.section
-                        textFormat: Text.PlainText
-                        font.pixelSize: runixControlStyle.settingsSectionSize
-                        font.bold: true
-                        color: runixControlStyle.secondary
-                    }
-                    GridLayout {
-                        id: fieldGrid
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        columns: width >= runixControlStyle.formLabelWidth + runixControlStyle.formColumnGap
-                            + runixControlStyle.formControlMinWidth + runixControlStyle.spacing + copyButton.width
-                            + (artwork.visible ? artwork.width + runixControlStyle.spacing : 0) ? 2 : 1
-                        columnSpacing: runixControlStyle.formColumnGap
-                        rowSpacing: runixControlStyle.spacing
-                        Label {
-                            text: fieldRow.modelData.label
-                            textFormat: Text.PlainText
-                            color: runixControlStyle.secondary
-                            wrapMode: Text.Wrap
-                            Layout.preferredWidth: fieldGrid.columns === 2 ? runixControlStyle.formLabelWidth : -1
-                            Layout.fillWidth: fieldGrid.columns === 1
-                            Layout.alignment: Qt.AlignTop
-                            Layout.topMargin: fieldGrid.columns === 2 ? valueText.topPadding : 0
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            spacing: runixControlStyle.spacing
-                            Loader {
-                                id: artwork
-                                visible: !!fieldRow.modelData.icon
-                                Layout.preferredWidth: runixControlStyle.resultIconSize
-                                Layout.preferredHeight: runixControlStyle.resultIconSize
-                                Layout.alignment: Qt.AlignTop
-                                sourceComponent: visible ? runixIconComponent : null
-                                onLoaded: {
-                                    item.source = fieldRow.modelData.icon
-                                    item.size = runixControlStyle.resultIconSize
-                                }
-                            }
-                            TextArea {
-                                id: valueText
-                                objectName: "application-preview-value-" + fieldRow.modelData.id
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                readOnly: true
-                                selectByMouse: true
-                                selectByKeyboard: true
-                                activeFocusOnTab: true
-                                wrapMode: TextEdit.Wrap
-                                textFormat: TextEdit.PlainText
-                                text: fieldRow.modelData.value
-                                font.family: Qt.application.font.family
-                                color: runixControlStyle.text
-                                selectionColor: runixControlStyle.selectedFill
-                                selectedTextColor: runixControlStyle.selectedText
-                                background: Rectangle {
-                                    color: "transparent"
-                                    border.width: valueText.activeFocus ? 2 : 0
-                                    border.color: runixControlStyle.focus
-                                    radius: runixControlStyle.radius
-                                }
-                                Accessible.name: fieldRow.modelData.label
-                                onActiveFocusChanged: if (activeFocus) {
-                                    root.focusedFieldID = fieldRow.modelData.id
-                                    root.reveal(valueText)
-                                }
-                            }
-                            Loader {
-                                id: copyButton
-                                objectName: "application-preview-copy-" + fieldRow.modelData.id
-                                Layout.alignment: Qt.AlignTop
-                                sourceComponent: runixButtonComponent
-                                onLoaded: {
-                                    item.text = "Copy"
-                                    item.Accessible.name = "Copy " + fieldRow.modelData.label
-                                    item.clicked.connect(function() { root.requestCopy(fieldRow.modelData.id) })
-                                    item.activeFocusChanged.connect(function() {
-                                        if (!item.activeFocus) return
-                                        root.focusedFieldID = fieldRow.modelData.id
-                                        root.reveal(item)
-                                    })
-                                }
-                            }
-                        }
+            Row {
+                width: parent.width
+                spacing: runixControlStyle.spacing
+                Loader {
+                    id: artwork
+                    visible: !!action.icon
+                    width: visible ? runixControlStyle.resultIconSize : 0
+                    height: width
+                    sourceComponent: visible ? runixIconComponent : null
+                    onLoaded: {
+                        item.source = action.icon
+                        item.size = runixControlStyle.resultIconSize
                     }
                 }
+                Loader {
+                    width: Math.max(0, parent.width - (artwork.visible ? artwork.width + parent.spacing : 0))
+                    height: item ? item.implicitHeight : 0
+                    sourceComponent: runixDetailTextComponent
+                    onLoaded: {
+                        const id = "action:" + action.id + ":name"
+                        const field = root.rows.find(row => row.id === id)
+                        Object.assign(item, root.textProperties(field, ""))
+                        item.editor.font.weight = Font.DemiBold
+                        root.connectText(item, id)
+                    }
+                }
+            }
+            Repeater {
+                model: ["id", "exec"].map(part => root.rows.find(row =>
+                    row.id === "action:" + action.id + ":" + part)).filter(value => !!value)
+                delegate: Loader {
+                    required property var modelData
+                    width: parent.width
+                    height: item ? item.implicitHeight : 0
+                    sourceComponent: runixDetailTextComponent
+                    onLoaded: {
+                        Object.assign(item, root.textProperties(modelData, modelData.label))
+                        item.technical = true
+                        root.connectText(item, modelData.id)
+                    }
+                }
+            }
+        }
+    }
+    Component {
+        id: keywords
+        Loader {
+            width: parent.width
+            height: visible && item ? item.implicitHeight : 0
+            visible: !!root.field("keywords").value
+            sourceComponent: runixDetailSectionComponent
+            onLoaded: {
+                item.heading = "Keywords"
+                const field = root.field("keywords")
+                const text = runixDetailTextComponent.createObject(item.contentItem,
+                    Object.assign({width: Qt.binding(() => item.contentItem.width)}, root.textProperties(field, "")))
+                root.connectText(text, "keywords")
             }
         }
     }

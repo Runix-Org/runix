@@ -1,3 +1,4 @@
+import Runix.Input 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -208,9 +209,8 @@ Item {
             }
         }
     }
-    Shortcut {
+    PhysicalShortcut {
         sequence: "Alt+N"
-        autoRepeat: false
         enabled: root.toastAllowed && !!root.currentEntry && !!root.footerControl
             && root.footerControl.notificationPresented
         onActivated: root.focusNotifications()

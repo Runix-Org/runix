@@ -1,3 +1,4 @@
+import Runix.Input 1.0
 import QtQuick
 import QtQuick.Controls
 
@@ -49,6 +50,12 @@ Flickable {
     ScrollBar.vertical: runixScrollBarComponent.createObject(null,
         {policy: ScrollBar.AsNeeded})
 
+    PhysicalShortcut {
+        sequence: "Ctrl+E"
+        enabled: root.activeFocus || contentText.activeFocus
+        onActivated: root.modeToggleRequested()
+    }
+
     TextArea {
         id: contentText
         width: root.width
@@ -64,12 +71,6 @@ Flickable {
             const index = runixMarkdownBridge.index(0, 0)
             runixMarkdownBridge.setData(index, link, Qt.UserRole + 4)
             if (runixMarkdownBridge.data(index, Qt.UserRole + 5)) root.linkActivated(link)
-        }
-        Keys.onPressed: event => {
-            if (event.key === Qt.Key_E && event.modifiers === Qt.ControlModifier) {
-                root.modeToggleRequested()
-                event.accepted = true
-            }
         }
         focus: root.visible
         background: Item {}

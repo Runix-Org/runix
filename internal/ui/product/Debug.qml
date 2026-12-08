@@ -140,18 +140,22 @@ Item {
     }
     function registerApplicationPreviewControls() {
         for (const id of Object.keys(semanticDebug.controls)) {
-            if (id.indexOf("application-preview-value-") === 0 || id.indexOf("application-preview-copy-") === 0)
+            if (id.indexOf("application-preview-value-") === 0 || id.indexOf("application-preview-copy-") === 0
+                    || id === "application-preview-scroll")
                 delete semanticDebug.controls[id]
         }
         const panel = control("application-preview-panel")
         if (!window.applicationPreviewOpen || !panel || !panel.inspect) return
+        if (panel.focusControl)
+            semanticDebug.registerControl("application-preview-scroll", panel.focusControl,
+                "scrollbar", "Application Details", ["focus"], null, true, window)
         for (const id of panel.inspect().field_ids || []) {
             const valueID = "application-preview-value-" + id
             const copyID = "application-preview-copy-" + id
             if (control(valueID))
-                semanticDebug.registerControl(valueID, control(valueID), "textbox", "Application field",
+                semanticDebug.registerControl(valueID, control(valueID), "textbox", panel.rows.find(row => row.id === id).label,
                     ["focus", "select"], null, true, window)
-            if (control(copyID)) register(copyID, "button", "Copy application field", ["focus"])
+            if (control(copyID)) register(copyID, "button", panel.rows.find(row => row.id === id).copy_label, ["focus"])
         }
     }
     Connections {

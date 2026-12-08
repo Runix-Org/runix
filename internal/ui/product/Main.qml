@@ -1,3 +1,4 @@
+import Runix.Input 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -135,7 +136,7 @@ ApplicationWindow {
         : currentScreen.type === "notes-editor" ? "Note"
         : currentScreen.type === "notes-trash" ? "Recently Deleted"
         : currentScreen.type === "notifications-history" ? "Notifications History"
-        : currentScreen.type === "application-preview" ? "Application Preview"
+        : currentScreen.type === "application-preview" ? "Application Details"
         : currentScreen.type === "shortcut-form" ? shortcutFormLabel
         : currentScreen.type === "alias-editor" ? aliasFormLabel : onboarding ? "Shortcut setup" : "Search"
     readonly property string screenIcon: translateOpen ? translateScreenIcon : historyOpen ? historyScreenIcon
@@ -427,6 +428,13 @@ ApplicationWindow {
         if (pushScreen("application-preview", applicationPreviewInfo.sequence)) return true
         applicationPreviewBridge.itemAt(0).send({action: "clear"})
         return false
+    }
+    function copyApplicationPreview(id, sequence) {
+        const page = screenStack[screenStack.length - 1]
+        if (!applicationPreviewOpen || !page || page.domainInstance !== sequence
+                || applicationPreviewInfo.sequence !== sequence || !applicationPreviewBridge.count) return false
+        applicationPreviewBridge.itemAt(0).send({action: "copy", id: id, generation: sequence})
+        return true
     }
     Repeater {
         id: aliasBridge
@@ -903,11 +911,10 @@ ApplicationWindow {
             {sequence: "Ctrl+P", action: "change-target"},
             {sequence: "Ctrl+S", action: "swap"}
         ]
-        delegate: Shortcut {
+        delegate: PhysicalShortcut {
             required property var modelData
             sequence: modelData.sequence
-            context: Qt.WindowShortcut
-            autoRepeat: false
+            parent: window.contentItem
             enabled: window.translateOpen && window.actionInputAllowed
                 && !(actionPanel.item && actionPanel.item.opened)
             onActivated: {
@@ -1071,10 +1078,8 @@ ApplicationWindow {
         model: launcherCommands
         delegate: Item { function request(command) { model.command = command } }
     }
-    Shortcut {
+    PhysicalShortcut {
         sequence: "Ctrl+,"
-        context: Qt.WindowShortcut
-        autoRepeat: false
         enabled: window.visible && !window.onboarding && !window.shortcutInfo.recording
             && !window.confirmationActive && !window.nativePopupActive && !window.notificationFocused && !window.inputComposing
         onActivated: window.requestSettingsRoute()
@@ -1148,8 +1153,9 @@ ApplicationWindow {
     ColumnLayout {
         enabled: !window.confirmationActive || !window.decisionHost || window.decisionHost === window
         anchors.fill: parent
-        anchors.margins: 16
-        anchors.topMargin: window.actionSurface === "search" ? 0 : runixControlStyle.contentInset
+        anchors.margins: window.applicationPreviewOpen ? 0 : runixControlStyle.contentInset
+        anchors.topMargin: window.actionSurface === "search" || window.applicationPreviewOpen
+            ? 0 : runixControlStyle.contentInset
         anchors.bottomMargin: 0
         spacing: 8
         Loader {
@@ -1161,6 +1167,7 @@ ApplicationWindow {
             sourceComponent: window.applicationPreviewOpen ? runixApplicationPreviewComponent : null
             onLoaded: {
                 item.owner = window
+                item.sequence = window.applicationPreviewInfo.sequence
                 item.preview = Qt.binding(function() { return window.applicationPreviewInfo.preview })
                 Qt.callLater(window.restoreFormOrSearchFocus)
             }

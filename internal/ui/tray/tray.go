@@ -58,6 +58,11 @@ type menuAction struct{ label, command string }
 func register(request func(string) bool, tooltip, clickCommand string, actions []menuAction,
 	color string,
 ) *Registration {
+	// Headless QPA plugins have no native tray and cannot register a host later.
+	switch qt.QGuiApplication_PlatformName() {
+	case "offscreen", "minimal":
+		return &Registration{}
+	}
 	icon := branding.NewIcon(color)
 	entry := qt.NewQSystemTrayIcon2(icon)
 	icon.Delete()

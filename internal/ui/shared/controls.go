@@ -18,6 +18,9 @@ var controls embed.FS
 
 // Install exposes the shared native controls to one engine. The engine owns all Qt resources.
 func Install(engine *qml.QQmlApplicationEngine) error {
+	if err := installPhysicalShortcuts(); err != nil {
+		return err
+	}
 	if err := markdownui.Install(engine); err != nil {
 		return err
 	}

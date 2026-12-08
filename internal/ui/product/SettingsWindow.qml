@@ -1,3 +1,4 @@
+import Runix.Input 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -516,6 +517,7 @@ ApplicationWindow {
         const names = {login: "shortcut-autostart", "launcher-layout": "settings-window-reset",
             "content-language": "settings-content-language",
             "formatting-locale": "settings-formatting-locale",
+            "reset-search-ranking": "settings-ranking-reset",
 	        "secret-storage": "settings-secret-storage",
             "interface-scale": "settings-interface-scale", "toggle-shortcut": "shortcut-record",
             "tray-icon-color": "settings-tray-icon-color",
@@ -667,9 +669,9 @@ ApplicationWindow {
             }
         }
     }
-    Shortcut { sequence: "Ctrl+,"; autoRepeat: false; enabled: settings.inputAllowed
+    PhysicalShortcut { sequence: "Ctrl+,"; enabled: settings.inputAllowed
         onActivated: { if (settings.actionFocusControl) settings.actionFocusControl.forceActiveFocus() } }
-    Shortcut { sequence: "Ctrl+F"; autoRepeat: false; enabled: settings.inputAllowed
+    PhysicalShortcut { sequence: "Ctrl+F"; enabled: settings.inputAllowed
         onActivated: settings.focusSearch() }
     Repeater {
         id: routeBridge

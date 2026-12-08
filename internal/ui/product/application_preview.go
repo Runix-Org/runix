@@ -22,10 +22,11 @@ type applicationPreviewCommand struct {
 }
 
 type applicationPreviewField struct {
-	ID      string `json:"id"`
-	Label   string `json:"label"`
-	Value   string `json:"value"`
-	Section string `json:"section"`
+	ID        string `json:"id"`
+	Label     string `json:"label"`
+	Value     string `json:"value"`
+	Section   string `json:"section"`
+	CopyLabel string `json:"copy_label"`
 }
 
 type applicationPreviewAction struct {
@@ -40,6 +41,7 @@ type applicationPreview struct {
 	Icon    string                     `json:"icon"`
 	Fields  []applicationPreviewField  `json:"fields"`
 	Actions []applicationPreviewAction `json:"actions"`
+	CopyAll string                     `json:"copy_all"`
 }
 
 type applicationPreviewSnapshot struct {
@@ -110,31 +112,102 @@ func (a *applicationPreviewAdapter) command(command applicationPreviewCommand) b
 	}
 	switch command.Action {
 	case "clear":
+		a.sequence++
 		a.preview = nil
 		a.publish()
 		return true
 	case "open":
+		displayed, ok := a.results.CaptureTarget(command.ID, command.Generation)
+		if !ok {
+			return false
+		}
+		record, target, ok := a.catalog().Lookup(command.ID)
+		if !ok || record.CatalogGeneration != displayed.CatalogGeneration ||
+			record.ProviderID != displayed.ProviderID || target.Identity.ProviderID != "desktop" {
+			return false
+		}
+		captured, err := a.provider.Preview(target.Identity.ItemID, target.Generation)
+		if err != nil {
+			a.report(err)
+			return false
+		}
+		a.sequence++
+		a.preview = a.project(captured)
+		a.publish()
+		return true
+	case "copy":
+		if a.preview == nil || command.Generation != a.sequence {
+			return false
+		}
+		text, ok := a.copyValue(command.ID)
+		if !ok {
+			return false
+		}
+		qt.QGuiApplication_Clipboard().SetText(text)
+		if a.publisher != nil {
+			a.publisher.Create(notifications.Message{
+				Source: "application-preview", Group: "copy", Severity: notifications.Success,
+				Title: "Copied to Clipboard", Persistence: notifications.Ephemeral,
+			})
+		}
+		return true
 	default:
 		return false
 	}
-	displayed, ok := a.results.CaptureTarget(command.ID, command.Generation)
-	if !ok {
-		return false
+}
+
+func (a *applicationPreviewAdapter) copyValue(id string) (string, bool) {
+	if id == "all" {
+		return a.preview.CopyAll, a.preview.CopyAll != ""
 	}
-	record, target, ok := a.catalog().Lookup(command.ID)
-	if !ok || record.CatalogGeneration != displayed.CatalogGeneration ||
-		record.ProviderID != displayed.ProviderID || target.Identity.ProviderID != "desktop" {
-		return false
+	for _, field := range a.preview.Fields {
+		if field.ID == id && field.Value != "" {
+			return field.Value, true
+		}
 	}
-	captured, err := a.provider.Preview(target.Identity.ItemID, target.Generation)
-	if err != nil {
-		a.report(err)
-		return false
+	for _, action := range a.preview.Actions {
+		prefix := "action:" + action.ID + ":"
+		if strings.HasPrefix(id, prefix) {
+			switch strings.TrimPrefix(id, prefix) {
+			case "name":
+				return action.Name, action.Name != ""
+			case "id":
+				return action.ID, action.ID != ""
+			case "exec":
+				return action.Exec, action.Exec != ""
+			}
+		}
 	}
-	a.sequence++
-	a.preview = a.project(captured)
-	a.publish()
-	return true
+	return "", false
+}
+
+func applicationPreviewCopyLabel(id string) string {
+	switch id {
+	case "name":
+		return "Copy Application Name"
+	case "generic-name":
+		return "Copy Generic Name"
+	case "comment":
+		return "Copy Description"
+	case "desktop-id":
+		return "Copy Desktop ID"
+	case "source-path":
+		return "Copy Desktop File Path"
+	case "resolved-path":
+		return "Copy Resolved Path"
+	case "exec":
+		return "Copy Launch Command"
+	case "working-directory":
+		return "Copy Working Directory"
+	case "terminal":
+		return "Copy Run in Terminal"
+	case "dbus":
+		return "Copy D-Bus Activation"
+	case "keywords":
+		return "Copy Keywords"
+	default:
+		return ""
+	}
 }
 
 func (a *applicationPreviewAdapter) project(record desktop.Record) *applicationPreview {
@@ -158,38 +231,36 @@ func (a *applicationPreviewAdapter) project(record desktop.Record) *applicationP
 		Actions: make([]applicationPreviewAction, 0, len(entry.Actions)),
 	}
 	add := func(id, label, value, section string) {
-		if value != "" {
-			preview.Fields = append(preview.Fields, applicationPreviewField{
-				ID: id, Label: label, Value: value, Section: section,
-			})
+		if value == "" {
+			return
 		}
+		preview.Fields = append(preview.Fields, applicationPreviewField{
+			ID: id, Label: label, Value: value, Section: section, CopyLabel: applicationPreviewCopyLabel(id),
+		})
 	}
 	add("name", "Name", selected(entry.Name), "Description")
-	add("generic-name", "Generic name", selected(entry.GenericName), "Description")
-	add("comment", "Comment", selected(entry.Comment), "Description")
+	add("generic-name", "Generic Name", selected(entry.GenericName), "Description")
+	add("comment", "Description", selected(entry.Comment), "Description")
 	keywords := entry.Keywords.Selected
 	if len(keywords) == 0 {
 		keywords = entry.Keywords.Base
 	}
-	add("keywords", "Keywords", strings.Join(keywords, ", "), "Description")
-	add("desktop-id", "Desktop ID", entry.Source.ID, "Source")
-	add("source-path", "Desktop file", entry.Source.Path, "Source")
+	add("desktop-id", "Desktop ID", entry.Source.ID, "Desktop Entry")
+	add("source-path", "Desktop File", entry.Source.Path, "Desktop Entry")
 	if record.ResolvedPath != "" && record.ResolvedPath != entry.Source.Path {
-		add("resolved-path", "Resolved path", record.ResolvedPath, "Source")
+		add("resolved-path", "Resolved Path", record.ResolvedPath, "Desktop Entry")
 	}
-	add("exec", "Exec", entry.Exec.Raw, "Launch")
-	add("working-directory", "Working directory", entry.Path, "Launch")
+	add("exec", "Launch Command", entry.Exec.Raw, "Desktop Entry")
+	add("working-directory", "Working Directory", entry.Path, "Desktop Entry")
 	if entry.Terminal {
-		add("terminal", "Run in terminal", "Yes", "Launch")
+		add("terminal", "Run in Terminal", "Yes", "Desktop Entry")
 	}
 	if entry.DBusActivatable {
-		add("dbus", "D-Bus activation", "Yes (used instead of Exec)", "Launch")
+		add("dbus", "D-Bus Activation", "Yes (used instead of Exec)", "Desktop Entry")
 	}
+	add("keywords", "Keywords", strings.Join(keywords, ", "), "Keywords")
 	for _, action := range entry.Actions {
 		name := selected(action.Name)
-		if name == "" {
-			continue
-		}
 		actionIcon := ""
 		if value := selected(action.Icon); value != "" {
 			actionIcon = iconURL(value)
@@ -198,7 +269,49 @@ func (a *applicationPreviewAdapter) project(record desktop.Record) *applicationP
 			ID: action.ID, Name: name, Icon: actionIcon, Exec: action.Exec.Raw,
 		})
 	}
+	preview.CopyAll = copyAllText(preview)
 	return preview
+}
+
+func copyAllText(preview *applicationPreview) string {
+	groups := make([]string, 0, len(preview.Actions)+3)
+	var description, desktopEntry, keywordRecords []string
+	for _, field := range preview.Fields {
+		record := field.Label + ": " + field.Value
+		switch field.Section {
+		case "Description":
+			description = append(description, record)
+		case "Desktop Entry":
+			desktopEntry = append(desktopEntry, record)
+		case "Keywords":
+			keywordRecords = append(keywordRecords, record)
+		}
+	}
+	if len(description) > 0 {
+		groups = append(groups, strings.Join(description, "\n"))
+	}
+	if len(desktopEntry) > 0 {
+		groups = append(groups, strings.Join(desktopEntry, "\n"))
+	}
+	for _, action := range preview.Actions {
+		var records []string
+		if action.Name != "" {
+			records = append(records, "Name: "+action.Name)
+		}
+		if action.ID != "" {
+			records = append(records, "ID: "+action.ID)
+		}
+		if action.Exec != "" {
+			records = append(records, "Exec: "+action.Exec)
+		}
+		if len(records) > 0 {
+			groups = append(groups, "Desktop Action ("+action.ID+" / "+action.Name+"):\n"+strings.Join(records, "\n"))
+		}
+	}
+	if len(keywordRecords) > 0 {
+		groups = append(groups, strings.Join(keywordRecords, "\n"))
+	}
+	return strings.Join(groups, "\n\n")
 }
 
 func (a *applicationPreviewAdapter) report(err error) {
@@ -221,6 +334,7 @@ func (a *applicationPreviewAdapter) publish() {
 
 func (a *applicationPreviewAdapter) stop() {
 	a.stopped = true
+	a.sequence++
 	a.preview = nil
 	if a.model != nil {
 		a.publish()

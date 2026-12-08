@@ -7,8 +7,9 @@ Rectangle {
     property var controlStyle: runixControlStyle
     property string styledText: ""
     property bool wrapText: false
+    property int verticalPadding: controlStyle.textBadgePadding
     implicitWidth: label.implicitWidth + 2 * controlStyle.textBadgePadding
-    implicitHeight: label.implicitHeight + 2 * controlStyle.textBadgePadding
+    implicitHeight: label.implicitHeight + 2 * verticalPadding
     radius: controlStyle.textBadgeRadius
     color: "transparent"
     border.width: 1
@@ -18,6 +19,8 @@ Rectangle {
         id: label
         anchors.fill: parent
         anchors.margins: root.controlStyle.textBadgePadding
+        anchors.topMargin: root.verticalPadding
+        anchors.bottomMargin: root.verticalPadding
         text: root.styledText || root.text
         textFormat: root.styledText ? Text.StyledText : Text.PlainText
         font.pixelSize: root.controlStyle.textBadgeSize

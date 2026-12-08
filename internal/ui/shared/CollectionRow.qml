@@ -148,6 +148,7 @@ Item {
                     height: implicitHeight
                     visible: width > 0
                     anchors.verticalCenter: parent.verticalCenter
+                    anchors.verticalCenterOffset: -5
                     spacing: 4
                     Repeater {
                         id: badgeRepeater
@@ -163,6 +164,7 @@ Item {
                             sourceComponent: runixTextBadgeComponent
                             onLoaded: {
                                 item.controlStyle = Qt.binding(() => row.controlStyle)
+                                item.verticalPadding = 1
                                 item.enabled = Qt.binding(() => row.presentationEnabled)
                                 item.text = Qt.binding(() => badgeSlot.modelData.text || "")
                                 item.styledText = Qt.binding(() => row.emphasized(

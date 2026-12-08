@@ -1,3 +1,4 @@
+import Runix.Input 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -146,6 +147,29 @@ ColumnLayout {
         visible: !root.preview
         ScrollBar.vertical: runixScrollBarComponent.createObject(null,
             {policy: ScrollBar.AsNeeded})
+        PhysicalShortcut {
+            sequence: "Ctrl+E"
+            enabled: sourceEditor.activeFocus && !sourceEditor.inputMethodComposing
+            onActivated: root.preview = true
+        }
+        PhysicalShortcut {
+            sequence: "Ctrl+B"
+            enabled: sourceEditor.activeFocus && root.formattingEnabled && !root.readOnly
+                && !sourceEditor.inputMethodComposing
+            onActivated: root.wrapSelection("**", "**")
+        }
+        PhysicalShortcut {
+            sequence: "Ctrl+I"
+            enabled: sourceEditor.activeFocus && root.formattingEnabled && !root.readOnly
+                && !sourceEditor.inputMethodComposing
+            onActivated: root.wrapSelection("*", "*")
+        }
+        PhysicalShortcut {
+            sequence: "Ctrl+K"
+            enabled: sourceEditor.activeFocus && root.formattingEnabled && !root.readOnly
+                && !sourceEditor.inputMethodComposing
+            onActivated: root.wrapSelection("[", "]()")
+        }
         TextArea.flickable: TextArea {
             id: sourceEditor
             text: ""
@@ -200,19 +224,6 @@ ColumnLayout {
                     if (root.continueList(event)) event.accepted = true
                     return
                 }
-                if (event.key === Qt.Key_E && event.modifiers === Qt.ControlModifier
-                        && !sourceEditor.inputMethodComposing) {
-                    root.preview = true
-                    event.accepted = true
-                    return
-                }
-                if (sourceEditor.inputMethodComposing || !root.formattingEnabled
-                        || event.modifiers !== Qt.ControlModifier) return
-                if (event.key === Qt.Key_B) root.wrapSelection("**", "**")
-                else if (event.key === Qt.Key_I) root.wrapSelection("*", "*")
-                else if (event.key === Qt.Key_K) root.wrapSelection("[", "]()")
-                else return
-                event.accepted = true
             }
         }
     }
