@@ -398,7 +398,7 @@ func (b *nativeBinding) Reconfigure(ctx context.Context, assignment hotkeysettin
 
 func nativeDescription(assignment hotkeysettings.Assignment) string {
 	if assignment.Action == "command" {
-		return "Open runix command"
+		return "Open runix item"
 	}
 	return "Show or hide runix"
 }

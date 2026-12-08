@@ -487,6 +487,7 @@ func Run(args []string, options Options) error {
 	}
 	life.admission.add(debugCleanup)
 	navigation.root = root
+	launches.itemAdmission = navigation.itemHotkeyAllowed
 	launches.setNavigationHandler(navigation.command)
 	lifecycle.SetNavigationHandler(navigation.settingsRoute)
 	life.admission.add(startDesktopActions(desktopNotifications, notificationUI,

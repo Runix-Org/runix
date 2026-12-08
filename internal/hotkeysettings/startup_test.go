@@ -10,11 +10,12 @@ func (s *controllerSuite) TestPortalStartupWaitsForCatalogThenReconcilesOneEligi
 	seedAssignments(s.T(), c, []Assignment{toggle, command, missing})
 	c.observedStore = false
 	ready := false
+	missingAvailable := false
 	c.SetTargetResolver(func(a Assignment) OperationResult {
 		if !ready {
 			return ResultPending
 		}
-		if sameTarget(a, missing) {
+		if sameTarget(a, missing) && !missingAvailable {
 			return ResultUnavailable
 		}
 		return ""
@@ -39,7 +40,23 @@ func (s *controllerSuite) TestPortalStartupWaitsForCatalogThenReconcilesOneEligi
 	s.Equal(2, actual.ActiveCount)
 	s.Equal(ResultUnavailable, actual.Targets[2].State)
 	s.Equal(before, rawAssignments(s.T(), c.preferences))
-	c.TargetsChanged()
+	missingAvailable = true
+	actual = c.TargetsChanged()
+	s.Equal(ResultUnavailable, actual.Targets[2].State)
+	s.True(actual.Targets[2].CheckAgain, "later portal consent requires an explicit retry")
+	s.False(actual.Pending)
+	s.Empty(backend.calls)
+	c.Run(context.Background(), UICommand{Action: "check", Target: missing})
+	call = <-backend.calls
+	s.Equal([]Assignment{toggle, command, missing}, call.assignments)
+	call.reply <- systemReply{results: []BindingResult{
+		{ID: toggle.ID, Status: ResultRegistered, Effective: toggle.Preferred, Generation: 2},
+		{ID: command.ID, Status: ResultRegistered, Effective: command.Preferred, Generation: 2},
+		{ID: missing.ID, Status: ResultRegistered, Effective: missing.Preferred, Generation: 2},
+	}}
+	actual = completePending(c, c.view())
+	s.Equal(3, actual.ActiveCount)
+	s.Equal(before, rawAssignments(s.T(), c.preferences))
 	c.Run(context.Background(), UICommand{Action: "startup"})
 	s.Empty(backend.calls)
 }
@@ -86,7 +103,53 @@ func (s *controllerSuite) TestCancelledDiscoveryNeverStartsDeferredPortalDialog(
 	actual := c.TargetsChanged()
 	s.False(actual.Pending)
 	s.Equal(ResultCancelled, actual.Targets[0].State)
-	c.SetTargetResolver(nil)
+	present := true
+	c.SetTargetResolver(func(Assignment) OperationResult {
+		if !present {
+			return ResultUnavailable
+		}
+		return ""
+	})
+	present = false
+	actual = c.TargetsChanged()
+	s.Equal(ResultUnavailable, actual.Targets[0].State)
+	present = true
+	actual = c.TargetsChanged()
+	s.Equal(ResultUnavailable, actual.Targets[0].State)
+	s.True(actual.Targets[0].CheckAgain)
+	s.Empty(backend.calls, "a reappearing source must not clear cancellation suppression")
+}
+
+func (s *controllerSuite) TestApplicationSourceReappearanceRebinds() {
+	c, backend := newTestController(s.T())
+	command := assigned("command", "runix", "translate", 't')
+	seedAssignments(s.T(), c, []Assignment{command})
+	available := false
+	c.observedStore = false
+	c.SetTargetResolver(func(Assignment) OperationResult {
+		if !available {
+			return ResultUnavailable
+		}
+		return ""
+	})
+	actual := c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+	s.Equal(ResultUnavailable, actual.Targets[0].State)
+	s.False(actual.Targets[0].CheckAgain, "missing source does not create a retry barrier")
+	s.Empty(backend.requestAssignments)
+	available = true
+	backend.results = []requestResult{{binding: &testBinding{id: 1, valid: true}}}
 	c.TargetsChanged()
-	s.Empty(backend.calls)
+	actual = c.Complete(<-c.Completions())
+	s.Equal(ResultActive, actual.Targets[0].State)
+	s.Equal([]Assignment{command}, backend.requestAssignments)
+	available = false
+	actual = c.TargetsChanged()
+	s.Equal(ResultUnavailable, actual.Targets[0].State)
+	s.False(actual.Targets[0].Status == "active", "removed source retires its live binding")
+	available = true
+	backend.results = []requestResult{{binding: &testBinding{id: 2, valid: true}}}
+	c.TargetsChanged()
+	actual = c.Complete(<-c.Completions())
+	s.Equal(ResultActive, actual.Targets[0].State)
+	s.Len(backend.requestAssignments, 2)
 }

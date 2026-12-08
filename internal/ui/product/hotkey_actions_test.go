@@ -25,9 +25,8 @@ const hotkeyActionsDriver = `
             case 1:
                 if (!window.searchInfo.selected_id) return
                 if (window.searchInfo.selected_provider !== "desktop"
-                        || window.contextActions.some(value => value.id === "assign-hotkey"
-                            || value.id === "edit-hotkey")) {
-                    fail("unsupported desktop assignment offered"); return
+                        || !window.contextActions.some(value => value.id === "assign-hotkey")) {
+                    fail("catalog desktop assignment missing"); return
                 }
                 window.searchContext.submitQuery("settings")
                 stage++; break

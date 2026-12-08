@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/suite"
 	"runix/internal/datadb"
 	"runix/internal/preferences"
+	"runix/internal/waylandhotkey"
 )
 
 type storeSuite struct {
@@ -19,6 +20,15 @@ type storeSuite struct {
 }
 
 func TestStoreSuite(t *testing.T) { suite.Run(t, new(storeSuite)) }
+
+func testCatalogAssignment(provider, item string, combination waylandhotkey.Combination) Assignment {
+	assignment := Assignment{
+		Action: "command", ProviderID: provider, ItemID: item,
+		Preferred: trigger(combination), Enabled: true, Activation: "press",
+	}
+	assignment.ID = assignment.BindingID()
+	return assignment
+}
 
 func (s *storeSuite) SetupTest() {
 	data, err := datadb.Open(context.Background(), datadb.Environment{DataHome: s.T().TempDir()})
@@ -51,8 +61,11 @@ func (s *storeSuite) TestSQLRoundTripPreservesIntentAndUsesBareArray() {
 		Enabled: true, Activation: "press",
 	}
 	command := testAssignment("notes-create", combo('n'))
+	application := testCatalogAssignment("applications", "org.example.editor", combo('e'))
+	shortcut := testCatalogAssignment("shortcuts", "https_example_org", combo('u'))
+	note := testCatalogAssignment("notes", "note-123", combo('o'))
 	command.Enabled = false
-	want := []Assignment{toggle, command}
+	want := []Assignment{toggle, command, application, shortcut, note}
 	committed, err := s.store.saveAll(want, "absent")
 	s.Require().NoError(err)
 	s.True(committed)

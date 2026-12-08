@@ -115,6 +115,21 @@ func (s *controllerSuite) TestSystemRefusalIsSessionOnlyAndRestartRestoresEnable
 			s.True(actual.CheckAgain)
 			s.Equal(reason, actual.State)
 			s.Equal(before, rawAssignments(s.T(), c.preferences))
+			present := true
+			c.SetTargetResolver(func(Assignment) OperationResult {
+				if !present {
+					return ResultUnavailable
+				}
+				return ""
+			})
+			present = false
+			actual = c.TargetsChanged()
+			s.Equal(ResultUnavailable, actual.Targets[1].State)
+			present = true
+			actual = c.TargetsChanged()
+			s.Equal(ResultUnavailable, actual.Targets[1].State)
+			s.True(actual.Targets[1].CheckAgain)
+			s.Empty(backend.calls, "source reappearance must not clear refusal suppression")
 			c.Run(context.Background(), UICommand{Action: "startup"})
 			c.Run(context.Background(), UICommand{Action: "refresh"})
 			c.Run(context.Background(), UICommand{Action: "suspend"})

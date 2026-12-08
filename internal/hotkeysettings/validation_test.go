@@ -44,13 +44,17 @@ func (s *controllerSuite) TestCollectionRejectsDuplicateTargetsAndTriggers() {
 	s.Error(validateAssignments([]Assignment{a, b}))
 	b.Enabled = false
 	s.NoError(validateAssignments([]Assignment{a, b}), "disabled preferences do not own an active chord")
+	missing := testAssignment("missing", combo('x'))
+	s.NoError(missing.Validate(), "structurally valid targets remain saved when unavailable")
 	s.Error((Assignment{
-		ID: "runix:command:runix:translate", Action: "command", ProviderID: "runix", ItemID: "missing",
+		ID: "invalid", Action: "command", ProviderID: "Bad provider", ItemID: "item",
 		Preferred: trigger(combo('x')), Enabled: true, Activation: "press",
 	}).Validate())
 	for _, id := range []string{"notes-search", "notes-create", "notes-open-last"} {
 		s.NoError(testAssignment(id, combo('n')).Validate())
 	}
+	s.Equal("runix:command:5:runix:8:settings", testAssignment("settings", combo('p')).ID)
+	s.Equal("runix:command:5:runix:9:translate", testAssignment("translate", combo('p')).ID)
 }
 
 func testAssignment(item string, combination waylandhotkey.Combination) Assignment {

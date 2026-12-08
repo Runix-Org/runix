@@ -10,11 +10,12 @@ import (
 	"fmt"
 	"io"
 
+	"runix/internal/launchable"
 	"runix/internal/preferences"
 	"runix/internal/waylandhotkey"
 )
 
-// Assignment is the saved intent for one toggle or permanent command target.
+// Assignment is the saved intent for one toggle or structural catalog target.
 type Assignment struct {
 	ID         string                 `json:"id"`
 	Action     string                 `json:"action"`
@@ -43,7 +44,7 @@ func (a Assignment) ValidateTarget() error {
 	if a.Action == "toggle" && a.ProviderID == "" && a.ItemID == "" {
 		return nil
 	}
-	if a.Action == "command" && a.ProviderID == "runix" && permanentCommand(a.ItemID) {
+	if a.Action == "command" && (launchable.Identity{ProviderID: a.ProviderID, ItemID: a.ItemID}).Valid() {
 		return nil
 	}
 	return errors.New("unsupported hotkey assignment target")
@@ -65,15 +66,6 @@ func (a Assignment) Validate() error {
 		}
 	}
 	return nil
-}
-
-func permanentCommand(id string) bool {
-	switch id {
-	case "settings", "create-shortcut", "notifications-history", "translate",
-		"notes-search", "notes-create", "notes-open-last":
-		return true
-	}
-	return false
 }
 
 func sameTarget(a, b Assignment) bool {

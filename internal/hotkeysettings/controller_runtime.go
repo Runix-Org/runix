@@ -48,7 +48,7 @@ func (c *Controller) closeBindings() {
 		runtime := c.state(a)
 		state := runtime.state
 		c.retire(a, runtime)
-		if runtime.retry || runtime.revoked || state == ResultPending {
+		if runtime.retry || runtime.revoked || state == ResultPending || state == ResultUnavailable {
 			runtime.state = state
 		}
 	}

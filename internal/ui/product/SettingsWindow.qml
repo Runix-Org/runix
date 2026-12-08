@@ -1287,12 +1287,23 @@ ApplicationWindow {
                         item.aliases = Qt.binding(function() { return owner.aliasInfo.aliases || ({}) })
                         item.targetId = Qt.binding(function() {
                             const route = settings.navigation.current ? settings.navigation.current.route : ({})
-                            return route.anchor && route.anchor.indexOf("command-") === 0 ? route.anchor.substring(8) : "toggle"
+                            if (route.anchor && route.anchor.indexOf("command-") === 0) return route.anchor.substring(8)
+                            if (route.anchor === "hotkey-assignments") {
+                                const target = owner.shortcutInfo.selected_target || {action: "toggle"}
+                                const choice = (owner.shortcutInfo.choices || []).find(value =>
+                                    value.target.action === target.action && value.target.provider_id === target.provider_id
+                                    && value.target.item_id === target.item_id)
+                                return choice ? choice.id : "toggle"
+                            }
+                            return "toggle"
                         })
                         item.requested.connect(owner.shortcutRequest)
                         item.selectionRequested.connect(function(id) {
-                            settings.requestNavigation({action: "route", route: {page: "shortcut",
-                                anchor: id === "toggle" ? "toggle-shortcut" : "command-" + id}})
+                            const choice = (owner.shortcutInfo.choices || []).find(value => value.id === id)
+                            if (!choice) return
+                            const anchor = id === "toggle" ? "toggle-shortcut"
+                                : choice.target.provider_id === "runix" ? "command-" + id : "hotkey-assignments"
+                            owner.requestSettingsRoute("shortcut#" + anchor, choice.target)
                         })
                         Qt.callLater(item.syncTarget)
                         Qt.callLater(settings.restoreView)

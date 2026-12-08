@@ -411,7 +411,9 @@ const hotkeyRoutesDriver = `
             case 1:
                 if (!settings.visible || !panel || panel.targetId !== "translate"
                         || info.selected_target.item_id !== "translate") return
-                if (!info.saved || info.saved.item_id !== "translate" || panel.choices.length !== 8) {
+                if (!info.saved || info.saved.item_id !== "translate" || !panel.choices.some(value =>
+                        value.target.provider_id === "desktop"
+                        && value.target.item_id === "settings-window-fixture.desktop" && value.available)) {
                     fail("wrong assignment projection"); return
                 }
                 captured = settings.contextActions.find(value => value.id === "remove")

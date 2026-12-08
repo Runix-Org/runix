@@ -12,7 +12,8 @@ ScrollView {
     readonly property var choices: info.choices || []
     readonly property var selectedChoice: choices.find(function(choice) {
         const target = info.selected_target || {action: "toggle"}
-        return choice.target.action === target.action && choice.target.item_id === target.item_id
+		return choice.target.action === target.action && choice.target.provider_id === target.provider_id
+			&& choice.target.item_id === target.item_id
     }) || null
     readonly property bool selecting: !!selectedChoice && selectedChoice.id !== targetId
     readonly property var capabilities: info.capabilities || ({})
@@ -22,7 +23,8 @@ ScrollView {
         && (!selectedChoice || selectedChoice.available)
     readonly property var selectedStatus: (info.targets || []).find(function(status) {
         const target = info.selected_target || {action: "toggle"}
-        return status.target.action === target.action && status.target.item_id === target.item_id
+		return status.target.action === target.action && status.target.provider_id === target.provider_id
+			&& status.target.item_id === target.item_id
     }) || null
     readonly property string effectiveLabel: selectedChoice ? selectedChoice.effective_label || "" : ""
     readonly property string systemDescription: selectedChoice ? selectedChoice.description || "" : ""

@@ -22,6 +22,7 @@ type launchAdapter struct {
 	notifications       notifications.Publisher
 	commandGuard        func() bool
 	commandActivated    func(string)
+	itemAdmission       func() bool
 	prepareNavigation   func(context.Context, string) error
 	finishNavigation    func()
 	screenInstance      uint64

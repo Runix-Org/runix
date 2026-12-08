@@ -450,3 +450,31 @@ func (s *LaunchableSuite) TestProviderFieldsDoNotExposeOpaqueIdentity() {
 	_, _, exists := catalog.Lookup((Identity{"shortcut", "opaqueidentity"}).String())
 	s.True(exists, "nonsearchable identity must remain available for activation")
 }
+
+func (s *LaunchableSuite) TestCatalogExecutableTargetRequiresPrimaryAction() {
+	identity := Identity{ProviderID: "apps", ItemID: "editor"}
+	_, ok := (*Catalog)(nil).ExecutableTarget(identity)
+	s.False(ok)
+	catalog := buildCatalog(map[string]*Snapshot{"apps": mustSnapshot(s.T(), 3,
+		Item{ID: "editor", Title: "Editor", PrimaryAction: "launch"},
+		Item{ID: "heading", Title: "Applications"},
+	)}, nil)
+	target, ok := catalog.ExecutableTarget(identity)
+	s.True(ok)
+	s.Equal(Target{Identity: identity, Generation: 3}, target)
+	_, ok = catalog.ExecutableTarget(Identity{ProviderID: "apps", ItemID: "heading"})
+	s.False(ok)
+	_, ok = catalog.ExecutableTarget(Identity{ProviderID: "apps", ItemID: "missing"})
+	s.False(ok)
+	_, ok = catalog.ExecutableTarget(Identity{ProviderID: "Bad provider", ItemID: "editor"})
+	s.False(ok)
+}
+
+func mustSnapshot(t *testing.T, generation uint64, items ...Item) *Snapshot {
+	t.Helper()
+	snapshot, err := NewSnapshot(generation, items, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
+}

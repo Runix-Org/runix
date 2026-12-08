@@ -33,6 +33,9 @@ func validProviderID(id string) bool {
 	return true
 }
 
+// Valid reports whether the identity uses a registered-provider ID and a nonempty item ID.
+func (i Identity) Valid() bool { return validProviderID(i.ProviderID) && i.ItemID != "" }
+
 func ParseIdentity(value string) (Identity, error) {
 	parts := strings.Split(value, ".")
 	if len(parts) != 2 {
@@ -250,6 +253,19 @@ func (c *Catalog) Lookup(id string) (search.Record, Target, bool) {
 	r, ok := c.byID[id]
 	r.Fields = append([]search.Field(nil), r.Fields...)
 	return r, c.targets[id], ok
+}
+
+// ExecutableTarget returns the current target only when the catalog record has a primary action.
+func (c *Catalog) ExecutableTarget(identity Identity) (Target, bool) {
+	if c == nil || !identity.Valid() {
+		return Target{}, false
+	}
+	key := identity.String()
+	record, ok := c.byID[key]
+	if !ok || record.PrimaryAction == "" {
+		return Target{}, false
+	}
+	return c.targets[key], true
 }
 
 type Registry struct {

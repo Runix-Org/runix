@@ -107,14 +107,14 @@ Window {
 	unavailable, err := launchable.NewRegistry()
 	s.Require().NoError(err)
 	defer unavailable.Close()
-	s.False(a.requestCommandHotkey(lifecycle, unavailable, assignment, valid, activate), "missing targets never show")
-	s.False(a.requestCommandHotkey(lifecycle, registry,
+	s.False(a.requestItemHotkey(lifecycle, unavailable, assignment, valid, activate), "missing targets never show")
+	s.False(a.requestItemHotkey(lifecycle, registry,
 		hotkeysettings.Assignment{Action: "command", ProviderID: "desktop", ItemID: "translate"}, valid, activate))
 	current = false
-	s.False(a.requestCommandHotkey(lifecycle, registry, assignment, valid, activate))
+	s.False(a.requestItemHotkey(lifecycle, registry, assignment, valid, activate))
 	current = true
-	s.True(a.requestCommandHotkey(lifecycle, registry, assignment, valid, activate))
-	s.False(a.requestCommandHotkey(lifecycle, registry, assignment, valid, activate), "no queued duplicate open")
+	s.True(a.requestItemHotkey(lifecycle, registry, assignment, valid, activate))
+	s.False(a.requestItemHotkey(lifecycle, registry, assignment, valid, activate), "no queued duplicate open")
 	stage, ticks, cancelledAt := 0, 0, 0
 	var visibility []bool
 	observeVisibility := func(show bool) { visibility = append(visibility, show) }
@@ -140,7 +140,7 @@ Window {
 			default:
 			}
 		case 1:
-			if a.requestCommandHotkey(lifecycle, registry, assignment, valid, activate) {
+			if a.requestItemHotkey(lifecycle, registry, assignment, valid, activate) {
 				stage++
 			}
 		case 2:
@@ -155,7 +155,7 @@ Window {
 			default:
 			}
 		case 3:
-			if a.requestCommandHotkey(lifecycle, registry, assignment, valid, activate) {
+			if a.requestItemHotkey(lifecycle, registry, assignment, valid, activate) {
 				stage++
 			}
 		case 4:
@@ -176,7 +176,7 @@ Window {
 		case 6:
 			if !window.Property("visible").ToBool() {
 				a.controller.VisibilityChanged(false)
-				if a.requestCommandHotkey(lifecycle, registry, assignment, valid, activate) {
+				if a.requestItemHotkey(lifecycle, registry, assignment, valid, activate) {
 					current = false
 					cancelledAt = ticks
 					stage++

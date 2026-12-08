@@ -23,7 +23,7 @@ func (a *shortcutAdapter) dispatchActivation(
 			}
 			activation.ActivateWindow(window, valid)
 		}
-		if launches.requestCommandHotkey(lifecycle, registry, assignment, current, activate) {
+		if launches.requestItemHotkey(lifecycle, registry, assignment, current, activate) {
 			return
 		}
 	case "toggle":
@@ -40,29 +40,34 @@ func (a *shortcutAdapter) dispatchActivation(
 	activation.Cancel()
 }
 
-// requestCommandHotkey reserves the shared lifecycle before showing, then submits
-// the captured catalog target through ordinary acknowledged command activation.
-func (a *launchAdapter) requestCommandHotkey(
+// requestItemHotkey reserves the shared lifecycle before showing, then submits
+// the captured catalog target through ordinary primary-action activation.
+func (a *launchAdapter) requestItemHotkey(
 	lifecycle *launcher.Adapter, registry *launchable.Registry,
 	assignment hotkeysettings.Assignment, current func() bool, activate func(string, func() bool),
 ) bool {
 	if a.stopped || a.value.Busy || assignment.Action != "command" || assignment.ValidateTarget() != nil {
 		return false
 	}
+	if a.itemAdmission != nil && !a.itemAdmission() {
+		return false
+	}
 	id := (launchable.Identity{ProviderID: assignment.ProviderID, ItemID: assignment.ItemID}).String()
-	_, captured, ok := registry.Catalog().Lookup(id)
-	if !ok {
+	captured, ok := registry.Catalog().ExecutableTarget(launchable.Identity{
+		ProviderID: assignment.ProviderID, ItemID: assignment.ItemID,
+	})
+	if !ok || !current() {
 		return false
 	}
 	valid := func() bool {
 		if a.stopped || !current() {
 			return false
 		}
-		_, target, found := registry.Catalog().Lookup(id)
+		target, found := registry.Catalog().ExecutableTarget(captured.Identity)
 		return found && target == captured
 	}
 	return lifecycle.RequestNavigation(valid, func() bool {
-		if a.value.Busy {
+		if a.value.Busy || a.itemAdmission != nil && !a.itemAdmission() {
 			return false
 		}
 		a.controller.SetCatalog(registry.Catalog())

@@ -5,7 +5,7 @@ import (
 	"runix/internal/launchable"
 )
 
-// hotkeyChoice projects the existing supported targets, not a second command catalog.
+// hotkeyChoice projects catalog targets and saved intent without owning eligibility.
 type hotkeyChoice struct {
 	ID             string                         `json:"id"`
 	Identity       string                         `json:"identity"`
@@ -42,7 +42,7 @@ func (a *shortcutAdapter) targetReadiness(target hotkeysettings.Assignment) hotk
 	}
 	catalog := a.catalog()
 	id := launchable.Identity{ProviderID: target.ProviderID, ItemID: target.ItemID}
-	if _, current, found := catalog.Lookup(id.String()); found && current.Identity == id {
+	if _, found := catalog.ExecutableTarget(id); found {
 		return ""
 	}
 	if catalog.Loading() {
@@ -61,28 +61,57 @@ func (a *shortcutAdapter) targetTitle(target hotkeysettings.Assignment) string {
 			return record.Title
 		}
 		if a.catalog().Loading() {
-			return "Loading command: " + target.ItemID
+			return "Loading item: " + target.ItemID
 		}
 	}
-	return "Unavailable command: " + target.ItemID
+	return "Unavailable item: " + target.ItemID
 }
 
 func (a *shortcutAdapter) choices() []hotkeyChoice {
-	choices := make([]hotkeyChoice, 0, 8)
-	for _, id := range [...]string{
-		"toggle", "settings", "create-shortcut", "notifications-history", "translate",
-		"notes-search", "notes-create", "notes-open-last",
-	} {
-		target := hotkeysettings.Assignment{Action: "toggle"}
-		identity := ""
-		if id != "toggle" {
-			target = hotkeysettings.Assignment{Action: "command", ProviderID: "runix", ItemID: id}
-			identity = (launchable.Identity{ProviderID: "runix", ItemID: id}).String()
+	var catalog *launchable.Catalog
+	if a.catalog != nil {
+		catalog = a.catalog()
+	}
+	choices := []hotkeyChoice{{
+		ID: "toggle", Title: "Show or hide runix", Target: hotkeysettings.Assignment{Action: "toggle"},
+		Available: true, Status: "unassigned",
+	}}
+	seen := make(map[launchable.Identity]bool)
+	for _, record := range catalog.Records() {
+		identity := launchable.Identity{ProviderID: record.ProviderID, ItemID: record.DisplayID}
+		if _, eligible := catalog.ExecutableTarget(identity); !eligible {
+			continue
 		}
-		choice := hotkeyChoice{
-			ID: id, Identity: identity, Title: a.targetTitle(target), Target: target,
-			Available: a.targetAvailable(target), Status: "unassigned",
+		target := hotkeysettings.Assignment{
+			Action: "command", ProviderID: identity.ProviderID, ItemID: identity.ItemID,
 		}
+		id := identity.String()
+		if identity.ProviderID == "runix" {
+			id = identity.ItemID
+		}
+		choices = append(choices, hotkeyChoice{
+			ID: id, Identity: identity.String(), Title: record.Title, Target: target,
+			Available: true, Status: "unassigned",
+		})
+		seen[identity] = true
+	}
+	for _, saved := range a.value.Assignments {
+		identity := launchable.Identity{ProviderID: saved.ProviderID, ItemID: saved.ItemID}
+		if saved.Action == "toggle" || seen[identity] {
+			continue
+		}
+		id := identity.String()
+		if identity.ProviderID == "runix" {
+			id = identity.ItemID
+		}
+		choices = append(choices, hotkeyChoice{
+			ID: id, Identity: identity.String(), Title: a.targetTitle(saved), Target: saved,
+			Status: "unassigned",
+		})
+	}
+	for i := range choices {
+		choice := &choices[i]
+		target := choice.Target
 		for _, saved := range a.value.Assignments {
 			if sameHotkeyTarget(saved, target) {
 				choice.Target, choice.SavedLabel, choice.Status = saved, saved.Label(), "inactive"
@@ -107,10 +136,9 @@ func (a *shortcutAdapter) choices() []hotkeyChoice {
 				choice.Status, choice.Error = "pending", ""
 			} else {
 				choice.Status = "unavailable"
-				choice.Error = "This command is unavailable. Its saved shortcut is kept; you can remove it."
+				choice.Error = "This item is unavailable. Its saved shortcut is kept; you can change or remove it."
 			}
 		}
-		choices = append(choices, choice)
 	}
 	return choices
 }

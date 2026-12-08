@@ -22,7 +22,7 @@ type applicationPreviewOperations struct {
 }
 
 func (a *launchAdapter) externalCurrent() bool {
-	return a.externalGuard == nil || a.externalGuard()
+	return (a.commandGuard == nil || a.commandGuard()) && (a.externalGuard == nil || a.externalGuard())
 }
 
 func (a *applicationPreviewAdapter) operationCurrent(sequence, revision uint64) bool {

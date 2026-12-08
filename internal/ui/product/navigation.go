@@ -42,6 +42,19 @@ func isNotesDestination(destination string) bool {
 	return strings.HasPrefix(destination, "notes-") || strings.HasPrefix(destination, "note:")
 }
 
+func (n *navigationAdapter) itemHotkeyAllowed() bool {
+	if n.stopped() {
+		return false
+	}
+	expression := qml.NewQQmlExpression2(n.engine.RootContext(), n.root,
+		`screenEntryAllowed("", true) && !inputComposing`)
+	defer expression.Delete()
+	value := expression.Evaluate()
+	runtime.SetFinalizer(value, nil)
+	defer value.Delete()
+	return !expression.HasError() && value.ToBool()
+}
+
 func (n *navigationAdapter) command(destination string) bool {
 	if n.stopped() {
 		return false

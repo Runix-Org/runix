@@ -149,10 +149,10 @@ ApplicationWindow {
     readonly property var translateInfo: translatePanel.item ? translatePanel.item.info : ({active: false})
     readonly property bool translationPopupActive: !!translatePanel.item && translatePanel.item.popupOpen
     property var pendingScreenRestore: null
-    function screenEntryAllowed(type) {
+    function screenEntryAllowed(type, allowHidden) {
         if (dataEditingPaused && (type === "shortcut-form" || type === "alias-editor"
                 || type.indexOf("notes-") === 0)) return false
-        return window.visible && !onboarding && !confirmationActive && !nativePopupActive
+        return (window.visible || allowHidden === true) && !onboarding && !confirmationActive && !nativePopupActive
             && !translationPopupActive && !notificationFocused && !shortcutInfo.recording
             && !(settingsWindow && settingsWindow.nativePopupActive)
             && !(currentScreen.type === "shortcut-form" && shortcutFormInfo.busy)
@@ -801,7 +801,7 @@ ApplicationWindow {
                 values.push(action("delete-shortcut", "Delete shortcut…", ready && !aliasInfo.pending,
                     launchInfo.busy || shortcutDeletion.busy || aliasInfo.pending, true))
             }
-            if (searchInfo.selected_provider === "runix" && !shortcutInfo.busy && !shortcutInfo.recording) {
+            if (!shortcutInfo.busy && !shortcutInfo.recording) {
                 const choice = (shortcutInfo.choices || []).find(value => value.available
                     && value.identity === searchInfo.selected_id)
                 if (choice) {
@@ -884,9 +884,9 @@ ApplicationWindow {
                     && value.id === capturedChoice.id && value.identity === capturedChoice.identity
                     && JSON.stringify(value.target) === JSON.stringify(capturedChoice.target))
                 if (!choice || shortcutInfo.busy || shortcutInfo.recording
-                        || !searchContext || searchInfo.loading || !searchInfo.activation_enabled
-                        || searchInfo.selected_provider !== "runix") return false
-                return requestSettingsRoute("shortcut#command-" + choice.id, choice.target)
+                        || !searchContext || searchInfo.loading || !searchInfo.activation_enabled) return false
+                const anchor = choice.target.provider_id === "runix" ? "command-" + choice.id : "hotkey-assignments"
+                return requestSettingsRoute("shortcut#" + anchor, choice.target)
             } else return false
         } else if (actionSurface === "alias-editor" && aliasForm.item) {
             if (current.id === "submit-alias") aliasForm.item.submit()
