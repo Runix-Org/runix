@@ -48,7 +48,7 @@ func (v storeFaultValues) Read() (map[string]json.RawMessage, error) {
 func (s *storeSuite) TestSQLRoundTripPreservesIntentAndUsesBareArray() {
 	toggle := Assignment{
 		ID: "runix:toggle", Action: "toggle", Preferred: trigger(combo('p')),
-		Enabled: true, Activation: "press", RetryReason: "cancelled",
+		Enabled: true, Activation: "press",
 	}
 	command := testAssignment("notes-create", combo('n'))
 	command.Enabled = false

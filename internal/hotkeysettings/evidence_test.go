@@ -53,7 +53,6 @@ func (s *controllerSuite) TestChangedEvidenceInvalidatesQueuedActivationAndRejec
 	c.observedStore = false
 	c.refresh()
 	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
-	c.Run(context.Background(), UICommand{Action: "check"})
 	call := <-backend.calls
 	call.reply <- systemReply{results: []BindingResult{{
 		ID: old.ID, Status: ResultRegistered, Effective: old.Preferred, Generation: 7,

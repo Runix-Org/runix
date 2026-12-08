@@ -30,12 +30,25 @@ func (a *shortcutAdapter) targetAvailable(target hotkeysettings.Assignment) bool
 	if target.Action == "toggle" || target.Action == "" {
 		return true
 	}
-	if a.catalog == nil || target.ValidateTarget() != nil {
-		return false
+	return a.targetReadiness(target) == ""
+}
+
+func (a *shortcutAdapter) targetReadiness(target hotkeysettings.Assignment) hotkeysettings.OperationResult {
+	if target.Action == "toggle" || target.Action == "" {
+		return ""
 	}
+	if a.catalog == nil || target.ValidateTarget() != nil {
+		return hotkeysettings.ResultUnavailable
+	}
+	catalog := a.catalog()
 	id := launchable.Identity{ProviderID: target.ProviderID, ItemID: target.ItemID}
-	_, current, found := a.catalog().Lookup(id.String())
-	return found && current.Identity == id
+	if _, current, found := catalog.Lookup(id.String()); found && current.Identity == id {
+		return ""
+	}
+	if catalog.Loading() {
+		return hotkeysettings.ResultPending
+	}
+	return hotkeysettings.ResultUnavailable
 }
 
 func (a *shortcutAdapter) targetTitle(target hotkeysettings.Assignment) string {
@@ -46,6 +59,9 @@ func (a *shortcutAdapter) targetTitle(target hotkeysettings.Assignment) string {
 	if a.catalog != nil {
 		if record, _, found := a.catalog().Lookup(id.String()); found {
 			return record.Title
+		}
+		if a.catalog().Loading() {
+			return "Loading command: " + target.ItemID
 		}
 	}
 	return "Unavailable command: " + target.ItemID
@@ -87,8 +103,12 @@ func (a *shortcutAdapter) choices() []hotkeyChoice {
 			}
 		}
 		if !choice.Available {
-			choice.Status = "unavailable"
-			choice.Error = "This command is unavailable. Its saved shortcut is kept; you can remove it."
+			if a.targetReadiness(target) == hotkeysettings.ResultPending {
+				choice.Status, choice.Error = "pending", ""
+			} else {
+				choice.Status = "unavailable"
+				choice.Error = "This command is unavailable. Its saved shortcut is kept; you can remove it."
+			}
 		}
 		choices = append(choices, choice)
 	}

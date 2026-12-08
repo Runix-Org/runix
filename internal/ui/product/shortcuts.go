@@ -48,6 +48,7 @@ type shortcutAdapter struct {
 	lastError            string
 	commands             chan shortcutCommand
 	done                 chan struct{}
+	catalogUpdates       chan struct{}
 	value                hotkeysettings.UISnapshot
 	autostart            autostart.Snapshot
 	snapshot             string
@@ -84,7 +85,8 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 	a := &shortcutAdapter{
 		model: qt.NewQAbstractListModel2(engine.QObject), filter: qt.NewQObject2(engine.QObject),
 		notifications: publisher, commands: make(chan shortcutCommand, 1), done: make(chan struct{}),
-		held: make(map[uint]bool), hidden: hidden, catalog: catalog, lifetimeContext: ctx,
+		catalogUpdates: make(chan struct{}, 1),
+		held:           make(map[uint]bool), hidden: hidden, catalog: catalog, lifetimeContext: ctx,
 	}
 	a.handle = cgo.NewHandle(a)
 	a.capture = C.runix_capture_new(C.uintptr_t(a.handle))
@@ -195,6 +197,7 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 		defer close(a.done)
 		selection := selectHotkeyBackend(ctx, a.native)
 		controller := hotkeysettings.NewController(selection.backend, settings)
+		controller.SetTargetResolver(a.targetReadiness)
 		controller.SetBackendDiagnostics(
 			selection.name, selection.status, selection.xxAvailable, selection.portalVersion,
 		)
@@ -350,6 +353,11 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 					command.Action = pendingAction
 					pendingAction = ""
 				}
+			case <-a.catalogUpdates:
+				snapshot = controller.TargetsChanged()
+				if pendingAction == "startup" && !snapshot.Pending {
+					command.Action, pendingAction = pendingAction, ""
+				}
 			case request := <-a.commands:
 				command = request.command
 				switch command.Action {
@@ -452,6 +460,9 @@ func (a *shortcutAdapter) submit(command hotkeysettings.UICommand) bool {
 	}
 	if command.Target.ValidateTarget() != nil {
 		return false
+	}
+	if command.Action == "startup" {
+		return a.startExternalDialog(command)
 	}
 	if a.value.Capabilities.Ownership == hotkeysettings.SystemManaged && isHotkeyDialogAction(command.Action) {
 		if !a.value.Available || a.value.RepairRequired || !a.targetAvailable(command.Target) ||

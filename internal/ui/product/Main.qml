@@ -1154,7 +1154,7 @@ ApplicationWindow {
             }
             onInfoChanged: {
                 window.shortcutInfo = info
-                if (window.shortcutStarted && !info.busy) window.shortcutStartupResolved = true
+                if (window.shortcutStarted && (!info.busy || info.pending)) window.shortcutStartupResolved = true
                 window.onboarding = !!info.onboarding
             }
         }

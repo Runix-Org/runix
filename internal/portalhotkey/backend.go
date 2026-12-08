@@ -250,7 +250,7 @@ func prepare(assignments []hotkeysettings.Assignment) (
 			return nil, nil, fmt.Errorf("duplicate shortcut assignment %q", assignment.ID)
 		}
 		seen[assignment.ID] = true
-		if !assignment.Enabled || assignment.RetryReason != "" {
+		if !assignment.Enabled {
 			continue
 		}
 		if assignment.Preferred != nil {

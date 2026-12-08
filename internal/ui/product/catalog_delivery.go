@@ -152,6 +152,10 @@ func (d *catalogDelivery) flushCatalog() {
 	}
 	if d.shortcuts != nil && catalogChanged {
 		d.shortcuts.publish()
+		select {
+		case d.shortcuts.catalogUpdates <- struct{}{}:
+		default:
+		}
 	}
 	if catalogChanged {
 		d.results.RefreshCatalog(iconsChanged)

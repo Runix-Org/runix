@@ -45,7 +45,12 @@ func (c *Controller) retire(a Assignment, runtime *targetRuntime) {
 
 func (c *Controller) closeBindings() {
 	for _, a := range c.assignments {
-		c.retire(a, c.state(a))
+		runtime := c.state(a)
+		state := runtime.state
+		c.retire(a, runtime)
+		if runtime.retry || runtime.revoked || state == ResultPending {
+			runtime.state = state
+		}
 	}
 }
 
@@ -122,7 +127,8 @@ func (c *Controller) begin(ctx context.Context, a Assignment, action string,
 		for _, candidate := range source {
 			runtime := c.state(candidate)
 			authorized := action == "apply" && (sameTarget(candidate, a) || !runtime.revoked)
-			if candidate.Enabled && candidate.RetryReason == "" && (authorized || !runtime.revoked && !runtime.retry) {
+			if candidate.Enabled && c.assignmentState(candidate) == "" &&
+				(authorized || !runtime.revoked && !runtime.retry) {
 				desired = append(desired, candidate)
 			}
 		}
@@ -217,7 +223,7 @@ func (c *Controller) eligible(assignments []Assignment) []Assignment {
 	result := make([]Assignment, 0, len(assignments))
 	for _, a := range assignments {
 		runtime := c.state(a)
-		if a.Enabled && a.RetryReason == "" && !runtime.revoked && !runtime.retry {
+		if a.Enabled && c.assignmentState(a) == "" && !runtime.revoked && !runtime.retry {
 			result = append(result, a)
 		}
 	}
@@ -255,7 +261,7 @@ func (c *Controller) failed(request pendingRequest, err error) {
 	interactive := request.system
 	var operation *OperationError
 	if errors.As(err, &operation) {
-		interactive = operation.Interactive
+		interactive = interactive || operation.Interactive
 	}
 	if interactive && request.action != "configure" &&
 		(result == ResultCancelled || result == ResultDenied || result == ResultRevoked) {
@@ -265,11 +271,7 @@ func (c *Controller) failed(request pendingRequest, err error) {
 	if request.action == "restore" && request.baseError != "" {
 		message = request.baseError + " Could not restore the saved shortcut: " + message
 	}
-	// A failed consent write is more important than the backend advisory.
-	if runtime.gateError != "" {
-		message += " " + runtime.gateError
-	}
-	if result == ResultCancelled && (request.action == "configure" || runtime.gateError == "") {
+	if result == ResultCancelled {
 		return
 	}
 	c.fail(message)
@@ -594,10 +596,13 @@ func (c *Controller) completeSystem(request pendingRequest, completion Completio
 	}
 	// Missing IDs are distinct from registered IDs with no description.
 	for _, a := range c.assignments {
-		if !a.Enabled || a.RetryReason != "" {
+		if !a.Enabled || c.assignmentState(a) != "" {
 			continue
 		}
 		runtime := c.state(a)
+		if runtime.revoked {
+			continue
+		}
 		runtime.state, runtime.lastResult = ResultUnassigned, ResultUnassigned
 		runtime.effective, runtime.description = nil, ""
 		runtime.retry = true
@@ -626,7 +631,7 @@ func (c *Controller) completeSystem(request pendingRequest, completion Completio
 
 func (c *Controller) applySystemResult(result BindingResult, changed bool) {
 	for _, a := range c.assignments {
-		if a.ID != result.ID || !a.Enabled || a.RetryReason != "" {
+		if a.ID != result.ID || !a.Enabled || c.assignmentState(a) != "" {
 			continue
 		}
 		runtime := c.state(a)
@@ -688,24 +693,20 @@ func (c *Controller) gate(a Assignment, reason OperationResult) {
 	runtime.state, runtime.lastResult = reason, reason
 	runtime.revision++
 	c.cancelPending(&a, false)
-	a.RetryReason = string(reason)
-	proposed := c.withAssignment(a)
-	committed, err := c.save(proposed)
-	if !committed || err != nil {
-		if err == nil {
-			err = errors.New("the retry requirement was not saved")
-		}
-		runtime.gateError = "Could not save the shortcut retry requirement: " + err.Error()
-		c.fail(runtime.gateError)
-	} else {
-		runtime.gateError = ""
-	}
 }
 
 func (c *Controller) bindSaved(ctx context.Context, a Assignment) {
 	runtime := c.state(a)
-	if c.closed || c.invalid || runtime.revoked || runtime.retry || a.RetryReason != "" ||
+	if c.closed || c.invalid || runtime.revoked || runtime.retry ||
 		c.suspended || !a.Enabled {
+		return
+	}
+	if state := c.assignmentState(a); state != "" {
+		if c.backend == nil || c.Capabilities().Ownership == 0 {
+			state = ResultUnavailable
+		}
+		runtime.state = state
+		runtime.retry = state != ResultPending
 		return
 	}
 	if c.backend == nil || c.Capabilities().Ownership == 0 {
@@ -733,7 +734,11 @@ func (c *Controller) bindSaved(ctx context.Context, a Assignment) {
 	if runtime.binding != nil {
 		c.retire(a, runtime)
 	}
-	c.begin(ctx, a, "bind", nil, Assignment{}, false)
+	action := "bind"
+	if c.startupContext != nil {
+		action = "startup"
+	}
+	c.begin(ctx, a, action, nil, Assignment{}, false)
 }
 
 func (c *Controller) reconcile(ctx context.Context, action string) {
@@ -830,9 +835,7 @@ func (c *Controller) Observe(ctx context.Context, event Event) UISnapshot {
 				c.snapshot.SessionStatus = event.Code
 				c.recordRecoveryEvent(RecoveryEvent{Code: event.Code, Message: event.Message})
 			}
-			if runtime.gateError == "" {
-				c.fail(runtime.err)
-			}
+			c.fail(runtime.err)
 			break
 		}
 	}
@@ -853,7 +856,7 @@ func (c *Controller) activation(event Event) {
 		return
 	}
 	for _, a := range c.assignments {
-		if a.ID != event.BindingID || !a.Enabled || a.RetryReason != "" {
+		if a.ID != event.BindingID || !a.Enabled {
 			continue
 		}
 		runtime := c.state(a)

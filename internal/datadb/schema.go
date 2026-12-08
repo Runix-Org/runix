@@ -3,6 +3,7 @@ package datadb
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 )
@@ -115,7 +116,7 @@ func initialize(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version != 0 && version != 9 {
+	if version != 0 && version != 9 && version != 10 {
 		return fmt.Errorf("unsupported data schema version %d", version)
 	}
 	if version == 0 {
@@ -139,10 +140,11 @@ func initialize(ctx context.Context, db *sql.DB) error {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version != 0 && version != 9 {
+	if version != 0 && version != 9 && version != 10 {
 		return fmt.Errorf("unsupported data schema version %d", version)
 	}
-	if version == 0 {
+	switch version {
+	case 0:
 		var objects int
 		if err = tx.QueryRowContext(ctx,
 			"SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").Scan(&objects); err != nil {
@@ -167,7 +169,14 @@ func initialize(ctx context.Context, db *sql.DB) error {
 		if err = createNotesSearch(ctx, tx); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=9"); err != nil {
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=10"); err != nil {
+			return err
+		}
+	case 9:
+		if err = migrateHotkeyAssignments(ctx, tx); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=10"); err != nil {
 			return err
 		}
 	}
@@ -194,6 +203,43 @@ func initialize(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func migrateHotkeyAssignments(ctx context.Context, tx *sql.Tx) error {
+	var value string
+	err := tx.QueryRowContext(ctx,
+		"SELECT value FROM settings WHERE key='hotkey_assignments'").Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var assignments []map[string]json.RawMessage
+	if err = json.Unmarshal([]byte(value), &assignments); err != nil || len(assignments) == 0 {
+		return nil
+	}
+	for _, assignment := range assignments {
+		if assignment == nil {
+			return nil
+		}
+	}
+	changed := false
+	for _, assignment := range assignments {
+		if _, ok := assignment["retry_reason"]; ok {
+			delete(assignment, "retry_reason")
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	updated, err := json.Marshal(assignments)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE settings SET value=? WHERE key='hotkey_assignments'", string(updated))
+	return err
 }
 
 func validateTable(ctx context.Context, tx *sql.Tx, name, expected string) error {

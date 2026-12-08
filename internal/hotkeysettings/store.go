@@ -16,14 +16,13 @@ import (
 
 // Assignment is the saved intent for one toggle or permanent command target.
 type Assignment struct {
-	ID          string                 `json:"id"`
-	Action      string                 `json:"action"`
-	ProviderID  string                 `json:"provider_id,omitempty"`
-	ItemID      string                 `json:"item_id,omitempty"`
-	Preferred   *waylandhotkey.Trigger `json:"preferred,omitempty"`
-	Enabled     bool                   `json:"enabled"`
-	Activation  string                 `json:"activation"`
-	RetryReason string                 `json:"retry_reason,omitempty"`
+	ID         string                 `json:"id"`
+	Action     string                 `json:"action"`
+	ProviderID string                 `json:"provider_id,omitempty"`
+	ItemID     string                 `json:"item_id,omitempty"`
+	Preferred  *waylandhotkey.Trigger `json:"preferred,omitempty"`
+	Enabled    bool                   `json:"enabled"`
+	Activation string                 `json:"activation"`
 }
 
 func (a Assignment) BindingID() string {

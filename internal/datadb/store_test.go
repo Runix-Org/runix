@@ -58,7 +58,7 @@ func (s *storeSuite) TestFreshReopenSchemaPragmasAndIntegrity() {
 	check := func() {
 		s.Require().NoError(store.Read(ctx, func(tx *sql.Tx) error {
 			for pragma, expected := range map[string]int{
-				"user_version": 9, "foreign_keys": 1,
+				"user_version": 10, "foreign_keys": 1,
 				"synchronous": 2, "auto_vacuum": 2,
 			} {
 				var got int
@@ -116,6 +116,69 @@ func (s *storeSuite) TestFreshReopenSchemaPragmasAndIntegrity() {
 	store = s.open()
 	check()
 	s.Require().NoError(store.Close(ctx))
+}
+
+func (s *storeSuite) TestSchemaNineMigrationRemovesRetryReasonAndPreservesMalformedAssignments() {
+	ctx := context.Background()
+	store := s.open()
+	s.Require().NoError(store.Close(ctx))
+	db := s.raw(s.target())
+	for key, value := range map[string]string{
+		"hotkey_assignments": `[{"id":"one","action":"toggle","enabled":true,` +
+			`"retry_reason":"cancelled","preferred":{"key":"A"}},` +
+			`{"id":"two","action":"open","enabled":false,"retry_reason":"revoked"}]`,
+		"unrelated": `{"keep":true}`,
+	} {
+		_, err := db.ExecContext(ctx, "INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", key, value)
+		s.Require().NoError(err)
+	}
+	_, err := db.ExecContext(ctx, "PRAGMA user_version=9")
+	s.Require().NoError(err)
+	s.Require().NoError(db.Close())
+
+	migrated := s.open()
+	s.Require().NoError(migrated.Read(ctx, func(tx *sql.Tx) error {
+		var assignments, unrelated string
+		if err := tx.QueryRowContext(ctx,
+			"SELECT value FROM settings WHERE key='hotkey_assignments'").Scan(&assignments); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx,
+			"SELECT value FROM settings WHERE key='unrelated'").Scan(&unrelated); err != nil {
+			return err
+		}
+		s.JSONEq(`[{"id":"one","action":"toggle","enabled":true,"preferred":{"key":"A"}},`+
+			`{"id":"two","action":"open","enabled":false}]`, assignments)
+		s.JSONEq(`{"keep":true}`, unrelated)
+		return nil
+	}))
+	s.Require().NoError(migrated.Close(ctx))
+	reopened := s.open()
+	s.Require().NoError(reopened.Close(ctx))
+}
+
+func (s *storeSuite) TestSchemaNineMigrationLeavesMalformedAssignmentsIntact() {
+	ctx := context.Background()
+	store := s.open()
+	s.Require().NoError(store.Close(ctx))
+	db := s.raw(s.target())
+	malformed := `[{"id":"one","retry_reason":"cancelled"},null]`
+	_, err := db.ExecContext(ctx, "INSERT INTO settings(key,value) VALUES('hotkey_assignments',?)", malformed)
+	s.Require().NoError(err)
+	_, err = db.ExecContext(ctx, "PRAGMA user_version=9")
+	s.Require().NoError(err)
+	s.Require().NoError(db.Close())
+	migrated := s.open()
+	s.Require().NoError(migrated.Read(ctx, func(tx *sql.Tx) error {
+		var got string
+		if err := tx.QueryRowContext(ctx,
+			"SELECT value FROM settings WHERE key='hotkey_assignments'").Scan(&got); err != nil {
+			return err
+		}
+		s.Equal(malformed, got)
+		return nil
+	}))
+	s.Require().NoError(migrated.Close(ctx))
 }
 
 func (s *storeSuite) TestCallbackRollbackSharedWritesCancellationAndCloseAdmission() {

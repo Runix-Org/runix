@@ -59,6 +59,11 @@ func (a *shortcutAdapter) cancelExternalDialog() {
 	if a.operationCancel != nil {
 		a.operationCancel()
 	}
+	// Wake deferred startup discovery without blocking the GUI behind a queued command.
+	select {
+	case a.catalogUpdates <- struct{}{}:
+	default:
+	}
 	if a.dialogCommand != nil || a.stopped {
 		a.finishExternalDialog()
 		a.busy = false

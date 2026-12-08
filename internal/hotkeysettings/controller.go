@@ -208,7 +208,6 @@ type targetRuntime struct {
 	retry           bool
 	restore         bool
 	err             string
-	gateError       string
 	state           OperationResult
 	registration    OperationResult
 	effective       *waylandhotkey.Trigger
@@ -253,6 +252,9 @@ type Controller struct {
 	available       bool
 	suspended       bool
 	loaded          bool
+	startupWaiting  bool
+	startupContext  context.Context
+	targetState     func(Assignment) OperationResult
 	invalid         bool
 	storeToken      string
 	setupDismissed  bool
@@ -300,6 +302,7 @@ func (c *Controller) SetBackend(backend Backend) {
 	}
 	c.cancelPending(nil, false)
 	c.closeBindings()
+	c.startupWaiting, c.startupContext = false, nil
 	c.generation++
 	c.backend = backend
 	c.recoveryAllowed = backend != nil && backend.Capabilities().Ownership == ApplicationManaged
@@ -318,6 +321,12 @@ func (c *Controller) SetDispatcher(dispatch func(Assignment, ActivationContext, 
 	c.dispatch = dispatch
 }
 
+// SetTargetResolver supplies catalog readiness without giving the controller catalog ownership.
+// Return ResultPending during discovery, ResultUnavailable for missing targets, or "" when eligible.
+func (c *Controller) SetTargetResolver(resolve func(Assignment) OperationResult) {
+	c.targetState = resolve
+}
+
 func (c *Controller) Capabilities() Capabilities {
 	if c.backend != nil {
 		return c.backend.Capabilities()
@@ -330,14 +339,7 @@ func (c *Controller) state(target Assignment) *targetRuntime {
 	runtime := c.states[key]
 	if runtime == nil {
 		runtime = &targetRuntime{}
-		if target.RetryReason != "" {
-			runtime.revoked, runtime.retry = true, true
-			runtime.state = OperationResult(target.RetryReason)
-			if runtime.state != ResultDenied && runtime.state != ResultCancelled {
-				runtime.state = ResultRevoked
-			}
-			runtime.lastResult = runtime.state
-		}
+		runtime.state = ResultUnassigned
 		c.states[key] = runtime
 	}
 	return runtime
@@ -407,11 +409,23 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 			break
 		}
 		desired := c.selectedTarget
-		desired.ID, desired.Preferred, desired.Enabled, desired.Activation, desired.RetryReason =
-			desired.BindingID(), nil, true, "press", ""
+		desired.ID, desired.Preferred, desired.Enabled, desired.Activation = desired.BindingID(), nil, true, "press"
 		c.propose(ctx, desired)
 	case "cancel":
 		c.cancelPending(&c.selectedTarget, true)
+		if c.startupWaiting {
+			c.startupWaiting, c.startupContext = false, nil
+			for _, saved := range c.assignments {
+				if saved.Enabled {
+					c.gate(saved, ResultCancelled)
+				}
+			}
+		}
+	case "skip-session":
+		c.cancelPending(&c.selectedTarget, true)
+		if saved, found := c.assignmentFor(c.selectedTarget); found {
+			c.gate(saved, ResultCancelled)
+		}
 	case "remove":
 		c.remove(ctx)
 	case "enable", "disable":
@@ -445,7 +459,7 @@ func (c *Controller) view() UISnapshot {
 	result.Targets = make([]TargetStatus, 0, len(c.assignments))
 	result.Saved, result.SavedLabel, result.CheckAgain = nil, "", false
 	result.Status, result.State, result.LastResult = "unassigned", ResultUnassigned, ""
-	result.Pending = false
+	result.Pending = c.startupWaiting
 	for _, a := range c.assignments {
 		runtime := c.state(a)
 		state, status := runtime.state, "inactive"
@@ -460,6 +474,9 @@ func (c *Controller) view() UISnapshot {
 			status = "active"
 		}
 		progress := OperationResult("")
+		if a.Enabled && runtime.state == ResultPending {
+			progress = ResultPending
+		}
 		for _, request := range c.pending {
 			if request.system || sameTarget(request.a, a) {
 				progress = ResultPending
@@ -506,7 +523,7 @@ func (c *Controller) view() UISnapshot {
 		}
 	}
 	for _, request := range c.pending {
-		if request.system || sameTarget(request.a, c.selectedTarget) {
+		if request.system || request.action == "startup" || sameTarget(request.a, c.selectedTarget) {
 			result.Pending = true
 			break
 		}
@@ -542,19 +559,9 @@ func (c *Controller) startup(ctx context.Context, hidden bool) {
 	if c.invalid {
 		return
 	}
-	if c.Capabilities().Ownership == SystemManaged {
-		for _, a := range c.eligible(c.assignments) {
-			runtime := c.state(a)
-			if a.RetryReason == "" {
-				runtime.retry = true
-				runtime.state, runtime.lastResult = ResultUnassigned, ResultUnassigned
-			}
-		}
-	} else {
-		for _, a := range c.assignments {
-			c.bindSaved(ctx, a)
-		}
-	}
+	c.startupContext = ctx
+	c.startupWaiting = true
+	c.restoreStartup()
 	_, toggleAssigned := c.assignmentFor(Assignment{Action: "toggle"})
 	c.snapshot.Onboarding = !hidden && !toggleAssigned && !c.setupDismissed
 }
@@ -626,7 +633,7 @@ func (c *Controller) triggerOwner(trigger waylandhotkey.Trigger, except Assignme
 
 func assignmentsEqual(a, b Assignment) bool {
 	if a.ID != b.ID || a.Action != b.Action || a.ProviderID != b.ProviderID || a.ItemID != b.ItemID ||
-		a.Enabled != b.Enabled || a.Activation != b.Activation || a.RetryReason != b.RetryReason ||
+		a.Enabled != b.Enabled || a.Activation != b.Activation ||
 		(a.Preferred == nil) != (b.Preferred == nil) {
 		return false
 	}
@@ -664,8 +671,7 @@ func (c *Controller) apply(ctx context.Context) {
 	}
 	trigger := waylandhotkey.Trigger{Kind: waylandhotkey.TriggerKeyboard, Keyboard: *c.snapshot.Candidate}
 	desired := c.selectedTarget
-	desired.ID, desired.Preferred, desired.Enabled, desired.Activation, desired.RetryReason =
-		desired.BindingID(), &trigger, true, "press", ""
+	desired.ID, desired.Preferred, desired.Enabled, desired.Activation = desired.BindingID(), &trigger, true, "press"
 	c.propose(ctx, desired)
 }
 
@@ -787,22 +793,13 @@ func (c *Controller) retry(ctx context.Context) {
 	if !c.unchangedStore() {
 		return
 	}
-	if a.RetryReason != "" {
-		a.RetryReason = ""
-		committed, err := c.save(c.withAssignment(a))
-		if !committed || err != nil {
-			runtime.revoked, runtime.retry = true, true
-			c.fail("Could not save explicit shortcut retry: " + err.Error())
-			return
-		}
-	}
-	runtime.revoked, runtime.retry, runtime.gateError = false, false, ""
+	runtime.revoked, runtime.retry = false, false
 	runtime.revision++
 	if c.Capabilities().Ownership == SystemManaged {
 		for _, candidate := range c.assignments {
 			state := c.state(candidate)
-			if candidate.Enabled && candidate.RetryReason == "" && !state.revoked {
-				state.retry = false
+			if candidate.Enabled && c.assignmentState(candidate) == "" {
+				state.revoked, state.retry = false, false
 			}
 		}
 	}
@@ -914,10 +911,11 @@ func (c *Controller) resume(ctx context.Context) {
 		return
 	}
 	c.suspended = false
+	c.restoreStartup()
 	if !c.Capabilities().RecorderSuspends {
 		for _, a := range c.assignments {
 			runtime := c.state(a)
-			if a.Enabled && a.RetryReason == "" && !runtime.revoked &&
+			if a.Enabled && !runtime.revoked &&
 				(runtime.state == ResultActive || runtime.state == ResultRegistered) {
 				runtime.lease = newActivationLease()
 			}
@@ -926,7 +924,7 @@ func (c *Controller) resume(ctx context.Context) {
 	}
 	for _, a := range c.assignments {
 		runtime := c.state(a)
-		if !runtime.restore || runtime.revoked || runtime.retry || a.RetryReason != "" {
+		if !runtime.restore || runtime.revoked || runtime.retry {
 			continue
 		}
 		runtime.restore = false

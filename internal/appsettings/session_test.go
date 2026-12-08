@@ -45,6 +45,10 @@ func (s *sessionSuite) seedData() {
 			`"enabled":true,"activation":"press","retry_reason":"cancelled"}]`)
 		return nil
 	}))
+	s.Require().NoError(data.Write(ctx, func(tx *sql.Tx) error {
+		_, writeErr := tx.ExecContext(ctx, "PRAGMA user_version=9")
+		return writeErr
+	}))
 	s.Require().NoError(data.Close(ctx))
 }
 
@@ -94,7 +98,7 @@ func (s *sessionSuite) TestStartupLoadsSQLSettingsAndPreservesContent() {
 	settings, err := fresh.Durable.Read()
 	s.Require().NoError(err)
 	s.JSONEq(`[{"id":"runix:toggle","action":"toggle","enabled":true,`+
-		`"activation":"press","retry_reason":"cancelled"}]`, string(settings["hotkey_assignments"]))
+		`"activation":"press"}]`, string(settings["hotkey_assignments"]))
 }
 
 func (s *sessionSuite) TestUnavailableStateRetainsDataAndRecovers() {

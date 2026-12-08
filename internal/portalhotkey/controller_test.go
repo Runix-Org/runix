@@ -44,7 +44,7 @@ type portalControllerSuite struct{ suite.Suite }
 
 func TestPortalControllerSuite(t *testing.T) { suite.Run(t, new(portalControllerSuite)) }
 
-func (s *portalControllerSuite) TestPortalCancellationPersistsIntentAndPreventsStartupPrompt() {
+func (s *portalControllerSuite) TestPortalCancellationPreservesIntentAndRetriesNextProcess() {
 	fixture := newPortalFixture(s.T(), 2)
 	fixture.responseBeforeReturn = true
 	fixture.bindResponseCode = 1
@@ -57,6 +57,9 @@ func (s *portalControllerSuite) TestPortalCancellationPersistsIntentAndPreventsS
 	}
 	assignment.ID = assignment.BindingID()
 	values := portalValues(s.T(), []hotkeysettings.Assignment{assignment})
+	before, err := values.Read()
+	s.Require().NoError(err)
+	oldBytes := append(json.RawMessage(nil), before[hotkeysettings.AssignmentsKey]...)
 	ctx, cancel := context.WithTimeout(s.T().Context(), 3*time.Second)
 	defer cancel()
 	backend, err := New(ctx)
@@ -65,23 +68,16 @@ func (s *portalControllerSuite) TestPortalCancellationPersistsIntentAndPreventsS
 	controller := hotkeysettings.NewController(backend, values)
 	s.T().Cleanup(controller.Close)
 	started := controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: false})
-	s.False(started.Pending)
-	s.Zero(fixture.listCalls.Load())
-	s.Zero(fixture.bindCalls.Load())
-	s.True(started.CheckAgain)
-	snapshot := controller.Run(ctx, hotkeysettings.UICommand{Action: "check", Target: assignment})
-	s.True(snapshot.Pending)
+	s.True(started.Pending)
 	actual := s.complete(ctx, controller)
 	s.False(actual.Pending)
 	s.Equal(hotkeysettings.ResultCancelled, actual.State)
 	s.False(actual.ErrorEvent, "cancellation is not a technical-error notification")
-	savedBytes, err := values.Read()
+	after, err := values.Read()
 	s.Require().NoError(err)
-	var saved []hotkeysettings.Assignment
-	s.Require().NoError(json.Unmarshal(savedBytes[hotkeysettings.AssignmentsKey], &saved))
-	s.Require().Len(saved, 1)
-	s.Equal(assignment.Preferred, saved[0].Preferred)
-	s.Equal(string(hotkeysettings.ResultCancelled), saved[0].RetryReason)
+	s.Equal(oldBytes, after[hotkeysettings.AssignmentsKey], "cancellation must preserve exact saved intent")
+	controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true})
+	s.Equal(int32(1), fixture.bindCalls.Load(), "same-process startup must not reprompt")
 	controller.Close()
 	s.Require().NoError(backend.Close())
 
@@ -90,18 +86,16 @@ func (s *portalControllerSuite) TestPortalCancellationPersistsIntentAndPreventsS
 	s.T().Cleanup(func() { _ = restartedBackend.Close() })
 	restarted := hotkeysettings.NewController(restartedBackend, values)
 	s.T().Cleanup(restarted.Close)
-	actual = restarted.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true})
-	s.False(actual.Pending, "saved cancellation must not start another system dialog")
-	s.Equal(hotkeysettings.ResultCancelled, actual.State)
-	s.True(actual.CheckAgain)
-	afterRestart, err := values.Read()
-	s.Require().NoError(err)
-	s.Equal(savedBytes[hotkeysettings.AssignmentsKey], afterRestart[hotkeysettings.AssignmentsKey])
+	restartSnapshot := restarted.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true})
+	s.True(restartSnapshot.Pending)
+	s.complete(ctx, restarted)
+	s.Equal(int32(2), fixture.bindCalls.Load(), "a fresh process must retry saved intent")
 }
 
-func (s *portalControllerSuite) TestHiddenStartupDoesNotBindPortalAssignments() {
+func (s *portalControllerSuite) TestHiddenStartupReconcilesEnabledSetOnce() {
 	fixture := newPortalFixture(s.T(), 2)
 	assignment := portalAssignment("toggle", "", "")
+	fixture.shortcuts = []shortcut{{ID: assignment.ID}}
 	values := portalValues(s.T(), []hotkeysettings.Assignment{assignment})
 	ctx, cancel := context.WithTimeout(s.T().Context(), 3*time.Second)
 	defer cancel()
@@ -111,12 +105,12 @@ func (s *portalControllerSuite) TestHiddenStartupDoesNotBindPortalAssignments() 
 	controller := hotkeysettings.NewController(backend, values)
 	s.T().Cleanup(controller.Close)
 	snapshot := controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true})
-	s.False(snapshot.Pending)
-	s.Zero(fixture.listCalls.Load())
-	s.Zero(fixture.bindCalls.Load())
-	s.Equal(assignment.Preferred, snapshot.Targets[0].Preferred)
-	s.Equal(hotkeysettings.ResultUnassigned, snapshot.Targets[0].State)
-	s.True(snapshot.Targets[0].CheckAgain)
+	s.True(snapshot.Pending)
+	actual := s.complete(ctx, controller)
+	s.False(actual.Pending)
+	s.Equal(int32(1), fixture.bindCalls.Load(), "hidden startup binds the saved enabled set")
+	s.Equal(assignment.Preferred, actual.Targets[0].Preferred)
+	s.Equal(hotkeysettings.ResultUnconfirmed, actual.Targets[0].State)
 }
 
 func (s *portalControllerSuite) TestRemovingPortalAssignmentDoesNotReconcileSession() {
@@ -130,8 +124,8 @@ func (s *portalControllerSuite) TestRemovingPortalAssignmentDoesNotReconcileSess
 	s.T().Cleanup(func() { _ = backend.Close() })
 	controller := hotkeysettings.NewController(backend, values)
 	s.T().Cleanup(controller.Close)
-	controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true})
-	controller.Run(ctx, hotkeysettings.UICommand{Action: "check", Target: assignment})
+	startup := controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true})
+	s.True(startup.Pending)
 	s.complete(ctx, controller)
 	s.Equal(int32(1), fixture.bindCalls.Load())
 	removed := controller.Run(ctx, hotkeysettings.UICommand{Action: "remove", Target: assignment})
@@ -189,10 +183,7 @@ func (s *portalControllerSuite) TestPrivatePortalDispatchChangesAndDisableUseCom
 	controller := hotkeysettings.NewController(backend, values)
 	s.T().Cleanup(controller.Close)
 	started := controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: false})
-	s.Zero(fixture.listCalls.Load())
-	s.Zero(fixture.bindCalls.Load())
-	s.False(started.Pending)
-	controller.Run(ctx, hotkeysettings.UICommand{Action: "check", Target: toggle})
+	s.True(started.Pending)
 	actual := s.complete(ctx, controller)
 	s.Require().Len(actual.Targets, 2)
 	s.Equal(int32(1), fixture.bindCalls.Load())
@@ -254,8 +245,7 @@ func (s *portalControllerSuite) TestPrivatePortalDispatchChangesAndDisableUseCom
 	s.Require().NoError(json.Unmarshal(saved[hotkeysettings.AssignmentsKey], &assignments))
 	s.Require().Len(assignments, 2)
 	s.False(assignments[0].Enabled)
-	s.Empty(assignments[0].RetryReason, "late revocation must not change disabled intent")
-	s.Equal(string(hotkeysettings.ResultRevoked), assignments[1].RetryReason)
+	// Revocation changes runtime status only; saved assignment intent remains intact.
 }
 
 func (s *portalControllerSuite) TestOpaqueRegistrationCannotApplyOrReplaceSavedIntent() {
@@ -273,7 +263,8 @@ func (s *portalControllerSuite) TestOpaqueRegistrationCannotApplyOrReplaceSavedI
 	controller := hotkeysettings.NewController(backend, values)
 	s.T().Cleanup(controller.Close)
 	startup := controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true})
-	s.False(startup.Pending)
+	s.True(startup.Pending)
+	s.complete(ctx, controller)
 	savedBefore, err := values.Read()
 	s.Require().NoError(err)
 	oldBytes := append(json.RawMessage(nil), savedBefore[hotkeysettings.AssignmentsKey]...)

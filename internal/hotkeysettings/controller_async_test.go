@@ -59,7 +59,6 @@ func (s *controllerSuite) TestSystemPartialResultsPreserveIntentAndRequireActiva
 	c.observedStore = false
 	c.refresh()
 	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
-	c.Run(context.Background(), UICommand{Action: "check"})
 	call := <-backend.calls
 	s.Equal([]Assignment{toggle, command}, call.assignments)
 	effective := trigger(combo('q'))
@@ -97,85 +96,79 @@ func (s *controllerSuite) TestSystemPartialResultsPreserveIntentAndRequireActiva
 	s.Zero(pressed)
 }
 
-func (s *controllerSuite) TestCancelledSystemSetupPersistsGateAcrossRestart() {
-	c, backend := systemController(s.T())
-	assignment := assigned("toggle", "", "", 'p')
-	seedAssignments(s.T(), c, []Assignment{assignment})
-	c.observedStore = false
-	c.refresh()
-	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
-	c.Run(context.Background(), UICommand{Action: "check"})
-	<-backend.calls
-	actual := c.Run(context.Background(), UICommand{Action: "cancel"})
-	completePending(c, actual)
-	saved, _, err := c.store.readAll()
-	s.Require().NoError(err)
-	s.Equal(string(ResultCancelled), saved[0].RetryReason)
-	replacement := &controlledSystem{calls: make(chan systemCall, 8), events: make(chan Event)}
-	restarted := NewController(replacement, c.preferences)
-	s.T().Cleanup(restarted.Close)
-	actual = restarted.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
-	s.False(actual.Pending)
-	s.True(actual.CheckAgain)
-	s.Empty(replacement.calls)
-	restarted.Run(context.Background(), UICommand{Action: "check"})
-	retry := <-replacement.calls
-	s.Len(retry.assignments, 1)
-	retry.reply <- systemReply{results: []BindingResult{{ID: assignment.ID, Status: ResultRegistered, Generation: 2}}}
-	actual = completePending(restarted, restarted.view())
-	s.True(actual.CheckAgain)
-	saved, _, err = restarted.store.readAll()
-	s.Require().NoError(err)
-	s.Empty(saved[0].RetryReason)
-	s.Equal(assignment.Preferred, saved[0].Preferred)
+func (s *controllerSuite) TestSystemRefusalIsSessionOnlyAndRestartRestoresEnabledSet() {
+	for _, reason := range []OperationResult{ResultCancelled, ResultDenied, ResultRevoked} {
+		s.Run(string(reason), func() {
+			c, backend := systemController(s.T())
+			toggle := assigned("toggle", "", "", 'p')
+			command := assigned("command", "runix", "translate", 't')
+			disabled := assigned("command", "runix", "settings", 's')
+			disabled.Enabled = false
+			seedAssignments(s.T(), c, []Assignment{toggle, command, disabled})
+			c.observedStore = false
+			before := rawAssignments(s.T(), c.preferences)
+			c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+			call := <-backend.calls
+			s.Equal([]Assignment{toggle, command}, call.assignments)
+			call.reply <- systemReply{err: &OperationError{Result: reason, Message: "System setup stopped."}}
+			actual := completePending(c, c.view())
+			s.True(actual.CheckAgain)
+			s.Equal(reason, actual.State)
+			s.Equal(before, rawAssignments(s.T(), c.preferences))
+			c.Run(context.Background(), UICommand{Action: "startup"})
+			c.Run(context.Background(), UICommand{Action: "refresh"})
+			c.Run(context.Background(), UICommand{Action: "suspend"})
+			c.Run(context.Background(), UICommand{Action: "resume"})
+			c.Observe(context.Background(), Event{Kind: "available", Available: true})
+			s.Empty(backend.calls)
+			replacement := &controlledSystem{calls: make(chan systemCall, 8), events: make(chan Event)}
+			c.SetBackend(replacement)
+			c.Observe(context.Background(), Event{Kind: "available", Available: true})
+			s.Empty(replacement.calls)
+			restarted := NewController(replacement, c.preferences)
+			s.T().Cleanup(restarted.Close)
+			actual = restarted.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+			s.True(actual.Pending)
+			retry := <-replacement.calls
+			s.Equal([]Assignment{toggle, command}, retry.assignments)
+			retry.reply <- systemReply{results: []BindingResult{
+				{ID: toggle.ID, Status: ResultRegistered, Effective: toggle.Preferred, Generation: 2},
+				{ID: command.ID, Status: ResultDenied, Generation: 2},
+			}}
+			actual = completePending(restarted, restarted.view())
+			s.Equal(ResultActive, actual.Targets[0].State)
+			s.Equal(ResultDenied, actual.Targets[1].State)
+			s.Equal(ResultDisabled, actual.Targets[2].State)
+			s.Equal(before, rawAssignments(s.T(), c.preferences))
+			s.Empty(replacement.calls)
+			// An explicit retry authorizes one new whole-set reconciliation in this process.
+			restarted.Run(context.Background(), UICommand{Action: "check", Target: command})
+			retry = <-replacement.calls
+			s.Equal([]Assignment{toggle, command}, retry.assignments)
+			retry.reply <- systemReply{}
+			completePending(restarted, restarted.view())
+			s.Equal(before, rawAssignments(s.T(), c.preferences))
+		})
+	}
 }
 
-func (s *controllerSuite) TestFailedConsentGateWriteSuppressesAutomaticRetryInProcess() {
-	c, backend := systemController(s.T())
+func (s *controllerSuite) TestSessionSkipDoesNotWriteOrRetryThroughRecorder() {
+	c, backend := newTestController(s.T())
 	assignment := assigned("toggle", "", "", 'p')
 	seedAssignments(s.T(), c, []Assignment{assignment})
 	c.observedStore = false
-	c.refresh()
-	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
-	c.Run(context.Background(), UICommand{Action: "check"})
-	<-backend.calls
+	backend.results = []requestResult{{binding: &testBinding{id: 1, valid: true}}}
+	runComplete(c, context.Background(), UICommand{Action: "startup", Hidden: true})
+	before := rawAssignments(s.T(), c.preferences)
 	c.store.values = updateFault{Values: c.store.values, err: errors.New("disk full")}
-	actual := c.Run(context.Background(), UICommand{Action: "cancel"})
-	completePending(c, actual)
-	s.Contains(actual.Error, "retry requirement")
-	c.Run(context.Background(), UICommand{Action: "refresh"})
+	actual := c.Run(context.Background(), UICommand{Action: "skip-session"})
+	s.Equal(ResultCancelled, actual.State)
+	s.Empty(actual.Error)
 	c.Run(context.Background(), UICommand{Action: "suspend"})
 	actual = c.Run(context.Background(), UICommand{Action: "resume"})
 	s.False(actual.Pending)
-	s.True(actual.CheckAgain)
-	s.Empty(backend.calls)
-	saved, _, err := c.store.readAll()
-	s.Require().NoError(err)
-	s.Empty(saved[0].RetryReason, "failed persistence must not claim a durable gate")
-}
-
-func (s *controllerSuite) TestSystemSetupRevocationPersistsExplicitRetryGate() {
-	c, backend := systemController(s.T())
-	assignment := assigned("toggle", "", "", 'p')
-	seedAssignments(s.T(), c, []Assignment{assignment})
-	c.observedStore = false
-	c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
-	c.Run(context.Background(), UICommand{Action: "check"})
-	call := <-backend.calls
-	call.reply <- systemReply{err: &OperationError{
-		Result: ResultRevoked, Interactive: true, Message: "The system closed the shortcut session.",
-	}}
-	actual := completePending(c, c.view())
-	s.True(actual.CheckAgain)
-	s.Equal(ResultRevoked, actual.State)
-	saved, _, err := c.store.readAll()
-	s.Require().NoError(err)
-	s.Require().Len(saved, 1)
-	s.Equal(string(ResultRevoked), saved[0].RetryReason)
-	restarted := NewController(backend, c.preferences)
-	s.T().Cleanup(restarted.Close)
-	s.False(restarted.Run(context.Background(), UICommand{Action: "startup", Hidden: true}).Pending)
-	s.Empty(backend.calls)
+	s.Len(backend.requests, 1)
+	s.Equal(before, rawAssignments(s.T(), c.preferences))
 }
 
 type (

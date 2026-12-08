@@ -135,12 +135,10 @@ func (s *backendSuite) TestInitialHistoricalListDoesNotRegisterAndBindSubsetWins
 	s.Equal("Ctrl+A", results[0].Description)
 }
 
-func (s *backendSuite) TestDisabledAndGatedPreferencesAreNotBound() {
+func (s *backendSuite) TestDisabledPreferencesAreNotBound() {
 	disabled := portalAssignment("toggle", "", "")
 	disabled.Enabled = false
-	gated := portalAssignment("command", "runix", "settings")
-	gated.RetryReason = string(hotkeysettings.ResultCancelled)
-	results, err := s.backend.Reconcile(context.Background(), []hotkeysettings.Assignment{disabled, gated})
+	results, err := s.backend.Reconcile(context.Background(), []hotkeysettings.Assignment{disabled})
 	s.Require().NoError(err)
 	s.Empty(results)
 	s.Empty(s.conn.attempts)
