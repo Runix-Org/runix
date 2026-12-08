@@ -68,7 +68,9 @@ func (s *controllerSuite) TestSystemPartialResultsPreserveIntentAndRequireActiva
 		{ID: command.ID, Status: ResultActive, Effective: effective, Description: "System shortcut", Generation: 1},
 	}}
 	actual := completePending(c, c.view())
-	s.Equal(ResultRegistered, actual.Targets[0].State)
+	s.Equal(ResultUnconfirmed, actual.Targets[0].State)
+	s.Equal(ResultRegistered, actual.Targets[0].Registration)
+	s.Equal(ResultMismatch, actual.Targets[1].State)
 	s.Nil(actual.Targets[0].Effective)
 	s.Equal(effective, actual.Targets[1].Effective)
 	saved, _, err := c.store.readAll()
@@ -86,13 +88,13 @@ func (s *controllerSuite) TestSystemPartialResultsPreserveIntentAndRequireActiva
 	event.Generation = 1
 	c.Observe(context.Background(), event)
 	c.Observe(context.Background(), event)
-	s.Equal(1, pressed)
-	s.Equal(ResultActive, c.state(toggle).state)
+	s.Zero(pressed)
+	s.Equal(ResultUnconfirmed, c.state(toggle).state)
 	event.Phase = "released"
 	c.Observe(context.Background(), event)
 	event.Phase = "pressed"
 	c.Observe(context.Background(), event)
-	s.Equal(2, pressed)
+	s.Zero(pressed)
 }
 
 func (s *controllerSuite) TestCancelledSystemSetupPersistsGateAcrossRestart() {
@@ -121,7 +123,7 @@ func (s *controllerSuite) TestCancelledSystemSetupPersistsGateAcrossRestart() {
 	s.Len(retry.assignments, 1)
 	retry.reply <- systemReply{results: []BindingResult{{ID: assignment.ID, Status: ResultRegistered, Generation: 2}}}
 	actual = completePending(restarted, restarted.view())
-	s.False(actual.CheckAgain)
+	s.True(actual.CheckAgain)
 	saved, _, err = restarted.store.readAll()
 	s.Require().NoError(err)
 	s.Empty(saved[0].RetryReason)

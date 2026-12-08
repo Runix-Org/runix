@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"runix/internal/hotkeysettings"
 	"runix/internal/waylandhotkey"
 
 	qt "github.com/mappu/miqt/qt6"
@@ -13,6 +14,44 @@ import (
 type recorderSuite struct{ suite.Suite }
 
 func TestRecorderSuite(t *testing.T) { suite.Run(t, new(recorderSuite)) }
+
+func (s *recorderSuite) TestChoicesExposeEffectiveLabelOnlyForConfirmedChosenTrigger() {
+	target := hotkeysettings.Assignment{Action: "toggle", Enabled: true}
+	chosen := waylandhotkey.Trigger{
+		Kind:     waylandhotkey.TriggerKeyboard,
+		Keyboard: waylandhotkey.Combination{Keysym: 'P', Modifiers: waylandhotkey.Super},
+	}
+	effective := waylandhotkey.Trigger{
+		Kind:     waylandhotkey.TriggerKeyboard,
+		Keyboard: waylandhotkey.Combination{Keysym: 'p', Modifiers: waylandhotkey.Super},
+	}
+	adapter := &shortcutAdapter{value: hotkeysettings.UISnapshot{
+		Assignments: []hotkeysettings.Assignment{target},
+		Targets: []hotkeysettings.TargetStatus{{
+			Target: target, State: hotkeysettings.ResultActive,
+			Preferred: &chosen, Effective: &effective,
+		}},
+	}}
+	choice := adapter.choices()[0]
+	s.Equal(effective.Label(), choice.EffectiveLabel)
+
+	adapter.value.Targets[0].State = hotkeysettings.ResultMismatch
+	choice = adapter.choices()[0]
+	s.Empty(choice.EffectiveLabel)
+	s.Equal(hotkeysettings.ResultMismatch, choice.State)
+
+	adapter.value.Targets[0].State = hotkeysettings.ResultUnconfirmed
+	choice = adapter.choices()[0]
+	s.Empty(choice.EffectiveLabel)
+	s.Equal(hotkeysettings.ResultUnconfirmed, choice.State)
+
+	adapter.value.Targets[0].State = hotkeysettings.ResultActive
+	adapter.value.Targets[0].Effective = &waylandhotkey.Trigger{
+		Kind:     waylandhotkey.TriggerKeyboard,
+		Keyboard: waylandhotkey.Combination{Keysym: 'q', Modifiers: waylandhotkey.Super},
+	}
+	s.Empty(adapter.choices()[0].EffectiveLabel)
+}
 
 func (s *recorderSuite) TestNativeUnshiftedSymbolIsPreserved() {
 	modifiers := qt.ControlModifier | qt.AltModifier | qt.ShiftModifier | qt.MetaModifier

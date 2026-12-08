@@ -26,7 +26,7 @@ ScrollView {
     }) || null
     readonly property string effectiveLabel: selectedChoice ? selectedChoice.effective_label || "" : ""
     readonly property string systemDescription: selectedChoice ? selectedChoice.description || "" : ""
-    readonly property string registrationState: selectedStatus ? selectedStatus.state : info.state || "unassigned"
+    readonly property string registrationState: selectedStatus ? selectedStatus.registration : info.state || "unassigned"
     readonly property var contextActions: {
         const values = [{id: "record", label: systemManaged ? "Record preference" : info.saved ? "Change shortcut" : "Assign shortcut",
             enabled: canRegister && !!capabilities.Keyboard}]
@@ -80,6 +80,8 @@ ScrollView {
         return ({active: "Active", registered: "Registered; the system did not report the combination",
             pending: "Waiting for the system", unassigned: "Not assigned", disabled: "Disabled",
             conflict: "Shortcut conflict", denied: "Permission denied", revoked: "Permission removed",
+            mismatch: "The system selected a different shortcut",
+            unconfirmed: "The system did not confirm the chosen shortcut",
             unsupported: "Not supported", unavailable: "Unavailable", error: "Could not register",
             cancelled: "Cancelled; retry when ready"})[value] || "Not confirmed"
     }
@@ -92,7 +94,7 @@ ScrollView {
         if (!assignmentControl || !assignmentControl.item) return
         const labels = choices.map(function(choice) {
             const alias = aliases[choice.identity] || ""
-            const effective = choice.effective_label || choice.description
+            const effective = (choice.state === "active" ? choice.effective_label : "") || choice.description
                 || (choice.assigned ? "Saved; not confirmed" : "Not assigned")
             return {id: choice.id, label: choice.title + " — " + effective,
                 search: choice.title + " " + alias + " " + (choice.saved_label || "") + " " + effective}
@@ -198,7 +200,7 @@ ScrollView {
                 Layout.fillWidth: true
                 text: root.info.pending ? "Waiting for the system…"
                     : root.info.suspended ? "Own shortcuts are paused while recording."
-                    : root.savedStatus(root.registrationState)
+                    : root.savedStatus(root.selectedStatus ? root.selectedStatus.state : root.registrationState)
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
             }

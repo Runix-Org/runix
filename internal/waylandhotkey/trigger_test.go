@@ -11,6 +11,33 @@ type triggerSuite struct{ suite.Suite }
 
 func TestTriggerSuite(t *testing.T) { suite.Run(t, new(triggerSuite)) }
 
+func (s *triggerSuite) TestNormalizedCanonicalizesKeysymAndEqualIgnoresLabels() {
+	upper := Trigger{Kind: TriggerKeyboard, Keyboard: Combination{Keysym: 'P', Modifiers: Ctrl}}
+	lower := Trigger{Kind: TriggerKeyboard, Keyboard: Combination{Keysym: 'p', Modifiers: Ctrl}}
+	normalized, err := upper.Normalized()
+	s.Require().NoError(err)
+	s.Equal(uint32('p'), normalized.Keyboard.Keysym)
+	s.True(upper.Equal(lower))
+	s.False(upper.Equal(Trigger{Kind: TriggerKeyboard, Keyboard: Combination{Keysym: 'p'}}))
+	s.False(upper.Equal(Trigger{Kind: TriggerKeyboard, Keyboard: Combination{Keysym: 'q', Modifiers: Ctrl}}))
+	s.False(upper.Equal(Trigger{Kind: TriggerButton, Button: 1}))
+}
+
+func (s *triggerSuite) TestNormalizedRejectsInvalidWireShapes() {
+	for _, trigger := range []Trigger{
+		{},
+		{Kind: TriggerKeyboard, Keyboard: Combination{Keysym: 'a'}, Button: 1},
+		{Kind: TriggerKeyboard, Keyboard: Combination{}},
+		{Kind: TriggerKeyboard, Keyboard: Combination{Keysym: 'a', Modifiers: modifierMask + 1}},
+		{Kind: TriggerButton},
+	} {
+		normalized, err := trigger.Normalized()
+		s.Error(err)
+		s.Equal(Trigger{}, normalized)
+		s.False(trigger.Equal(trigger))
+	}
+}
+
 func (s *triggerSuite) TestXDGAcceleratorsUseCanonicalXKBNames() {
 	cases := []struct {
 		trigger Trigger

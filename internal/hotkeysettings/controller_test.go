@@ -326,7 +326,7 @@ func (s *controllerSuite) TestAtomicRebindCommittedDurabilityFailureKeepsNewTrig
 	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
 	c.store.values = updateFault{Values: c.store.values, err: errors.New("directory sync failed"), after: true}
 	result := saveCandidate(c, context.Background(), 'q')
-	s.True(result.Completed)
+	s.False(result.Completed)
 	s.Equal(uint32('q'), result.Saved.Preferred.Keyboard.Keysym)
 	s.Equal(uint32('q'), c.state(Assignment{Action: "toggle"}).effective.Keyboard.Keysym)
 	s.Contains(result.Error, "saved, but durability")
@@ -485,7 +485,7 @@ func (s *controllerSuite) TestCommittedDurabilityFailureKeepsNewBinding() {
 	s.Require().True(saveCandidate(c, context.Background(), 'p').Completed)
 	c.store.values = updateFault{Values: c.store.values, err: errors.New("directory sync failed"), after: true}
 	actual := saveCandidate(c, context.Background(), 'q')
-	s.True(actual.Completed)
+	s.False(actual.Completed)
 	s.Same(replacement, c.state(Assignment{Action: "toggle"}).binding)
 	s.Equal(uint32('q'), actual.Saved.Preferred.Keyboard.Keysym)
 	s.Contains(actual.Error, "saved, but durability")

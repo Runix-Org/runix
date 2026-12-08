@@ -44,6 +44,8 @@ const (
 	ResultUnavailable OperationResult = "unavailable"
 	ResultError       OperationResult = "error"
 	ResultCancelled   OperationResult = "cancelled"
+	ResultMismatch    OperationResult = "mismatch"
+	ResultUnconfirmed OperationResult = "unconfirmed"
 )
 
 type OperationError struct {
@@ -87,6 +89,7 @@ type Completion struct {
 type TargetStatus struct {
 	Target        Assignment             `json:"target"`
 	Status        string                 `json:"status"`
+	Registration  OperationResult        `json:"registration"`
 	State         OperationResult        `json:"state"`
 	Preferred     *waylandhotkey.Trigger `json:"preferred,omitempty"`
 	Effective     *waylandhotkey.Trigger `json:"effective,omitempty"`
@@ -207,6 +210,7 @@ type targetRuntime struct {
 	err             string
 	gateError       string
 	state           OperationResult
+	registration    OperationResult
 	effective       *waylandhotkey.Trigger
 	description     string
 	lastResult      OperationResult
@@ -450,7 +454,7 @@ func (c *Controller) view() UISnapshot {
 		}
 		if !a.Enabled {
 			state = ResultDisabled
-		} else if runtime.binding != nil && runtime.binding.Valid() {
+		} else if runtime.binding != nil && runtime.binding.Valid() && runtime.state == ResultActive {
 			status, state = "active", ResultActive
 		} else if runtime.lease != nil && runtime.lease.valid.Load() && state == ResultActive {
 			status = "active"
@@ -470,7 +474,8 @@ func (c *Controller) view() UISnapshot {
 		}
 		target := TargetStatus{
 			Target: a, Status: status, State: state,
-			Preferred: a.Preferred, Effective: runtime.effective, Description: runtime.description,
+			Registration: runtime.registration,
+			Preferred:    a.Preferred, Effective: runtime.effective, Description: runtime.description,
 			Progress: progress, LastResult: runtime.lastResult, ConflictOwner: runtime.conflictOwner,
 			Error: runtime.err, CheckAgain: a.Enabled && runtime.retry && !c.suspended,
 		}
@@ -488,7 +493,8 @@ func (c *Controller) view() UISnapshot {
 			result.ActiveCount++
 		}
 		if target.Error != "" || target.State == ResultError || target.State == ResultUnavailable ||
-			target.State == ResultDenied || target.State == ResultRevoked {
+			target.State == ResultDenied || target.State == ResultRevoked || target.State == ResultMismatch ||
+			target.State == ResultUnconfirmed {
 			result.ErrorCount++
 		}
 	}
@@ -611,7 +617,7 @@ func (c *Controller) record(combination waylandhotkey.Combination) {
 func (c *Controller) triggerOwner(trigger waylandhotkey.Trigger, except Assignment) (Assignment, bool) {
 	for _, assignment := range c.assignments {
 		if assignment.Enabled && !sameTarget(assignment, except) &&
-			assignment.Preferred != nil && *assignment.Preferred == trigger {
+			assignment.Preferred != nil && assignment.Preferred.Equal(trigger) {
 			return assignment, true
 		}
 	}

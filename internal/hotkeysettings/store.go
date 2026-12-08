@@ -98,7 +98,7 @@ func validateAssignments(assignments []Assignment) error {
 				return errors.New("duplicate hotkey target")
 			}
 			if a.Enabled && previous.Enabled && a.Preferred != nil && previous.Preferred != nil &&
-				*a.Preferred == *previous.Preferred {
+				a.Preferred.Equal(*previous.Preferred) {
 				return errors.New("duplicate hotkey trigger")
 			}
 		}

@@ -40,6 +40,7 @@ func (c *Controller) retire(a Assignment, runtime *targetRuntime) {
 	}
 	runtime.effective, runtime.description = nil, ""
 	runtime.state = ResultUnassigned
+	runtime.registration = ResultUnassigned
 }
 
 func (c *Controller) closeBindings() {
@@ -243,7 +244,7 @@ func (c *Controller) failed(request pendingRequest, err error) {
 	runtime := c.state(request.a)
 	runtime.lastResult, runtime.err = result, err.Error()
 	active := runtime.binding != nil && runtime.binding.Valid() || runtime.lease != nil && runtime.lease.valid.Load()
-	if !active {
+	if !active && runtime.registration != ResultRegistered && runtime.registration != ResultActive {
 		runtime.state = result
 	}
 	if request.action == "apply" {
@@ -293,6 +294,7 @@ func (c *Controller) completeReconfigured(request pendingRequest, completion Com
 			c.terminate(request.a, runtime)
 			runtime.effective = nil
 			runtime.state, runtime.lastResult = ResultError, ResultError
+			runtime.err = message
 		}
 		c.fail(message + " The saved assignment remains unchanged until the binding is restored.")
 		if request.found && request.old.Preferred != nil && binding.Valid() {
@@ -335,6 +337,13 @@ func (c *Controller) completeReconfigured(request pendingRequest, completion Com
 		c.fail("The shortcut binding was lost while changing its trigger.")
 		return c.view()
 	}
+	if completion.Effective != nil {
+		if evidenceErr := registrationError(request.a.Preferred, completion.Effective); evidenceErr != nil {
+			c.failed(request, evidenceErr)
+			compensate(evidenceErr.Error())
+			return c.view()
+		}
+	}
 	if stale || request.ctx.Err() != nil || c.suspended || !c.unchangedStore() {
 		compensate("The shortcut changed, but its saved assignment is no longer current.")
 		return c.view()
@@ -362,14 +371,17 @@ func (c *Controller) completeReconfigured(request pendingRequest, completion Com
 	}
 	runtime.effective = request.a.Preferred
 	runtime.state, runtime.lastResult, runtime.err = ResultActive, ResultActive, ""
+	runtime.registration = ResultActive
 	runtime.lease = newActivationLease()
 	if !c.suspended {
 		binding.Activate()
 	}
-	c.snapshot.Completed, c.snapshot.CandidateStatus = true, "active"
+	c.snapshot.Completed, c.snapshot.CandidateStatus = err == nil, "active"
 	c.snapshot.Onboarding, c.snapshot.CanSave = false, false
 	if err != nil {
 		c.fail("Shortcut was saved, but durability could not be confirmed: " + err.Error())
+		runtime.lastResult, runtime.err = ResultError, c.snapshot.Error
+		c.snapshot.CandidateStatus, c.snapshot.CandidateError = string(ResultError), c.snapshot.Error
 	}
 	return c.view()
 }
@@ -386,6 +398,7 @@ func (c *Controller) completeCompensation(request pendingRequest, completion Com
 			runtime.binding = nil
 			runtime.effective, runtime.description, runtime.lease = nil, "", nil
 			runtime.retry, runtime.state, runtime.lastResult = true, ResultError, ResultError
+			runtime.registration = ResultUnassigned
 			runtime.err = "The saved shortcut could not be restored; the active binding was disabled."
 		}
 		reason := "the binding was not restored"
@@ -407,7 +420,7 @@ func (c *Controller) completeCompensation(request pendingRequest, completion Com
 	if runtime.effective == nil {
 		runtime.effective = request.old.Preferred
 	}
-	runtime.state, runtime.lastResult, runtime.err = ResultActive, ResultActive, ""
+	runtime.state, runtime.registration = ResultActive, ResultActive
 	runtime.lease = newActivationLease()
 	binding.Activate()
 	c.fail("The saved shortcut was not changed. The previous trigger was restored.")
@@ -466,6 +479,16 @@ func (c *Controller) Complete(completion Completion) UISnapshot {
 		c.failed(request, errors.New("the backend did not confirm an active shortcut"))
 		return c.view()
 	}
+	effective := completion.Effective
+	if effective == nil {
+		// Application backends confirm the requested trigger with their bound acknowledgement.
+		effective = request.a.Preferred
+	}
+	if evidenceErr := registrationError(request.a.Preferred, effective); evidenceErr != nil {
+		binding.Close()
+		c.failed(request, evidenceErr)
+		return c.view()
+	}
 	if !c.unchangedStore() {
 		binding.Close()
 		return c.view()
@@ -483,6 +506,8 @@ func (c *Controller) Complete(completion Completion) UISnapshot {
 			if !committed {
 				binding.Close()
 				c.fail("Could not save shortcut: " + err.Error())
+				c.state(request.a).lastResult = ResultError
+				c.state(request.a).err = c.snapshot.Error
 				return c.view()
 			}
 			if err != nil {
@@ -495,12 +520,14 @@ func (c *Controller) Complete(completion Completion) UISnapshot {
 		}
 	}
 	runtime := c.state(request.a)
+	previousResult, previousError := runtime.lastResult, runtime.err
 	c.retire(request.a, runtime)
 	runtime.binding, runtime.err, runtime.retry, runtime.revoked = binding, "", false, false
 	runtime.state, runtime.lastResult = ResultActive, ResultActive
-	runtime.effective, runtime.description = request.a.Preferred, completion.Description
-	if completion.Effective != nil {
-		runtime.effective = completion.Effective
+	runtime.registration = ResultActive
+	runtime.effective, runtime.description = effective, completion.Description
+	if request.action == "restore" && previousError != "" {
+		runtime.lastResult, runtime.err = previousResult, previousError
 	}
 	runtime.restore = c.suspended
 	c.available = true
@@ -516,8 +543,12 @@ func (c *Controller) Complete(completion Completion) UISnapshot {
 		binding.Activate()
 	}
 	if request.action == "apply" {
-		c.snapshot.Completed, c.snapshot.CandidateStatus = true, "active"
+		c.snapshot.Completed, c.snapshot.CandidateStatus = c.snapshot.Error == "", "active"
 		c.snapshot.Onboarding, c.snapshot.CanSave = false, false
+		if c.snapshot.Error != "" {
+			runtime.lastResult, runtime.err = ResultError, c.snapshot.Error
+			c.snapshot.CandidateStatus, c.snapshot.CandidateError = string(ResultError), c.snapshot.Error
+		}
 	}
 	return c.view()
 }
@@ -531,20 +562,35 @@ func (c *Controller) completeSystem(request pendingRequest, completion Completio
 	if !c.unchangedStore() {
 		return
 	}
+	var operationErr error
+	savedChanged := false
 	if request.action == "apply" {
-		committed, err := c.save(request.proposed)
-		if !committed {
-			c.fail("Could not save shortcut: " + err.Error())
-			return
+		chosen := BindingResult{Status: ResultUnassigned}
+		for _, result := range completion.Results {
+			if result.ID == request.a.ID {
+				chosen = result
+				break
+			}
 		}
-		if err != nil {
-			c.fail("Shortcut was saved, but durability could not be confirmed: " + err.Error())
+		operationErr = systemRegistrationError(request.a, chosen)
+		if operationErr == nil {
+			committed, saveErr := c.save(request.proposed)
+			savedChanged = committed
+			if saveErr != nil {
+				operationErr = saveErr
+			}
+			if !committed && operationErr == nil {
+				operationErr = errors.New("the shortcut assignment was not saved")
+			}
+			if c.invalid {
+				c.failed(request, operationErr)
+				return
+			}
+			if committed {
+				runtime := c.state(request.a)
+				runtime.revoked, runtime.retry = false, false
+			}
 		}
-		if c.invalid {
-			return
-		}
-		runtime := c.state(request.a)
-		runtime.revoked, runtime.retry = false, false
 	}
 	// Missing IDs are distinct from registered IDs with no description.
 	for _, a := range c.assignments {
@@ -566,7 +612,15 @@ func (c *Controller) completeSystem(request pendingRequest, completion Completio
 		}
 	}
 	c.available = true
-	c.snapshot.Completed = request.action == "apply"
+	c.snapshot.Completed = request.action == "apply" && operationErr == nil
+	if operationErr != nil {
+		c.failed(request, operationErr)
+		if request.found && !savedChanged {
+			c.fail(c.snapshot.Error + " The saved assignment was retained. " +
+				"System session replacement may interrupt its registration; retry it explicitly.")
+		}
+		return
+	}
 	c.snapshot.Onboarding, c.snapshot.CanSave = false, false
 }
 
@@ -584,17 +638,26 @@ func (c *Controller) applySystemResult(result BindingResult, changed bool) {
 		if state == "" {
 			state = ResultRegistered
 		}
-		runtime.state, runtime.lastResult = state, state
+		runtime.registration = state
 		runtime.effective, runtime.description, runtime.eventGeneration =
 			result.Effective, result.Description, result.Generation
-		runtime.retry = state != ResultActive && state != ResultRegistered
+		if state == ResultRegistered || state == ResultActive {
+			if evidenceErr := systemRegistrationError(a, result); evidenceErr != nil {
+				state = resultFor(evidenceErr)
+				result.Error = evidenceErr
+			} else {
+				state = ResultActive
+			}
+		}
+		runtime.state, runtime.lastResult = state, state
+		runtime.retry = state != ResultActive
 		runtime.err = ""
 		runtime.conflictOwner = result.ConflictOwner
 		if result.Error != nil {
 			runtime.err = result.Error.Error()
 			runtime.lastResult = resultFor(result.Error)
 		}
-		if state == ResultRegistered || state == ResultActive {
+		if state == ResultActive && result.Error == nil {
 			runtime.lease = newActivationLease()
 		}
 		return
@@ -754,7 +817,8 @@ func (c *Controller) Observe(ctx context.Context, event Event) UISnapshot {
 			}
 			runtime := c.state(a)
 			if c.Capabilities().Ownership == SystemManaged {
-				if event.Generation == 0 || event.Generation != runtime.eventGeneration || runtime.lease == nil {
+				if event.Generation == 0 || event.Generation != runtime.eventGeneration ||
+					(runtime.registration != ResultRegistered && runtime.registration != ResultActive) {
 					break
 				}
 			} else if event.Binding == nil || runtime.binding != event.Binding {
@@ -794,7 +858,7 @@ func (c *Controller) activation(event Event) {
 		}
 		runtime := c.state(a)
 		lease := runtime.lease
-		if runtime.revoked || lease == nil || !lease.valid.Load() {
+		if runtime.revoked || runtime.state != ResultActive || lease == nil || !lease.valid.Load() {
 			return
 		}
 		binding := runtime.binding

@@ -79,7 +79,8 @@ func (a *shortcutAdapter) choices() []hotkeyChoice {
 				choice.Status, choice.Error = status.Status, status.Error
 				choice.CheckAgain = status.CheckAgain && choice.Available
 				choice.State, choice.Description = status.State, status.Description
-				if status.Effective != nil {
+				if status.State == hotkeysettings.ResultActive && status.Preferred != nil &&
+					status.Effective != nil && status.Preferred.Equal(*status.Effective) {
 					choice.EffectiveLabel = status.Effective.Label()
 				}
 				break

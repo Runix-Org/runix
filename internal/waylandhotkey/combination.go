@@ -71,6 +71,31 @@ func (t Trigger) ValidateWire() error {
 	}
 }
 
+// Normalized validates the trigger wire shape and canonicalizes keyboard keysyms.
+func (t Trigger) Normalized() (Trigger, error) {
+	if err := t.ValidateWire(); err != nil {
+		return Trigger{}, err
+	}
+	if t.Kind == TriggerKeyboard {
+		t.Keyboard.Keysym = uint32(C.xkb_keysym_to_lower(C.uint(t.Keyboard.Keysym)))
+	}
+	return t, nil
+}
+
+// Equal reports whether two valid triggers identify the same combination.
+func (t Trigger) Equal(other Trigger) bool {
+	normalized, err := t.Normalized()
+	if err != nil {
+		return false
+	}
+	otherNormalized, err := other.Normalized()
+	if err != nil {
+		return false
+	}
+	return normalized.Kind == otherNormalized.Kind && normalized.Keyboard == otherNormalized.Keyboard &&
+		normalized.Button == otherNormalized.Button
+}
+
 // Validate checks whether the product supports the trigger.
 func (t Trigger) Validate() error {
 	switch t.Kind {

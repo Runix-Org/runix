@@ -30,12 +30,15 @@ ApplicationWindow {
                     capabilities: {Ownership: 2, Keyboard: true, ExternalConfigure: false},
                     saved: {action: "toggle", enabled: true}, saved_label: "Super + P",
                     choices: [{id: "toggle", target: target, available: true, assigned: true,
-                        title: "Show or hide runix", saved_label: "Super + P", description: "Desktop choice"}],
-                    targets: [{target: target, state: "registered", description: "Desktop choice"}]}
+                        title: "Show or hide runix", saved_label: "Super + P", description: "Desktop choice",
+                        state: "unconfirmed"}],
+                    targets: [{target: target, state: "unconfirmed", registration: "registered",
+                        description: "Desktop choice"}]}
                 break
             case 1:
                 if (page.effectiveLabel || page.systemDescription !== "Desktop choice"
-                        || page.registrationState !== "registered" || !action("assign").enabled
+                        || page.registrationState !== "registered" || page.selectedStatus.state !== "unconfirmed"
+                        || !action("assign").enabled
                         || action("configure") || !page.recorder.systemManaged) {
                     finish("preference was treated as effective or v1 operations are wrong"); return
                 }

@@ -196,35 +196,28 @@ func (s *portalControllerSuite) TestPrivatePortalDispatchChangesAndDisableUseCom
 	actual := s.complete(ctx, controller)
 	s.Require().Len(actual.Targets, 2)
 	s.Equal(int32(1), fixture.bindCalls.Load())
-	s.Equal(hotkeysettings.ResultRegistered, actual.Targets[0].State)
+	s.Equal(hotkeysettings.ResultUnconfirmed, actual.Targets[0].State)
+	s.Equal(hotkeysettings.ResultRegistered, actual.Targets[0].Registration)
 	s.Equal("System choice", actual.Targets[0].Description)
 	s.Nil(actual.Targets[0].Effective)
-	s.Empty(actual.Targets[1].Description)
 	pressed := 0
-	var lease func() bool
-	controller.SetDispatcher(func(target hotkeysettings.Assignment, activation hotkeysettings.ActivationContext,
-		valid func() bool,
+	controller.SetDispatcher(func(_ hotkeysettings.Assignment, activation hotkeysettings.ActivationContext,
+		_ func() bool,
 	) {
-		if activation.Phase != "pressed" {
-			return
+		if activation.Phase == "pressed" {
+			pressed++
 		}
-		s.Equal(toggle.ID, target.ID)
-		s.Equal("private-token", activation.Opaque)
-		lease = valid
-		pressed++
 	})
 	options := map[string]dbus.Variant{"activation_token": dbus.MakeVariant("private-token")}
 	s.Require().NoError(fixture.emit("Activated", fixtureSession, toggle.ID, uint64(7), options))
 	activation := s.event(ctx, backend)
 	controller.Observe(ctx, activation)
-	s.Equal(1, pressed)
-	s.Require().NotNil(lease)
-	s.True(lease())
+	s.Zero(pressed, "opaque Portal evidence must not authorize dispatch")
 	controller.Observe(ctx, activation)
-	s.Equal(1, pressed, "repeated press must not queue another command")
+	s.Zero(pressed, "repeated press must not queue another command")
 	s.Require().NoError(fixture.emit("Deactivated", fixtureSession, toggle.ID, uint64(8), map[string]dbus.Variant{}))
 	controller.Observe(ctx, s.event(ctx, backend))
-	s.Equal(1, pressed, "release must not execute a command")
+	s.Zero(pressed, "release must not execute a command")
 	s.Require().NoError(fixture.emit("ShortcutsChanged", fixtureSession, []shortcut{
 		{
 			ID:         command.ID,
@@ -232,6 +225,7 @@ func (s *portalControllerSuite) TestPrivatePortalDispatchChangesAndDisableUseCom
 		},
 	}))
 	actual = controller.Observe(ctx, s.event(ctx, backend))
+	s.Equal(hotkeysettings.ResultUnconfirmed, actual.Targets[1].State)
 	s.Equal("System choice", actual.Targets[0].Description)
 	s.Equal("External choice", actual.Targets[1].Description)
 	unchanged, err := values.Read()
@@ -240,13 +234,12 @@ func (s *portalControllerSuite) TestPrivatePortalDispatchChangesAndDisableUseCom
 	s.Require().NoError(json.Unmarshal(unchanged[hotkeysettings.AssignmentsKey], &persisted))
 	s.Equal([]hotkeysettings.Assignment{toggle, command}, persisted)
 	actual = controller.Run(ctx, hotkeysettings.UICommand{Action: "disable", Target: toggle})
-	s.False(lease(), "disable invalidates already queued GUI work immediately")
 	controller.Observe(ctx, activation)
-	s.Equal(1, pressed)
+	s.Zero(pressed)
 	s.False(actual.Pending)
 	s.Equal(int32(1), fixture.bindCalls.Load(), "disable must not reconcile the Portal set")
 	s.Equal(hotkeysettings.ResultDisabled, actual.Targets[0].State)
-	s.Equal(hotkeysettings.ResultRegistered, actual.Targets[1].State)
+	s.Equal(hotkeysettings.ResultUnconfirmed, actual.Targets[1].State)
 	s.Require().NoError(fixture.conn.Emit(fixtureSession, portalClosed, map[string]dbus.Variant{}))
 	actual = controller.Observe(ctx, s.event(ctx, backend))
 	s.Equal("closed_by_policy", actual.ConnectionStatus)
@@ -261,7 +254,57 @@ func (s *portalControllerSuite) TestPrivatePortalDispatchChangesAndDisableUseCom
 	s.Require().NoError(json.Unmarshal(saved[hotkeysettings.AssignmentsKey], &assignments))
 	s.Require().Len(assignments, 2)
 	s.False(assignments[0].Enabled)
+	s.Empty(assignments[0].RetryReason, "late revocation must not change disabled intent")
 	s.Equal(string(hotkeysettings.ResultRevoked), assignments[1].RetryReason)
+}
+
+func (s *portalControllerSuite) TestOpaqueRegistrationCannotApplyOrReplaceSavedIntent() {
+	fixture := newPortalFixture(s.T(), 2)
+	old := portalAssignment("toggle", "", "")
+	fixture.shortcuts = []shortcut{{
+		ID: old.ID, Properties: map[string]dbus.Variant{"trigger_description": dbus.MakeVariant("System choice")},
+	}}
+	values := portalValues(s.T(), []hotkeysettings.Assignment{old})
+	ctx, cancel := context.WithTimeout(s.T().Context(), 3*time.Second)
+	defer cancel()
+	backend, err := New(ctx)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = backend.Close() })
+	controller := hotkeysettings.NewController(backend, values)
+	s.T().Cleanup(controller.Close)
+	startup := controller.Run(ctx, hotkeysettings.UICommand{Action: "startup", Hidden: true})
+	s.False(startup.Pending)
+	savedBefore, err := values.Read()
+	s.Require().NoError(err)
+	oldBytes := append(json.RawMessage(nil), savedBefore[hotkeysettings.AssignmentsKey]...)
+	controller.Run(ctx, hotkeysettings.UICommand{Action: "candidate", Combination: waylandhotkey.Combination{
+		Keysym: 'q', Modifiers: waylandhotkey.Super,
+	}})
+	controller.Run(ctx, hotkeysettings.UICommand{Action: "apply"})
+	actual := s.complete(ctx, controller)
+	s.False(actual.Completed)
+	s.Equal(string(hotkeysettings.ResultUnconfirmed), actual.CandidateStatus)
+	s.Equal(hotkeysettings.ResultUnconfirmed, actual.Targets[0].State)
+	s.Equal(hotkeysettings.ResultRegistered, actual.Targets[0].Registration)
+	savedAfter, err := values.Read()
+	s.Require().NoError(err)
+	s.Equal(oldBytes, savedAfter[hotkeysettings.AssignmentsKey], "unconfirmed apply must retain old durable intent")
+	pressed := 0
+	controller.SetDispatcher(func(_ hotkeysettings.Assignment, _ hotkeysettings.ActivationContext, _ func() bool) {
+		pressed++
+	})
+	s.Require().NoError(fixture.emit("Activated", fixtureSession, old.ID, uint64(41), map[string]dbus.Variant{}))
+	activation := s.event(ctx, backend)
+	controller.Observe(ctx, activation)
+	s.Zero(pressed, "unconfirmed replacement must not dispatch")
+	s.Require().NoError(fixture.emit("ShortcutsChanged", fixtureSession, []shortcut{{
+		ID: old.ID, Properties: map[string]dbus.Variant{"trigger_description": dbus.MakeVariant("Later system choice")},
+	}}))
+	actual = controller.Observe(ctx, s.event(ctx, backend))
+	s.Equal(hotkeysettings.ResultUnconfirmed, actual.Targets[0].State,
+		"later opaque evidence must not elevate the assignment to active")
+	controller.Observe(ctx, activation)
+	s.Zero(pressed, "stale activation remains ignored after opaque change")
 }
 
 func (s *portalControllerSuite) event(ctx context.Context, backend *Backend) hotkeysettings.Event {
