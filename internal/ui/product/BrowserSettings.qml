@@ -31,14 +31,14 @@ Item {
     Loader {
         id: section
         width: parent.width
-        sourceComponent: runixSettingsSectionComponent
-        onLoaded: item.contentComponent = browserRow
+        sourceComponent: browserRow
     }
     Component {
         id: browserRow
         Loader {
             sourceComponent: runixSettingsRowComponent
             onLoaded: {
+                item.separator = true
                 item.label = "Default browser"
                 item.anchorId = "default-browser"
                 item.pending = Qt.binding(function() { return root.browserInfo.busy })

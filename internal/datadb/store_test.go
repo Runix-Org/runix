@@ -52,13 +52,29 @@ func (s *storeSuite) raw(path string) *sql.DB {
 	return db
 }
 
+func (s *storeSuite) makeLegacyShortcuts(db *sql.DB) {
+	ctx := context.Background()
+	_, err := db.ExecContext(ctx, `ALTER TABLE shortcuts RENAME TO shortcuts_grouped`)
+	s.Require().NoError(err)
+	_, err = db.ExecContext(ctx, legacyShortcutsTable)
+	s.Require().NoError(err)
+	_, err = db.ExecContext(ctx, `INSERT INTO shortcuts
+		(id,revision,name,name_key,url,description,browser_id,private)
+		SELECT id,revision,name,name_key,url,description,browser_id,private FROM shortcuts_grouped`)
+	s.Require().NoError(err)
+	_, err = db.ExecContext(ctx, "DROP TABLE shortcuts_grouped")
+	s.Require().NoError(err)
+	_, err = db.ExecContext(ctx, "DROP TABLE shortcut_groups")
+	s.Require().NoError(err)
+}
+
 func (s *storeSuite) TestFreshReopenSchemaPragmasAndIntegrity() {
 	store := s.open()
 	ctx := context.Background()
 	check := func() {
 		s.Require().NoError(store.Read(ctx, func(tx *sql.Tx) error {
 			for pragma, expected := range map[string]int{
-				"user_version": 10, "foreign_keys": 1,
+				"user_version": 11, "foreign_keys": 1,
 				"synchronous": 2, "auto_vacuum": 2,
 			} {
 				var got int
@@ -79,6 +95,18 @@ func (s *storeSuite) TestFreshReopenSchemaPragmasAndIntegrity() {
 			var fk string
 			if err := tx.QueryRowContext(ctx, "PRAGMA foreign_key_check").Scan(&fk); err != sql.ErrNoRows {
 				return fmt.Errorf("foreign_key_check: %w", err)
+			}
+			var groupID, name, icon string
+			var root, search, system int
+			if err := tx.QueryRowContext(ctx, `SELECT id,name,icon,show_in_root,include_in_search,system
+				FROM shortcut_groups WHERE id=?`, GeneralGroupID).Scan(
+				&groupID, &name, &icon, &root, &search, &system); err != nil {
+				return err
+			}
+			if groupID != GeneralGroupID || name != "General" || icon != DefaultGroupIcon ||
+				root != 1 || search != 1 || system != 1 {
+				return fmt.Errorf("unexpected General group: %q %q %q %d %d %d",
+					groupID, name, icon, root, search, system)
 			}
 			var version, sourceID string
 			if err := tx.QueryRowContext(ctx, "SELECT sqlite_version(),sqlite_source_id()").
@@ -118,6 +146,217 @@ func (s *storeSuite) TestFreshReopenSchemaPragmasAndIntegrity() {
 	s.Require().NoError(store.Close(ctx))
 }
 
+func (s *storeSuite) TestSchemaTenMigrationRollsBackOnLaterValidationFailure() {
+	ctx := context.Background()
+	store := s.open()
+	s.Require().NoError(store.Close(ctx))
+	db := s.raw(s.target())
+	s.makeLegacyShortcuts(db)
+	_, err := db.ExecContext(ctx, "DROP TABLE settings")
+	s.Require().NoError(err)
+	_, err = db.ExecContext(ctx, "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT) STRICT")
+	s.Require().NoError(err)
+	_, err = db.ExecContext(ctx, "PRAGMA user_version=10")
+	s.Require().NoError(err)
+	s.Require().NoError(db.Close())
+	_, err = Open(ctx, s.env)
+	s.Error(err)
+	db = s.raw(s.target())
+	var version int
+	s.Require().NoError(db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
+	s.Equal(10, version)
+	tx, err := db.BeginTx(ctx, nil)
+	s.Require().NoError(err)
+	s.Require().NoError(validateTable(ctx, tx, "shortcuts", legacyShortcutsTable))
+	s.Require().NoError(tx.Rollback())
+}
+
+func (s *storeSuite) TestLegacyShortcutSchemaRejectedBeforeMigration() {
+	ctx := context.Background()
+	store := s.open()
+	s.Require().NoError(store.Close(ctx))
+	db := s.raw(s.target())
+	s.makeLegacyShortcuts(db)
+	_, err := db.ExecContext(ctx, "ALTER TABLE shortcuts ADD COLUMN unexpected TEXT")
+	s.Require().NoError(err)
+	_, err = db.ExecContext(ctx, "PRAGMA user_version=10")
+	s.Require().NoError(err)
+	s.Require().NoError(db.Close())
+	_, err = Open(ctx, s.env)
+	s.Error(err)
+	db = s.raw(s.target())
+	var version int
+	s.Require().NoError(db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
+	s.Equal(10, version)
+	var groups int
+	s.Require().NoError(db.QueryRowContext(ctx,
+		"SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='shortcut_groups'").Scan(&groups))
+	s.Zero(groups)
+}
+
+func (s *storeSuite) TestShortcutGroupForeignKeyAndBooleanConstraints() {
+	store := s.open()
+	ctx := context.Background()
+	s.Require().NoError(store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO shortcuts
+			(id,revision,name,name_key,url,description,browser_id,private,group_id)
+			VALUES('orphan',1,'Orphan','orphan','','','',0,'missing')`)
+		s.Error(err)
+		_, err = tx.ExecContext(ctx, `INSERT INTO shortcut_groups(id,name,name_key,show_in_root)
+			VALUES('bad','Bad','bad',2)`)
+		s.Error(err)
+		_, err = tx.ExecContext(ctx, `INSERT INTO shortcuts
+			(id,revision,name,name_key,url,description,browser_id,private,group_id)
+			VALUES('member',1,'Member','member','','','',0,?)`, GeneralGroupID)
+		s.NoError(err)
+		_, err = tx.ExecContext(ctx, "DELETE FROM shortcut_groups WHERE id=?", GeneralGroupID)
+		s.Error(err)
+		return nil
+	}))
+	s.Require().NoError(store.Close(ctx))
+}
+
+func (s *storeSuite) TestSchemaTenMigrationPreservesShortcutAndUnrelatedData() {
+	s.checkGroupMigrationPreservesContent(10)
+}
+
+func (s *storeSuite) TestSchemaNineGroupMigrationPreservesContent() {
+	s.checkGroupMigrationPreservesContent(9)
+}
+
+func (s *storeSuite) checkGroupMigrationPreservesContent(legacyVersion int) {
+	ctx := context.Background()
+	statePath := filepath.Join(s.root, "state.sqlite")
+	state := s.raw(statePath)
+	_, err := state.ExecContext(ctx, `CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT) STRICT;
+		INSERT INTO settings VALUES('history','retained'); PRAGMA user_version=15`)
+	s.Require().NoError(err)
+	s.Require().NoError(state.Close())
+	stateBefore, err := os.ReadFile(statePath)
+	s.Require().NoError(err)
+	store := s.open()
+	s.Require().NoError(store.Write(ctx, func(tx *sql.Tx) error {
+		if _, writeErr := tx.ExecContext(ctx, `INSERT INTO shortcuts
+			(id,revision,name,name_key,url,description,browser_id,private,group_id)
+			VALUES('kept',7,'Kept','kept','https://example.test','description','browser',1,?)`,
+			GeneralGroupID); writeErr != nil {
+			return writeErr
+		}
+		if _, writeErr := tx.ExecContext(ctx,
+			`INSERT INTO notes(id,content,title,created_ms,updated_ms,revision)
+			VALUES('note','body','title',1,2,3)`); writeErr != nil {
+			return writeErr
+		}
+		if _, writeErr := tx.ExecContext(ctx, `INSERT INTO media_objects
+			(id,sha256,format,width,height,size_bytes,created_ms) VALUES('media',?,'png',1,1,1,4)`,
+			make([]byte, 32)); writeErr != nil {
+			return writeErr
+		}
+		if _, writeErr := tx.ExecContext(ctx,
+			"INSERT INTO media_blobs(media_id,payload) VALUES('media',?)", []byte{1}); writeErr != nil {
+			return writeErr
+		}
+		for _, statement := range []string{
+			`INSERT INTO alias_preferences VALUES('shortcut','kept','saved','saved')`,
+			`INSERT INTO browser_preference VALUES(1,'browser.desktop')`,
+			`INSERT INTO appearance_preference VALUES(1,'{"theme":"retained"}')`,
+			`INSERT INTO tray_color_preference VALUES(1,'auto')`,
+			`INSERT INTO note_attachments VALUES('attachment','note','media','image.png',5,NULL)`,
+		} {
+			if _, writeErr := tx.ExecContext(ctx, statement); writeErr != nil {
+				return writeErr
+			}
+		}
+		if _, writeErr := tx.ExecContext(ctx,
+			`INSERT INTO settings(key,value) VALUES('preserve','{"keep":true}')`); writeErr != nil {
+			return writeErr
+		}
+		_, writeErr := tx.ExecContext(ctx, `INSERT INTO favorite_preferences(provider_id,item_id,position)
+			VALUES('provider','item',0)`)
+		return writeErr
+	}))
+	s.Require().NoError(store.Close(ctx))
+	db := s.raw(s.target())
+	s.makeLegacyShortcuts(db)
+	_, err = db.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", legacyVersion))
+	s.Require().NoError(err)
+	s.Require().NoError(db.Close())
+	migrated := s.open()
+	s.Require().NoError(migrated.Read(ctx, func(tx *sql.Tx) error {
+		var revision, private, version int
+		var mediaPayload []byte
+		var name, url, description, browser, group, note, setting, favorite string
+		if readErr := tx.QueryRowContext(ctx, `SELECT revision,name,url,description,browser_id,private,group_id
+			FROM shortcuts WHERE id='kept'`).Scan(
+			&revision, &name, &url, &description, &browser, &private, &group); readErr != nil {
+			return readErr
+		}
+		s.Equal(7, revision)
+		s.Equal("Kept", name)
+		s.Equal("https://example.test", url)
+		s.Equal("description", description)
+		s.Equal("browser", browser)
+		s.Equal(1, private)
+		s.Equal(GeneralGroupID, group)
+		if readErr := tx.QueryRowContext(ctx, "SELECT content FROM notes WHERE id='note'").Scan(&note); readErr != nil {
+			return readErr
+		}
+		if readErr := tx.QueryRowContext(ctx,
+			"SELECT value FROM settings WHERE key='preserve'").Scan(&setting); readErr != nil {
+			return readErr
+		}
+		if readErr := tx.QueryRowContext(ctx,
+			"SELECT item_id FROM favorite_preferences WHERE provider_id='provider'").Scan(&favorite); readErr != nil {
+			return readErr
+		}
+		if readErr := tx.QueryRowContext(ctx,
+			"SELECT payload FROM media_blobs WHERE media_id='media'").Scan(&mediaPayload); readErr != nil {
+			return readErr
+		}
+		s.Equal([]byte{1}, mediaPayload)
+		if readErr := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); readErr != nil {
+			return readErr
+		}
+		s.Equal("body", note)
+		s.Equal(`{"keep":true}`, setting)
+		s.Equal("item", favorite)
+		s.Equal(11, version)
+		for query, expected := range map[string]string{
+			"SELECT alias_text FROM alias_preferences WHERE item_id='kept'": "saved",
+			"SELECT desktop_id FROM browser_preference":                     "browser.desktop",
+			"SELECT value FROM appearance_preference":                       `{"theme":"retained"}`,
+			"SELECT mode FROM tray_color_preference":                        "auto",
+			"SELECT filename FROM note_attachments WHERE id='attachment'":   "image.png",
+		} {
+			var value string
+			if readErr := tx.QueryRowContext(ctx, query).Scan(&value); readErr != nil {
+				return readErr
+			}
+			s.Equal(expected, value)
+		}
+		var integrity string
+		if readErr := tx.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity); readErr != nil {
+			return readErr
+		}
+		s.Equal("ok", integrity)
+		rows, readErr := tx.QueryContext(ctx, "PRAGMA foreign_key_check")
+		if readErr != nil {
+			return readErr
+		}
+		s.False(rows.Next())
+		if readErr = errors.Join(rows.Err(), rows.Close()); readErr != nil {
+			return readErr
+		}
+		return nil
+	}))
+	s.Require().NoError(migrated.Close(ctx))
+	reopened := s.open()
+	s.Require().NoError(reopened.Close(ctx))
+	stateAfter, err := os.ReadFile(statePath)
+	s.Require().NoError(err)
+	s.Equal(stateBefore, stateAfter, "DATA migration leaves STATE bytes unchanged")
+}
+
 func (s *storeSuite) TestSchemaNineMigrationRemovesRetryReasonAndPreservesMalformedAssignments() {
 	ctx := context.Background()
 	store := s.open()
@@ -132,6 +371,7 @@ func (s *storeSuite) TestSchemaNineMigrationRemovesRetryReasonAndPreservesMalfor
 		_, err := db.ExecContext(ctx, "INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", key, value)
 		s.Require().NoError(err)
 	}
+	s.makeLegacyShortcuts(db)
 	_, err := db.ExecContext(ctx, "PRAGMA user_version=9")
 	s.Require().NoError(err)
 	s.Require().NoError(db.Close())
@@ -165,6 +405,7 @@ func (s *storeSuite) TestSchemaNineMigrationLeavesMalformedAssignmentsIntact() {
 	malformed := `[{"id":"one","retry_reason":"cancelled"},null]`
 	_, err := db.ExecContext(ctx, "INSERT INTO settings(key,value) VALUES('hotkey_assignments',?)", malformed)
 	s.Require().NoError(err)
+	s.makeLegacyShortcuts(db)
 	_, err = db.ExecContext(ctx, "PRAGMA user_version=9")
 	s.Require().NoError(err)
 	s.Require().NoError(db.Close())
@@ -186,7 +427,8 @@ func (s *storeSuite) TestCallbackRollbackSharedWritesCancellationAndCloseAdmissi
 	ctx := context.Background()
 	boom := errors.New("rollback")
 	err := store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO shortcuts VALUES('rolled',1,'R','r','https://r','','',0)`)
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO shortcuts VALUES('rolled',1,'R','r','https://r','','',0,?)`, GeneralGroupID)
 		if err != nil {
 			return err
 		}
@@ -208,9 +450,9 @@ func (s *storeSuite) TestCallbackRollbackSharedWritesCancellationAndCloseAdmissi
 	for i := range 2 {
 		workers.Go(func() {
 			results <- store.Write(ctx, func(tx *sql.Tx) error {
-				_, writeErr := tx.ExecContext(ctx, `INSERT INTO shortcuts VALUES(?,1,?,?,?,'','',0)`,
+				_, writeErr := tx.ExecContext(ctx, `INSERT INTO shortcuts VALUES(?,1,?,?,?,'','',0,?)`,
 					fmt.Sprintf("id-%d", i), fmt.Sprintf("Name %d", i), fmt.Sprintf("name-%d", i),
-					"https://example.test")
+					"https://example.test", GeneralGroupID)
 				return writeErr
 			})
 		})

@@ -63,7 +63,7 @@ func (s *ProviderSuite) TestLoadsPersistedShortcutRecords() {
 	store, err := Open(context.Background(), owner)
 	s.Require().NoError(err)
 	item, err := store.Create(context.Background(), Shortcut{
-		Name: "Saved", URL: "https://saved.invalid/", Description: "From storage",
+		GroupID: GeneralGroupID, Name: "Saved", URL: "https://saved.invalid/", Description: "From storage",
 	})
 	s.Require().NoError(err)
 	s.Require().NoError(owner.Close(context.Background()))
@@ -82,7 +82,7 @@ func (s *ProviderSuite) TestDescriptionSearchExcludesURLAndMutationPreservesIden
 	initial := s.initial(updates)
 	s.Empty(initial.Items())
 	created, err := p.Create(context.Background(), Shortcut{
-		Name: "Reading", URL: "https://secret.invalid/private", Description: "reference notes",
+		GroupID: GeneralGroupID, Name: "Reading", URL: "https://secret.invalid/private", Description: "reference notes",
 	})
 	s.Require().NoError(err)
 	createdSnapshot := s.initial(updates)
@@ -109,7 +109,7 @@ func (s *ProviderSuite) TestDescriptionSearchExcludesURLAndMutationPreservesIden
 		s.Empty(index.Search(context.Background(), query), query)
 	}
 	updated, err := p.Update(context.Background(), Shortcut{
-		ID: created.ID, Revision: created.Revision, Name: "Updated",
+		ID: created.ID, Revision: created.Revision, GroupID: GeneralGroupID, Name: "Updated",
 		URL: "https://other.invalid/", Description: "new notes",
 	})
 	s.Require().NoError(err)
@@ -125,11 +125,13 @@ func (s *ProviderSuite) TestDescriptionSearchExcludesURLAndMutationPreservesIden
 func (s *ProviderSuite) TestStaleMutationsDoNotPublishAndDeleteRemovesRecord() {
 	p, updates := s.start(datadb.Environment{DataHome: filepath.Join(s.T().TempDir(), "data")})
 	s.initial(updates)
-	created, err := p.Create(context.Background(), Shortcut{Name: "One", URL: "https://one.invalid/"})
+	created, err := p.Create(context.Background(), Shortcut{
+		GroupID: GeneralGroupID, Name: "One", URL: "https://one.invalid/",
+	})
 	s.Require().NoError(err)
 	snapshot := s.initial(updates)
 	_, err = p.Update(context.Background(), Shortcut{
-		ID: created.ID, Revision: created.Revision + 1, Name: "Stale", URL: created.URL,
+		ID: created.ID, Revision: created.Revision + 1, GroupID: GeneralGroupID, Name: "Stale", URL: created.URL,
 	})
 	s.ErrorIs(err, ErrConflict)
 	select {
@@ -153,7 +155,9 @@ func (s *ProviderSuite) TestStaleMutationsDoNotPublishAndDeleteRemovesRecord() {
 func (s *ProviderSuite) TestCaptureRejectsBusyStaleAndDeletedSources() {
 	p, updates := s.start(datadb.Environment{DataHome: filepath.Join(s.T().TempDir(), "data")})
 	s.initial(updates)
-	item, err := p.Create(context.Background(), Shortcut{Name: "One", URL: "https://one.invalid/"})
+	item, err := p.Create(context.Background(), Shortcut{
+		GroupID: GeneralGroupID, Name: "One", URL: "https://one.invalid/",
+	})
 	s.Require().NoError(err)
 	before := s.initial(updates)
 	captured, err := p.Capture(item.ID, before.Generation())
@@ -187,7 +191,9 @@ func (s *ProviderSuite) TestLoadFailurePublishesIsolatedDiagnostic() {
 	s.Require().Len(diagnostics, 1)
 	s.Equal("shortcut", diagnostics[0].ProviderID)
 	s.Equal("start", diagnostics[0].Code)
-	_, err := p.Create(context.Background(), Shortcut{Name: "Unavailable", URL: "https://invalid.test/"})
+	_, err := p.Create(context.Background(), Shortcut{
+		GroupID: GeneralGroupID, Name: "Unavailable", URL: "https://invalid.test/",
+	})
 	s.Error(err)
 }
 
@@ -257,7 +263,7 @@ func (s *ProviderSuite) TestExecuteUsesCurrentDefaultAndPrivateMode() {
 	defer provider.Close()
 	s.initial(updates)
 	created, err := provider.Create(context.Background(), Shortcut{
-		Name: "Private link", URL: "https://example.invalid/path", Private: true,
+		GroupID: GeneralGroupID, Name: "Private link", URL: "https://example.invalid/path", Private: true,
 	})
 	s.Require().NoError(err)
 	snapshot := s.initial(updates)

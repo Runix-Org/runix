@@ -896,42 +896,7 @@ ApplicationWindow {
                             Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
                             Layout.minimumWidth: 0
                             sourceComponent: runixSettingsSectionComponent
-                            onLoaded: {
-                                item.contentComponent = languageRow
-                            }
-                        }
-                        Loader {
-                            Layout.fillWidth: true
-                            Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
-                            Layout.minimumWidth: 0
-                            sourceComponent: runixSettingsSectionComponent
-                            onLoaded: {
-                                item.contentComponent = formattingRow
-                            }
-                        }
-                        Loader {
-                            Layout.fillWidth: true
-                            Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
-                            Layout.minimumWidth: 0
-                            sourceComponent: runixSettingsSectionComponent
-                            onLoaded: {
-                                item.contentComponent = loginRow
-                            }
-                        }
-                        Loader {
-                            Layout.fillWidth: true
-                            Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
-                            Layout.minimumWidth: 0
-                            sourceComponent: secretStorageSection
-                        }
-                        Loader {
-                            Layout.fillWidth: true
-                            Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
-                            Layout.minimumWidth: 0
-                            id: browserSettings
-                            objectName: "settings-browser-panel"
-                            sourceComponent: runixBrowserSettingsComponent
-                            onLoaded: item.revealRequested.connect(generalPage.reveal)
+                            onLoaded: item.contentComponent = generalRows
                         }
                         Loader {
                             id: shortcutSettings
@@ -954,12 +919,6 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
                             Layout.minimumWidth: 0
-                            sourceComponent: shortcutSettings.item ? shortcutSettings.item.settingsComponent : null
-                        }
-                        Loader {
-                            Layout.fillWidth: true
-                            Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
-                            Layout.minimumWidth: 0
                             sourceComponent: networkSettings.item ? networkSettings.item.settingsComponent : null
                         }
                         Loader {
@@ -970,6 +929,29 @@ ApplicationWindow {
                             onLoaded: {
                                 item.title = "Reset"
                                 item.contentComponent = resetRows
+                            }
+                        }
+                    }
+                    Component {
+                        id: generalRows
+                        ColumnLayout {
+                            spacing: 0
+                            Loader { Layout.fillWidth: true; Layout.minimumWidth: 0; sourceComponent: languageRow }
+                            Loader { Layout.fillWidth: true; Layout.minimumWidth: 0; sourceComponent: formattingRow }
+                            Loader { Layout.fillWidth: true; Layout.minimumWidth: 0; sourceComponent: loginRow }
+                            Loader { Layout.fillWidth: true; Layout.minimumWidth: 0; sourceComponent: secretStorageRow }
+                            Loader {
+                                id: browserSettings
+                                objectName: "settings-browser-panel"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                sourceComponent: runixBrowserSettingsComponent
+                                onLoaded: item.revealRequested.connect(generalPage.reveal)
+                            }
+                            Loader {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                sourceComponent: shortcutSettings.item ? shortcutSettings.item.settingsComponent : null
                             }
                         }
                     }
@@ -1047,6 +1029,7 @@ ApplicationWindow {
                         Loader {
                             sourceComponent: runixSettingsRowComponent
                             onLoaded: {
+                                item.separator = true
                                 item.label = "Formatting locale"
                                 item.anchorId = "formatting-locale"
                                 item.pending = Qt.binding(function() { return !!generalPage.formattingInfo.pending })
@@ -1137,6 +1120,7 @@ ApplicationWindow {
                         Loader {
                             sourceComponent: runixSettingsRowComponent
                             onLoaded: {
+                                item.separator = true
                                 item.label = "Startup"
                                 item.anchorId = "login"
                                 item.errorText = Qt.binding(function() {
@@ -1167,24 +1151,11 @@ ApplicationWindow {
                         }
                     }
                     Component {
-                        id: secretStorageSection
-                        Loader {
-                            sourceComponent: runixSettingsSectionComponent
-	                        onLoaded: { item.contentComponent = secretStorageRows }
-                        }
-                    }
-                    Component {
-                        id: secretStorageRows
-                        ColumnLayout {
-                            spacing: 0
-                            Loader { Layout.fillWidth: true; Layout.minimumWidth: 0; sourceComponent: secretStorageRow }
-                        }
-                    }
-                    Component {
                         id: secretStorageRow
                         Loader {
                             sourceComponent: runixSettingsRowComponent
                             onLoaded: {
+                                item.separator = true
 	                                item.label = "Secret storage"
                                 item.anchorId = "secret-storage"
                                 item.pending = Qt.binding(function() { return !!generalPage.secretInfo.secret_busy })

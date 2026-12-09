@@ -43,7 +43,8 @@ func (s *StoreSuite) TestPathsPermissionsAndPersistence() {
 	owner := s.owner(env)
 	store := s.open(owner)
 	item, err := store.Create(context.Background(), Shortcut{
-		Name: "  Café  ", URL: " https://example.test/path?q=1 ", Description: " note ", Private: true,
+		GroupID: GeneralGroupID,
+		Name:    "  Café  ", URL: " https://example.test/path?q=1 ", Description: " note ", Private: true,
 	})
 	s.Require().NoError(err)
 	s.Equal("Café", item.Name)
@@ -70,36 +71,46 @@ func (s *StoreSuite) TestPathsPermissionsAndPersistence() {
 func (s *StoreSuite) TestValidationUnicodeDuplicateAndURLBytes() {
 	store := s.open(s.owner(s.env()))
 	for _, item := range []Shortcut{
-		{Name: "", URL: "https://example.test"},
-		{Name: "two\nlines", URL: "https://example.test"},
-		{Name: "name", Description: "bad\u2028line", URL: "https://example.test"},
-		{Name: "name", URL: "//example.test/path"},
-		{Name: "name", URL: "ftp://example.test"},
-		{Name: "name", URL: "http:///path"},
-		{Name: "name", URL: "https://example.test:bad/"},
-		{Name: "name", URL: "https://example.test\n/path"},
+		{GroupID: GeneralGroupID, Name: "", URL: "https://example.test"},
+		{GroupID: GeneralGroupID, Name: "two\nlines", URL: "https://example.test"},
+		{GroupID: GeneralGroupID, Name: "name", Description: "bad\u2028line", URL: "https://example.test"},
+		{GroupID: GeneralGroupID, Name: "name", URL: "//example.test/path"},
+		{GroupID: GeneralGroupID, Name: "name", URL: "ftp://example.test"},
+		{GroupID: GeneralGroupID, Name: "name", URL: "http:///path"},
+		{GroupID: GeneralGroupID, Name: "name", URL: "https://example.test:bad/"},
+		{GroupID: GeneralGroupID, Name: "name", URL: "https://example.test\n/path"},
 	} {
 		_, err := store.Create(context.Background(), item)
 		s.ErrorIs(err, ErrValidation)
 	}
 	first, err := store.Create(context.Background(), Shortcut{
-		Name: "  Straße  ", URL: "HTTPS://example.test/a%2Fb?x=1#f",
+		GroupID: GeneralGroupID, Name: "  Straße  ", URL: "HTTPS://example.test/a%2Fb?x=1#f",
 	})
 	s.Require().NoError(err)
 	s.Equal("HTTPS://example.test/a%2Fb?x=1#f", first.URL)
-	_, err = store.Create(context.Background(), Shortcut{Name: "STRASSE", URL: "https://other.test"})
+	_, err = store.Create(context.Background(), Shortcut{
+		GroupID: GeneralGroupID, Name: "STRASSE", URL: "https://other.test",
+	})
 	s.ErrorIs(err, ErrDuplicateName)
-	_, err = store.Create(context.Background(), Shortcut{Name: "e\u0301", URL: "https://example.test"})
+	_, err = store.Create(context.Background(), Shortcut{
+		GroupID: GeneralGroupID, Name: "e\u0301", URL: "https://example.test",
+	})
 	s.Require().NoError(err)
-	_, err = store.Create(context.Background(), Shortcut{Name: "É", URL: "https://example.test"})
+	_, err = store.Create(context.Background(), Shortcut{
+		GroupID: GeneralGroupID, Name: "É", URL: "https://example.test",
+	})
 	s.ErrorIs(err, ErrDuplicateName)
 }
 
 func (s *StoreSuite) TestDuplicateRenameDoesNotChangeStoredRecord() {
 	store := s.open(s.owner(s.env()))
-	first, err := store.Create(context.Background(), Shortcut{Name: "First", URL: "https://one.test"})
+	first, err := store.Create(context.Background(), Shortcut{
+		GroupID: GeneralGroupID, Name: "First", URL: "https://one.test",
+	})
 	s.Require().NoError(err)
-	second, err := store.Create(context.Background(), Shortcut{Name: "Second", URL: "https://two.test"})
+	second, err := store.Create(context.Background(), Shortcut{
+		GroupID: GeneralGroupID, Name: "Second", URL: "https://two.test",
+	})
 	s.Require().NoError(err)
 	second.Name = first.Name
 	result, err := store.Update(context.Background(), second)
@@ -122,7 +133,9 @@ func (s *StoreSuite) TestAtomicConcurrentNamesAndStaleRevisions() {
 		wg.Add(1)
 		go func(store *Store) {
 			defer wg.Done()
-			_, err := store.Create(context.Background(), Shortcut{Name: "Shared", URL: "https://example.test"})
+			_, err := store.Create(context.Background(), Shortcut{
+				GroupID: GeneralGroupID, Name: "Shared", URL: "https://example.test",
+			})
 			results <- err
 		}(store)
 	}
@@ -192,7 +205,7 @@ func (s *StoreSuite) TestFailedWritesDoNotPublishOrModifyRecords() {
 	ctx := context.Background()
 	owner := s.owner(s.env())
 	store := s.open(owner)
-	item, err := store.Create(ctx, Shortcut{Name: "Original", URL: "https://one.test"})
+	item, err := store.Create(ctx, Shortcut{GroupID: GeneralGroupID, Name: "Original", URL: "https://one.test"})
 	s.Require().NoError(err)
 	s.Require().NoError(owner.Write(ctx, func(tx *sql.Tx) error {
 		for _, operation := range []string{"INSERT", "UPDATE", "DELETE"} {
@@ -204,7 +217,7 @@ func (s *StoreSuite) TestFailedWritesDoNotPublishOrModifyRecords() {
 		}
 		return nil
 	}))
-	result, err := store.Create(ctx, Shortcut{Name: "Failed", URL: "https://two.test"})
+	result, err := store.Create(ctx, Shortcut{GroupID: GeneralGroupID, Name: "Failed", URL: "https://two.test"})
 	s.ErrorIs(err, ErrUnavailable)
 	s.Empty(result.ID)
 	changed := item
@@ -235,7 +248,8 @@ func (s *StoreSuite) TestMalformedSchemaAndContentAreNotRepaired() {
 						return err
 					}
 					_, err := tx.ExecContext(ctx,
-						"INSERT INTO shortcuts VALUES('bad',1,'Name','wrong-key','file:///bad','','',0)")
+						"INSERT INTO shortcuts(id,revision,name,name_key,url,description,browser_id,private,group_id) "+
+							"VALUES('bad',1,'Name','wrong-key','file:///bad','','',0,'general')")
 					return err
 				})
 				s.Require().NoError(err)
@@ -267,7 +281,7 @@ func (s *StoreSuite) TestUnchangedNameURLUpdateAndDeleteSurviveReopen() {
 	env := s.env()
 	owner := s.owner(env)
 	store := s.open(owner)
-	item, err := store.Create(ctx, Shortcut{Name: "A  B", URL: "https://one.test"})
+	item, err := store.Create(ctx, Shortcut{GroupID: GeneralGroupID, Name: "A  B", URL: "https://one.test"})
 	s.Require().NoError(err)
 	item.URL = "https://two.test/path?q=1#fragment"
 	item.BrowserID = "missing.desktop"
@@ -292,7 +306,7 @@ func (s *StoreSuite) TestCanceledOperationsAndInvalidPathsDoNotWrite() {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	store := s.open(s.owner(s.env()))
-	_, err := store.Create(ctx, Shortcut{Name: "Canceled", URL: "https://example.test"})
+	_, err := store.Create(ctx, Shortcut{GroupID: GeneralGroupID, Name: "Canceled", URL: "https://example.test"})
 	s.ErrorIs(err, context.Canceled)
 	rows, err := store.Load(context.Background())
 	s.Require().NoError(err)
@@ -300,9 +314,9 @@ func (s *StoreSuite) TestCanceledOperationsAndInvalidPathsDoNotWrite() {
 	_, err = datadb.Open(context.Background(), datadb.Environment{DataHome: "relative", Home: "relative"})
 	s.Error(err)
 	for _, item := range []Shortcut{
-		{Name: "Bad URL", URL: "https://example.test/a b"},
-		{Name: "\xff", URL: "https://example.test"},
-		{Name: "Browser", URL: "https://example.test", BrowserID: "bad\n.desktop"},
+		{GroupID: GeneralGroupID, Name: "Bad URL", URL: "https://example.test/a b"},
+		{GroupID: GeneralGroupID, Name: "\xff", URL: "https://example.test"},
+		{GroupID: GeneralGroupID, Name: "Browser", URL: "https://example.test", BrowserID: "bad\n.desktop"},
 	} {
 		_, err = store.Create(context.Background(), item)
 		s.ErrorIs(err, ErrValidation)

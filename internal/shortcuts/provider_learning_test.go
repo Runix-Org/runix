@@ -20,7 +20,7 @@ func (s *ProviderSuite) TestCommittedDeletionForgetsOnlyQueryPreferences() {
 	s.Require().NoError(err)
 	content, err := Open(ctx, owner)
 	s.Require().NoError(err)
-	item, err := content.Create(ctx, Shortcut{Name: "Saved", URL: "https://saved.invalid/"})
+	item, err := content.Create(ctx, Shortcut{GroupID: GeneralGroupID, Name: "Saved", URL: "https://saved.invalid/"})
 	s.Require().NoError(err)
 	defer owner.Close(ctx)
 	durable, err := usage.OpenPreferences(ctx, owner)

@@ -18,11 +18,12 @@ func (s *StateSuite) TestLifecycleAndStaleCompletion() {
 	cap := Capabilities{PrivateSupported: true}
 	s.True(state.Open(cap))
 	before := state.Snapshot()
-	draft := Draft{Name: "Example", URL: "https://example.test"}
+	draft := Draft{Name: "Example", URL: "https://example.test", GroupID: shortcuts.GeneralGroupID}
 	s.True(state.Edit(before.Instance, before.Revision, draft, cap))
 	snapshot := state.Snapshot()
 	draftValue, ok := state.BeginSubmit(snapshot.Instance, snapshot.Revision, cap)
 	s.True(ok)
+	s.Equal(shortcuts.GeneralGroupID, draftValue.GroupID)
 	s.Equal(draft, draftValue)
 	s.False(state.Discard(snapshot.Instance, snapshot.Revision))
 	_, ok = state.BeginSubmit(snapshot.Instance, snapshot.Revision, cap)
@@ -37,7 +38,9 @@ func (s *StateSuite) TestLifecycleAndStaleCompletion() {
 
 func (s *StateSuite) TestSemanticDirtyReturnsToBaselineAndKeepsDraftSpelling() {
 	state := New()
-	item := shortcuts.Shortcut{Name: " Name ", URL: " https://example.test ", Description: " note "}
+	item := shortcuts.Shortcut{
+		GroupID: shortcuts.GeneralGroupID, Name: " Name ", URL: " https://example.test ", Description: " note ",
+	}
 	s.Require().True(state.OpenEdit(item, Capabilities{}))
 	snapshot := state.Snapshot()
 	draft := Draft{Name: "Name", URL: "https://example.test", Description: "note"}
@@ -58,7 +61,7 @@ func (s *StateSuite) TestPendingAdmissionFailureRetryAndStaleCompletion() {
 	state := New()
 	s.Require().True(state.Open(Capabilities{}))
 	snapshot := state.Snapshot()
-	draft := Draft{Name: "Example", URL: "https://example.test"}
+	draft := Draft{Name: "Example", URL: "https://example.test", GroupID: shortcuts.GeneralGroupID}
 	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, draft, Capabilities{}))
 	snapshot = state.Snapshot()
 	_, ok := state.BeginSubmit(snapshot.Instance, snapshot.Revision, Capabilities{})
@@ -176,7 +179,7 @@ func (s *StateSuite) TestSuccessCountsOnlyCommittedCreates() {
 func (s *StateSuite) TestEditRetainsCapturedIdentityAndConflictDraft() {
 	state := New()
 	item := shortcuts.Shortcut{
-		ID: "opaque", Revision: 9, Name: "Original", URL: "https://example.test",
+		ID: "opaque", Revision: 9, GroupID: "custom-group", Name: "Original", URL: "https://example.test",
 		BrowserID: "missing.desktop", Private: true,
 	}
 	cap := Capabilities{PrivateSupported: true}
@@ -187,8 +190,9 @@ func (s *StateSuite) TestEditRetainsCapturedIdentityAndConflictDraft() {
 	target, ok := state.EditTarget()
 	s.Require().True(ok)
 	s.Equal(item, target)
-	_, ok = state.BeginSubmit(1, 2, cap)
+	draftValue, ok := state.BeginSubmit(1, 2, cap)
 	s.Require().True(ok)
+	s.Equal("custom-group", draftValue.GroupID)
 	s.True(state.Complete(1, 2, shortcuts.ErrConflict, false))
 	current := state.Snapshot()
 	s.True(current.Active)
@@ -208,7 +212,7 @@ func (s *StateSuite) TestEditRetainsCapturedIdentityAndConflictDraft() {
 
 func (s *StateSuite) TestDeleteRequiresFreshIntentAfterFailureAndRejectsStaleCompletion() {
 	state := New()
-	item := shortcuts.Shortcut{ID: "captured", Revision: 4, Name: "Original"}
+	item := shortcuts.Shortcut{ID: "captured", Revision: 4, GroupID: shortcuts.GeneralGroupID, Name: "Original"}
 	s.Require().True(state.OpenDelete(item))
 	s.True(state.CancelDelete(1))
 	_, ok := state.BeginDelete(1)
@@ -231,7 +235,7 @@ func (s *StateSuite) TestDeleteRequiresFreshIntentAfterFailureAndRejectsStaleCom
 	s.Equal(uint64(0), state.Snapshot().Deletion.Completed)
 	_, ok = state.BeginDelete(2)
 	s.False(ok)
-	replacement := shortcuts.Shortcut{ID: "replacement", Revision: 8, Name: "Other"}
+	replacement := shortcuts.Shortcut{ID: "replacement", Revision: 8, GroupID: shortcuts.GeneralGroupID, Name: "Other"}
 	s.True(state.OpenDelete(replacement))
 	s.False(state.CompleteDelete(2, nil))
 	s.False(state.CancelDelete(2))

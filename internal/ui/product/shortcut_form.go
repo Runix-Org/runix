@@ -342,6 +342,9 @@ func (a *shortcutFormAdapter) submit(instance, revision uint64, draft shortcutfo
 	item, editing := a.state.EditTarget()
 	item.Name, item.URL, item.Description = draft.Name, draft.URL, draft.Description
 	item.BrowserID, item.Private = draft.BrowserID, draft.Private
+	if !editing {
+		item.GroupID = shortcuts.GeneralGroupID
+	}
 	a.workers.Add(1)
 	go func() {
 		defer a.workers.Done()

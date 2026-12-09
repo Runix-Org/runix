@@ -7,7 +7,7 @@ ScrollView {
     property var info: ({})
     property bool onboarding: false
     property bool embedded: false
-    readonly property Component settingsComponent: shortcutSection
+    readonly property Component settingsComponent: shortcutRow
     property bool interactionActive: true
     onInteractionActiveChanged: if (interactionActive) Qt.callLater(root.syncTarget)
     signal revealRequested(var control)
@@ -159,6 +159,7 @@ ScrollView {
         Loader {
             sourceComponent: runixSettingsRowComponent
             onLoaded: {
+                item.separator = Qt.binding(function() { return root.embedded })
                 item.label = "Global shortcut"
                 item.anchorId = "toggle-shortcut"
                 item.status = Qt.binding(function() { return root.feedbackError ? "" : root.feedback })

@@ -26,6 +26,7 @@ type Draft struct {
 	Description string `json:"description"`
 	BrowserID   string `json:"browser_id"`
 	Private     bool   `json:"private"`
+	GroupID     string `json:"-"`
 }
 
 type DeletionSnapshot struct {
@@ -89,7 +90,7 @@ func (s *State) Open(cap Capabilities) bool {
 	}
 	s.snapshot.Active, s.snapshot.Editing = true, false
 	s.snapshot.Revision, s.snapshot.Busy = 1, false
-	s.baseline, s.editTarget = Draft{}, shortcuts.Shortcut{}
+	s.baseline, s.editTarget = Draft{GroupID: shortcuts.GeneralGroupID}, shortcuts.Shortcut{}
 	s.snapshot.Errors = make(map[string]string)
 	s.snapshot.FirstInvalid = ""
 	s.touched, s.submitted = make(map[string]bool), false
@@ -111,6 +112,7 @@ func (s *State) OpenEdit(item shortcuts.Shortcut, cap Capabilities) bool {
 	s.editTarget = item
 	s.baseline = Draft{
 		Name: item.Name, URL: item.URL, Description: item.Description, BrowserID: item.BrowserID, Private: item.Private,
+		GroupID: item.GroupID,
 	}
 	s.snapshot.Errors, s.snapshot.FirstInvalid = nil, ""
 	s.touched, s.submitted = make(map[string]bool), false
@@ -193,6 +195,7 @@ func (s *State) Edit(instance, revision uint64, draft Draft, cap Capabilities) b
 	if s.snapshot.Private != draft.Private {
 		s.touched["private"] = true
 	}
+	draft.GroupID = s.baseline.GroupID
 	s.snapshot.Revision++
 	s.applyDraft(draft)
 	s.applyCapabilities(cap)
@@ -269,7 +272,7 @@ func (s *State) matches(instance, revision uint64) bool {
 func (s *State) draft() Draft {
 	return Draft{
 		Name: s.snapshot.Name, URL: s.snapshot.URL, Description: s.snapshot.Description,
-		BrowserID: s.snapshot.BrowserID, Private: s.snapshot.Private,
+		BrowserID: s.snapshot.BrowserID, Private: s.snapshot.Private, GroupID: s.baseline.GroupID,
 	}
 }
 
@@ -295,7 +298,7 @@ func (s *State) applyCapabilities(cap Capabilities) {
 func (s *State) refreshValidation() {
 	validation := shortcuts.Validate(shortcuts.Shortcut{
 		Name: s.snapshot.Name, URL: s.snapshot.URL, Description: s.snapshot.Description,
-		BrowserID: s.snapshot.BrowserID, Private: s.snapshot.Private,
+		BrowserID: s.snapshot.BrowserID, Private: s.snapshot.Private, GroupID: s.baseline.GroupID,
 	})
 	if validation == nil {
 		validation = make(map[string]string)

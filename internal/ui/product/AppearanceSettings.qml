@@ -637,7 +637,6 @@ ScrollView {
             SettingRow {
                 label: "Theme files"; anchorId: "theme-directory"
                 visible: !root.themesOpen
-                separator: false
                 editor: Component {
                     ColumnLayout {
                         spacing: runixControlStyle.settingsDescriptionGap

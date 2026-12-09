@@ -33,6 +33,7 @@ type Provider struct {
 	data            *datadb.Store
 	publish         func(launchable.ProviderUpdate)
 	current         map[string]Shortcut
+	groups          []Group
 	generation      uint64
 	started, closed bool
 	ctx             context.Context
@@ -79,9 +80,9 @@ func (p *Provider) loadInitial() {
 	if err == nil {
 		store = &Store{owner: data}
 	}
-	var items []Shortcut
+	var snapshot Snapshot
 	if err == nil {
-		items, err = store.Load(p.ctx)
+		snapshot, err = store.LoadSnapshot(p.ctx)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -92,10 +93,7 @@ func (p *Provider) loadInitial() {
 		return
 	}
 	p.store = store
-	p.current = make(map[string]Shortcut, len(items))
-	for _, item := range items {
-		p.current[item.ID] = item
-	}
+	p.replaceLocked(snapshot)
 	p.publishLocked(nil)
 }
 
@@ -183,32 +181,23 @@ func (p *Provider) Capture(id string, generation uint64) (Shortcut, error) {
 func (p *Provider) mutate(ctx context.Context, operation mutation, item Shortcut) (Shortcut, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || p.store == nil {
-		return Shortcut{}, errors.New("shortcut storage is unavailable")
+	if p.closed {
+		return Shortcut{}, ErrClosed
 	}
-	var result Shortcut
-	var err error
-	switch operation {
-	case createMutation:
-		result, err = p.store.Create(ctx, item)
-	case updateMutation:
-		result, err = p.store.Update(ctx, item)
-	case deleteMutation:
-		err = p.store.Delete(ctx, item.ID, item.Revision)
-	default:
-		return Shortcut{}, errors.New("unknown shortcut mutation")
+	if p.store == nil {
+		return Shortcut{}, ErrUnavailable
 	}
+	result, snapshot, err := p.store.mutateSnapshot(ctx, operation, item)
 	if err != nil {
 		return Shortcut{}, err
 	}
 	if operation == deleteMutation {
-		delete(p.current, item.ID)
+		// Permanent shortcut deletion alone requests STATE preference cleanup.
 		if p.deleted != nil {
 			p.deleted(launchable.Identity{ProviderID: p.ID(), ItemID: item.ID})
 		}
-	} else {
-		p.current[result.ID] = result
 	}
+	p.replaceLocked(snapshot)
 	p.publishLocked(nil)
 	return result, nil
 }
@@ -223,6 +212,74 @@ func (p *Provider) Update(ctx context.Context, item Shortcut) (Shortcut, error) 
 
 func (p *Provider) Delete(ctx context.Context, id string, revision int64) error {
 	_, err := p.mutate(ctx, deleteMutation, Shortcut{ID: id, Revision: revision})
+	return err
+}
+
+func (p *Provider) replaceLocked(snapshot Snapshot) {
+	p.groups = snapshot.Groups
+	p.current = make(map[string]Shortcut, len(snapshot.Shortcuts))
+	for _, item := range snapshot.Shortcuts {
+		p.current[item.ID] = item
+	}
+}
+
+// CaptureSnapshot returns coherent owned values without reading SQL on the GUI thread.
+func (p *Provider) CaptureSnapshot() (Snapshot, error) {
+	if !p.mu.TryLock() {
+		return Snapshot{}, ErrUnavailable
+	}
+	defer p.mu.Unlock()
+	if p.closed {
+		return Snapshot{}, ErrClosed
+	}
+	if p.store == nil {
+		return Snapshot{}, ErrUnavailable
+	}
+	snapshot := Snapshot{Groups: slices.Clone(p.groups), Shortcuts: make([]Shortcut, 0, len(p.current))}
+	for _, item := range p.current {
+		snapshot.Shortcuts = append(snapshot.Shortcuts, item)
+	}
+	return snapshot, nil
+}
+
+func (p *Provider) CaptureGroup(id string) (GroupCapture, error) {
+	snapshot, err := p.CaptureSnapshot()
+	if err != nil {
+		return GroupCapture{}, err
+	}
+	return snapshot.CaptureGroup(id)
+}
+
+func (p *Provider) mutateGroup(
+	ctx context.Context, operation groupMutation, group Group, members []GroupMember,
+) (Group, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return Group{}, ErrClosed
+	}
+	if p.store == nil {
+		return Group{}, ErrUnavailable
+	}
+	result, snapshot, err := p.store.mutateGroupSnapshot(ctx, operation, group, members)
+	if err != nil {
+		return Group{}, err
+	}
+	p.replaceLocked(snapshot)
+	p.publishLocked(nil)
+	return result, nil
+}
+
+func (p *Provider) CreateGroup(ctx context.Context, group Group) (Group, error) {
+	return p.mutateGroup(ctx, createGroup, group, nil)
+}
+
+func (p *Provider) UpdateGroup(ctx context.Context, group Group) (Group, error) {
+	return p.mutateGroup(ctx, updateGroup, group, nil)
+}
+
+func (p *Provider) DeleteGroupAndMove(ctx context.Context, capture GroupCapture) error {
+	_, err := p.mutateGroup(ctx, deleteGroup, capture.Group, capture.Members)
 	return err
 }
 

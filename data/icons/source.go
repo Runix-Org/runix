@@ -59,5 +59,5 @@ var names = []string{
 	"languages", "link", "bell", "pin", "info", "circle-check", "triangle-alert", "circle-x",
 	"loader-circle", "chevron-down", "chevron-up", "arrow-right", "circle-help", "check", "minus", "plus",
 	"chevron-left", "copy", "download",
-	"inbox", "circle", "table-2", "file-text", "move-diagonal-2",
+	"inbox", "circle", "table-2", "file-text", "move-diagonal-2", "folder",
 }

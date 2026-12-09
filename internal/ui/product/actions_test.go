@@ -39,7 +39,8 @@ func (s *actionsSuite) TestRootDispatchPreservesInputPriority() {
 	content, err := shortcuts.Open(ctx, owner)
 	s.Require().NoError(err)
 	_, err = content.Create(ctx, shortcuts.Shortcut{
-		Name: "Aaa Deletefixture " + strings.Repeat("long shortcut name ", 20), URL: "https://example.test/",
+		GroupID: shortcuts.GeneralGroupID,
+		Name:    "Aaa Deletefixture " + strings.Repeat("long shortcut name ", 20), URL: "https://example.test/",
 	})
 	s.Require().NoError(err)
 	s.Require().NoError(owner.Close(ctx))

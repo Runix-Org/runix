@@ -10,8 +10,39 @@ import (
 
 import "runix/internal/preferences"
 
+// GeneralGroupID is the stable ID of the built-in General shortcut group.
+const GeneralGroupID = "general"
+
+// DefaultGroupIcon is the bundled icon used for new shortcut groups.
+const DefaultGroupIcon = "folder"
+
+const ShortcutGroupsTable = `CREATE TABLE shortcut_groups (
+ id TEXT PRIMARY KEY NOT NULL,
+ revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0),
+ name TEXT NOT NULL CHECK(length(trim(name)) > 0 AND instr(name,char(10))=0 AND instr(name,char(13))=0),
+ name_key TEXT NOT NULL UNIQUE,
+ icon TEXT NOT NULL DEFAULT 'folder' CHECK(icon IN ('folder','link','globe','file-text','inbox')),
+ show_in_root INTEGER NOT NULL DEFAULT 0 CHECK(show_in_root IN (0,1)),
+ include_in_search INTEGER NOT NULL DEFAULT 1 CHECK(include_in_search IN (0,1)),
+ system INTEGER NOT NULL DEFAULT 0 CHECK(system IN (0,1)),
+ CHECK(system=0 OR (id='general' AND name='General' AND name_key='general')),
+ CHECK(id!='general' OR (system=1 AND name='General' AND name_key='general'))
+) STRICT`
+
 // ShortcutsTable defines the shortcut domain schema in the shared DATA database.
 const ShortcutsTable = `CREATE TABLE shortcuts (
+ id TEXT PRIMARY KEY NOT NULL,
+ revision INTEGER NOT NULL CHECK(revision > 0),
+ name TEXT NOT NULL,
+ name_key TEXT NOT NULL UNIQUE,
+ url TEXT NOT NULL,
+ description TEXT NOT NULL,
+ browser_id TEXT NOT NULL,
+ private INTEGER NOT NULL CHECK(private IN (0,1)),
+ group_id TEXT NOT NULL REFERENCES shortcut_groups(id) ON DELETE RESTRICT
+) STRICT`
+
+const legacyShortcutsTable = `CREATE TABLE shortcuts (
  id TEXT PRIMARY KEY NOT NULL,
  revision INTEGER NOT NULL CHECK(revision > 0),
  name TEXT NOT NULL,
@@ -116,7 +147,7 @@ func initialize(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version != 0 && version != 9 && version != 10 {
+	if version != 0 && version != 9 && version != 10 && version != 11 {
 		return fmt.Errorf("unsupported data schema version %d", version)
 	}
 	if version == 0 {
@@ -140,7 +171,7 @@ func initialize(ctx context.Context, db *sql.DB) error {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version != 0 && version != 9 && version != 10 {
+	if version != 0 && version != 9 && version != 10 && version != 11 {
 		return fmt.Errorf("unsupported data schema version %d", version)
 	}
 	switch version {
@@ -154,14 +185,17 @@ func initialize(ctx context.Context, db *sql.DB) error {
 			return errors.New("unversioned data storage is not supported")
 		}
 		for _, definition := range []string{
-			ShortcutsTable, FavoritePreferencesTable, AliasPreferencesTable, BrowserPreferenceTable,
-			TrayColorPreferenceTable, NotesTable, notesActiveUpdatedIndex, notesDeletedUpdatedIndex,
-			AppearancePreferenceTable, MediaObjectsTable, MediaBlobsTable, NoteAttachmentsTable,
-			preferences.SettingsTable,
+			ShortcutGroupsTable, ShortcutsTable, FavoritePreferencesTable, AliasPreferencesTable,
+			BrowserPreferenceTable, TrayColorPreferenceTable, NotesTable, notesActiveUpdatedIndex,
+			notesDeletedUpdatedIndex, AppearancePreferenceTable, MediaObjectsTable, MediaBlobsTable,
+			NoteAttachmentsTable, preferences.SettingsTable,
 		} {
 			if _, err = tx.ExecContext(ctx, definition); err != nil {
 				return err
 			}
+		}
+		if err = insertGeneralGroup(ctx, tx); err != nil {
+			return err
 		}
 		if _, err = tx.ExecContext(ctx, mediaAttachmentIndexes); err != nil {
 			return err
@@ -169,14 +203,24 @@ func initialize(ctx context.Context, db *sql.DB) error {
 		if err = createNotesSearch(ctx, tx); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=10"); err != nil {
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=11"); err != nil {
 			return err
 		}
 	case 9:
+		if err = validateTable(ctx, tx, "shortcuts", legacyShortcutsTable); err != nil {
+			return err
+		}
 		if err = migrateHotkeyAssignments(ctx, tx); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=10"); err != nil {
+		if err = migrateShortcutsToGroups(ctx, tx); err != nil {
+			return err
+		}
+	case 10:
+		if err = validateTable(ctx, tx, "shortcuts", legacyShortcutsTable); err != nil {
+			return err
+		}
+		if err = migrateShortcutsToGroups(ctx, tx); err != nil {
 			return err
 		}
 	}
@@ -188,6 +232,7 @@ func initialize(ctx context.Context, db *sql.DB) error {
 	}
 	for _, table := range []struct{ name, definition string }{
 		{"shortcuts", ShortcutsTable},
+		{"shortcut_groups", ShortcutGroupsTable},
 		{"tray_color_preference", TrayColorPreferenceTable},
 		{"appearance_preference", AppearancePreferenceTable},
 		{"notes", NotesTable},
@@ -196,6 +241,9 @@ func initialize(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
+	if err = validateGeneralGroup(ctx, tx); err != nil {
+		return err
+	}
 	if err = validateNotesSearch(ctx, tx); err != nil {
 		return err
 	}
@@ -203,6 +251,60 @@ func initialize(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func insertGeneralGroup(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO shortcut_groups
+		(id,revision,name,name_key,icon,show_in_root,include_in_search,system)
+		VALUES(?,1,'General','general',?,1,1,1)`, GeneralGroupID, DefaultGroupIcon)
+	return err
+}
+
+func migrateShortcutsToGroups(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, "ALTER TABLE shortcuts RENAME TO shortcuts_legacy"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, ShortcutGroupsTable); err != nil {
+		return err
+	}
+	if err := insertGeneralGroup(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, ShortcutsTable); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO shortcuts
+		(id,revision,name,name_key,url,description,browser_id,private,group_id)
+		SELECT id,revision,name,name_key,url,description,browser_id,private,? FROM shortcuts_legacy`,
+		GeneralGroupID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DROP TABLE shortcuts_legacy"); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "PRAGMA user_version=11")
+	return err
+}
+
+func validateGeneralGroup(ctx context.Context, tx *sql.Tx) error {
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM shortcut_groups WHERE
+		id=? AND revision>0 AND name='General' AND name_key='general' AND system=1`,
+		GeneralGroupID).Scan(&count); err != nil {
+		return err
+	}
+	if count != 1 {
+		return errors.New("data storage has an invalid General shortcut group")
+	}
+	var systems int
+	if err := tx.QueryRowContext(ctx,
+		"SELECT count(*) FROM shortcut_groups WHERE system=1").Scan(&systems); err != nil {
+		return err
+	}
+	if systems != 1 {
+		return errors.New("data storage must contain exactly one system shortcut group")
+	}
+	return nil
 }
 
 func migrateHotkeyAssignments(ctx context.Context, tx *sql.Tx) error {
