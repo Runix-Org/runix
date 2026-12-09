@@ -123,6 +123,19 @@ ApplicationWindow {
                         window.finish("recorder action is outside the constrained viewport"); return
                     }
                 }
+                const events = Qt.createQmlObject('import QtTest; TestEvent {}', window.contentItem)
+                events.keyClick(Qt.Key_Tab, Qt.NoModifier, 0)
+                if (window.activeFocusItem.objectName !== "recorder-confirm") {
+                    window.finish("Tab did not reach the recorder Confirm button"); return
+                }
+                events.keyClick(Qt.Key_Tab, Qt.NoModifier, 0)
+                if (window.activeFocusItem.objectName !== "recorder-cancel") {
+                    window.finish("Tab escaped the recorder buttons"); return
+                }
+                events.keyClick(Qt.Key_Tab, Qt.ShiftModifier, 0)
+                if (window.activeFocusItem.objectName !== "recorder-confirm") {
+                    window.finish("Shift+Tab escaped the recorder buttons"); return
+                }
                 window.recorder.close()
                 break
             case 2:

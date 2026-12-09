@@ -66,7 +66,7 @@ func (a *launchAdapter) requestItemHotkey(
 		target, found := registry.Catalog().ExecutableTarget(captured.Identity)
 		return found && target == captured
 	}
-	return lifecycle.RequestNavigation(valid, func() bool {
+	submit := func() bool {
 		if a.value.Busy || a.itemAdmission != nil && !a.itemAdmission() {
 			return false
 		}
@@ -75,26 +75,46 @@ func (a *launchAdapter) requestItemHotkey(
 		if activate != nil {
 			a.commandActivated = func(destination string) { activate(destination, valid) }
 		}
-		if !a.controller.Submit(id, captured.Generation, launchable.QueryContext{}) {
+		query := launchable.QueryContext{}
+		if captured.Identity.ProviderID == "note" || captured.Identity.ProviderID == "runix" &&
+			captured.Identity.ItemID != "settings" {
+			query.Navigation = launchable.NavigationRoot
+		}
+		if !a.controller.Submit(id, captured.Generation, query) {
 			a.commandGuard = nil
 			a.commandActivated = nil
 			return false
 		}
 		return true
-	})
+	}
+	if captured.Identity.ProviderID == "note" || captured.Identity.ProviderID == "runix" &&
+		captured.Identity.ItemID != "settings" {
+		return submit()
+	}
+	return lifecycle.RequestNavigation(valid, submit)
 }
 
-func (a *launchAdapter) setNavigationHandler(navigate func(string) bool) {
-	a.controller.SetNavigationHandler(func(destination string) bool {
-		if a.commandGuard != nil && !a.commandGuard() {
-			return false
+func (a *launchAdapter) setNavigationHandler(
+	navigate func(string, launchable.NavigationIntent, func() bool, func(bool)),
+) {
+	a.controller.SetNavigationHandler(func(destination string, intent launchable.NavigationIntent,
+		valid func() bool, complete func(bool),
+	) {
+		current := func() bool { return valid() && (a.commandGuard == nil || a.commandGuard()) }
+		if !current() {
+			complete(false)
+			return
 		}
-		if !navigate(destination) {
-			return false
-		}
-		if a.commandActivated != nil {
-			a.commandActivated(destination)
-		}
-		return true
+		acknowledged := false
+		navigate(destination, intent, current, func(opened bool) {
+			if acknowledged || a.stopped {
+				return
+			}
+			acknowledged = true
+			if opened && a.commandActivated != nil {
+				a.commandActivated(destination)
+			}
+			complete(opened)
+		})
 	})
 }

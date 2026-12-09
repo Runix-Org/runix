@@ -111,14 +111,22 @@ Window { id: window; visible: false; Component.onCompleted: launcher.window = wi
 	identity := launchable.Identity{ProviderID: providerID, ItemID: itemID}
 	assignment := hotkeysettings.Assignment{Action: "command", ProviderID: providerID, ItemID: itemID}
 	current, opened, counted, focused := true, 0, 0, 0
-	a.setNavigationHandler(func(destination string) bool {
+	a.setNavigationHandler(func(destination string, intent launchable.NavigationIntent,
+		valid func() bool, complete func(bool),
+	) {
 		s.Equal("note:"+itemID, destination)
+		s.Equal(launchable.NavigationRoot, intent)
+		s.Require().True(valid())
 		opened++
-		return true
+		complete(true)
 	})
 	a.controller.SetSuccessHandler(func(event launchable.Activation) {
 		s.Equal(identity, event.Target.Identity)
-		s.Equal(launchable.QueryContext{}, event.Query)
+		expected := launchable.QueryContext{}
+		if navigation {
+			expected.Navigation = launchable.NavigationRoot
+		}
+		s.Equal(expected, event.Query)
 		counted++
 	})
 	activate := func(_ string, guard func() bool) { s.True(guard()); focused++ }

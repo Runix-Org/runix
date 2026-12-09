@@ -21,8 +21,10 @@ const (
 
 var cacheTempSequence atomic.Uint64
 
-// extractPayload publishes the embedded bridge under a path derived from its
-// content. All managed path components are opened without following symlinks.
+var errPayloadMismatch = errors.New("cached calculator payload failed SHA-256 integrity verification")
+
+// extractPayload atomically restores the embedded bridge before loading it.
+// All managed path components are opened without following symlinks.
 func extractPayload(payload []byte) (string, error) {
 	if len(payload) == 0 {
 		return "", errors.New("embedded calculator payload is empty")
@@ -33,21 +35,13 @@ func extractPayload(payload []byte) (string, error) {
 	}
 	hash := sha256.Sum256(payload)
 	digest := hex.EncodeToString(hash[:])
-	path := filepath.Join(root, "runix", "native", digest, "calculator.so")
+	path := filepath.Join(root, "runix", "calculator.so")
 	fd, err := openAbsoluteDirectory(root)
 	if err != nil {
 		return path, fmt.Errorf("open calculator cache root %q: %w", root, err)
 	}
 	defer func() { unix.Close(fd) }()
-	for _, component := range []string{"runix", "native"} {
-		next, openErr := ensurePrivateDir(fd, component)
-		if openErr != nil {
-			return path, fmt.Errorf("prepare calculator cache directory %q: %w", filepath.Dir(path), openErr)
-		}
-		unix.Close(fd)
-		fd = next
-	}
-	next, err := ensurePrivateDir(fd, digest)
+	next, err := ensurePrivateDir(fd, "runix")
 	if err != nil {
 		return path, fmt.Errorf("prepare calculator cache directory %q: %w", filepath.Dir(path), err)
 	}
@@ -55,7 +49,7 @@ func extractPayload(payload []byte) (string, error) {
 	fd = next
 	if err := verifyPayloadAt(fd, payload, digest); err == nil {
 		return path, nil
-	} else if !errors.Is(err, unix.ENOENT) {
+	} else if !errors.Is(err, unix.ENOENT) && !errors.Is(err, errPayloadMismatch) {
 		return path, fmt.Errorf(
 			"verify calculator cache payload %q: %w; remove the unsafe entry and check again", path, err,
 		)
@@ -183,7 +177,7 @@ func verifyPayloadAt(dirfd int, payload []byte, digest string) error {
 	}
 	actual := sha256.Sum256(data)
 	if len(data) != len(payload) || hex.EncodeToString(actual[:]) != digest {
-		return errors.New("cached calculator payload failed SHA-256 integrity verification")
+		return errPayloadMismatch
 	}
 	return nil
 }
@@ -210,10 +204,7 @@ func publishPayloadAt(dirfd int, payload []byte, digest string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := unix.Renameat2(dirfd, name, dirfd, "calculator.so", unix.RENAME_NOREPLACE); err != nil {
-		if errors.Is(err, unix.EEXIST) {
-			return verifyPayloadAt(dirfd, payload, digest)
-		}
+	if err := unix.Renameat(dirfd, name, dirfd, "calculator.so"); err != nil {
 		return err
 	}
 	return verifyPayloadAt(dirfd, payload, digest)

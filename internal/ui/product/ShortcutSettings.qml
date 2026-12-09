@@ -113,7 +113,10 @@ ScrollView {
         recorder.confirmed.connect(function() { root.requested("confirm", root.target) })
         syncRecorder()
     }
-    onInfoChanged: { syncTarget(); syncRecorder() }
+    onInfoChanged: {
+        Qt.callLater(root.syncTarget)
+        syncRecorder()
+    }
     Component.onDestruction: if (recorder) recorder.destroy()
     ColumnLayout {
         id: content
@@ -163,7 +166,6 @@ ScrollView {
                 }
             }
             Loader {
-                Component.onDestruction: root.recordControl = null
                 objectName: "shortcut-record"
                 sourceComponent: runixButtonComponent
                 onLoaded: {

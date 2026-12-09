@@ -150,6 +150,63 @@ ApplicationWindow {
     readonly property var translateInfo: translatePanel.item ? translatePanel.item.info : ({active: false})
     readonly property bool translationPopupActive: !!translatePanel.item && translatePanel.item.popupOpen
     property var pendingScreenRestore: null
+    property bool replacingSession: false
+    property int retiringRoot: 0
+    function rootTargetAllowed(destination, type, domainInstance) {
+        if (!screenEntryAllowed("", true) || inputComposing || dataEditingPaused
+                || shortcutFormInfo.busy || aliasFormInfo.busy || notesInfo.busy
+                || notesInfo.imageBusy || notesInfo.trashBusy || notesInfo.retentionBusy) return false
+        if (type === "shortcut-form" && !shortcutForm.item
+                || type === "translate" && !translatePanel.item
+                || type === "notifications-history" && !historyPanel.item
+                || type.indexOf("notes-") === 0 && !notesPanel.item) return false
+        if (!window.visible) return true
+        if (currentScreen.type !== type) return true
+        const current = screenStack[screenStack.length - 1]
+        if (type === "notes-editor")
+            return String(current.domainInstance || notesInfo.id || "") !== String(domainInstance || "")
+                && current.destination !== destination
+        return false
+    }
+    function beginRootReplacement() {
+        replacingSession = true
+        closeActions()
+        pendingScreenRestore = null
+    }
+    function installNavigationRoot(destination, type, domainInstance) {
+        const old = screenStack
+        if (old.some(entry => entry.type === "translate") && translatePanel.item)
+            translatePanel.item.request("end")
+        if (old.some(entry => entry.type === "application-preview") && applicationPreviewBridge.count)
+            applicationPreviewBridge.itemAt(0).send({action: "clear"})
+        for (const entry of old)
+            if (entry.type === "hotkey-recovery") recoveryRequest("recovery-exit", null, String(entry.id))
+        if (type === "translate") translatePanel.item.request("open", {text: ""})
+        if (type === "notifications-history") resetHistoryEntry()
+        const instance = nextScreenInstance++
+        screenStack = [{id: instance, type: type,
+            domainInstance: type === "shortcut-form" ? Number(domainInstance) : domainInstance,
+            destination: destination, state: null}]
+        replacingSession = false
+        retiringRoot = 0
+        historyRequestEpoch = -1
+        actionEpoch++
+        useFeedbackHost(window)
+        scheduleScreenRestore(null)
+        return true
+    }
+    function resetHistoryEntry() {
+        if (!historyPanel.item) return
+        historyPanel.item.editQuery("")
+        historyPanel.item.editFilter("All")
+        historyPanel.item.focusTarget = historyPanel.item.searchField
+    }
+    function resetEmptySession() {
+        if (screenStack.length) return
+        screenStack = [{id: nextScreenInstance++, type: "search", state: null}]
+        pendingScreenRestore = null
+        actionEpoch++
+    }
     function screenEntryAllowed(type, allowHidden) {
         if (dataEditingPaused && (type === "shortcut-form" || type === "alias-editor"
                 || type.indexOf("notes-") === 0)) return false
@@ -252,6 +309,13 @@ ApplicationWindow {
             Qt.callLater(function() { window.restoreScreenState(pending.id, pending.state) })
         }
     }
+    function setScreenDestination(destination) {
+        const entries = screenStack.slice()
+        if (!entries.length) return false
+        entries[entries.length - 1] = Object.assign({}, entries[entries.length - 1], {destination: destination})
+        screenStack = entries
+        return true
+    }
     function pushScreen(type, domainInstance) {
         if (!["notifications-history", "shortcut-form", "alias-editor", "translate", "translate-comparison",
                 "notes-list", "notes-editor", "notes-trash", "application-preview", "hotkey-recovery"].includes(type)
@@ -268,18 +332,24 @@ ApplicationWindow {
         return instance
     }
     function popScreen(instanceID) {
-        if (screenStack.length <= 1 || currentScreen.id !== instanceID) return false
+        if (!screenStack.length || currentScreen.id !== instanceID) return false
         const removed = currentScreen
+        if (screenStack.length === 1 && window.visible) {
+            retiringRoot = instanceID
+            requestVisibility("hide")
+            return true
+        }
         screenStack = screenStack.slice(0, -1)
         actionEpoch++
         if (removed.type === "translate" && translatePanel.item) translatePanel.item.request("end")
         if (removed.type === "hotkey-recovery") recoveryRequest("recovery-exit", null, String(removed.id))
         if (removed.type === "application-preview" && applicationPreviewBridge.count)
             applicationPreviewBridge.itemAt(0).send({action: "clear"})
-        scheduleScreenRestore(screenStack[screenStack.length - 1].state)
+        if (screenStack.length) scheduleScreenRestore(screenStack[screenStack.length - 1].state)
         return true
     }
     function syncFormScreen(type, info) {
+        if (replacingSession) return
         const entry = screenStack.find(screen => screen.type === type)
         if (info.active) {
             if (!entry) pushScreen(type, info.instance)
@@ -457,6 +527,7 @@ ApplicationWindow {
         if (historyRequestEpoch >= 0 && historyRequestEpoch !== actionEpoch) return false
         historyRequestEpoch = -1
         if (!screenEntryAllowed("notifications-history")) return false
+        resetHistoryEntry()
         useFeedbackHost(window)
         return pushScreen("notifications-history") !== 0
     }
@@ -657,6 +728,7 @@ ApplicationWindow {
     onConfirmationBlockedChanged: updateConfirmationAvailability()
     onConfirmationActiveChanged: {
         updateConfirmationAvailability()
+        if (!confirmationActive && launchRepeater.count) launchRepeater.itemAt(0).send({action: "navigation-ready"})
         if (!confirmationActive) Qt.callLater(function() {
             window.applySettingsRoute()
             window.restoreConfirmationFocus()
@@ -1156,6 +1228,7 @@ ApplicationWindow {
     onShortcutStartupResolvedChanged: Qt.callLater(window.applySettingsRoute)
     onOnboardingChanged: { actionEpoch++; Qt.callLater(window.applySettingsRoute) }
     onNativePopupActiveChanged: if (!nativePopupActive) {
+        if (launchRepeater.count) launchRepeater.itemAt(0).send({action: "navigation-ready"})
         Qt.callLater(window.applySettingsRoute)
         Qt.callLater(window.restoreConfirmationFocus)
     }
@@ -1182,7 +1255,7 @@ ApplicationWindow {
         if (!visible && currentScreen.type === "hotkey-recovery")
             recoveryRequest("recovery-exit", null, String(currentScreen.id))
         if (!visible && rootHotkeyCaller) rootHotkeyRequest("cancel")
-        if (!visible) {
+        if (!visible && screenStack.length) {
             if (notesPanel.item) notesPanel.item.request("hide")
             const entries = screenStack.slice()
             entries[entries.length - 1] = Object.assign({}, entries[entries.length - 1], {state: captureScreenState()})
@@ -1190,11 +1263,20 @@ ApplicationWindow {
         }
         if (!visible && screenStack.some(screen => screen.type === "translate")) {
             screenStack = screenStack.filter(screen => screen.type !== "translate" && screen.type !== "translate-comparison")
+            if (!screenStack.length) resetEmptySession()
             actionEpoch++
             pendingScreenRestore = null
             if (translatePanel.item) translatePanel.item.request("end")
         }
-        if (visible) scheduleScreenRestore(screenStack[screenStack.length - 1].state)
+        if (!visible && retiringRoot) {
+            if (currentScreen.id === retiringRoot) screenStack = []
+            retiringRoot = 0
+            resetEmptySession()
+        }
+        if (visible) {
+            resetEmptySession()
+            scheduleScreenRestore(screenStack[screenStack.length - 1].state)
+        }
         if (visible) Qt.callLater(window.completeDesktopNotification)
         if (!visible && (!settingsWindow || !settingsWindow.active)) shortcutRequest("cancel")
         updateConfirmationAvailability()
@@ -1423,7 +1505,7 @@ ApplicationWindow {
                 item.info = Qt.binding(function() { return window.shortcutInfo })
                 item.instanceID = Qt.binding(function() { return String(window.currentScreen.id) })
                 item.inputAllowed = Qt.binding(function() { return window.actionInputAllowed
-                    && !(window.actionPanel.item && window.actionPanel.item.opened) })
+                    && !(actionPanel.item && actionPanel.item.opened) })
             }
         }
         Loader {
@@ -1771,7 +1853,7 @@ ApplicationWindow {
                 item.contextLabel = Qt.binding(function() { return window.screenTitle })
                 item.contextIcon = Qt.binding(function() { return window.screenIcon })
                 item.screenIdentity = Qt.binding(function() { return window.currentScreen.id })
-                item.backAvailable = Qt.binding(function() { return window.currentScreen.type !== "search" })
+                item.backAvailable = Qt.binding(function() { return window.screenStack.length > 1 })
                 item.cancelExit = Qt.binding(function() { return window.shortcutFormOpen || window.aliasFormOpen })
                 item.backAllowed = Qt.binding(function() {
                     return window.actionInputAllowed && !window.onboarding

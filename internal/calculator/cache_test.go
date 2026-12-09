@@ -1,8 +1,6 @@
 package calculator
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,7 +30,7 @@ func (s *cacheSuite) TestExtractsAndRecoversMissingPayload() {
 	payload := []byte("native calculator bridge")
 	path, err := extractPayload(payload)
 	s.Require().NoError(err)
-	s.Equal(filepath.Join(s.temp, "cache", "runix", "native", digestPayload(payload), "calculator.so"), path)
+	s.Equal(filepath.Join(s.temp, "cache", "runix", "calculator.so"), path)
 	info, err := os.Stat(path)
 	s.Require().NoError(err)
 	s.Equal(os.FileMode(0o600), info.Mode().Perm())
@@ -47,13 +45,30 @@ func (s *cacheSuite) TestExtractsAndRecoversMissingPayload() {
 	s.Equal(payload, contents)
 }
 
-func (s *cacheSuite) TestRejectsCorruptPayload() {
-	payload := []byte("bridge")
-	path, err := extractPayload(payload)
+func (s *cacheSuite) TestReplacesOutdatedOrCorruptPayloadAtomically() {
+	oldPayload := []byte("old bridge")
+	path, err := extractPayload(oldPayload)
 	s.Require().NoError(err)
+	old, err := os.Open(path)
+	s.Require().NoError(err)
+	defer old.Close()
+	payload := []byte("new bridge")
+	replaced, err := extractPayload(payload)
+	s.Require().NoError(err)
+	s.Equal(path, replaced)
+	contents, err := os.ReadFile(path)
+	s.Require().NoError(err)
+	s.Equal(payload, contents)
+	oldContents := make([]byte, len(oldPayload))
+	_, err = old.Read(oldContents)
+	s.Require().NoError(err)
+	s.Equal(oldPayload, oldContents)
 	s.Require().NoError(os.WriteFile(path, []byte("corrupt"), 0o600))
 	_, err = extractPayload(payload)
-	s.ErrorContains(err, "integrity")
+	s.Require().NoError(err)
+	contents, err = os.ReadFile(path)
+	s.Require().NoError(err)
+	s.Equal(payload, contents)
 }
 
 func (s *cacheSuite) TestRejectsUnsafeManagedDirectoryAndPayload() {
@@ -78,7 +93,7 @@ func (s *cacheSuite) TestRepairsOwnedManagedDirectoryModes() {
 	s.Require().NoError(err)
 	s.Equal(os.FileMode(0o700), info.Mode().Perm())
 
-	directories := []string{root, filepath.Dir(filepath.Dir(path)), filepath.Dir(path)}
+	directories := []string{root}
 	for _, directory := range directories {
 		s.Require().NoError(os.Chmod(directory, 0o755))
 	}
@@ -175,7 +190,7 @@ func (s *cacheSuite) TestReadOnlyCacheCannotPublish() {
 	s.T().Cleanup(func() { s.NoError(os.Chmod(root, 0o700)) })
 	path, err := extractPayload([]byte("bridge"))
 	s.ErrorContains(err, "permission denied")
-	s.Contains(path, filepath.Join(root, "runix", "native"))
+	s.Contains(path, filepath.Join(root, "runix", "calculator.so"))
 }
 
 func (s *cacheSuite) TestRejectsReplaceableCacheRoot() {
@@ -184,9 +199,4 @@ func (s *cacheSuite) TestRejectsReplaceableCacheRoot() {
 	s.Require().NoError(os.Chmod(root, 0o777))
 	_, err := extractPayload([]byte("bridge"))
 	s.ErrorContains(err, "replace entries")
-}
-
-func digestPayload(payload []byte) string {
-	hash := sha256.Sum256(payload)
-	return hex.EncodeToString(hash[:])
 }

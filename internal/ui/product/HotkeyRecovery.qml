@@ -33,8 +33,7 @@ Item {
     function updateSelection() {
         if (filteredKeys.indexOf(selectedKey) < 0) selectedKey = filteredRows.length ? filteredKeys[0] : ""
     }
-    onRowsChanged: updateSelection()
-    onFilteredRowsChanged: updateSelection()
+    onFilteredKeysChanged: updateSelection()
     onSelectedKeyChanged: if (detail.item) detail.item.scrollTo(0)
 
     function captureViewState() {

@@ -300,6 +300,39 @@ func (a *Adapter) RequestNavigation(valid, navigate func() bool) bool {
 	return true
 }
 
+// RequestRootNavigation prepares window policy before installing a root and mapping it.
+// Installation and showing run together on the GUI thread; failed preparation keeps the old screen.
+func (a *Adapter) RequestRootNavigation(valid, install func() bool, finished func(bool)) bool {
+	if valid == nil || install == nil || finished == nil || !valid() {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 1500*time.Millisecond)
+	a.previousMu.Lock()
+	if a.stopped.Load() || a.quitting.Load() || !a.pending.CompareAndSwap(false, true) {
+		a.previousMu.Unlock()
+		cancel()
+		return false
+	}
+	a.activeCancel = cancel
+	a.workers.Add(1)
+	a.previousMu.Unlock()
+	go func() {
+		defer a.workers.Done()
+		opened := false
+		_ = a.handleNavigation(ctx, "show", valid, nil, func() bool {
+			opened = install()
+			return opened
+		})
+		a.finishActivation()
+		mainthread.Start(func() {
+			if !a.stopped.Load() {
+				finished(opened)
+			}
+		})
+	}()
+	return true
+}
+
 func (a *Adapter) finishActivation() {
 	a.previousMu.Lock()
 	if a.activeCancel != nil {
@@ -326,6 +359,12 @@ type guiReply struct {
 }
 
 func (a *Adapter) gui(ctx context.Context, command string, valid func() bool, visibility func(bool)) (bool, error) {
+	return a.guiNavigation(ctx, command, valid, visibility, nil)
+}
+
+func (a *Adapter) guiNavigation(ctx context.Context, command string, valid func() bool,
+	visibility func(bool), install func() bool,
+) (bool, error) {
 	done := make(chan guiReply, 1)
 	mainthread.Start(func() {
 		if a.stopped.Load() || ctx.Err() != nil {
@@ -345,6 +384,10 @@ func (a *Adapter) gui(ctx context.Context, command string, valid func() bool, vi
 			if !wasVisible {
 				a.beforeShow()
 			}
+		}
+		if install != nil && !install() {
+			done <- guiReply{err: errors.New("could not open the requested screen")}
+			return
 		}
 		if visibility != nil && (command == "show" || command == "hide") {
 			visibility(command == "show")
@@ -416,6 +459,12 @@ func (a *Adapter) handle(parent context.Context, command string) error {
 func (a *Adapter) handleGuarded(parent context.Context, command string,
 	valid func() bool, visibility func(bool),
 ) error {
+	return a.handleNavigation(parent, command, valid, visibility, nil)
+}
+
+func (a *Adapter) handleNavigation(parent context.Context, command string,
+	valid func() bool, visibility func(bool), install func() bool,
+) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	stop := context.AfterFunc(a.ctx, cancel)
@@ -469,7 +518,7 @@ func (a *Adapter) handleGuarded(parent context.Context, command string,
 		a.previousMu.Lock()
 		a.previous = active
 		a.previousMu.Unlock()
-		if _, err = a.gui(ctx, "show", valid, visibility); err != nil {
+		if _, err = a.guiNavigation(ctx, "show", valid, visibility, install); err != nil {
 			return err
 		}
 		if a.hyprland {

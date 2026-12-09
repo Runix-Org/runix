@@ -8,6 +8,13 @@ import (
 	"runix/internal/querykey"
 )
 
+type NavigationIntent uint8
+
+const (
+	NavigationChild NavigationIntent = iota
+	NavigationRoot
+)
+
 type (
 	LaunchState struct {
 		Phase, ID, Name, Error string
@@ -25,25 +32,27 @@ type (
 		RelevanceClass     uint8
 		Repair             bool
 		RepairKind         string
+		Navigation         NavigationIntent
 	}
 	Activation struct {
 		Target Target
 		Query  QueryContext
 	}
 	launchAttempt struct {
-		id, name string
-		target   Target
-		query    QueryContext
-		revision uint64
-		ctx      context.Context
-		cancel   context.CancelFunc
+		id, name   string
+		target     Target
+		query      QueryContext
+		revision   uint64
+		ctx        context.Context
+		cancel     context.CancelFunc
+		navigating bool
 	}
 	LaunchController struct {
 		handoff            func(context.Context, Target) (ExecutionResult, error)
 		post               func(func())
 		success            func(Activation)
 		acceptanceRevision func() uint64
-		navigate           func(string) bool
+		navigate           func(string, NavigationIntent, func() bool, func(bool))
 		changed            func(LaunchOutcome)
 		catalog            *Catalog
 		state              LaunchState
@@ -74,9 +83,11 @@ func (c *LaunchController) SetAcceptanceRevision(next func() uint64) {
 	c.acceptanceRevision = next
 }
 
-// SetNavigationHandler installs synchronous GUI-thread navigation before submitting work.
-// It returns true only when the requested form actually opens in the current window.
-func (c *LaunchController) SetNavigationHandler(navigate func(string) bool) {
+// SetNavigationHandler installs GUI-owner navigation before submitting work.
+// The validator must be checked immediately before navigation mutates the screen.
+func (c *LaunchController) SetNavigationHandler(
+	navigate func(string, NavigationIntent, func() bool, func(bool)),
+) {
 	c.navigate = navigate
 }
 
@@ -161,39 +172,75 @@ func (c *LaunchController) fail(id, msg string) {
 	c.emit(false)
 }
 
+func (c *LaunchController) navigationValid(a *launchAttempt) bool {
+	if c.stopped || c.attempt != a || c.revision != a.revision &&
+		(a.query.Navigation != NavigationRoot || !a.navigating) ||
+		(c.queryRequiresVisible(a) && (!c.visible || c.selected != a.id)) ||
+		a.ctx.Err() != nil || c.catalog == nil {
+		return false
+	}
+	_, current, ok := c.catalog.Lookup(a.id)
+	return ok && current == a.target
+}
+
+func (c *LaunchController) queryRequiresVisible(a *launchAttempt) bool {
+	return a.query.Navigation != NavigationRoot
+}
+
 func (c *LaunchController) complete(a *launchAttempt, result ExecutionResult, err error) {
 	if c.stopped || c.attempt != a {
 		return
 	}
-	defer a.cancel()
 	if err != nil {
+		a.cancel()
 		c.attempt = nil
 		c.state = LaunchState{Phase: "failed", ID: a.id, Name: a.name, Error: err.Error()}
 		c.emit(false)
 		return
 	}
 	if result.Navigation != "" {
-		_, current, ok := c.catalog.Lookup(a.id)
-		if !c.visible || c.revision != a.revision || c.selected != a.id || a.ctx.Err() != nil ||
-			!ok || current != a.target {
+		if !c.navigationValid(a) {
+			a.cancel()
 			c.attempt = nil
 			c.state = LaunchState{Phase: "idle"}
 			c.emit(false)
 			return
 		}
-		opened := c.navigate != nil && c.navigate(result.Navigation)
-		c.attempt = nil
-		if !opened {
+		if c.navigate == nil {
+			a.cancel()
+			c.attempt = nil
 			c.fail(a.id, "Could not open the requested form")
 			return
 		}
-		if c.success != nil {
-			c.success(Activation{Target: a.target, Query: a.query})
-		}
-		c.state = LaunchState{Phase: "succeeded", ID: a.id, Name: a.name}
-		c.emit(false)
+		// The handoff deadline governs preparation, not a pending user decision.
+		a.cancel()
+		a.ctx, a.cancel = context.WithCancel(context.Background())
+		// A root navigator owns guarded presentation of its old session for exit decisions.
+		// Its adapter captures screen/visibility revisions before any asynchronous decision.
+		a.navigating = true
+		completed := false
+		c.navigate(result.Navigation, a.query.Navigation,
+			func() bool { return !completed && c.navigationValid(a) },
+			func(opened bool) {
+				if completed || c.stopped || c.attempt != a {
+					return
+				}
+				completed = true
+				a.cancel()
+				c.attempt = nil
+				if !opened {
+					c.fail(a.id, "Could not open the requested form")
+					return
+				}
+				if c.success != nil {
+					c.success(Activation{Target: a.target, Query: a.query})
+				}
+				c.state = LaunchState{Phase: "succeeded", ID: a.id, Name: a.name}
+				c.emit(false)
+			})
 		return
 	}
+	a.cancel()
 	c.attempt = nil
 	c.state = LaunchState{Phase: "succeeded", ID: a.id, Name: a.name}
 	c.resetPending = true

@@ -65,14 +65,12 @@ func (s *runtimeSuite) TestRepeatedLifetimeAndCacheRecovery() {
 	}
 }
 
-func (s *runtimeSuite) TestFailedProbeClearsAfterRepair() {
+func (s *runtimeSuite) TestProbeAutomaticallyRepairsCorruptCache() {
 	r := Shared()
 	state := r.Probe()
 	s.Require().Equal(Available, state.Status, state.Detail)
 	r.Close()
 	s.Require().NoError(os.WriteFile(state.Path, []byte("corrupted"), 0o600))
-	s.Equal(CacheFailure, r.Probe().Status)
-	s.Require().NoError(os.Remove(state.Path))
 	repaired := r.Probe()
 	s.Equal(Available, repaired.Status, repaired.Detail)
 	s.Empty(repaired.Detail)

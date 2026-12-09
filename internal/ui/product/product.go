@@ -410,6 +410,10 @@ func Run(args []string, options Options) error {
 	navigation := &navigationAdapter{
 		engine: engine, stopped: life.isStopped, notes: notesUI, history: history, catalog: registry.Catalog,
 	}
+	navigation.ctx, navigation.cancel = context.WithCancel(ctx)
+	navigation.lifecycle, navigation.launches = lifecycle, launches
+	navigation.decisions = confirmationService
+	life.adapters.add(navigation.stop)
 	launches.prepareNavigation = navigation.prepareNotes
 	launches.finishNavigation = navigation.finishNotes
 	stopQuitGuard := installNotesQuitGuard(app, notesUI, lifecycle)
@@ -487,6 +491,7 @@ func Run(args []string, options Options) error {
 	}
 	life.admission.add(debugCleanup)
 	navigation.root = root
+	navigation.shortcuts, navigation.aliases = shortcutForm, aliases
 	launches.itemAdmission = navigation.itemHotkeyAllowed
 	launches.setNavigationHandler(navigation.command)
 	lifecycle.SetNavigationHandler(navigation.settingsRoute)

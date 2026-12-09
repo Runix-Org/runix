@@ -25,6 +25,7 @@ type launchAdapter struct {
 	itemAdmission       func() bool
 	prepareNavigation   func(context.Context, string) error
 	finishNavigation    func()
+	navigationReady     func()
 	screenInstance      uint64
 	interactionRevision uint64
 	visible             bool
@@ -88,6 +89,12 @@ func installLaunch(
 				a.screenInstance = command.Instance
 				a.interactionRevision++
 			}
+		case "navigation-ready":
+			if a.navigationReady != nil {
+				ready := a.navigationReady
+				a.navigationReady = nil
+				ready()
+			}
 		case "notifications-history", "notes-search", "notes-create", "notes-open-last", "note":
 			catalog := registry.Catalog()
 			identity := launchable.Identity{ProviderID: "runix", ItemID: command.Action}
@@ -114,6 +121,7 @@ func installLaunch(
 		fromDetail := a.externalGuard != nil
 		if !outcome.State.Busy {
 			a.commandGuard = nil
+			a.navigationReady = nil
 			a.commandActivated = nil
 			a.externalGuard = nil
 			if a.finishNavigation != nil {

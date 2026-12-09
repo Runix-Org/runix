@@ -344,11 +344,13 @@ func (s *LaunchControllerSuite) TestNavigationCountsOnlyAfterOpeningAndNeverHide
 	s.Require().True(eligible)
 	query := QueryContext{Key: key, QueryRevision: 1, ProjectionRevision: 2, EventRevision: 3, RelevanceClass: 3}
 	opened, counted := 0, 0
-	c.SetNavigationHandler(func(destination string) bool {
+	c.SetNavigationHandler(func(destination string, intent NavigationIntent, valid func() bool, complete func(bool)) {
 		s.Equal("settings", destination)
+		s.Equal(NavigationChild, intent)
 		s.Zero(counted, "a request is not a successful opening")
+		s.True(valid())
 		opened++
-		return true
+		complete(true)
 	})
 	c.SetSuccessHandler(func(actual Activation) {
 		s.Equal(id, actual.Target.Identity)
@@ -372,7 +374,9 @@ func (s *LaunchControllerSuite) TestNavigationCountsOnlyAfterOpeningAndNeverHide
 	s.Equal(1, opened)
 	s.False(h.outcomes[len(h.outcomes)-1].Hide)
 	s.False(c.BeforeShow())
-	c.SetNavigationHandler(func(string) bool { return false })
+	c.SetNavigationHandler(func(_ string, _ NavigationIntent, valid func() bool, complete func(bool)) {
+		complete(valid() && false)
+	})
 	s.True(c.Submit(id.String(), 1, QueryContext{}))
 	h.deliver(s)
 	s.Equal(1, counted, "revisiting an open form must not count")
@@ -392,8 +396,11 @@ func (s *LaunchControllerSuite) TestObsoleteNavigationDoesNotOpenOrCount() {
 			c.SetCatalog(controllerCatalog(1, "settings"))
 			c.VisibilityChanged(true)
 			opened, counted := 0, 0
-			c.SetNavigationHandler(func(string) bool { opened++; return true })
-			c.SetSuccessHandler(func(Activation) { counted++ })
+			var validate func() bool
+			var acknowledge func(bool)
+			c.SetNavigationHandler(func(_ string, _ NavigationIntent, valid func() bool, complete func(bool)) {
+				validate, acknowledge = valid, complete
+			})
 			s.True(c.Submit(controllerID("settings"), 1, QueryContext{}))
 			var callback func()
 			select {
@@ -401,6 +408,7 @@ func (s *LaunchControllerSuite) TestObsoleteNavigationDoesNotOpenOrCount() {
 			case <-time.After(time.Second):
 				s.FailNow("navigation completion was not queued")
 			}
+			callback()
 			switch change {
 			case "hide":
 				c.VisibilityChanged(false)
@@ -420,13 +428,47 @@ func (s *LaunchControllerSuite) TestObsoleteNavigationDoesNotOpenOrCount() {
 			case "stop":
 				c.Stop()
 			}
-			callback()
+			if change == "stop" {
+				s.Zero(counted)
+				s.False(c.BeforeShow())
+				return
+			}
+			s.False(validate())
+			acknowledge(true)
 			s.Zero(opened)
 			s.Zero(counted)
 			s.False(c.BeforeShow())
 			s.False(h.outcomes[len(h.outcomes)-1].Hide)
 		})
 	}
+}
+
+func (s *LaunchControllerSuite) TestPendingRootNavigationIgnoresSearchSelectionAndAcknowledgesOnce() {
+	h := s.newHarness()
+	c := NewLaunchController(func(context.Context, Target) (ExecutionResult, error) {
+		return ExecutionResult{Navigation: "history"}, nil
+	}, h.post, h.changed)
+	defer c.Stop()
+	c.SetCatalog(controllerCatalog(1, "history"))
+	var validate func() bool
+	var acknowledge func(bool)
+	counted := 0
+	c.SetNavigationHandler(func(destination string, intent NavigationIntent, valid func() bool, complete func(bool)) {
+		s.Equal("history", destination)
+		s.Equal(NavigationRoot, intent)
+		validate, acknowledge = valid, complete
+	})
+	c.SetSuccessHandler(func(Activation) { counted++ })
+	query := QueryContext{Navigation: NavigationRoot}
+	s.True(c.Submit(controllerID("history"), 1, query))
+	h.deliver(s)
+	s.True(validate(), "direct-root opening is valid before installation while hidden")
+	c.Select(controllerID("search-result")) // Lifecycle refresh can replace Search selection.
+	s.True(validate(), "root validity belongs to the captured target, not Search selection")
+	acknowledge(true) // The screen installation may itself change selection/visibility.
+	acknowledge(true)
+	s.Equal(1, counted, "duplicate acknowledgements must not double-account")
+	s.Equal("succeeded", c.state.Phase)
 }
 
 func (s *LaunchControllerSuite) TestAcceptanceRevisionSurvivesDelayedExternalAndInternalSuccess() {
@@ -448,7 +490,11 @@ func (s *LaunchControllerSuite) TestAcceptanceRevisionSurvivesDelayedExternalAnd
 			c.VisibilityChanged(true)
 			var revision uint64 = 10
 			c.SetAcceptanceRevision(func() uint64 { revision++; return revision })
-			c.SetNavigationHandler(func(value string) bool { return value == "settings" })
+			c.SetNavigationHandler(func(value string, _ NavigationIntent, valid func() bool, complete func(bool)) {
+				if valid() {
+					complete(value == "settings")
+				}
+			})
 			accepted := make(chan Activation, 1)
 			c.SetSuccessHandler(func(value Activation) { accepted <- value })
 			s.Require().True(c.Submit(controllerID("app.desktop"), 2, QueryContext{}))

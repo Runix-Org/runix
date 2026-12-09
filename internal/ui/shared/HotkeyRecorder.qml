@@ -149,12 +149,4 @@ Popup {
             }
         }
     }
-    Keys.onPressed: event => {
-        if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
-            event.accepted = true
-            const forward = event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier)
-            if (forward) confirmButton.item.forceActiveFocus()
-            else cancelButton.item.forceActiveFocus()
-        }
-    }
 }

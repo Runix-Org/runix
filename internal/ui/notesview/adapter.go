@@ -109,6 +109,14 @@ type prepared struct {
 	content     string
 }
 
+type replacement struct {
+	session  *notes.Session
+	sequence uint64
+	source   string
+	discard  bool
+	approved bool
+}
+
 // Adapter owns one GUI-thread model and background workers. Prepare never touches Qt.
 type Adapter struct {
 	store               *notes.Store
@@ -124,6 +132,7 @@ type Adapter struct {
 	prepareMu           sync.Mutex
 	mu                  sync.Mutex
 	prepared            *prepared
+	replacement         *replacement
 	current             *notes.Session
 	currentID           string
 	workCtx             context.Context
@@ -133,6 +142,7 @@ type Adapter struct {
 	previewGeneration   atomic.Uint64
 	previewCancel       context.CancelFunc
 	stopped             atomic.Bool
+	retirementPending   atomic.Bool
 	stopOnce            sync.Once
 	searchCancel        context.CancelFunc
 	trashCancel         context.CancelFunc
@@ -373,7 +383,7 @@ func (a *Adapter) finishRetention(requested notes.RetentionPolicy, operationErr 
 	})
 }
 
-// Prepare constructs/flushes editor sessions off the GUI thread; unknown destinations are ignored.
+// Prepare constructs editor sessions off the GUI thread; unknown destinations are ignored.
 func (a *Adapter) Prepare(ctx context.Context, destination string) error {
 	a.prepareMu.Lock()
 	defer a.prepareMu.Unlock()
@@ -382,6 +392,9 @@ func (a *Adapter) Prepare(ctx context.Context, destination string) error {
 	}
 	if a.stopped.Load() || a.shutdownRunning.Load() || a.shutdownOK.Load() {
 		return errors.New("the Notes view is closed")
+	}
+	if a.retirementPending.Load() {
+		return errors.New("the previous note is still closing; try again")
 	}
 	if a.store == nil && destination != "notes-search" && destination != "notes-open-last" {
 		return errors.New("cannot use Notes because data storage did not open")
@@ -464,15 +477,6 @@ func (a *Adapter) Prepare(ctx context.Context, destination string) error {
 	}
 	old := a.current
 	a.mu.Unlock()
-	if old != nil && old != session {
-		a.cancelImagePreparation()
-		if err := old.Flush(ctx); err != nil {
-			if session != nil && session != old {
-				a.closeUncommitted(session)
-			}
-			return fmt.Errorf("save the current note before opening another: %w", err)
-		}
-	}
 	if err := ctx.Err(); err != nil {
 		if session != nil && session != current {
 			a.closeUncommitted(session)
@@ -500,6 +504,177 @@ func (a *Adapter) Prepare(ctx context.Context, destination string) error {
 	a.prepared = &prepared{destination: destination, session: session, content: content}
 	a.mu.Unlock()
 	return nil
+}
+
+// CanCommitNavigation checks that the prepared Notes target is still admissible.
+func (a *Adapter) CanCommitNavigation(destination string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.stopped.Load() && a.prepared != nil && a.prepared.destination == destination
+}
+
+// GuardReplacement flushes the current editor before a root is replaced. done runs on the GUI thread.
+func (a *Adapter) GuardReplacement(valid func() bool, done func(bool)) {
+	if a.retirementPending.Load() {
+		if done != nil {
+			done(false)
+		}
+		return
+	}
+	a.mu.Lock()
+	s := a.current
+	if s == nil {
+		a.replacement = nil
+		a.mu.Unlock()
+		if done != nil {
+			done(valid == nil || valid())
+		}
+		return
+	}
+	snapshot := s.Snapshot()
+	if a.state.Busy || a.state.ImageBusy || a.imageOperation != 0 || a.state.TrashBusy || a.state.RetentionBusy {
+		a.mu.Unlock()
+		if done != nil {
+			done(false)
+		}
+		return
+	}
+	capture := &replacement{session: s, sequence: snapshot.Sequence, source: a.state.Source}
+	a.replacement = capture
+	a.mu.Unlock()
+	if valid != nil && !valid() {
+		if done != nil {
+			done(false)
+		}
+		return
+	}
+	if a.editErr != nil {
+		a.workers.Add(1)
+		go func() {
+			defer a.workers.Done()
+			a.confirmReplacement(capture, valid, done)
+		}()
+		return
+	}
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		err := s.Flush(a.workCtx)
+		if err != nil {
+			a.confirmReplacement(capture, valid, done)
+			return
+		}
+		mainthread.Start(func() {
+			ok := a.replacementValid(capture, valid)
+			if ok {
+				capture.approved = true
+			}
+			if done != nil {
+				done(ok)
+			}
+		})
+	}()
+}
+
+func (a *Adapter) replacementValid(capture *replacement, valid func() bool) bool {
+	a.mu.Lock()
+	ok := a.replacement == capture && a.current == capture.session &&
+		capture.session.Snapshot().Sequence == capture.sequence && a.state.Source == capture.source && !a.stopped.Load()
+	a.mu.Unlock()
+	return ok && (valid == nil || valid())
+}
+
+func (a *Adapter) confirmReplacement(capture *replacement, valid func() bool, done func(bool)) {
+	if a.confirmations == nil {
+		mainthread.Start(func() {
+			if done != nil {
+				done(false)
+			}
+		})
+		return
+	}
+	ticket, err := a.confirmations.Submit(a.workCtx, confirmation.Request{
+		Kind: confirmation.Warning, Title: "Discard unsaved changes?",
+		Message:      "The note could not be saved. Your latest changes will be lost.",
+		ConfirmLabel: "Discard changes", CancelLabel: "Cancel", Source: "notes-view",
+	})
+	if err != nil {
+		mainthread.Start(func() {
+			if done != nil {
+				done(false)
+			}
+		})
+		return
+	}
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		outcome := <-ticket.Result
+		mainthread.Start(func() {
+			ok := outcome == confirmation.Confirmed && a.replacementValid(capture, valid)
+			if ok {
+				capture.approved = true
+				capture.discard = outcome == confirmation.Confirmed
+			}
+			if done != nil {
+				done(ok)
+			}
+		})
+	}()
+}
+
+// CancelReplacement revokes a pending or approved root replacement without changing the editor.
+func (a *Adapter) CancelReplacement() {
+	a.mu.Lock()
+	a.replacement = nil
+	a.mu.Unlock()
+}
+
+// CommitReplacement retires the captured editor only after the navigator accepts its root target.
+func (a *Adapter) CommitReplacement() bool {
+	a.mu.Lock()
+	capture := a.replacement
+	if capture == nil {
+		ok := a.current == nil
+		a.mu.Unlock()
+		return ok
+	}
+	if !capture.approved || a.current != capture.session ||
+		capture.session.Snapshot().Sequence != capture.sequence || a.state.Source != capture.source ||
+		a.stopped.Load() {
+		a.mu.Unlock()
+		return false
+	}
+	if a.prepared != nil && a.prepared.session == capture.session {
+		a.mu.Unlock()
+		return true
+	}
+	a.current = nil
+	a.currentID = ""
+	a.editErr = nil
+	a.retirementPending.Store(true)
+	a.mu.Unlock()
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		defer a.retirementPending.Store(false)
+		if err := capture.session.Close(a.workCtx, capture.discard); err != nil {
+			// The shared editor registry and sessions retain this session for reopening/shutdown.
+			if a.publisher != nil {
+				a.publisher.Create(notifications.Message{
+					Source: "notes", Severity: notifications.Warning,
+					Title: "Could not close the previous note", SessionDetails: err.Error(),
+					Message: "Reopen the note to try again. Its saved text is still available.",
+				})
+			}
+			return
+		}
+		a.mu.Lock()
+		delete(a.sessions, capture.session)
+		a.mu.Unlock()
+		a.stopWatching(capture.session)
+	}()
+	return true
 }
 
 // CurrentID is the identity for successful note-opening accounting.
@@ -607,6 +782,9 @@ func (a *Adapter) CommitNavigation(destination string) bool {
 		a.state.State = "list"
 		a.state.Error = errorText(a.initialErr)
 		a.state.Detail = ""
+		a.state.Query = ""
+		a.state.Selected = ""
+		a.state.Offset = 0
 		a.startSearch(a.state.Query, 0)
 	}
 	if destination == "notes-search" || destination == "notes-open-last" && p.session == nil {

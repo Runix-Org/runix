@@ -81,18 +81,26 @@ Window {
 	lifecycle.SetBeforeShow(func() { a.controller.VisibilityChanged(true) })
 	opened, counted := 0, 0
 	active := false
-	a.setNavigationHandler(func(destination string) bool {
+	a.setNavigationHandler(func(destination string, intent launchable.NavigationIntent,
+		valid func() bool, complete func(bool),
+	) {
 		s.Equal(itemID, destination)
-		if active {
-			return false
+		s.Equal(launchable.NavigationRoot, intent)
+		if active || !valid() {
+			complete(false)
+			return
 		}
 		active = true
 		opened++
-		return true
+		visible := qt.NewQVariant8(true)
+		window.SetProperty("visible", visible)
+		visible.Delete()
+		a.controller.VisibilityChanged(true)
+		complete(true)
 	})
 	a.controller.SetSuccessHandler(func(event launchable.Activation) {
 		s.Equal(launchable.Identity{ProviderID: "runix", ItemID: itemID}, event.Target.Identity)
-		s.Equal(launchable.QueryContext{}, event.Query)
+		s.Equal(launchable.QueryContext{Navigation: launchable.NavigationRoot}, event.Query)
 		counted++
 	})
 	assignment := hotkeysettings.Assignment{Action: "command", ProviderID: "runix", ItemID: itemID}
