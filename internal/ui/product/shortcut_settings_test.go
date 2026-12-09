@@ -18,7 +18,7 @@ func (s *shortcutSettingsSuite) TestVisibleRecordTargetAndReopening() {
 	s.runShortcutSettings(shortcutSettingsDriver)
 }
 
-func (s *shortcutSettingsSuite) TestSystemPreferenceAndEffectiveStateRemainSeparate() {
+func (s *shortcutSettingsSuite) TestChosenShortcutAndCapabilityDrivenFeedback() {
 	s.runShortcutSettings(shortcutCapabilityDriver)
 }
 

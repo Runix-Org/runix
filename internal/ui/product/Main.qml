@@ -1006,9 +1006,8 @@ ApplicationWindow {
         return requestSettingsRoute()
     }
     property string pendingSettingsRoute: ""
-    property var pendingSettingsTarget: null
     property bool pendingSettingsReopen: false
-    function requestSettingsRoute(section, target) {
+    function requestSettingsRoute(section) {
         const reopen = section === undefined
         if (reopen) section = "general"
         if (!section || shortcutInfo.recording || confirmationActive || nativePopupActive
@@ -1017,24 +1016,21 @@ ApplicationWindow {
         if (shortcutStartupResolved && onboarding) return false
         closeActions()
         pendingSettingsRoute = section
-        pendingSettingsTarget = target === undefined ? null : target
         pendingSettingsReopen = reopen
         return applySettingsRoute() || !shortcutStartupResolved
     }
     function applySettingsRoute() {
         if (!pendingSettingsRoute || !shortcutStartupResolved || onboarding || confirmationActive) return false
         const section = pendingSettingsRoute
-        const target = pendingSettingsTarget
         const reopen = pendingSettingsReopen
         pendingSettingsRoute = ""
-        pendingSettingsTarget = null
         pendingSettingsReopen = false
         const destination = section.split("#")
         const route = reopen && settingsWindow.navigation.current
             ? settingsWindow.navigation.current.route : {page: destination[0], anchor: destination[1] || ""}
         const accepted = settingsWindow.openRoute(route)
         if (accepted) {
-            shortcutRequest("refresh", target)
+            shortcutRequest("refresh", {action: "toggle"})
             useFeedbackHost(settingsWindow)
             if (settingsWindow.visible) requestVisibility("focus-settings")
         }

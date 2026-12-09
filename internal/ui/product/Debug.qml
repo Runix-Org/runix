@@ -17,7 +17,7 @@ Item {
             return window.shortcutInfo.recorder_source_instance || window.onboarding ? window : settingsWindow
         if (name.indexOf("settings-") === 0 || name.indexOf("network-") === 0
                 || name.indexOf("appearance-") === 0 || name.indexOf("translator-") === 0
-                || name === "shortcut-autostart" || name === "hotkey-assignments"
+                || name === "shortcut-autostart"
                 || name.indexOf("third-party-") === 0 || name.indexOf("license-open-") === 0)
             return settingsWindow
         return window
@@ -70,14 +70,10 @@ Item {
     }
     function registerShortcutControls() {
         delete semanticDebug.controls["shortcut-record"]
-        delete semanticDebug.controls["hotkey-assignments"]
         if (!control("shortcut-record")) return
         register("shortcut-record", "button", "Record shortcut", ["focus", "activate"], function() {
             control("shortcut-record").clicked()
         })
-        if (control("hotkey-assignments")) {
-            register("hotkey-assignments", "combobox", "Hotkey assignment", ["focus"])
-        }
     }
     function registerRecorderControls() {
         for (const id of ["recorder-cancel", "recorder-confirm"]) {

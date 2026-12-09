@@ -59,22 +59,25 @@ func (s *NavigationSuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonym
 	s.Empty(Search("secret-endpoint-value"))
 }
 
-func (s *NavigationSuite) TestCommandHotkeySearchRoutesAreBoundedAndCanonical() {
-	for _, query := range []string{
-		"settings command hotkey",
-		"create shortcut command hotkey",
-		"notification history command hotkey",
-		"translate command hotkey",
-		"notes search command hotkey",
-		"notes create command hotkey",
-		"notes last note command hotkey",
-	} {
-		results := Search(query)
-		s.Require().NotEmpty(results)
-		for _, result := range results {
-			s.Equal(Shortcut, result.Route.Page)
-			s.NotContains(result.Route.Anchor, "value")
+func (s *NavigationSuite) TestShortcutSearchAndRoutesExposeOnlyMainToggle() {
+	results := Search("hotkey")
+	s.Require().NotEmpty(results)
+	for _, result := range results {
+		if result.Route.Page == Shortcut {
+			s.Equal("toggle-shortcut", result.Route.Anchor)
 		}
+	}
+	for _, anchor := range []string{
+		"hotkey-assignments", "command-settings", "command-create-shortcut",
+		"command-notifications-history", "command-translate", "command-notes-search",
+		"command-notes-create", "command-notes-open-last", "command-missing",
+	} {
+		_, err := Resolve(Route{Page: Shortcut, Anchor: anchor})
+		s.ErrorIs(err, ErrUnknownTarget)
+	}
+	for _, destination := range []string{"shortcut", "shortcut#toggle-shortcut"} {
+		_, err := ParseDestination(destination)
+		s.NoError(err)
 	}
 }
 

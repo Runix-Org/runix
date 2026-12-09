@@ -36,11 +36,10 @@ ApplicationWindow {
                         description: "Desktop choice"}]}
                 break
             case 1:
-                if (page.effectiveLabel || page.systemDescription !== "Desktop choice"
-                        || page.registrationState !== "registered" || page.selectedStatus.state !== "unconfirmed"
-                        || !action("assign").enabled
+                if (page.chosenLabel !== "Super + P" || !page.feedbackError || !page.feedback
+                        || page.registrationState !== "unconfirmed" || !action("assign").enabled
                         || action("configure") || !page.recorder.systemManaged) {
-                    finish("preference was treated as effective or v1 operations are wrong"); return
+                    finish("unconfirmed chosen shortcut or v1 operations are wrong"); return
                 }
                 page.info = Object.assign({}, page.info,
                     {capabilities: {Ownership: 2, Keyboard: true, ExternalConfigure: true}})
@@ -49,9 +48,16 @@ ApplicationWindow {
                 if (!action("configure") || !action("configure").enabled) {
                     finish("v2 whole-session configuration is unreachable"); return
                 }
-                page.info = Object.assign({}, page.info, {available: false, capabilities: {}})
+                page.info = Object.assign({}, page.info,
+                    {state: "active", targets: [{target: target, state: "active"}]})
                 break
             case 3:
+                if (page.feedback || page.feedbackError || page.chosenLabel !== "Super + P") {
+                    finish("confirmed shortcut has redundant status or lost chosen keys"); return
+                }
+                page.info = Object.assign({}, page.info, {available: false, capabilities: {}})
+                break
+            case 4:
                 if (action("record").enabled || action("check").enabled || action("configure")
                         || !action("remove").enabled || !action("disable").enabled) {
                     finish("no-backend mode allows registration or blocks removal/disable"); return

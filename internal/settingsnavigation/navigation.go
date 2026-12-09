@@ -171,65 +171,14 @@ var settings = []Setting{
 	},
 	{
 		ID: "toggle-shortcut", Label: "Keyboard shortcut",
-		Description: "View saved and effective shortcuts; record a preference, retry or configure system shortcuts",
+		Description: "Assign or change the shortcut to show or hide runix; remove, disable or retry it",
 		Category:    "Keyboard shortcut",
 		Keywords: []string{
 			"hotkey", "горячая клавиша", "сочетание", "remove shortcut", "check again",
 			"проверить снова", "удалить сочетание",
-			"preferred", "effective", "system shortcuts", "portal", "configure shortcuts", "системные сочетания",
+			"show", "hide", "runix", "system shortcuts", "portal", "configure shortcuts", "системные сочетания",
 		},
 		Route: Route{Page: Shortcut, Anchor: "toggle-shortcut"},
-	},
-	{
-		ID: "hotkey-assignments", Label: "Command hotkeys", Category: "Keyboard shortcut",
-		Description: "View and assign hotkeys for supported runix commands; the desktop may choose the actual keys",
-		Keywords: []string{
-			"hotkey", "command", "assignment", "горячая клавиша", "команда", "system assignment", "preference",
-		},
-		Route: Route{Page: Shortcut, Anchor: "hotkey-assignments"},
-	},
-	{
-		ID: "command-settings", Label: "Settings command hotkey", Category: "Keyboard shortcut",
-		Description: "Assign a hotkey to open runix settings",
-		Keywords:    []string{"settings", "hotkey", "команда настроек"},
-		Route:       Route{Page: Shortcut, Anchor: "command-settings"},
-	},
-	{
-		ID: "command-create-shortcut", Label: "Create shortcut command hotkey", Category: "Keyboard shortcut",
-		Description: "Assign a hotkey to create a launcher shortcut",
-		Keywords:    []string{"create shortcut", "hotkey"},
-		Route:       Route{Page: Shortcut, Anchor: "command-create-shortcut"},
-	},
-	{
-		ID: "command-notifications-history", Label: "Notification history command hotkey",
-		Category:    "Keyboard shortcut",
-		Description: "Assign a hotkey to open notification history",
-		Keywords:    []string{"notifications", "history", "hotkey"},
-		Route:       Route{Page: Shortcut, Anchor: "command-notifications-history"},
-	},
-	{
-		ID: "command-translate", Label: "Translate command hotkey", Category: "Keyboard shortcut",
-		Description: "Assign a hotkey to open Translate",
-		Keywords:    []string{"translate", "translator", "hotkey", "перевод"},
-		Route:       Route{Page: Shortcut, Anchor: "command-translate"},
-	},
-	{
-		ID: "command-notes-search", Label: "Search Notes command hotkey", Category: "Keyboard shortcut",
-		Description: "Assign a hotkey to search Notes",
-		Keywords:    []string{"notes", "search", "hotkey", "заметки", "поиск заметок"},
-		Route:       Route{Page: Shortcut, Anchor: "command-notes-search"},
-	},
-	{
-		ID: "command-notes-create", Label: "Create Note command hotkey", Category: "Keyboard shortcut",
-		Description: "Assign a hotkey to create a note",
-		Keywords:    []string{"notes", "create", "new note", "hotkey", "создать заметку"},
-		Route:       Route{Page: Shortcut, Anchor: "command-notes-create"},
-	},
-	{
-		ID: "command-notes-open-last", Label: "Open Last Note command hotkey", Category: "Keyboard shortcut",
-		Description: "Assign a hotkey to open the most recently opened note",
-		Keywords:    []string{"notes", "recent", "last note", "hotkey", "последняя заметка"},
-		Route:       Route{Page: Shortcut, Anchor: "command-notes-open-last"},
 	},
 	{
 		ID: "default-browser", Label: "Default browser", Category: "General",

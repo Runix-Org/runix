@@ -521,9 +521,6 @@ ApplicationWindow {
 	        "secret-storage": "settings-secret-storage",
             "interface-scale": "settings-interface-scale", "toggle-shortcut": "shortcut-record",
             "tray-icon-color": "settings-tray-icon-color",
-            "command-notifications-history": "shortcut-record", "command-translate": "shortcut-record",
-            "command-notes-search": "shortcut-record", "command-notes-create": "shortcut-record",
-            "command-notes-open-last": "shortcut-record",
             "default-browser": "settings-default-browser", "proxy-mode": "network-proxy-mode",
             "proxy-configure": "network-proxy-configure",
             "rate-updates": "settings-calculator-interval", "appearance-mode": "settings-appearance-mode",
@@ -1284,27 +1281,7 @@ ApplicationWindow {
                     sourceComponent: settings.page === "shortcut" ? runixShortcutSettingsComponent : null
                     onLoaded: {
                         item.info = Qt.binding(function() { return owner.shortcutInfo })
-                        item.aliases = Qt.binding(function() { return owner.aliasInfo.aliases || ({}) })
-                        item.targetId = Qt.binding(function() {
-                            const route = settings.navigation.current ? settings.navigation.current.route : ({})
-                            if (route.anchor && route.anchor.indexOf("command-") === 0) return route.anchor.substring(8)
-                            if (route.anchor === "hotkey-assignments") {
-                                const target = owner.shortcutInfo.selected_target || {action: "toggle"}
-                                const choice = (owner.shortcutInfo.choices || []).find(value =>
-                                    value.target.action === target.action && value.target.provider_id === target.provider_id
-                                    && value.target.item_id === target.item_id)
-                                return choice ? choice.id : "toggle"
-                            }
-                            return "toggle"
-                        })
                         item.requested.connect(owner.shortcutRequest)
-                        item.selectionRequested.connect(function(id) {
-                            const choice = (owner.shortcutInfo.choices || []).find(value => value.id === id)
-                            if (!choice) return
-                            const anchor = id === "toggle" ? "toggle-shortcut"
-                                : choice.target.provider_id === "runix" ? "command-" + id : "hotkey-assignments"
-                            owner.requestSettingsRoute("shortcut#" + anchor, choice.target)
-                        })
                         Qt.callLater(item.syncTarget)
                         Qt.callLater(settings.restoreView)
                     }

@@ -405,8 +405,7 @@ const hotkeyRoutesDriver = `
         interval: 20; running: true; repeat: true
         property int stage: 0
         property int ticks: 0
-        property var captured: null
-        property string key: ""
+        property string savedIntent: ""
         function fail(message) { console.error("Hotkey routes stage " + stage + ": " + message); Qt.exit(80 + stage) }
         onTriggered: {
             if (++ticks > 300) { fail("timed out"); return }
@@ -417,42 +416,33 @@ const hotkeyRoutesDriver = `
             if (info.recording || window.translateOpen) { fail("navigation recorded or executed a command"); return }
             switch (stage) {
             case 0:
-                if (!window.requestSettingsRoute("shortcut#command-translate")) { fail("route rejected"); return }
+                savedIntent = JSON.stringify(info.assignments)
+                window.shortcutRequest("select", {action: "command", provider_id: "runix", item_id: "translate"})
                 stage++; break
             case 1:
-                if (!settings.visible || !panel || panel.targetId !== "translate"
-                        || info.selected_target.item_id !== "translate") return
-                if (!info.saved || info.saved.item_id !== "translate" || !panel.choices.some(value =>
-                        value.target.provider_id === "desktop"
-                        && value.target.item_id === "settings-window-fixture.desktop" && value.available)) {
-                    fail("wrong assignment projection"); return
-                }
-                captured = settings.contextActions.find(value => value.id === "remove")
-                key = settings.actionContextKey
-                panel.selectionRequested("toggle")
+                if (info.selected_target.item_id !== "translate") return
+                if (!window.requestSettingsRoute("shortcut#toggle-shortcut")) { fail("toggle route rejected"); return }
                 stage++; break
             case 2:
-                if (!panel || panel.targetId !== "toggle" || info.selected_target.action !== "toggle") return
-                if (!info.saved || info.saved.action !== "toggle") { fail("toggle assignment was lost"); return }
-                if (settings.dispatchContextAction(captured, key)) { fail("stale removal accepted"); return }
-                panel.selectionRequested("settings")
+                if (!settings.visible || !panel || info.selected_target.action !== "toggle") return
+                if (!info.saved || info.saved.action !== "toggle" || panel.target.action !== "toggle") {
+                    fail("Settings did not restore the main toggle editor"); return
+                }
+                for (const anchor of [
+                    "hotkey-assignments", "command-translate", "command-settings", "command-missing"
+                ]) {
+                    if (window.requestSettingsRoute("shortcut#" + anchor)) { fail("obsolete target accepted"); return }
+                }
+                if (JSON.stringify(info.assignments) !== savedIntent) { fail("navigation changed assignments"); return }
+                if (!window.requestSettingsRoute("general")) { fail("could not leave shortcut settings"); return }
                 stage++; break
             case 3:
-                if (!panel || info.selected_target.item_id !== "settings") return
-                if (info.saved || panel.targetId !== "settings") {
-                    fail("unassigned command used another binding"); return
-                }
-                if (window.requestSettingsRoute("shortcut#command-missing")) { fail("unknown target accepted"); return }
-                if (!window.requestSettingsRoute("general")) { fail("could not leave collection"); return }
+                if (settings.page !== "general") return
+                if (!window.requestSettingsRoute("shortcut")) { fail("public shortcut page rejected"); return }
                 stage++; break
             case 4:
-                if (settings.page !== "general") return
-                window.requestSettingsRoute("shortcut#command-translate")
-                stage++; break
-            case 5:
-                if (settings.page !== "shortcut" || !panel || panel.targetId !== "translate"
-                        || info.selected_target.item_id !== "translate") return
-                if (!info.saved || info.saved.item_id !== "translate" || info.assignments.length !== 2) {
+                if (settings.page !== "shortcut" || !panel || info.selected_target.action !== "toggle") return
+                if (!info.saved || info.saved.action !== "toggle" || JSON.stringify(info.assignments) !== savedIntent) {
                     fail("reopening changed committed intent"); return
                 }
                 Qt.quit(); break
