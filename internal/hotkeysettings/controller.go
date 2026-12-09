@@ -106,6 +106,8 @@ type UISnapshot struct {
 	Saved             *Assignment                `json:"saved"`
 	Assignments       []Assignment               `json:"assignments"`
 	Targets           []TargetStatus             `json:"targets"`
+	Problems          []RecoveryProblem          `json:"problems"`
+	StartupComplete   bool                       `json:"startup_complete"`
 	Status            string                     `json:"status"`
 	Error             string                     `json:"error"`
 	ErrorEvent        bool                       `json:"-"`
@@ -137,6 +139,13 @@ type UISnapshot struct {
 	Revision          uint64                     `json:"revision"`
 	BackendGeneration uint64                     `json:"backend_generation"`
 	TargetRevision    uint64                     `json:"target_revision"`
+}
+type RecoveryProblem struct {
+	Target   Assignment      `json:"target"`
+	State    OperationResult `json:"state"`
+	Reason   string          `json:"reason"`
+	CanRetry bool            `json:"can_retry"`
+	Skipped  bool            `json:"skipped"`
 }
 
 type RecoveryEvent struct {
@@ -205,6 +214,7 @@ type targetRuntime struct {
 	binding         Binding
 	lease           *activationLease
 	revoked         bool
+	skipped         bool
 	retry           bool
 	restore         bool
 	err             string
@@ -366,8 +376,8 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 		return c.view()
 	}
 	switch command.Action {
-	case "candidate", "apply", "assign", "remove", "check", "select", "refresh", "enable", "disable",
-		"configure", "cancel":
+	case "candidate", "apply", "assign", "remove", "check", "retry-all", "skip-session", "select", "refresh",
+		"enable", "disable", "configure", "cancel":
 		target := command.Target
 		if target.Action == "" && target.ProviderID == "" && target.ItemID == "" {
 			target.Action = "toggle"
@@ -426,16 +436,26 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 			}
 		}
 	case "skip-session":
-		c.cancelPending(&c.selectedTarget, true)
-		if saved, found := c.assignmentFor(c.selectedTarget); found {
-			c.gate(saved, ResultCancelled)
+		a, found := c.assignmentFor(c.selectedTarget)
+		if !found || !a.Enabled {
+			c.fail("There is no enabled shortcut to skip.")
+			break
 		}
+		runtime := c.state(a)
+		runtime.skipped = true
+		c.cancelPending(&a, false)
+		c.retire(a, runtime)
+		runtime.state, runtime.lastResult = ResultCancelled, ResultCancelled
+		runtime.err = "This shortcut was skipped for this session."
+		runtime.retry = true
 	case "remove":
 		c.remove(ctx)
 	case "enable", "disable":
 		c.setEnabled(ctx, command.Action == "enable")
 	case "check":
 		c.retry(ctx)
+	case "retry-all":
+		c.retryAll(ctx)
 	case "configure":
 		if c.Capabilities().Ownership != SystemManaged || !c.Capabilities().ExternalConfigure {
 			c.fail("System shortcut configuration is unavailable.")
@@ -461,6 +481,7 @@ func (c *Controller) view() UISnapshot {
 	result.SelectedTarget = c.selectedTarget
 	result.Assignments = append([]Assignment(nil), c.assignments...)
 	result.Targets = make([]TargetStatus, 0, len(c.assignments))
+	result.Problems = make([]RecoveryProblem, 0)
 	result.Saved, result.SavedLabel, result.CheckAgain = nil, "", false
 	result.Status, result.State, result.LastResult = "unassigned", ResultUnassigned, ""
 	result.Pending = c.startupWaiting
@@ -501,6 +522,18 @@ func (c *Controller) view() UISnapshot {
 			Error: runtime.err, CheckAgain: a.Enabled && runtime.retry && !c.suspended,
 		}
 		result.Targets = append(result.Targets, target)
+		if targetProblem(target, runtime) {
+			reason := runtime.err
+			if c.assignmentState(a) == ResultUnavailable {
+				reason = "This saved item is unavailable. Restore its source or remove this hotkey."
+			} else if reason == "" {
+				reason = recoveryReason(target.State)
+			}
+			result.Problems = append(result.Problems, RecoveryProblem{
+				Target: a, State: target.State,
+				Reason: reason, CanRetry: c.canRetry(a, runtime, progress), Skipped: runtime.skipped,
+			})
+		}
 		if sameTarget(a, c.selectedTarget) {
 			saved := a
 			result.Saved, result.SavedLabel, result.CheckAgain = &saved, saved.Label(), target.CheckAgain
@@ -539,6 +572,13 @@ func (c *Controller) view() UISnapshot {
 		result.Status = "degraded"
 	}
 	result.Available, result.Suspended, result.RepairRequired = c.available && !c.closed, c.suspended, c.invalid
+	result.StartupComplete = c.loaded && !c.startupWaiting
+	for _, request := range c.pending {
+		if request.action == "startup" {
+			result.StartupComplete = false
+			break
+		}
+	}
 	result.Revision, result.BackendGeneration, result.TargetRevision = c.revision, c.generation, c.targetRevision
 	result.Capabilities = c.Capabilities()
 	if result.Candidate != nil {
@@ -790,27 +830,124 @@ func (c *Controller) save(proposed []Assignment) (bool, error) {
 }
 
 func (c *Controller) retry(ctx context.Context) {
+	for _, request := range c.pending {
+		if request.system || sameTarget(request.a, c.selectedTarget) {
+			c.fail("A shortcut check is already in progress.")
+			return
+		}
+	}
 	a, found := c.assignmentFor(c.selectedTarget)
 	runtime := c.state(c.selectedTarget)
-	if !found || !a.Enabled || !runtime.retry || c.suspended {
-		c.fail("There is no shortcut re-registration to retry.")
+	if !found || !c.retryEligible(a, runtime) || c.suspended {
+		c.fail("There is no eligible shortcut re-registration to retry.")
 		return
 	}
 	if !c.unchangedStore() {
 		return
 	}
-	runtime.revoked, runtime.retry = false, false
+	runtime.revoked, runtime.retry, runtime.skipped = false, false, false
 	runtime.revision++
-	if c.Capabilities().Ownership == SystemManaged {
-		for _, candidate := range c.assignments {
-			state := c.state(candidate)
-			if candidate.Enabled && c.assignmentState(candidate) == "" {
-				state.revoked, state.retry = false, false
-			}
-		}
-	}
 	c.snapshot.Error, c.snapshot.ErrorEvent = "", false
 	c.bindSaved(ctx, a)
+}
+
+func (c *Controller) retryAll(ctx context.Context) {
+	for _, request := range c.pending {
+		if request.system {
+			c.fail("A system shortcut check is already in progress.")
+			return
+		}
+	}
+	if c.suspended || !c.unchangedStore() {
+		return
+	}
+	eligible := false
+	for _, a := range c.assignments {
+		if c.retryEligible(a, c.state(a)) && !c.pendingFor(a) {
+			eligible = true
+			break
+		}
+	}
+	if !eligible {
+		c.fail("There are no failed shortcuts to retry.")
+		return
+	}
+	if c.Capabilities().Ownership == SystemManaged {
+		for _, a := range c.assignments {
+			runtime := c.state(a)
+			if c.retryEligible(a, runtime) {
+				runtime.revoked, runtime.retry, runtime.skipped = false, false, false
+				runtime.revision++
+			}
+		}
+		c.reconcile(ctx, "retry-all")
+		return
+	}
+	for _, a := range c.assignments {
+		runtime := c.state(a)
+		if !c.retryEligible(a, runtime) || c.pendingFor(a) {
+			continue
+		}
+		runtime.revoked, runtime.retry, runtime.skipped = false, false, false
+		runtime.revision++
+		c.bindSaved(ctx, a)
+	}
+}
+
+func (c *Controller) pendingFor(a Assignment) bool {
+	for _, request := range c.pending {
+		if request.system || sameTarget(request.a, a) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Controller) retryEligible(a Assignment, runtime *targetRuntime) bool {
+	return a.Enabled && (runtime.retry || runtime.skipped) && !c.suspended && c.backend != nil &&
+		c.Capabilities().Ownership != 0 && c.snapshot.ConnectionStatus != "unavailable" &&
+		c.assignmentState(a) == ""
+}
+
+func (c *Controller) canRetry(a Assignment, runtime *targetRuntime, progress OperationResult) bool {
+	return progress != ResultPending && !c.pendingFor(a) && c.retryEligible(a, runtime)
+}
+
+func targetProblem(target TargetStatus, runtime *targetRuntime) bool {
+	if target.Progress == ResultPending || !target.Target.Enabled {
+		return false
+	}
+	if runtime.err != "" {
+		return true
+	}
+	if runtime.binding != nil && runtime.binding.Valid() || runtime.lease != nil && runtime.lease.valid.Load() {
+		return false
+	}
+	if runtime.skipped {
+		return true
+	}
+	return runtime.retry || target.State == ResultError || target.State == ResultUnavailable ||
+		target.State == ResultDenied || target.State == ResultRevoked || target.State == ResultMismatch ||
+		target.State == ResultUnconfirmed || target.State == ResultConflict
+}
+
+func recoveryReason(state OperationResult) string {
+	switch state {
+	case ResultUnavailable:
+		return "Global shortcuts are unavailable in this session."
+	case ResultDenied:
+		return "The shortcut request was denied."
+	case ResultRevoked:
+		return "The shortcut registration was revoked."
+	case ResultMismatch:
+		return "The backend registered a different shortcut."
+	case ResultUnconfirmed:
+		return "The backend did not confirm the requested shortcut."
+	case ResultConflict:
+		return "This shortcut conflicts with another assignment."
+	default:
+		return "The saved shortcut could not be registered."
+	}
 }
 
 func (c *Controller) setEnabled(ctx context.Context, enabled bool) {

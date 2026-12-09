@@ -8,7 +8,7 @@ import (
 
 func isHotkeyDialogAction(action string) bool {
 	switch action {
-	case "assign", "configure", "check", "enable", "record-apply":
+	case "assign", "configure", "check", "retry-all", "enable", "record-apply":
 		return true
 	default:
 		return false
@@ -47,9 +47,14 @@ func (a *shortcutAdapter) startPendingDialog() {
 		a.operationContext = hotkeysettings.WithDialogContext(a.operationContext, hotkeysettings.DialogContext{
 			ParentWindow: parent, ActivationToken: token,
 		})
+		generation := a.recordSourceGeneration
+		if a.recoverySource != "" {
+			generation = a.recoverySourceGeneration
+		}
 		a.commands <- shortcutCommand{
 			command: command, ctx: a.operationContext,
-			sourceGeneration: a.recordSourceGeneration,
+			sourceGeneration: generation,
+			recovery:         a.recoverySource != "",
 		}
 		a.publish()
 	})

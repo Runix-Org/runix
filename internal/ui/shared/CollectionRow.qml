@@ -12,6 +12,7 @@ Item {
     property string markerText: ""
     property var badges: []
     property var accessories: []
+    property bool reserveAccessorySpace: false
     property int iconSize: controlStyle.resultIconSize
     property bool selected: false
     property bool hovered: false
@@ -68,12 +69,12 @@ Item {
         }
         for (let i = 0; i < accessoryRepeater.count; i++) {
             const slot = accessoryRepeater.itemAt(i)
-            values.push({kind: slot.modelData.kind, x: slot.x, width: slot.width,
+            values.push({kind: slot.modelData.kind, text: slot.modelData.text || "", x: slot.x, width: slot.width,
                 natural_width: slot.naturalWidth, visible: slot.fits})
         }
         return {title_width: titleLabel.width, secondary_width: secondary.width, badge: badgeGeometry, badges: badgeValues,
             accessory_width: trailing.width, accessory_budget: trailing.budget, accessories: values,
-            marker: markerText, icon_tone: iconTone}
+            marker: markerText, icon_tone: iconTone, accessible_description: accessibleDescription}
     }
     Rectangle {
         anchors.fill: parent
@@ -117,8 +118,8 @@ Item {
         Item {
             id: textRegion
             x: row.iconSize + row.controlStyle.resultRowSpacing
-            width: Math.max(0, content.postIconWidth - trailing.width
-                - (trailing.width > 0 ? row.controlStyle.resultRowSpacing : 0))
+            width: Math.max(0, content.postIconWidth - (row.reserveAccessorySpace ? trailing.budget : trailing.width)
+                - (row.reserveAccessorySpace || trailing.width > 0 ? row.controlStyle.resultRowSpacing : 0))
             height: parent.height
             Row {
                 id: inline
@@ -194,6 +195,10 @@ Item {
             readonly property real budget: content.postIconWidth / 3
             readonly property real allocation: Math.max(0,
                 (budget - Math.max(0, row.accessories.length - 1) * spacing) / Math.max(1, row.accessories.length))
+            readonly property int iconCount: row.accessories.filter(value => value.kind === "icon").length
+            readonly property real reservedAllocation: Math.max(0,
+                (budget - iconCount * 16 - Math.max(0, row.accessories.length - 1) * spacing)
+                    / Math.max(1, row.accessories.length - iconCount))
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             width: implicitWidth
@@ -207,14 +212,36 @@ Item {
                     id: accessorySlot
                     required property var modelData
                     readonly property real naturalWidth: item ? item.implicitWidth : 0
-                    readonly property bool fits: naturalWidth > 0 && trailing.allocation > 0
-                        && (modelData.kind === "text" || naturalWidth <= trailing.allocation)
-                    visible: fits
-                    width: fits ? Math.min(naturalWidth, trailing.allocation) : 0
-                    height: item ? item.implicitHeight : 0
+                    readonly property real allocation: !row.reserveAccessorySpace ? trailing.allocation
+                        : modelData.kind === "icon" ? Math.min(16, trailing.allocation) : trailing.reservedAllocation
+                    readonly property bool fits: naturalWidth > 0 && allocation > 0
+                        && (modelData.kind === "text" || naturalWidth <= allocation)
+                    visible: fits || (row.reserveAccessorySpace && modelData.kind === "keycaps")
+                    width: fits ? Math.min(naturalWidth, allocation)
+                        : row.reserveAccessorySpace && modelData.kind === "keycaps" ? allocation : 0
+                    height: row.reserveAccessorySpace && !fits ? content.height : item ? item.implicitHeight : 0
                     anchors.verticalCenter: parent.verticalCenter
                     sourceComponent: modelData.kind === "keycaps" ? runixKeycapsComponent
                         : modelData.kind === "icon" ? runixIconComponent : accessoryText
+                    onItemChanged: if (item) item.visible = Qt.binding(() => accessorySlot.fits)
+                    MouseArea {
+                        id: overflowPointer
+                        enabled: row.reserveAccessorySpace && !accessorySlot.fits
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.NoButton
+                    }
+                    Loader {
+                        active: overflowPointer.containsMouse && overflowPointer.enabled
+                        sourceComponent: runixToolTipComponent
+                        onLoaded: {
+                            item.text = Qt.binding(() => accessorySlot.modelData.accessibleText || "")
+                            item.delay = 500
+                            item.timeout = 5000
+                            item.y = accessorySlot.height + 4
+                            item.open()
+                        }
+                    }
                     Component {
                         id: accessoryText
                         Label {

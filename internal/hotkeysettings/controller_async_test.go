@@ -222,6 +222,107 @@ func applicationController(t *testing.T) (*Controller, *controlledApplication) {
 	return controller, backend
 }
 
+func (s *controllerSuite) TestRecoveryProjectionPendingSkipAndExplicitRetry() {
+	c, backend := applicationController(s.T())
+	assignment := assigned("toggle", "", "", 'p')
+	seedAssignments(s.T(), c, []Assignment{assignment})
+	c.observedStore = false
+	c.refresh()
+	pending := c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+	s.False(pending.StartupComplete)
+	s.Empty(pending.Problems)
+	failedCall := <-backend.calls
+	failedCall.reply <- nil
+	failed := completePending(c, pending)
+	s.True(failed.StartupComplete)
+	s.Require().Len(failed.Problems, 1)
+	s.Equal(assignment, failed.Problems[0].Target)
+	s.True(failed.Problems[0].CanRetry)
+	s.Contains(failed.Problems[0].Reason, "confirm")
+	skipped := c.Run(context.Background(), UICommand{Action: "skip-session", Target: assignment})
+	s.Require().Len(skipped.Problems, 1)
+	s.True(skipped.Problems[0].Skipped)
+	s.True(skipped.Problems[0].CanRetry)
+	retrying := c.Run(context.Background(), UICommand{Action: "check", Target: assignment})
+	s.Empty(retrying.Problems)
+	retryCall := <-backend.calls
+	retryCall.reply <- &testBinding{id: 73, valid: true}
+	recovered := completePending(c, retrying)
+	s.Empty(recovered.Problems)
+	s.True(recovered.StartupComplete)
+}
+
+func (s *controllerSuite) TestRetryAllPreservesActiveTargetAndRetriesOnlyEligibleFailures() {
+	c, backend := applicationController(s.T())
+	active := assigned("toggle", "", "", 'p')
+	failed := assigned("command", "runix", "settings", 's')
+	seedAssignments(s.T(), c, []Assignment{active, failed})
+	c.observedStore = false
+	c.refresh()
+	activeRuntime := c.state(active)
+	binding := &testBinding{id: 91, valid: true}
+	activeRuntime.binding, activeRuntime.lease = binding, newActivationLease()
+	activeRuntime.state, activeRuntime.registration = ResultActive, ResultActive
+	failedRuntime := c.state(failed)
+	failedRuntime.state, failedRuntime.lastResult, failedRuntime.err = ResultError, ResultError, "registration failed"
+	failedRuntime.retry = true
+	actual := c.Run(context.Background(), UICommand{Action: "retry-all"})
+	s.Same(binding, activeRuntime.binding)
+	s.True(binding.Valid())
+	call := <-backend.calls
+	s.Equal(failed.ID, call.assignment.ID)
+	call.reply <- &testBinding{id: 92, valid: true}
+	actual = completePending(c, actual)
+	s.True(actual.Targets[0].State == ResultActive || actual.Targets[0].Status == "active")
+	s.Empty(actual.Problems)
+}
+
+func (s *controllerSuite) TestPendingDiscoveryBecomesTerminalUnavailableProblem() {
+	c, _ := applicationController(s.T())
+	assignment := assigned("command", "runix", "settings", 's')
+	seedAssignments(s.T(), c, []Assignment{assignment})
+	c.observedStore = false
+	c.refresh()
+	state := ResultPending
+	c.SetTargetResolver(func(Assignment) OperationResult { return state })
+	pending := c.Run(context.Background(), UICommand{Action: "startup", Hidden: true})
+	s.False(pending.StartupComplete)
+	s.Empty(pending.Problems)
+	state = ResultUnavailable
+	terminal := c.TargetsChanged()
+	s.True(terminal.StartupComplete)
+	s.Require().Len(terminal.Problems, 1)
+	s.Equal(ResultUnavailable, terminal.Problems[0].State)
+	s.False(terminal.Problems[0].CanRetry)
+
+	state = ""
+	c.backend, c.available = nil, false
+	unavailable := c.view()
+	s.Require().Len(unavailable.Problems, 1)
+	s.Equal(ResultUnavailable, unavailable.Problems[0].State)
+	s.NotEqual(terminal.Problems[0].Reason, unavailable.Problems[0].Reason,
+		"a missing saved item and an unavailable backend require different recovery guidance")
+	s.False(unavailable.Problems[0].CanRetry)
+}
+
+func (s *controllerSuite) TestRetryAllExplicitlyRetriesSkippedAssignment() {
+	c, backend := applicationController(s.T())
+	assignment := assigned("toggle", "", "", 'p')
+	seedAssignments(s.T(), c, []Assignment{assignment})
+	c.observedStore = false
+	c.refresh()
+	runtime := c.state(assignment)
+	runtime.state, runtime.lastResult, runtime.retry = ResultDenied, ResultDenied, true
+	c.Run(context.Background(), UICommand{Action: "skip-session", Target: assignment})
+	actual := c.Run(context.Background(), UICommand{Action: "retry-all"})
+	s.False(c.state(assignment).skipped)
+	s.Empty(actual.Problems)
+	call := <-backend.calls
+	call.reply <- &testBinding{id: 93, valid: true}
+	actual = completePending(c, actual)
+	s.Empty(actual.Problems)
+}
+
 func (s *controllerSuite) TestDisableWhileRequestPendingClosesLateBinding() {
 	c, backend := applicationController(s.T())
 	assignment := assigned("toggle", "", "", 'p')

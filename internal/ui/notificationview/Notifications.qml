@@ -16,6 +16,7 @@ Item {
     property bool historyAvailable: false
     signal historyRequested()
     signal settingsRequested(string section)
+    signal routeRequested(string route)
     property double routeSerial: 0
     property var entries: []
     property real progress: -1
@@ -192,7 +193,8 @@ Item {
                     root.expanded = info.detail
                 if (info.route_serial > root.routeSerial) {
                     root.routeSerial = info.route_serial
-                    root.settingsRequested(info.route_section)
+                    if (info.route_key) root.routeRequested(info.route_key)
+                    else root.settingsRequested(info.route_section)
                 }
                 Qt.callLater(root.acknowledgePresentation)
             }

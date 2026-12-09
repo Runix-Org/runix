@@ -47,6 +47,9 @@ var storageSettingsDocument []byte
 //go:embed ApplicationPreview.qml
 var applicationPreviewDocument []byte
 
+//go:embed HotkeyRecovery.qml
+var hotkeyRecoveryDocument []byte
+
 // productResource registers a component without creating its visual tree.
 // The engine owns the component on both successful and failed installation.
 type productResource struct {
@@ -83,6 +86,7 @@ func installProductComponents(engine *qml.QQmlApplicationEngine) error {
 			"runixApplicationPreviewComponent", "ApplicationPreview.qml",
 			"application preview", applicationPreviewDocument,
 		},
+		{"runixHotkeyRecoveryComponent", "HotkeyRecovery.qml", "hotkey recovery", hotkeyRecoveryDocument},
 		{"runixTranslateComponent", "TranslateView.qml", "Translate", translateDocument},
 		{"runixNotesComponent", "NotesView.qml", "Notes", notesDocument},
 		{"runixNotesSettingsComponent", "NotesSettings.qml", "Notes settings", notesSettingsDocument},

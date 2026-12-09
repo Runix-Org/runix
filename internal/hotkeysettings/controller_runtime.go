@@ -600,7 +600,7 @@ func (c *Controller) completeSystem(request pendingRequest, completion Completio
 			continue
 		}
 		runtime := c.state(a)
-		if runtime.revoked {
+		if runtime.skipped || runtime.revoked {
 			continue
 		}
 		runtime.state, runtime.lastResult = ResultUnassigned, ResultUnassigned
@@ -635,6 +635,9 @@ func (c *Controller) applySystemResult(result BindingResult, changed bool) {
 			continue
 		}
 		runtime := c.state(a)
+		if runtime.skipped {
+			return
+		}
 		if runtime.revoked || changed && (result.Generation == 0 || result.Generation != runtime.eventGeneration) {
 			return
 		}
@@ -697,7 +700,7 @@ func (c *Controller) gate(a Assignment, reason OperationResult) {
 
 func (c *Controller) bindSaved(ctx context.Context, a Assignment) {
 	runtime := c.state(a)
-	if c.closed || c.invalid || runtime.revoked || runtime.retry ||
+	if c.closed || c.invalid || runtime.revoked || runtime.retry || runtime.skipped ||
 		c.suspended || !a.Enabled {
 		return
 	}

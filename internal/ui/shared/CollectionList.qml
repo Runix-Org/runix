@@ -186,32 +186,6 @@ FocusScope {
                     title_width: titleWidth, selected: highlighted, hovered: hovered, pressed: pressed,
                     presentation: presentation.item ? presentation.item.inspect() : null}
             }
-            Loader {
-                anchors.topMargin: delegate.sectionHeight
-                id: presentation
-                anchors.fill: parent
-                sourceComponent: runixCollectionRowComponent
-                onLoaded: {
-                    item.title = Qt.binding(() => delegate.presentationData.title || "")
-                    item.titleRanges = Qt.binding(() => delegate.presentationData.titleRanges || [])
-                    item.secondaryText = Qt.binding(() => delegate.presentationData.secondaryText || "")
-                    item.iconSource = Qt.binding(() => delegate.presentationData.iconSource || "")
-                    item.iconTone = Qt.binding(() => delegate.presentationData.iconTone || "")
-                    item.markerText = Qt.binding(() => delegate.presentationData.markerText || "")
-                    item.badges = Qt.binding(() => delegate.presentationData.badges || [])
-                    item.accessories = Qt.binding(() => delegate.presentationData.accessories || [])
-                    item.iconSize = Qt.binding(() => root.iconSize)
-                    item.selected = Qt.binding(() => delegate.highlighted)
-                    item.hovered = Qt.binding(() => delegate.hovered)
-                    item.pressed = Qt.binding(() => delegate.pressed)
-                    item.presentationEnabled = Qt.binding(() => delegate.presentationData.presentationEnabled !== false)
-                }
-            }
-            Connections {
-                target: root
-                function onValidityTokenChanged() { pointer.captured = null }
-                function onInputAllowedChanged() { pointer.captured = null }
-            }
             MouseArea {
                 id: pointer
                 anchors.topMargin: delegate.sectionHeight
@@ -231,6 +205,33 @@ FocusScope {
                     if (root.activateTarget) root.activateTarget(captured)
                 }
                 onDoubleClicked: function(event) { event.accepted = true }
+            }
+            Loader {
+                anchors.topMargin: delegate.sectionHeight
+                id: presentation
+                anchors.fill: parent
+                sourceComponent: runixCollectionRowComponent
+                onLoaded: {
+                    item.title = Qt.binding(() => delegate.presentationData.title || "")
+                    item.titleRanges = Qt.binding(() => delegate.presentationData.titleRanges || [])
+                    item.secondaryText = Qt.binding(() => delegate.presentationData.secondaryText || "")
+                    item.iconSource = Qt.binding(() => delegate.presentationData.iconSource || "")
+                    item.iconTone = Qt.binding(() => delegate.presentationData.iconTone || "")
+                    item.markerText = Qt.binding(() => delegate.presentationData.markerText || "")
+                    item.badges = Qt.binding(() => delegate.presentationData.badges || [])
+                    item.accessories = Qt.binding(() => delegate.presentationData.accessories || [])
+                    item.reserveAccessorySpace = Qt.binding(() => !!delegate.presentationData.reserveAccessorySpace)
+                    item.iconSize = Qt.binding(() => root.iconSize)
+                    item.selected = Qt.binding(() => delegate.highlighted)
+                    item.hovered = Qt.binding(() => delegate.hovered)
+                    item.pressed = Qt.binding(() => delegate.pressed)
+                    item.presentationEnabled = Qt.binding(() => delegate.presentationData.presentationEnabled !== false)
+                }
+            }
+            Connections {
+                target: root
+                function onValidityTokenChanged() { pointer.captured = null }
+                function onInputAllowedChanged() { pointer.captured = null }
             }
         }
     }

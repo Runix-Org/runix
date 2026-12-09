@@ -19,6 +19,13 @@ FocusScope {
     property var onMoveBoundary: null
     property var onPointerSelection: null
     property var activationHost: null
+    property var hotkeyChoices: null
+    readonly property string selectedHotkey: {
+        if (!hotkeyChoices || !selectionVisible || info.loading) return ""
+        const choice = hotkeyChoices.find(value => value.identity === info.selected_id)
+        return choice && choice.available && choice.assigned && choice.target.enabled
+            && choice.state === "active" ? choice.effective_label || "" : ""
+    }
     property int queryRevision: -1
     property int rowsRevision: -1
     property int revealRevision: -1
@@ -90,10 +97,13 @@ FocusScope {
         const badges = alias ? [{text: aliasDisplay, accessibleText: "Alias: " + alias, ranges: aliasRanges}] : []
         const accessories = []
         if (role.pinned) accessories.push({kind: "icon", name: "pin", accessibleText: "Pinned to Favorites"})
-        if (role.type) accessories.push({kind: "text", text: role.type, accessibleText: role.type})
+        const chord = role.recordID === info.selected_id ? selectedHotkey : ""
+        if (chord) accessories.push({kind: "keycaps", text: chord,
+            accessibleText: [role.type, chord].filter(Boolean).join(", ")})
+        else if (role.type) accessories.push({kind: "text", text: role.type, accessibleText: role.type})
         return {key: role.recordID || "", title: role.title || "", titleRanges: decodedRanges(role.titleRanges),
             secondaryText: role.subtitle || "", iconSource: role.iconSource || "", section: role.homeSection || "",
-            badges: badges, accessories: accessories}
+            badges: badges, accessories: accessories, reserveAccessorySpace: hotkeyChoices !== null}
     }
     function updatePresentation() {
         if (info.loading || additionalResultsPending) {

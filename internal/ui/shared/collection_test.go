@@ -313,3 +313,133 @@ ApplicationWindow {
     }
 }`)
 }
+
+func (s *CollectionSuite) TestReservedAccessoriesKeepAliasGeometryAndWholeChordMetadata() {
+	s.runScenario(`import QtQuick
+import QtQuick.Controls
+ApplicationWindow {
+    id: window
+    visible: true
+    width: 520
+    height: 100
+    property string outcome: "pending"
+    function fail(message) { outcome = message; Qt.quit() }
+    Loader {
+        id: row
+        width: parent.width
+        height: 44
+        sourceComponent: runixCollectionRowComponent
+        onLoaded: {
+            item.title = "An exceptionally long authoritative application title"
+            item.secondaryText = "Supporting text yields first"
+            item.badges = [{text: "long alias", accessibleText: "Alias: long alias"}]
+            item.reserveAccessorySpace = true
+            item.accessories = [{kind: "icon", name: "pin", accessibleText: "Pinned to Favorites"},
+                {kind: "text", text: "Application", accessibleText: "Application"}]
+        }
+    }
+    Timer {
+        interval: 20; running: true; repeat: true
+        property int stage: 0
+        property var geometry: null
+        onTriggered: {
+            if (!row.item) return
+            const info = row.item.inspect()
+            if (stage === 0) {
+                geometry = [info.title_width, info.badge.x, info.badge.width, info.badge.region_width]
+                row.item.accessories = [{kind: "icon", name: "pin", accessibleText: "Pinned to Favorites"},
+                    {kind: "keycaps", text: "Ctrl + Alt + Shift + Super + Return",
+                        accessibleText: "Application, Ctrl + Alt + Shift + Super + Return"}]
+                stage++; return
+            }
+            if (info.title_width !== geometry[0] || info.badge.x !== geometry[1]
+                    || info.badge.width !== geometry[2] || info.badge.region_width !== geometry[3]
+                    || info.secondary_width > 0 || info.accessory_width > info.accessory_budget + 0.1
+                    || info.accessories[1].visible || !info.accessories[0].visible
+                    || !row.item.accessibleDescription.includes("Application, Ctrl + Alt + Shift + Super + Return")
+                    || !row.item.accessibleDescription.includes("Alias: long alias")) {
+                fail("reserved alias geometry, overflow or whole-combination metadata failed"); return
+            }
+            outcome = "ok"
+            Qt.quit()
+        }
+    }
+}`)
+}
+
+func (s *CollectionSuite) TestOverflowTooltipPreservesSelectionAndClickActivation() {
+	s.runScenario(`import QtQuick
+import QtQuick.Controls
+ApplicationWindow {
+    id: window
+    visible: true
+    width: 520
+    height: 160
+    property string outcome: "pending"
+    property int activations: 0
+    property var events: null
+    readonly property string chord: "Application, Ctrl + Alt + Shift + Super + Return"
+    function fail(message) { outcome = message; Qt.quit() }
+    function tooltipVisible(item) {
+        if (!item || !item.visible) return false
+        if (item.text === chord) return true
+        for (const child of item.children || []) if (tooltipVisible(child)) return true
+        return false
+    }
+    Loader {
+        id: collection
+        anchors.fill: parent
+        sourceComponent: runixCollectionListComponent
+        onLoaded: {
+            item.sourceModel = [{key: "first", title: "First"}, {key: "second", title: "Second"}]
+            item.rowKeys = ["first", "second"]
+            item.selectedKey = "first"
+            item.mapRow = source => ({key: source.modelData.key, title: source.modelData.title,
+                reserveAccessorySpace: true, accessories: [{kind: "keycaps",
+                    text: "Ctrl + Alt + Shift + Super + Return", accessibleText: window.chord}]})
+            item.captureTarget = key => ({key: key})
+            item.activateTarget = captured => {
+                window.activations++
+                item.selectedKey = captured.key
+                return true
+            }
+        }
+    }
+    Timer {
+        interval: 20; running: true; repeat: true
+        property int stage: 0
+        property int ticks: 0
+        onTriggered: {
+            if (++ticks > 100) { fail("overflow hover scenario timed out at stage " + stage); return }
+            if (!collection.item) return
+            const list = collection.item
+            list.view.forceLayout()
+            const second = list.view.itemAtIndex(1)
+            if (!second) return
+            if (!window.events) window.events = Qt.createQmlObject('import QtTest; TestEvent {}', window.contentItem)
+            if (stage === 0) {
+                window.events.mouseMove(second, second.width - 32, second.height / 2, 0, Qt.NoButton, Qt.NoModifier)
+                stage++; return
+            }
+            if (stage === 1) {
+                if (!tooltipVisible(window.Overlay.overlay)) return
+                if (list.selectedKey !== "first" || window.activations !== 0) {
+                    fail("overflow hover selected or activated the row"); return
+                }
+                window.events.mousePress(second, second.width - 32, second.height / 2, Qt.LeftButton, Qt.NoModifier, 0)
+                window.events.mouseRelease(second, second.width - 32, second.height / 2,
+                    Qt.LeftButton, Qt.NoModifier, 0)
+                if (list.selectedKey !== "second" || window.activations !== 1) {
+                    fail("tooltip hover intercepted row activation"); return
+                }
+                list.mapRow = source => ({key: source.modelData.key, title: source.modelData.title,
+                    reserveAccessorySpace: true, accessories: [{kind: "text", text: "Application"}]})
+                stage++; return
+            }
+            if (tooltipVisible(window.Overlay.overlay)) return
+            outcome = "ok"
+            Qt.quit()
+        }
+    }
+}`)
+}

@@ -460,6 +460,28 @@ Item {
         target: debug.find("notifications-history-panel", window.contentItem)
         function onLoaded() { debug.registerHistoryControls() }
     }
+    function registerHotkeyRecoveryControls() {
+        const panel = control("hotkey-recovery-panel")
+        if (!panel) return
+        if (control("recovery-query"))
+            register("recovery-query", "textbox", "Search shortcuts with registration problems", ["focus", "replace", "select"])
+        const list = control("recovery-list")
+        if (list) {
+            const handle = register("recovery-list", "list", "Shortcuts with registration problems", ["focus", "select"])
+            handle.inspect = function() { return panel.inspect().collection }
+            handle.select = function(text) {
+                if (!/^[0-9]+$/.test(text)) return false
+                const index = Number(text)
+                return index >= 0 && index < panel.filteredKeys.length && panel.select(panel.filteredKeys[index])
+            }
+        }
+        if (control("recovery-detail"))
+            register("recovery-detail", "document", "Selected shortcut problem", ["focus"])
+    }
+    Connections {
+        target: debug.find("hotkey-recovery-panel", window.contentItem)
+        function onLoaded() { Qt.callLater(debug.registerHotkeyRecoveryControls) }
+    }
     Connections {
         target: debug.find("application-preview-panel", window.contentItem)
         function onLoaded() { Qt.callLater(debug.registerApplicationPreviewControls) }
@@ -469,6 +491,7 @@ Item {
         semanticDebug.windowID = "runix"
         semanticDebug.inspectWindow = function() {
             const results = control("search-results")
+            const recovery = control("hotkey-recovery-panel")
             const appearance = control("settings-appearance-panel")
             const network = control("settings-network-panel")
             const translator = control("settings-translator-panel")
@@ -491,7 +514,8 @@ Item {
             const browser = control("settings-browser-panel")
             const translatePanel = control("translate-panel")
             const comparisonOpen = translatePanel && translatePanel.comparisonMode
-            return {screen: window.aliasFormOpen ? (window.aliasFormInfo.editing ? "edit-alias" : "assign-alias")
+            return {screen: window.currentScreen.type === "hotkey-recovery" ? "hotkey-recovery"
+                        : window.aliasFormOpen ? (window.aliasFormInfo.editing ? "edit-alias" : "assign-alias")
                         : window.shortcutFormOpen ? (window.shortcutFormInfo.editing ? "edit-shortcut" : "create-shortcut")
                         : window.onboarding ? "onboarding"
                         : window.translateOpen ? (comparisonOpen ? "translate-comparison" : "translate")
@@ -501,6 +525,8 @@ Item {
                     ready: window.shortcutStartupResolved,
                     navigation: {current_id: window.currentScreen.id, current_type: window.currentScreen.type,
                         stack: window.screenStack.map(function(screen) { return {id: screen.id, type: screen.type} })},
+                    hotkey_recovery: window.currentScreen.type === "hotkey-recovery" && recovery
+                        ? recovery.inspect() : null,
                     search: results ? results.inspect() : null,
                     ranking_reset: window.rankingResetInfo,
                     calculator: window.calculatorInfo,
@@ -638,6 +664,7 @@ Item {
         registerTranslateControls()
         registerNotesControls()
         registerHistoryControls()
+        registerHotkeyRecoveryControls()
         const confirmation = control("confirmation-dialog")
         semanticDebug.registerControl("confirmation-cancel", confirmation.cancelControl,
                                       "button", "Cancel confirmation", ["focus"], null, false)

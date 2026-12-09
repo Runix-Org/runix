@@ -75,7 +75,7 @@ func (c *Controller) restoreStartup() {
 	waiting := false
 	for _, a := range c.assignments {
 		runtime := c.state(a)
-		if !a.Enabled || runtime.revoked || runtime.retry {
+		if !a.Enabled || runtime.revoked || runtime.retry || runtime.skipped {
 			continue
 		}
 		state := c.assignmentState(a)

@@ -66,6 +66,26 @@ func (s *serviceSuite) TestActionOwnerDisappearanceAndSafeSettings() {
 	s.True(eligible)
 }
 
+func (s *serviceSuite) TestDurableReviewRouteIsWhitelistedAndRestored() {
+	service := New()
+	id, ok := service.Create(Message{Severity: Warning, Title: "Shortcuts need attention", Actions: []Action{
+		{ID: "review", Label: "Review shortcuts", Kind: "route", Section: "hotkey-recovery", Enabled: true},
+		{ID: "foreign", Label: "Foreign route", Kind: "route", Section: "file:///etc/passwd", Enabled: true},
+	}})
+	s.Require().True(ok)
+	entry, found := service.Get(id)
+	s.Require().True(found)
+	projection, eligible := entry.PersistentProjection()
+	s.Require().True(eligible)
+	s.Equal([]Action{
+		{ID: "review", Label: "Review shortcuts", Kind: "route", Section: "hotkey-recovery", Enabled: true},
+	}, projection.Actions)
+	request := ActionRequest{ID: id, Revision: entry.ActionRevision, ActionID: "review"}
+	action, accepted := service.DispatchAction(request)
+	s.True(accepted)
+	s.Equal("hotkey-recovery", action.Section)
+}
+
 func dispatchAccepted(service *Service, request ActionRequest) bool {
 	_, accepted := service.DispatchAction(request)
 	return accepted

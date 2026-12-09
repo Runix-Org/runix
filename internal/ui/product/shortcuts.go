@@ -34,6 +34,7 @@ type shortcutCommand struct {
 	ctx              context.Context
 	sourceGeneration uint64
 	title            string
+	recovery         bool
 }
 
 type shortcutUICommand struct {
@@ -42,50 +43,54 @@ type shortcutUICommand struct {
 	SourceGeneration uint64 `json:"source_generation"`
 }
 type shortcutAdapter struct {
-	draft                  recorderDraft
-	operationContext       context.Context
-	operationCancel        context.CancelFunc
-	draining               bool
-	model                  *qt.QAbstractListModel
-	filter                 *qt.QObject
-	notifications          notifications.Publisher
-	lastError              string
-	commands               chan shortcutCommand
-	done                   chan struct{}
-	catalogUpdates         chan struct{}
-	value                  hotkeysettings.UISnapshot
-	autostart              autostart.Snapshot
-	snapshot               string
-	busy                   bool
-	refreshPending         bool
-	resumePending          bool
-	stopped                bool
-	recording              bool
-	captureActive          bool
-	recorderError          string
-	recorderTitle          string
-	recorderItemTitle      string
-	recorderSource         string
-	recordSourceGeneration uint64
-	recordTarget           hotkeysettings.Assignment
-	recordChanged          bool
-	successMessage         string
-	held                   map[uint]bool
-	catalog                func() *launchable.Catalog
-	capture                unsafe.Pointer
-	captureWindow          unsafe.Pointer
-	handle                 cgo.Handle
-	native                 *nativeHotkeys
-	hidden                 bool
-	lifetimeContext        context.Context
-	externalDialog         bool
-	dialogParentMissing    bool
-	dialogCommand          *hotkeysettings.UICommand
-	dialogCancel           func()
-	dialogRelease          func()
-	recordRevision         uint64
-	recordGeneration       uint64
-	recordTargetRevision   uint64
+	draft                    recorderDraft
+	operationContext         context.Context
+	operationCancel          context.CancelFunc
+	draining                 bool
+	model                    *qt.QAbstractListModel
+	filter                   *qt.QObject
+	notifications            notifications.Publisher
+	lastError                string
+	commands                 chan shortcutCommand
+	done                     chan struct{}
+	catalogUpdates           chan struct{}
+	value                    hotkeysettings.UISnapshot
+	autostart                autostart.Snapshot
+	snapshot                 string
+	busy                     bool
+	refreshPending           bool
+	resumePending            bool
+	stopped                  bool
+	recording                bool
+	captureActive            bool
+	recorderError            string
+	recorderTitle            string
+	recorderItemTitle        string
+	recorderSource           string
+	recordSourceGeneration   uint64
+	recordTarget             hotkeysettings.Assignment
+	recordChanged            bool
+	successMessage           string
+	held                     map[uint]bool
+	catalog                  func() *launchable.Catalog
+	capture                  unsafe.Pointer
+	captureWindow            unsafe.Pointer
+	handle                   cgo.Handle
+	native                   *nativeHotkeys
+	hidden                   bool
+	lifetimeContext          context.Context
+	externalDialog           bool
+	dialogParentMissing      bool
+	dialogCommand            *hotkeysettings.UICommand
+	dialogCancel             func()
+	dialogRelease            func()
+	recordRevision           uint64
+	recordGeneration         uint64
+	recordTargetRevision     uint64
+	recoverySource           string
+	recoverySourceGeneration uint64
+	recoveryInstanceCurrent  func(string) bool
+	recoveryFeedback         hotkeyRecoveryNotifications
 }
 
 func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQmlApplicationEngine,
@@ -99,6 +104,8 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 		catalogUpdates: make(chan struct{}, 1),
 		held:           make(map[uint]bool), hidden: hidden, catalog: catalog, lifetimeContext: ctx,
 	}
+	a.recoveryFeedback.publisher = publisher
+	a.installRecoveryGuard(engine)
 	a.handle = cgo.NewHandle(a)
 	a.capture = C.runix_capture_new(C.uintptr_t(a.handle))
 	a.native = newNativeHotkeys()
@@ -145,6 +152,9 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 		if (command.Action == "record-item" || command.Action == "remove-item") && envelope.SourceInstance != "" &&
 			!a.sourceCurrent(command.Target, envelope.SourceGeneration, true) {
 			return false
+		}
+		if accepted, handled := a.recoveryCommand(envelope); handled {
+			return accepted
 		}
 		switch command.Action {
 		case "confirm":
@@ -467,6 +477,22 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 						})
 						command.Action = "apply"
 					}
+					if request.recovery && controller.Capabilities().Ownership == hotkeysettings.SystemManaged &&
+						(command.Action == "check" || command.Action == "retry-all") &&
+						!confirmHotkeyRecoveryRetry(commandContext, decisions) {
+						snapshot = controller.Run(commandContext, hotkeysettings.UICommand{
+							Action: "select", Target: command.Target,
+						})
+						break
+					}
+					if request.recovery && command.Action != "retry-all" &&
+						!a.sourceCurrent(command.Target, request.sourceGeneration, true) {
+						snapshot = controller.Run(commandContext, hotkeysettings.UICommand{
+							Action: "select", Target: command.Target,
+						})
+						snapshot.Error, snapshot.ErrorEvent = "This item changed. Review its shortcut again.", true
+						break
+					}
 					snapshot = controller.Run(commandContext, command)
 					if snapshot.Pending {
 						pendingSourceGeneration, pendingTarget = request.sourceGeneration, command.Target
@@ -493,6 +519,9 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 					a.busy = false
 				}
 				a.value, a.autostart = snapshot, startupState
+				if a.recoveryFeedback.observe(snapshot) {
+					a.value.ErrorEvent = false
+				}
 				if command.Action == "record-start" {
 					a.recordRevision, a.recordGeneration = snapshot.Revision, snapshot.BackendGeneration
 					a.recordTargetRevision = snapshot.TargetRevision
@@ -550,6 +579,13 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 						a.successMessage = "Hotkey removed"
 					}
 				}
+				if command.Action != "" && a.recoverySource != "" {
+					if a.operationCancel != nil {
+						a.operationCancel()
+						a.operationCancel, a.operationContext = nil, nil
+					}
+					a.recoverySource = ""
+				}
 				if a.successMessage != "" && !a.busy && !snapshot.Pending && !snapshot.Suspended {
 					if snapshot.Error == "" && (a.successMessage == "Hotkey removed" ||
 						snapshot.State == hotkeysettings.ResultActive) && a.notifications != nil {
@@ -589,8 +625,9 @@ func (a *shortcutAdapter) submit(command hotkeysettings.UICommand) bool {
 		return a.startExternalDialog(command)
 	}
 	if a.value.Capabilities.Ownership == hotkeysettings.SystemManaged && isHotkeyDialogAction(command.Action) {
-		if !a.value.Available || a.value.RepairRequired || !a.targetAvailable(command.Target) ||
-			!sameHotkeyTarget(command.Target, a.value.SelectedTarget) || a.value.Pending {
+		if !a.value.Available || a.value.RepairRequired ||
+			(command.Action != "retry-all" && !a.targetAvailable(command.Target)) ||
+			(a.recoverySource == "" && !sameHotkeyTarget(command.Target, a.value.SelectedTarget)) || a.value.Pending {
 			return false
 		}
 		if command.Action == "configure" && !a.value.Capabilities.ExternalConfigure {
@@ -598,19 +635,25 @@ func (a *shortcutAdapter) submit(command hotkeysettings.UICommand) bool {
 		}
 		return a.startExternalDialog(command)
 	}
-	if command.Action == "check" && !sameHotkeyTarget(command.Target, a.value.SelectedTarget) {
+	if command.Action == "check" && a.recoverySource == "" &&
+		!sameHotkeyTarget(command.Target, a.value.SelectedTarget) {
 		return false
 	}
 	if command.Action == "check" && !a.targetAvailable(command.Target) {
 		return false
+	}
+	commandContext := a.lifetimeContext
+	if a.recoverySource != "" {
+		a.operationContext, a.operationCancel = context.WithCancel(a.lifetimeContext)
+		commandContext = a.operationContext
 	}
 	a.busy = true
 	a.recorderError = ""
 	a.value.Completed = false
 	generation, _ := a.sourceGeneration(command.Target)
 	a.commands <- shortcutCommand{
-		command: command, ctx: a.lifetimeContext, sourceGeneration: generation,
-		title: a.targetTitle(command.Target),
+		command: command, ctx: commandContext, sourceGeneration: generation,
+		title: a.targetTitle(command.Target), recovery: a.recoverySource != "",
 	}
 	a.publish()
 	return true
@@ -621,7 +664,8 @@ func (a *shortcutAdapter) publish() {
 	if a.autostart.Error != "" {
 		message = a.autostart.Error
 	}
-	if a.notifications != nil && !a.busy && !a.recording && (a.value.ErrorEvent || a.autostart.Error != "") &&
+	if a.notifications != nil && a.value.StartupComplete && !a.busy && !a.recording &&
+		(a.value.ErrorEvent || a.autostart.Error != "") &&
 		message != "" && message != a.lastError {
 		a.notifications.Create(notifications.Message{
 			Source: "shortcuts", Group: "settings", Severity: notifications.Error,
@@ -631,22 +675,24 @@ func (a *shortcutAdapter) publish() {
 	a.lastError = message
 	value := struct {
 		hotkeysettings.UISnapshot
-		Choices             []hotkeyChoice     `json:"choices"`
-		Autostart           autostart.Snapshot `json:"autostart"`
-		Busy                bool               `json:"busy"`
-		Recording           bool               `json:"recording"`
-		CaptureActive       bool               `json:"capture_active"`
-		RecorderError       string             `json:"recorder_error"`
-		RecorderLabel       string             `json:"recorder_label"`
-		RecorderTitle       string             `json:"recorder_title"`
-		RecorderItemTitle   string             `json:"recorder_item_title"`
-		RecorderSource      string             `json:"recorder_source_instance"`
-		RecorderPhase       string             `json:"recorder_phase"`
-		ExternalDialog      bool               `json:"external_dialog"`
-		DialogParentMissing bool               `json:"dialog_parent_missing"`
+		Choices             []hotkeyChoice      `json:"choices"`
+		RecoveryRows        []hotkeyRecoveryRow `json:"recovery_rows"`
+		Autostart           autostart.Snapshot  `json:"autostart"`
+		Busy                bool                `json:"busy"`
+		Recording           bool                `json:"recording"`
+		CaptureActive       bool                `json:"capture_active"`
+		RecorderError       string              `json:"recorder_error"`
+		RecorderLabel       string              `json:"recorder_label"`
+		RecorderTitle       string              `json:"recorder_title"`
+		RecorderItemTitle   string              `json:"recorder_item_title"`
+		RecorderSource      string              `json:"recorder_source_instance"`
+		RecorderPhase       string              `json:"recorder_phase"`
+		ExternalDialog      bool                `json:"external_dialog"`
+		DialogParentMissing bool                `json:"dialog_parent_missing"`
 	}{
 		UISnapshot: a.value, Autostart: a.autostart, Busy: a.busy || a.draining, Choices: a.choices(),
-		Recording: a.recording, CaptureActive: a.captureActive, RecorderError: a.recorderError,
+		RecoveryRows: a.recoveryRows(),
+		Recording:    a.recording, CaptureActive: a.captureActive, RecorderError: a.recorderError,
 		ExternalDialog: a.externalDialog, DialogParentMissing: a.dialogParentMissing,
 		RecorderTitle: a.recorderTitle, RecorderItemTitle: a.recorderItemTitle,
 		RecorderSource: a.recorderSource,

@@ -137,12 +137,13 @@ ApplicationWindow {
         : currentScreen.type === "notes-trash" ? "Recently Deleted"
         : currentScreen.type === "notifications-history" ? "Notifications History"
         : currentScreen.type === "application-preview" ? "Application Details"
+        : currentScreen.type === "hotkey-recovery" ? "Review shortcuts"
         : currentScreen.type === "shortcut-form" ? shortcutFormLabel
         : currentScreen.type === "alias-editor" ? aliasFormLabel : onboarding ? "Shortcut setup" : "Search"
     readonly property string screenIcon: translateOpen ? translateScreenIcon : historyOpen ? historyScreenIcon
         : applicationPreviewOpen ? applicationPreviewInfo.preview ? applicationPreviewInfo.preview.icon : ""
-        : notesOpen ? notesScreenIcon : shortcutFormOpen ? shortcutFormIcon
-        : aliasFormOpen ? aliasFormInfo.icon : searchScreenIcon
+        : notesOpen ? notesScreenIcon : currentScreen.type === "hotkey-recovery" ? "keyboard"
+        : shortcutFormOpen ? shortcutFormIcon : aliasFormOpen ? aliasFormInfo.icon : searchScreenIcon
     readonly property bool historyOpen: currentScreen.type === "notifications-history"
     property int historyRequestEpoch: -1
     readonly property bool translateOpen: currentScreen.type === "translate" || currentScreen.type === "translate-comparison"
@@ -167,6 +168,7 @@ ApplicationWindow {
             : shortcutFormOpen && shortcutForm.item ? shortcutForm.item.focusControl
             : translateOpen && translatePanel.item ? translatePanel.item.focusControl
             : historyOpen && historyPanel.item ? historyPanel.item.focusControl
+            : currentScreen.type === "hotkey-recovery" && recoveryPanel.item ? recoveryPanel.item.focusControl
             : onboarding && onboardingShortcut.item ? onboardingShortcut.item.actionFocusControl
             : searchContext ? searchContext.queryControl : null
     }
@@ -191,6 +193,8 @@ ApplicationWindow {
             state.history = historyPanel.item.captureViewState()
         } else if (currentScreen.type === "notes-list" && notesPanel.item) {
             state.notes = notesPanel.item.captureViewState()
+        } else if (currentScreen.type === "hotkey-recovery" && recoveryPanel.item) {
+            state.recovery = recoveryPanel.item.captureViewState()
         }
         return state
     }
@@ -218,6 +222,7 @@ ApplicationWindow {
                 ? saved.target : {kind: "launchable"}
             resultsItem().restoreViewport(saved.anchor)
         }
+        if (state.recovery && recoveryPanel.item) recoveryPanel.item.restoreViewState(state.recovery)
         if (state.history && historyPanel.item) historyPanel.item.restoreViewState(state.history)
         if (state.notes && notesPanel.item) notesPanel.item.restoreViewState(state.notes)
         if (state.translation && translatePanel.item) translatePanel.item.restoreViewState(state.translation)
@@ -249,7 +254,7 @@ ApplicationWindow {
     }
     function pushScreen(type, domainInstance) {
         if (!["notifications-history", "shortcut-form", "alias-editor", "translate", "translate-comparison",
-                "notes-list", "notes-editor", "notes-trash", "application-preview"].includes(type)
+                "notes-list", "notes-editor", "notes-trash", "application-preview", "hotkey-recovery"].includes(type)
                 || !screenEntryAllowed(type)) return 0
         const callerState = captureScreenState()
         const entries = screenStack.slice()
@@ -268,6 +273,7 @@ ApplicationWindow {
         screenStack = screenStack.slice(0, -1)
         actionEpoch++
         if (removed.type === "translate" && translatePanel.item) translatePanel.item.request("end")
+        if (removed.type === "hotkey-recovery") recoveryRequest("recovery-exit", null, String(removed.id))
         if (removed.type === "application-preview" && applicationPreviewBridge.count)
             applicationPreviewBridge.itemAt(0).send({action: "clear"})
         scheduleScreenRestore(screenStack[screenStack.length - 1].state)
@@ -297,6 +303,76 @@ ApplicationWindow {
     }
     function openTranslationComparison(run) {
         return currentScreen.type === "translate" && run > 0 && pushScreen("translate-comparison", run) !== 0
+    }
+    function openHotkeyRecovery() {
+        if (!window.visible) {
+            pendingHotkeyRecoveryOpen = true
+            requestVisibility("show")
+            return true
+        }
+        if (onboarding || shortcutInfo.recording || confirmationActive || nativePopupActive
+                || translationPopupActive || launchInfo.busy || shortcutFormInfo.busy && shortcutFormOpen
+                || aliasFormInfo.busy && aliasFormOpen) return false
+        if (notifications.item && notifications.item.expanded) {
+            notifications.item.closeDetails()
+            Qt.callLater(window.openHotkeyRecovery)
+            return true
+        }
+        closeActions()
+        if (currentScreen.type === "hotkey-recovery") {
+            recoveryNoticePending = false
+            return true
+        }
+        const existing = screenStack.findIndex(entry => entry.type === "hotkey-recovery")
+        if (existing >= 0) {
+            screenStack = screenStack.slice(0, existing + 1)
+            actionEpoch++
+            recoveryNoticePending = false
+            scheduleScreenRestore(screenStack[screenStack.length - 1].state)
+            return true
+        }
+        const instance = pushScreen("hotkey-recovery")
+        if (!instance) return false
+        recoveryNoticePending = false
+        useFeedbackHost(window)
+        return true
+    }
+    property bool recoveryNoticePending: false
+    property bool pendingHotkeyRecoveryOpen: false
+    function recoveryCommandCurrent(instance) {
+        return window.visible && currentScreen.type === "hotkey-recovery"
+            && String(currentScreen.id) === String(instance)
+    }
+    function recoveryRequest(action, row, sourceInstance) {
+        const instance = sourceInstance === undefined ? String(currentScreen.id) : String(sourceInstance)
+        const bridge = shortcutPanel.itemAt(0)
+        if (!bridge || action !== "recovery-exit"
+                && (!recoveryCommandCurrent(instance) || shortcutInfo.busy)) return false
+        const capture = {source_instance: instance}
+        if (row) {
+            if (!recoveryPanel.item || !recoveryPanel.item.rows.some(value => String(value.id) === String(row.id)
+                    && Number(value.source_generation || 0) === Number(row.source_generation || 0))) return false
+            capture.source_generation = Number(row.source_generation || 0)
+        } else if (action !== "recovery-exit") {
+            capture.source_generation = Number(shortcutInfo.backend_generation || 0)
+        }
+        if (action !== "recovery-exit") prepareConfirmation(window)
+        bridge.request(action, row ? row.target : undefined, capture)
+        return true
+    }
+    function retryRecovery(row) {
+        return !shortcutInfo.busy && row && row.can_retry && recoveryRequest("recovery-check", row)
+    }
+    function changeRecovery(row) {
+        if (!row || shortcutInfo.busy || shortcutInfo.recording
+                || !recoveryCommandCurrent(String(currentScreen.id))) return false
+        const target = row.target || ({})
+        if (target.kind === "toggle" || target.action === "toggle") return requestSettingsRoute("shortcut")
+        const choice = {id: String(row.id), identity: String(row.id), title: String(row.title || "Shortcut"),
+            target: target, source_generation: Number(row.source_generation || 0)}
+        rootHotkeyCaller = {instance: currentScreen.id, state: captureScreenState(), choice: choice,
+            recovery: true, token: String(currentScreen.id)}
+        return rootHotkeyRequest("record-item")
     }
     function closeActions() {
         if (actionPanel.item && actionPanel.item.opened) actionPanel.item.close(window.visible)
@@ -409,8 +485,11 @@ ApplicationWindow {
     }
     function validateRootHotkeyCaller() {
         if (!rootHotkeyCaller) return true
-        if (window.visible && currentScreen.id === rootHotkeyCaller.instance
-                && currentScreen.type === "search" && searchInfo.query === rootHotkeyCaller.state.search.query) return true
+        const current = rootHotkeyCaller.recovery
+            ? window.recoveryCommandCurrent(String(rootHotkeyCaller.instance))
+            : window.visible && currentScreen.id === rootHotkeyCaller.instance && currentScreen.type === "search"
+                && searchInfo.query === rootHotkeyCaller.state.search.query
+        if (current) return true
         rootHotkeyRequest("cancel")
         return false
     }
@@ -697,7 +776,8 @@ ApplicationWindow {
         if (notesOpen) return ["copy-markdown", "copy-plain", "mode", "recently-deleted"].indexOf(id) < 0
         if (aliasFormOpen || shortcutFormOpen) return id !== "cancel-alias"
         return ["pin", "unpin", "assign-alias", "edit-alias", "remove-alias", "edit-shortcut", "delete-shortcut",
-            "assign-hotkey", "change-hotkey", "remove-hotkey"].indexOf(id) >= 0
+            "assign-hotkey", "change-hotkey", "remove-hotkey", "recovery-check", "recovery-retry-all",
+            "recovery-skip-session", "recovery-disable", "recovery-remove", "review-hotkey-recovery"].indexOf(id) >= 0
     }
     readonly property string actionSurface: notificationFocused ? "notification-details"
         : onboarding ? "shortcut"
@@ -750,6 +830,10 @@ ApplicationWindow {
         : actionSurface === "notifications-history" ? (historyPanel.item ? historyPanel.item.actionRevision : "")
         : actionSurface === "translate" ? (translatePanel.item ? translatePanel.item.contextKey : "")
         : notesOpen && notesPanel.item ? notesPanel.item.contextKey
+        : actionSurface === "hotkey-recovery" && recoveryPanel.item ? JSON.stringify([shortcutInfo.revision,
+            shortcutInfo.backend_generation, shortcutInfo.target_revision,
+            recoveryPanel.item.selectedKey, recoveryPanel.item.queryText,
+            recoveryPanel.item.rows.map(row => [row.id, row.source_generation, row.state, row.can_retry, row.skipped])])
         : actionSurface === "shortcut" ? JSON.stringify([onboarding, shortcutInfo.saved, shortcutInfo.candidate,
             shortcutInfo.can_save, shortcutInfo.recording, shortcutInfo.capabilities, shortcutInfo.revision,
             shortcutInfo.backend_generation, shortcutInfo.target_revision, shortcutInfo.pending]) : "")
@@ -812,6 +896,22 @@ ApplicationWindow {
             return [action("submit", "Submit", !shortcutFormInfo.busy
                 && (!shortcutFormInfo.private || shortcutFormInfo.private_supported),
                 shortcutFormInfo.busy, false, "primary")]
+        if (actionSurface === "hotkey-recovery" && recoveryPanel.item) {
+            const row = recoveryPanel.item.selectedRow
+            const values = []
+            if (row) values.push(action("recovery-check", "Retry", !!row.can_retry,
+                shortcutInfo.busy, false, "primary"))
+            const retryable = recoveryPanel.item.rows.some(value => value.can_retry)
+            values.push(action("recovery-retry-all", "Retry all failed shortcuts", retryable,
+                shortcutInfo.busy))
+            if (row) {
+                values.push(action("recovery-change", "Change Hotkey", true, shortcutInfo.busy))
+                values.push(action("recovery-skip-session", "Skip for this session", !row.skipped, shortcutInfo.busy))
+                values.push(action("recovery-disable", "Disable", true, shortcutInfo.busy))
+                values.push(action("recovery-remove", "Remove Hotkey…", true, shortcutInfo.busy, true))
+            }
+            return values
+        }
         if (actionSurface === "search") {
             if (selectedTarget.kind === "calculator" && calculatorInfo.visible) {
                 const eligible = calculatorInfo.copyable && calculatorContext && !searchInfo.loading
@@ -824,7 +924,8 @@ ApplicationWindow {
                 values.push(action("configure-calculator", "Configure", true))
                 return values
             }
-            if (!searchInfo.selected_id) return []
+            if (!searchInfo.selected_id) return (shortcutInfo.recovery_rows || []).length || shortcutInfo.repair_required
+                ? [action("review-hotkey-recovery", "Review shortcuts", true, false)] : []
             const ready = searchInfo.activation_enabled && !searchInfo.loading
             const values = [action("primary", searchInfo.primary_action || "Open item",
                 ready, launchInfo.busy, false, "primary")]
@@ -857,6 +958,8 @@ ApplicationWindow {
                 values.push(action("delete-shortcut", "Delete shortcut…", ready && !aliasInfo.pending,
                     launchInfo.busy || shortcutDeletion.busy || aliasInfo.pending, true))
             }
+            if ((shortcutInfo.recovery_rows || []).length || shortcutInfo.repair_required)
+                values.push(action("review-hotkey-recovery", "Review shortcuts", true, false))
             const choice = (shortcutInfo.choices || []).find(value => value.identity === searchInfo.selected_id)
             if (choice && (choice.available || choice.assigned)) {
                 const available = ready && !shortcutInfo.busy && !shortcutInfo.recording && !rootHotkeyCaller
@@ -895,6 +998,20 @@ ApplicationWindow {
         }
         if (notesOpen && notesPanel.item) return notesPanel.item.dispatch(current.id)
         if (applicationPreviewOpen && applicationPreviewPanel.item) return applicationPreviewPanel.item.dispatch(current.id)
+        if (actionSurface === "hotkey-recovery") {
+            if (current.id === "recovery-check") return retryRecovery(recoveryPanel.item.selectedRow)
+            if (current.id === "recovery-retry-all") {
+                if (!recoveryPanel.item || !recoveryPanel.item.rows.some(value => value.can_retry)) return false
+                return recoveryRequest("recovery-retry-all", null)
+            }
+            const row = recoveryPanel.item ? recoveryPanel.item.selectedRow : null
+            if (current.id === "recovery-change") return changeRecovery(row)
+            if (row && ["recovery-skip-session", "recovery-disable", "recovery-remove"].includes(current.id))
+                return recoveryRequest(current.id, row)
+            return false
+        }
+        if (actionSurface === "search" && current.id === "review-hotkey-recovery")
+            return !searchPresentationPending && openHotkeyRecovery()
         if (actionSurface === "search" && searchPresentationPending) return false
         if (actionSurface === "search" && current.id === "configure-settings") {
             if (onboarding || !searchContext || !isSettingsCommand(searchInfo)
@@ -1056,6 +1173,14 @@ ApplicationWindow {
     }
     onVisibleChanged: {
         if (visible) secretStorageForeground()
+        if (visible && pendingHotkeyRecoveryOpen) {
+            pendingHotkeyRecoveryOpen = false
+            Qt.callLater(window.openHotkeyRecovery)
+        }
+        if (visible && shortcutInfo.startup_complete && ((shortcutInfo.recovery_rows || []).length || shortcutInfo.repair_required))
+            recoveryNoticePending = true
+        if (!visible && currentScreen.type === "hotkey-recovery")
+            recoveryRequest("recovery-exit", null, String(currentScreen.id))
         if (!visible && rootHotkeyCaller) rootHotkeyRequest("cancel")
         if (!visible) {
             if (notesPanel.item) notesPanel.item.request("hide")
@@ -1205,6 +1330,10 @@ ApplicationWindow {
         delegate: Item {
             readonly property var info: JSON.parse(model.snapshot)
             function request(action, target, capture) {
+                if (action === "recovery-exit") {
+                    model.command = JSON.stringify(Object.assign({action: action}, capture || {}))
+                    return
+                }
                 const request = {action: action, expected_revision: info.revision,
                     expected_generation: info.backend_generation, expected_target_revision: info.target_revision}
                 if (target !== undefined && target !== null) request.target = target
@@ -1214,6 +1343,9 @@ ApplicationWindow {
             onInfoChanged: {
                 window.shortcutInfo = info
                 if (window.shortcutStarted && (!info.busy || info.pending)) window.shortcutStartupResolved = true
+                if (window.visible && info.startup_complete
+                        && ((info.recovery_rows || []).length || info.repair_required)) window.recoveryNoticePending = true
+                else if (info.startup_complete) window.recoveryNoticePending = false
                 window.onboarding = !!info.onboarding
                 window.validateRootHotkeyCaller()
                 window.syncRootHotkeyRecorder()
@@ -1277,6 +1409,21 @@ ApplicationWindow {
                     if (window.actionInputAllowed && notifications.item)
                         notifications.item.openDetails(entry, control)
                 })
+            }
+        }
+        Loader {
+            id: recoveryPanel
+            objectName: "hotkey-recovery-panel"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: window.currentScreen.type === "hotkey-recovery"
+            sourceComponent: runixHotkeyRecoveryComponent
+            onLoaded: {
+                item.owner = window
+                item.info = Qt.binding(function() { return window.shortcutInfo })
+                item.instanceID = Qt.binding(function() { return String(window.currentScreen.id) })
+                item.inputAllowed = Qt.binding(function() { return window.actionInputAllowed
+                    && !(window.actionPanel.item && window.actionPanel.item.opened) })
             }
         }
         Loader {
@@ -1502,6 +1649,29 @@ ApplicationWindow {
                                 function onOnboardingChanged() { query.updateFocus() }
                             }
                         }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: window.recoveryNoticePending && window.actionSurface === "search"
+                            Notice {
+                                Layout.fillWidth: true
+                                text: "Some saved shortcuts need attention. Their hotkeys are still saved."
+                                hue: "yellow"
+                            }
+                            Loader {
+                                sourceComponent: runixButtonComponent
+                                onLoaded: {
+                                    item.text = "Review shortcuts"
+                                    item.clicked.connect(function() { window.openHotkeyRecovery() })
+                                }
+                            }
+                            Loader {
+                                sourceComponent: runixButtonComponent
+                                onLoaded: {
+                                    item.text = "Dismiss"
+                                    item.clicked.connect(function() { window.recoveryNoticePending = false })
+                                }
+                            }
+                        }
                         Repeater {
                             model: calculatorState
                             delegate: Loader {
@@ -1551,6 +1721,7 @@ ApplicationWindow {
                             onLoaded: {
                                 item.activationHost = window
                                 item.state = model
+                                item.hotkeyChoices = Qt.binding(() => window.shortcutInfo.choices || [])
                                 item.keyRouter = function(event, editor) {
                                     return query.item ? query.item.routeKey(event, editor) : false
                                 }
@@ -1708,6 +1879,9 @@ ApplicationWindow {
                 return !window.historyOpen && !window.aliasFormOpen && !window.onboarding && !window.launchInfo.busy
             })
             item.historyRequested.connect(window.requestNotificationsHistory)
+            item.routeRequested.connect(function(route) {
+                if (route === "hotkey-recovery") window.openHotkeyRecovery()
+            })
             item.settingsRequested.connect(function(section) {
                 if (notifications.item.expanded) notifications.item.closeDetails()
                 window.requestSettingsRoute(section)

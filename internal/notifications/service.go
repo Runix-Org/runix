@@ -93,6 +93,8 @@ var settingsSections = map[string]struct{}{
 	"general": {}, "appearance": {}, "shortcut": {}, "browser": {}, "calculator": {},
 }
 
+var durableRoutes = map[string]struct{}{"hotkey-recovery": {}}
+
 func validAction(a Action) bool {
 	if a.ID == "" || a.Label == "" {
 		return false
@@ -100,6 +102,9 @@ func validAction(a Action) bool {
 	switch a.Kind {
 	case "settings":
 		_, ok := settingsSections[a.Section]
+		return ok
+	case "route":
+		_, ok := durableRoutes[a.Section]
 		return ok
 	case "retry", "cancel":
 		return a.Section == ""
@@ -147,7 +152,7 @@ func (e Entry) PersistentProjection() (PersistentEntry, bool) {
 	}
 	actions := make([]Action, 0, len(e.Actions))
 	for _, action := range e.Actions {
-		if action.Kind == "settings" && validAction(action) {
+		if (action.Kind == "settings" || action.Kind == "route") && validAction(action) {
 			actions = append(actions, action)
 		}
 	}
@@ -165,7 +170,7 @@ func unavailableActionText(e Entry) string {
 		return e.ActionUnavailable
 	}
 	for _, action := range e.Actions {
-		if action.Kind != "settings" {
+		if action.Kind != "settings" && (action.Kind != "route" || !validAction(action)) {
 			return "This action cannot be resumed after restart."
 		}
 	}
@@ -350,7 +355,7 @@ func filterActions(e *Entry) {
 				break
 			}
 		}
-		if action.Kind == "settings" && validAction(action) && !duplicate {
+		if (action.Kind == "settings" || action.Kind == "route") && validAction(action) && !duplicate {
 			valid = append(valid, action)
 		} else {
 			e.ActionUnavailable = "This action is no longer available."
@@ -390,7 +395,7 @@ func (s *Service) RegisterActionOwner(id uint64, actions []Action, dispatch func
 	}
 	kept := r.entry.Actions[:0]
 	for _, existing := range r.entry.Actions {
-		if existing.Kind == "settings" {
+		if existing.Kind == "settings" || existing.Kind == "route" {
 			kept = append(kept, existing)
 		}
 	}
@@ -413,7 +418,7 @@ func (s *Service) UnregisterActionOwner(id uint64) {
 		if r := s.records[id]; r != nil {
 			kept := r.entry.Actions[:0]
 			for _, action := range r.entry.Actions {
-				if action.Kind == "settings" {
+				if action.Kind == "settings" || action.Kind == "route" {
 					kept = append(kept, action)
 				}
 			}
@@ -452,7 +457,7 @@ func (s *Service) DispatchAction(request ActionRequest) (Action, bool) {
 		s.mu.Unlock()
 		return Action{}, false
 	}
-	if action.Kind == "settings" {
+	if action.Kind == "settings" || action.Kind == "route" {
 		bumpRevision(&r.entry)
 		s.signal()
 		s.mu.Unlock()

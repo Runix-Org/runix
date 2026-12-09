@@ -35,6 +35,7 @@ type Adapter struct {
 	last         time.Time
 	routeSerial  uint64
 	routeSection string
+	routeKey     string
 }
 
 // Install exposes a model and an embedded component without creating another window.
@@ -100,9 +101,15 @@ func Install(engine *qml.QQmlApplicationEngine, service *notifications.Service,
 			if !accepted {
 				return false
 			}
-			if action.Kind == "settings" {
+			switch action.Kind {
+			case "settings":
 				a.routeSerial++
 				a.routeSection = action.Section
+				a.routeKey = ""
+			case "route":
+				a.routeSerial++
+				a.routeKey = action.Section
+				a.routeSection = ""
 			}
 			a.refresh()
 			return true
@@ -232,7 +239,8 @@ func (a *Adapter) refresh() {
 		Detail        *detailSnapshot       `json:"detail"`
 		RouteSerial   uint64                `json:"route_serial"`
 		RouteSection  string                `json:"route_section"`
-	}{entries, queued, a.service.ReducedMotion(), detail, a.routeSerial, a.routeSection})
+		RouteKey      string                `json:"route_key"`
+	}{entries, queued, a.service.ReducedMotion(), detail, a.routeSerial, a.routeSection, a.routeKey})
 	encoded := string(data)
 	roles := make([]int, 0, 2)
 	const snapshotRole = int(qt.UserRole) + 1
