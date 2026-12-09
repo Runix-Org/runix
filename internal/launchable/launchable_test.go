@@ -418,20 +418,45 @@ func (s *LaunchableSuite) TestProviderStartFailureRetainsOtherProviderResults() 
 func (s *LaunchableSuite) TestPendingProviderDoesNotHideUsableCommands() {
 	desktop := &testProvider{id: "desktop"}
 	commands := &testProvider{id: "runix"}
-	r, err := NewRegistry(desktop, commands)
+	shortcuts := &testProvider{id: "shortcut"}
+	r, err := NewRegistry(desktop, commands, shortcuts)
 	s.Require().NoError(err)
 	defer r.Close()
 	updates := make(chan Update, 8)
 	s.Require().NoError(r.Start(context.Background(), func(update Update) { updates <- update }))
-	commands.emit(ProviderUpdate{Snapshot: testSnapshot(1, "settings")})
+	commandSnapshot, snapshotErr := NewSnapshot(1, []Item{{
+		ID: "settings", Title: "settings", PrimaryAction: "open",
+		Fields: []search.Field{{Kind: search.FieldName, Value: "settings"}},
+	}}, nil)
+	s.Require().NoError(snapshotErr)
+	commands.emit(ProviderUpdate{Snapshot: commandSnapshot})
 	pending := s.update(updates).Catalog
 	s.True(pending.Loading())
 	s.False(pending.Unavailable())
 	s.True(pending.ScopeLoading(ScopeApplications))
 	s.False(pending.ScopeLoading(ScopeCommands))
+	s.True(pending.ScopeLoading(ScopeShortcuts))
 	results := pending.Search(context.Background(), "settings", search.Personalization{})
 	s.Require().Len(results, 1)
 	s.Equal((Identity{"runix", "settings"}).String(), results[0].ID)
+	commandsScoped := pending.SearchScoped(
+		context.Background(), ScopeCommands, "settings", "", search.Personalization{}, nil,
+	)
+	s.Equal(results, commandsScoped)
+	s.Empty(pending.SearchScoped(context.Background(), ScopeShortcuts, "settings", "", search.Personalization{}, nil))
+	shortcutSnapshot, snapshotErr := NewSnapshot(1, []Item{{
+		ID: "saved-link", Title: "saved-link", PrimaryAction: "open",
+		Fields: []search.Field{{Kind: search.FieldName, Value: "saved-link"}},
+	}}, nil)
+	s.Require().NoError(snapshotErr)
+	shortcuts.emit(ProviderUpdate{Snapshot: shortcutSnapshot})
+	readyShortcuts := s.update(updates).Catalog
+	s.False(readyShortcuts.ScopeLoading(ScopeShortcuts))
+	shortcutRows := readyShortcuts.SearchScoped(
+		context.Background(), ScopeShortcuts, "", "", search.Personalization{}, nil,
+	)
+	s.Require().Len(shortcutRows, 1)
+	s.Equal((Identity{"shortcut", "saved-link"}).String(), shortcutRows[0].ID)
 	desktop.emit(ProviderUpdate{Snapshot: testSnapshot(1)})
 	ready := s.update(updates).Catalog
 	s.False(ready.Loading())

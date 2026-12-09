@@ -5,29 +5,31 @@ import QtQuick.Layouts
 ScrollView {
     id: root
     property var calculatorInfo: ({revision: 0, busy: false, probing: false, saving: false, available: false,
-        policy_ready: false,
-        status: "unknown", guidance: "", path: "", version: "", interval: 0, refresh_busy: false, error: "", sources: []})
-    property string availabilityStatus: "not-loaded"
+        policy_ready: false, interval: 0, refresh_busy: false, error: "", rates_status: "", engine_guidance: ""})
     property Item intervalControl: null
     signal request(string action, var interval)
+    signal navigate(string object)
     readonly property var intervals: [0, 3600000000000, 7200000000000, 21600000000000,
         43200000000000, 86400000000000]
-    readonly property var intervalLabels: ["Off", "1 hour", "2 hours", "6 hours", "12 hours", "24 hours"]
+    readonly property var intervalLabels: ["Off", "Every hour", "Every 2 hours", "Every 6 hours",
+        "Every 12 hours", "Every 24 hours"]
     readonly property var contextActions: [
-        ({id: "check-calculator", label: "Check again", enabled: !calculatorInfo.busy && !calculatorInfo.refresh_busy,
-            busy: calculatorInfo.probing, destructive: false}),
         ({id: "refresh-rates", label: "Update exchange rates", enabled: !!calculatorInfo.available
-            && calculatorInfo.policy_ready && !calculatorInfo.busy && !calculatorInfo.refresh_busy,
-            busy: calculatorInfo.refresh_busy, destructive: false})
+            && !!calculatorInfo.policy_ready && !calculatorInfo.busy && !calculatorInfo.refresh_busy,
+            busy: !!calculatorInfo.refresh_busy, destructive: false}),
+        ({id: "view-sources", label: "View exchange rate sources", enabled: true, busy: false, destructive: false}),
+        ({id: "show-diagnostics", label: "Show calculator diagnostics", enabled: true, busy: false, destructive: false})
     ]
     readonly property string actionRevision: JSON.stringify([calculatorInfo.revision, calculatorInfo.busy,
         calculatorInfo.refresh_busy])
     readonly property Item actionFocusControl: intervalControl
-
     function dispatchAction(id) {
         const action = contextActions.find(value => value.id === id)
         if (!action || !action.enabled || action.busy) return false
-        request(id === "check-calculator" ? "probe" : "refresh-rates", calculatorInfo.interval)
+        if (id === "refresh-rates") request("refresh-rates", calculatorInfo.interval)
+        else if (id === "view-sources") navigate("sources")
+        else if (id === "show-diagnostics") navigate("diagnostics")
+        else return false
         return true
     }
     function reveal(control) {
@@ -40,10 +42,9 @@ ScrollView {
             view.contentY = Math.min(Math.max(0, contentHeight - availableHeight),
                                     y + height + inset - availableHeight)
     }
-    component Row: Loader {
+    component SettingRow: Loader {
         id: row
         property string label: ""
-        property string description: ""
         property string status: ""
         property string errorText: ""
         property string anchorId: ""
@@ -54,14 +55,13 @@ ScrollView {
         Layout.minimumWidth: 0
         sourceComponent: runixSettingsRowComponent
         onLoaded: {
-            item.label = Qt.binding(function() { return row.label })
-            item.description = Qt.binding(function() { return row.description })
-            item.status = Qt.binding(function() { return row.status })
-            item.errorText = Qt.binding(function() { return row.errorText })
-            item.anchorId = Qt.binding(function() { return row.anchorId })
-            item.pending = Qt.binding(function() { return row.pending })
-            item.separator = Qt.binding(function() { return row.separator })
-            item.editorComponent = Qt.binding(function() { return row.editor })
+            item.label = Qt.binding(() => row.label)
+            item.status = Qt.binding(() => row.status)
+            item.errorText = Qt.binding(() => row.errorText)
+            item.anchorId = Qt.binding(() => row.anchorId)
+            item.pending = Qt.binding(() => row.pending)
+            item.separator = Qt.binding(() => row.separator)
+            item.editorComponent = Qt.binding(() => row.editor)
             item.revealRequested.connect(root.reveal)
         }
     }
@@ -70,7 +70,6 @@ ScrollView {
     clip: true
     contentWidth: availableWidth
     contentHeight: content.implicitHeight + runixControlStyle.spacing
-
     ColumnLayout {
         id: content
         x: runixControlStyle.spacing / 2
@@ -82,171 +81,145 @@ ScrollView {
             Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
             Layout.minimumWidth: 0
             sourceComponent: runixSettingsSectionComponent
-            onLoaded: {
-                item.title = "Exchange rates"
-                item.description = "Rates older than 48 hours are stale. Source dates are shown below."
-                item.contentComponent = ratesRows
-            }
+            onLoaded: { item.title = "Exchange rates"; item.contentComponent = ratesRows }
         }
         Loader {
             Layout.fillWidth: true
             Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
             Layout.minimumWidth: 0
             sourceComponent: runixSettingsSectionComponent
-            onLoaded: {
-                item.title = "Calculator runtime"
-                item.contentComponent = runtimeRow
-            }
-        }
-        Loader {
-            visible: (root.calculatorInfo.sources || []).length > 0
-            Layout.fillWidth: true
-            Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
-            Layout.minimumWidth: 0
-            sourceComponent: runixSettingsSectionComponent
-            onLoaded: {
-                item.title = "Exchange rate sources"
-                item.contentComponent = sourceRows
-            }
+            onLoaded: { item.title = "Calculator engine"; item.contentComponent = runtimeRow }
         }
     }
     Component {
         id: ratesRows
         ColumnLayout {
             spacing: 0
-            Row {
-                label: "Automatic rate updates"
+            SettingRow {
+                label: "Automatic updates"
                 anchorId: "rate-updates"
-                description: "Off by default. Manual updates do not change this setting."
-                pending: root.calculatorInfo.saving
-                errorText: root.calculatorInfo.error
-                editor: Component {
-                    Loader {
-                        id: intervalBox
-                        objectName: "settings-calculator-interval"
-                        sourceComponent: runixComboBoxComponent
-                        onLoaded: {
-                            root.intervalControl = item
-                            item.Accessible.name = "Automatic rate updates"
-                            item.Accessible.description = Qt.binding(function() { return root.calculatorInfo.error })
-                            item.model = root.intervalLabels
-                            item.currentIndex = Qt.binding(function() {
-                                return root.intervals.indexOf(root.calculatorInfo.interval)
-                            })
-                            item.displayText = Qt.binding(function() {
-                                const index = root.intervals.indexOf(root.calculatorInfo.interval)
-                                return index < 0 ? "Unavailable" : root.intervalLabels[index]
-                            })
-                            item.enabled = Qt.binding(function() {
-                                return root.calculatorInfo.policy_ready && !root.calculatorInfo.busy
-                            })
-                            item.activated.connect(function(index) {
-                                if (index >= 0 && index < root.intervals.length
-                                        && root.calculatorInfo.policy_ready && !root.calculatorInfo.busy)
-                                    root.request("interval", root.intervals[index])
-                                item.currentIndex = Qt.binding(function() {
-                                    return root.intervals.indexOf(root.calculatorInfo.interval)
-                                })
-                            })
-                        }
-                    }
+                pending: !!root.calculatorInfo.saving
+                errorText: root.calculatorInfo.error || ""
+                editor: intervalEditor
+            }
+            SettingRow {
+                label: "Exchange rates"
+                anchorId: "refresh-rates"
+                separator: true
+                status: root.calculatorInfo.rates_status || "Exchange rates have not been updated yet."
+                editor: refreshEditor
+            }
+        }
+    }
+    Component {
+        id: intervalEditor
+        ColumnLayout {
+            spacing: runixControlStyle.settingsDescriptionGap
+            Loader {
+                objectName: "settings-calculator-interval"
+                Layout.fillWidth: true
+                sourceComponent: runixComboBoxComponent
+                onLoaded: {
+                    root.intervalControl = item
+                    item.Accessible.name = "Automatic updates"
+                    item.model = root.intervalLabels
+                    item.currentIndex = Qt.binding(() => root.intervals.indexOf(root.calculatorInfo.interval))
+                    item.displayText = Qt.binding(() => {
+                        const index = root.intervals.indexOf(root.calculatorInfo.interval)
+                        return index < 0 ? "Unavailable" : root.intervalLabels[index]
+                    })
+                    item.enabled = Qt.binding(() => !!root.calculatorInfo.policy_ready && !root.calculatorInfo.busy)
+                    item.activated.connect(index => {
+                        if (index >= 0 && index < root.intervals.length && root.calculatorInfo.policy_ready
+                                && !root.calculatorInfo.busy) root.request("interval", root.intervals[index])
+                        item.currentIndex = Qt.binding(() => root.intervals.indexOf(root.calculatorInfo.interval))
+                    })
                 }
             }
-            Row {
-                label: "Update exchange rates"
-                anchorId: "refresh-rates"
-                description: "Download rates now, even when automatic updates are Off."
-                separator: true
-                status: root.calculatorInfo.refresh_busy ? "Updating exchange rates…"
-                    : !root.calculatorInfo.available ? "A working calculator runtime is required." : ""
-                editor: Component {
-                    Loader {
-                        objectName: "settings-calculator-refresh"
-                        sourceComponent: runixButtonComponent
-                        onLoaded: {
-                            item.text = "Update exchange rates"
-                            item.enabled = Qt.binding(function() { return root.contextActions[1].enabled })
-                            item.busy = Qt.binding(function() { return root.contextActions[1].busy })
-                            item.clicked.connect(function() { root.dispatchAction("refresh-rates") })
-                        }
-                    }
-                }
+            Label {
+                Layout.fillWidth: true
+                text: "Choose how often to update exchange rates."
+                textFormat: Text.PlainText
+                color: runixControlStyle.secondary
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+    Component {
+        id: refreshEditor
+        Loader {
+            objectName: "settings-calculator-refresh"
+            sourceComponent: runixButtonComponent
+            onLoaded: {
+                item.text = "Update now"
+                item.enabled = Qt.binding(() => root.contextActions[0].enabled)
+                item.busy = Qt.binding(() => root.contextActions[0].busy)
+                item.clicked.connect(() => root.dispatchAction("refresh-rates"))
             }
         }
     }
     Component {
         id: runtimeRow
-        Row {
-            label: "Availability"
+        SettingRow {
+            label: "Status"
             anchorId: "calculator-runtime"
-            description: root.calculatorInfo.available ? root.calculatorInfo.guidance : ""
-            status: root.calculatorInfo.status + (root.calculatorInfo.version ? " · " + root.calculatorInfo.version : "")
-            editor: Component {
-                ColumnLayout {
-                    spacing: runixControlStyle.spacing
-                    Loader {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        visible: root.calculatorInfo.probing || !root.calculatorInfo.available
-                        sourceComponent: visible ? runixEmptyStateComponent : null
-                        onLoaded: {
-                            item.kind = Qt.binding(function() {
-                                return root.calculatorInfo.probing ? "loading"
-                                    : root.availabilityStatus === "load-failure" ? "error" : "configuration"
-                            })
-                            item.title = Qt.binding(function() {
-                                return root.calculatorInfo.probing ? "Checking calculator availability…"
-                                    : root.availabilityStatus === "load-failure" ? "Calculator is not available"
-                                    : "Calculator setup needs attention"
-                            })
-                            item.description = Qt.binding(function() { return root.calculatorInfo.guidance })
-                        }
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        visible: root.calculatorInfo.available && text.length > 0
-                        text: root.calculatorInfo.path
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                    }
-                    Loader {
-                        objectName: "settings-calculator-probe"
-                        sourceComponent: runixButtonComponent
-                        onLoaded: {
-                            item.text = "Check again"
-                            item.enabled = Qt.binding(function() { return root.contextActions[0].enabled })
-                            item.busy = Qt.binding(function() { return root.contextActions[0].busy })
-                            item.clicked.connect(function() { root.dispatchAction("check-calculator") })
-                        }
-                    }
-                }
-            }
+            editor: runtimeContent
         }
     }
     Component {
-        id: sourceRows
+        id: runtimeContent
         ColumnLayout {
-            spacing: 0
-            Repeater {
-                model: root.calculatorInfo.sources || []
-                delegate: Row {
-                    id: sourceRow
-                    required property var modelData
-                    required property int index
-                    label: modelData.label || ("Source " + modelData.index)
-                    separator: index > 0
-                    description: "Quote date: " + (modelData.quote || "unknown")
-                    status: modelData.pending ? "Update pending." : ""
-                    editor: Component {
-                        Label {
-                            text: "Check date: " + (sourceRow.modelData.checked || "unknown")
-                                + "\nAvailable date: " + (sourceRow.modelData.available || "unknown")
-                            textFormat: Text.PlainText
-                            color: runixControlStyle.secondary
-                            wrapMode: Text.Wrap
-                        }
+            spacing: runixControlStyle.settingsDescriptionGap
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: runixControlStyle.spacing
+                Loader {
+                    Layout.preferredWidth: runixControlStyle.spacing * 2
+                    Layout.preferredHeight: runixControlStyle.spacing * 2
+                    sourceComponent: runixIconComponent
+                    onLoaded: {
+                        item.source = Qt.binding(() => root.calculatorInfo.probing ? "runix-icon:loader-circle"
+                            : root.calculatorInfo.available ? "runix-icon:circle-check" : "runix-icon:triangle-alert")
+                        item.color = Qt.binding(() => root.calculatorInfo.probing ? runixControlStyle.loader
+                            : runixControlStyle.hueIcon(root.calculatorInfo.available ? "green" : "yellow"))
                     }
-                    errorText: modelData.error || ""
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: root.calculatorInfo.probing ? "Checking…" : root.calculatorInfo.available ? "Ready" : "Unavailable"
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: root.calculatorInfo.probing ? "Checking the calculator engine."
+                    : root.calculatorInfo.available ? "Powered by libqalculate."
+                    : "Could not load the calculator engine."
+                        + (root.calculatorInfo.engine_guidance ? "\n" + root.calculatorInfo.engine_guidance : "")
+                textFormat: Text.PlainText
+                color: runixControlStyle.secondary
+                wrapMode: Text.Wrap
+            }
+            Flow {
+                Layout.fillWidth: true
+                visible: !root.calculatorInfo.available && !root.calculatorInfo.probing
+                spacing: runixControlStyle.spacing
+                Loader {
+                    objectName: "settings-calculator-probe"
+                    sourceComponent: runixButtonComponent
+                    onLoaded: {
+                        item.text = "Try again"
+                        item.enabled = Qt.binding(() => !root.calculatorInfo.busy && !root.calculatorInfo.refresh_busy)
+                        item.clicked.connect(() => root.request("probe", root.calculatorInfo.interval))
+                    }
+                }
+                Loader {
+                    sourceComponent: runixButtonComponent
+                    onLoaded: {
+                        item.text = "Show details"
+                        item.clicked.connect(() => root.dispatchAction("show-diagnostics"))
+                    }
                 }
             }
         }

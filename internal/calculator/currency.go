@@ -91,12 +91,13 @@ type CurrencyFreshness struct {
 }
 
 type CurrencyState struct {
-	Interval  CurrencyInterval
-	Revision  uint64
-	Pending   bool
-	Closed    bool
-	LastError string
-	Sources   []CurrencyFreshness
+	Interval    CurrencyInterval
+	Revision    uint64
+	Pending     bool
+	Closed      bool
+	LastError   string
+	LastAttempt time.Time
+	Sources     []CurrencyFreshness
 }
 
 type currencyMetadata struct {
@@ -651,7 +652,7 @@ func (s *CurrencyService) State() CurrencyState {
 	now := s.now()
 	state := CurrencyState{
 		Interval: s.interval, Revision: s.revision, Pending: s.pending || s.finishing,
-		Closed: s.closed, LastError: s.lastError,
+		Closed: s.closed, LastError: s.lastError, LastAttempt: s.lastAttempt,
 	}
 	indices := make(map[int]bool, len(s.metadata)+len(s.sourceErrors)+len(s.sourcePending))
 	for index := range s.metadata {

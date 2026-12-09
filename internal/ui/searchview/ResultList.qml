@@ -16,6 +16,9 @@ FocusScope {
     property bool selectionVisible: true
     property bool additionalResultsPending: false
     property bool additionalResultsVisible: false
+    property string emptyActionText: ""
+    property bool emptyActionEnabled: false
+    signal emptyActionRequested()
     readonly property bool presentationPending: !!info.loading || additionalResultsPending
     property var onMoveBoundary: null
     property var onPointerSelection: null
@@ -208,6 +211,9 @@ FocusScope {
             item.description = Qt.binding(() => root.searchProgressVisible || root.providerLoading ? "Please wait."
                 : root.providerUnavailable ? "Check the item source and try again."
                 : root.presentedQuery ? "Try a different search." : "Available items will appear here.")
+            item.actionText = Qt.binding(() => root.emptyActionText)
+            item.actionEnabled = Qt.binding(() => root.emptyActionEnabled)
+            item.actionRequested.connect(() => root.emptyActionRequested())
         }
     }
     Label {

@@ -37,6 +37,13 @@ func (s *calculatorSettingsSuite) TestCommittedPolicySurvivesUnavailablePendingA
 	defer url.Delete()
 	component.SetData(calculatorSettingsDocument, url)
 	s.Require().True(component.IsReady(), component.ErrorString())
+	infoComponent := qml.NewQQmlComponent2(engine.QQmlEngine)
+	infoComponent.SetParent(engine.QObject)
+	infoURL := qt.NewQUrl3("qrc:/runix/product/CalculatorInformation.qml")
+	defer infoURL.Delete()
+	infoComponent.SetData(calculatorInformationDocument, infoURL)
+	s.Require().True(infoComponent.IsReady(), infoComponent.ErrorString())
+	engine.RootContext().SetContextProperty("calculatorInformationComponent", infoComponent.QObject)
 	engine.RootContext().SetContextProperty("calculatorSettingsComponent", component.QObject)
 	engine.LoadData([]byte(calculatorSettingsDriver))
 	s.Require().Len(engine.RootObjects(), 1)
@@ -54,6 +61,9 @@ ApplicationWindow {
     property int requests: 0
     property var lastInterval: -1
     property var panel: null
+    property var information: null
+    property int informationRequests: 0
+    property string informationAction: ""
     function find(name, parent) {
         if (parent.objectName === name) return parent.item || parent
         for (const child of parent.children || []) {
@@ -108,7 +118,7 @@ ApplicationWindow {
                 panel.calculatorInfo = snapshot({available: true, interval: 21600000000000})
                 break
             case 3:
-                if (interval.displayText !== "6 hours" || !refresh.enabled || requests !== 1) {
+                if (interval.displayText !== "Every 6 hours" || !refresh.enabled || requests !== 1) {
                     fail("Confirmed policy did not reach the control"); return
                 }
                 interval.forceActiveFocus(Qt.TabFocusReason)
@@ -126,6 +136,36 @@ ApplicationWindow {
                 }
                 refresh.clicked()
                 if (requests !== 2 || lastInterval !== 0) { fail("Manual refresh changed policy"); return }
+                information = calculatorInformationComponent.createObject(contentItem,
+                    {width: width, height: height, mode: "sources",
+                     calculatorInfo: {revision: 1, interval: 0, diagnostics: "Engine diagnostic fixture.",
+                        sources: [{index: 1, label: "ECB", quote: "2026-12-09", checked: "today",
+                            available: "2026-12-09", status: "Available", attempted: true,
+                            pending: false, error: ""}]}})
+                information.request.connect(function(action, interval) {
+                    informationRequests++; informationAction = action
+                })
+                break
+            case 6:
+                const table = find("settings-calculator-sources-table", information)
+                const header = find("settings-calculator-sources-header", information)
+                const source = find("settings-calculator-source-row", information)
+                if (!table || !header || !source || source.height <= 0 || header.height <= 0
+                        || table.height < source.height + header.height
+                        || table.width > information.width || table.y < 0) {
+                    fail("Rate table is missing, collapsed or outside its viewport"); return
+                }
+                information.mode = "diagnostics"
+                break
+            case 7:
+                const probe = find("settings-calculator-information-probe", information)
+                if (!probe || informationRequests !== 0) {
+                    fail("Diagnostics page did not render without probing"); return
+                }
+                probe.clicked()
+                if (informationRequests !== 1 || informationAction !== "probe") {
+                    fail("Diagnostics Check again did not request a probe"); return
+                }
                 outcome = "ok"
                 Qt.quit()
             }

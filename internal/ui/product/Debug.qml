@@ -219,11 +219,19 @@ Item {
 		choice.readValue = function() { return control("settings-secret-storage").displayText }
 	}
     function registerCalculatorControls() {
-        if (!control("settings-calculator-interval")) return
-        const interval = register("settings-calculator-interval", "combobox", "Automatic rate updates", ["focus"])
-        interval.readValue = function() { return control("settings-calculator-interval").displayText }
-        register("settings-calculator-probe", "button", "Check again", ["focus"])
-        register("settings-calculator-refresh", "button", "Update exchange rates", ["focus"])
+        for (const id of ["settings-calculator-interval", "settings-calculator-probe",
+                          "settings-calculator-refresh", "settings-calculator-information-probe"])
+            delete semanticDebug.controls[id]
+        const editor = control("settings-calculator-interval")
+        if (editor) {
+            const interval = register("settings-calculator-interval", "combobox", "Automatic updates", ["focus"])
+            interval.readValue = function() { return editor.displayText }
+        }
+        for (const entry of [["settings-calculator-probe", "Try again"],
+                             ["settings-calculator-refresh", "Update now"],
+                             ["settings-calculator-information-probe", "Check again"]]) {
+            if (control(entry[0])) register(entry[0], "button", entry[1], ["focus"])
+        }
     }
     function registerNetworkControls() {
         if (!control("settings-network-panel")) return
@@ -315,7 +323,7 @@ Item {
         function onItemChanged() {
             if (!calculatorChanges.target.item) {
                 for (const id of ["settings-calculator-interval", "settings-calculator-probe",
-                                  "settings-calculator-refresh"])
+                                  "settings-calculator-refresh", "settings-calculator-information-probe"])
                     delete semanticDebug.controls[id]
             }
         }
@@ -523,7 +531,8 @@ Item {
                         : window.applicationPreviewOpen ? "application-preview"
                         : window.historyOpen ? "notifications-history"
                         : window.currentScreen.type === "applications-search" ? "applications-search"
-                        : window.currentScreen.type === "commands-search" ? "commands-search" : "search",
+                        : window.currentScreen.type === "commands-search" ? "commands-search"
+                        : window.currentScreen.type === "shortcuts-search" ? "shortcuts-search" : "search",
                     ready: window.shortcutStartupResolved,
                     navigation: {current_id: window.currentScreen.id, current_type: window.currentScreen.type,
                         stack: window.screenStack.map(function(screen) { return {id: screen.id, type: screen.type} })},

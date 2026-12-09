@@ -540,6 +540,8 @@ func collectionScope(scope string) launchable.Scope {
 		return launchable.ScopeApplications
 	case "commands":
 		return launchable.ScopeCommands
+	case "shortcuts":
+		return launchable.ScopeShortcuts
 	default:
 		return launchable.ScopeAll
 	}
@@ -547,7 +549,7 @@ func collectionScope(scope string) launchable.Scope {
 
 // switchSession keeps only interaction state; all instances share the executable catalog and models.
 func (a *Adapter) switchSession(id, scope string) bool {
-	if id == "" || scope != "all" && scope != "applications" && scope != "commands" {
+	if id == "" || scope != "all" && scope != "applications" && scope != "commands" && scope != "shortcuts" {
 		return false
 	}
 	if id == a.value.SessionID {

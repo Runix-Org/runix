@@ -69,26 +69,67 @@ func (s *HomeSuite) TestHomeUsesWholeCatalogAndComposesOrderedSections() {
 }
 
 func (s *HomeSuite) TestHomeScopedIncludesEveryEligibleRecord() {
-	records := make([]search.Record, 0, 206)
-	for i := range 205 {
-		records = append(records, homeRecord("desktop", fmt.Sprintf("item-%03d", i), fmt.Sprintf("Item %03d", i)))
+	for _, tc := range []struct {
+		provider string
+		scope    Scope
+	}{{"desktop", ScopeApplications}, {"shortcut", ScopeShortcuts}} {
+		s.Run(tc.provider, func() {
+			records := make([]search.Record, 0, 206)
+			for i := range 205 {
+				records = append(records, homeRecord(
+					tc.provider, fmt.Sprintf("item-%03d", i), fmt.Sprintf("Item %03d", i),
+				))
+			}
+			records = append(records, homeRecord("runix", "command", "Command"))
+			catalog := &Catalog{records: records}
+			counts := make(map[string]int64)
+			for i := range 8 {
+				counts[records[i].ID] = 1
+			}
+			pins := []Identity{{"runix", "command"}, {tc.provider, "item-204"}}
+			rows := catalog.HomeScoped(context.Background(), tc.scope, pins, counts, nil)
+			s.Require().Len(rows, 205)
+			s.Equal(records[204].ID, rows[0].ID)
+			s.Equal("Favorites", rows[0].Section)
+			s.True(rows[0].Pinned)
+			seen := make(map[string]bool, len(rows))
+			for i, row := range rows {
+				s.Equal(tc.provider, row.ProviderID)
+				s.False(seen[row.ID])
+				seen[row.ID] = true
+				if i > 0 && i <= SuggestionsLimit {
+					s.Equal("Suggestions", row.Section)
+				} else if i > SuggestionsLimit {
+					s.Equal("All Items", row.Section)
+				}
+			}
+		})
 	}
-	records = append(records, homeRecord("runix", "command", "Command"))
-	catalog := &Catalog{records: records}
-	counts := make(map[string]int64)
-	for i := range 8 {
-		counts[records[i].ID] = 1
+}
+
+func (s *HomeSuite) TestShortcutScopeFiltersAliasesBeforeCorrectionAndRanking() {
+	shortcut := homeRecord("shortcut", "browser", "Firefox")
+	other := homeRecord("runix", "literal", "friefox")
+	aliased := homeRecord("shortcut", "aliased", "Unrelated")
+	records := []search.Record{shortcut, other, aliased}
+	catalog := &Catalog{records: records, index: search.NewIndex(records, search.DefaultPolicy())}
+	catalog.byID = make(map[string]search.Record, len(records))
+	for _, record := range records {
+		catalog.byID[record.ID] = record
 	}
-	rows := catalog.HomeScoped(context.Background(), ScopeApplications, nil, counts, nil)
-	s.Require().Len(rows, 205)
-	for i, row := range rows {
-		s.Equal("desktop", row.ProviderID)
-		if i < SuggestionsLimit {
-			s.Equal("Suggestions", row.Section)
-		} else {
-			s.Equal("All Items", row.Section)
-		}
+	aliases := func(record search.Record) (search.Alias, bool) {
+		return search.Alias{Key: "browser", Length: 7}, record.ID == other.ID || record.ID == aliased.ID
 	}
+	rows := catalog.SearchScoped(
+		context.Background(), ScopeShortcuts, "browser", "browser", search.Personalization{}, aliases,
+	)
+	s.Require().Len(rows, 1)
+	s.Equal(aliased.ID, rows[0].ID)
+	s.Equal(search.ExactAliasMatch, rows[0].AliasMatch)
+	rows = catalog.SearchScoped(context.Background(), ScopeShortcuts, "friefox", "", search.Personalization{}, nil)
+	s.Require().Len(rows, 1)
+	s.Equal(shortcut.ID, rows[0].ID)
+	s.True(rows[0].Repair)
 }
 
 func (s *HomeSuite) TestSuggestionsTieBreakAndRefillToFive() {

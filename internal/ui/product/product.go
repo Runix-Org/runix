@@ -379,7 +379,7 @@ func Run(args []string, options Options) error {
 	}
 	life.adapters.add(translatorSettingsUI.Stop)
 	life.afterEngine.add(translatorSettingsUI.Delete)
-	calculatorUI = installCalculatorView(engine, calculatorRuntime, currencyService, notificationService, displayFormat)
+	calculatorUI = installCalculatorView(engine, calculatorRuntime, currencyService, notificationService)
 	life.adapters.add(calculatorUI.stop)
 	life.afterEngine.add(calculatorUI.delete)
 	networkUI := installNetworkSettings(engine, networkManager, secrets, notificationService)

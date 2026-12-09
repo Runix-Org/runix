@@ -3,6 +3,7 @@ package product
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/mappu/miqt/qt6/mainthread"
@@ -11,20 +12,23 @@ import (
 )
 
 type calculatorSettingsSnapshot struct {
-	Revision    uint64                      `json:"revision"`
-	Busy        bool                        `json:"busy"`
-	Probing     bool                        `json:"probing"`
-	Saving      bool                        `json:"saving"`
-	Available   bool                        `json:"available"`
-	PolicyReady bool                        `json:"policy_ready"`
-	Status      string                      `json:"status"`
-	Guidance    string                      `json:"guidance"`
-	Path        string                      `json:"path"`
-	Version     string                      `json:"version"`
-	Interval    calculator.CurrencyInterval `json:"interval"`
-	RefreshBusy bool                        `json:"refresh_busy"`
-	Error       string                      `json:"error"`
-	Sources     []calculatorSettingsSource  `json:"sources"`
+	Revision       uint64                      `json:"revision"`
+	Busy           bool                        `json:"busy"`
+	Probing        bool                        `json:"probing"`
+	Saving         bool                        `json:"saving"`
+	Available      bool                        `json:"available"`
+	PolicyReady    bool                        `json:"policy_ready"`
+	Status         string                      `json:"status"`
+	Guidance       string                      `json:"guidance"`
+	RatesStatus    string                      `json:"rates_status"`
+	EngineGuidance string                      `json:"engine_guidance"`
+	Diagnostics    string                      `json:"diagnostics"`
+	Path           string                      `json:"path"`
+	Version        string                      `json:"version"`
+	Interval       calculator.CurrencyInterval `json:"interval"`
+	RefreshBusy    bool                        `json:"refresh_busy"`
+	Error          string                      `json:"error"`
+	Sources        []calculatorSettingsSource  `json:"sources"`
 }
 
 type calculatorSettingsSource struct {
@@ -35,31 +39,42 @@ type calculatorSettingsSource struct {
 	Available string `json:"available"`
 	Error     string `json:"error"`
 	Pending   bool   `json:"pending"`
+	Status    string `json:"status"`
+	Attempted string `json:"attempted"`
 }
 
 func (v *calculatorView) settingsPublish() {
 	s := &v.value.Settings
 	s.Revision++
-	s.Error = v.settingsFailure
+	s.Error = ""
+	if v.settingsFailure != "" {
+		s.Error = "Could not save currency update settings. Try again."
+	}
 	s.Available = v.value.Availability.Status == calculator.Available
 	s.PolicyReady = v.currency != nil
 	if !s.PolicyReady {
 		s.Error = "Currency settings are not available. Check access to your configuration directory."
 	}
 	s.Status, s.Guidance = calculator.DescribeAvailability(v.value.Availability)
+	s.EngineGuidance = calculatorEngineGuidance(v.value.Availability.Status)
 	s.Path = v.value.Availability.Path
 	s.Version = "Runtime version: unknown."
 	if version := v.value.Availability.BuildVersion; version != "" {
 		s.Version += " Bridge built with libqalculate headers " + version + "."
 	}
+	s.Diagnostics = strings.Join([]string{
+		"Status: " + s.Status,
+		"Managed library path: " + s.Path,
+		s.Version,
+		"Guidance: " + s.Guidance,
+		"Details: " + v.value.Availability.Detail,
+		"Note: A loaded calculator engine can remain available after its system package is removed.",
+	}, "\n")
 	if v.currency != nil {
 		state := v.currency.State()
 		s.Interval = state.Interval
 		s.RefreshBusy = state.Pending || v.refreshDone != nil
 		v.value.RefreshBusy = s.RefreshBusy
-		if s.Error == "" {
-			s.Error = state.LastError
-		}
 		s.Sources = nil
 		freshness := state.Sources
 		if len(v.rateSources) > 0 {
@@ -68,25 +83,112 @@ func (v *calculatorView) settingsPublish() {
 		sort.Slice(freshness, func(i, j int) bool { return freshness[i].Index < freshness[j].Index })
 		for _, source := range freshness {
 			label := currencySourceLabel(source.Index)
+			status := "No data"
+			if source.Fresh {
+				status = "Up to date"
+			} else if source.Stale {
+				status = "Out of date"
+			} else if source.Unknown {
+				status = "No data"
+			}
+			if source.Error != "" {
+				status = "Update failed"
+			}
 			s.Sources = append(s.Sources, calculatorSettingsSource{
-				Index: source.Index, Label: label, Quote: v.calculatorDate(source.QuoteTime, true),
-				Checked:   v.calculatorDate(source.CheckedAt, false),
-				Available: v.calculatorDate(source.AvailableAt, false),
-				Error:     source.Error, Pending: source.Pending,
+				Index: source.Index, Label: label, Quote: calculatorDisplayDate(source.QuoteTime, true),
+				Checked:   calculatorDisplayDate(source.CheckedAt, false),
+				Available: calculatorDisplayDate(source.AvailableAt, false),
+				Error:     source.Error, Pending: source.Pending, Status: status,
+				Attempted: calculatorDisplayDate(state.LastAttempt, false),
 			})
 		}
+		s.RatesStatus = calculatorRatesSummary(freshness, state.Pending || v.refreshDone != nil,
+			state.LastError, time.Now())
 	}
 	v.publish()
 }
 
-func (v *calculatorView) calculatorDate(value time.Time, dateOnly bool) string {
+func calculatorRatesSummary(
+	sources []calculator.CurrencyFreshness, pending bool, lastError string, now time.Time,
+) string {
+	var lastSuccess time.Time
+	partialHistory := false
+	stale := false
+	failed := lastError != ""
+	for _, source := range sources {
+		if source.CheckedAt.IsZero() {
+			partialHistory = true
+		} else if lastSuccess.IsZero() || source.CheckedAt.Before(lastSuccess) {
+			lastSuccess = source.CheckedAt
+		}
+		stale = stale || source.Stale
+		failed = failed || source.Error != ""
+	}
+	var message string
+	switch {
+	case pending:
+		message = "Updating exchange rates…"
+	case failed:
+		message = "Could not update exchange rates."
+	case stale:
+		message = "Exchange rates may be out of date."
+	case lastSuccess.IsZero():
+		message = "Exchange rates have not been updated yet."
+	case partialHistory:
+		message = "Some exchange rates have not been updated yet."
+	}
+	if !lastSuccess.IsZero() {
+		label := "Last updated: "
+		if partialHistory {
+			label = "Last successful source update: "
+		}
+		if message != "" {
+			message += "\n"
+		}
+		message += label + calculatorLocalDateTime(lastSuccess, now)
+	}
+	return message
+}
+
+func calculatorLocalDateTime(value, now time.Time) string {
+	local, current := value.Local(), now.Local()
+	if local.Year() == current.Year() && local.YearDay() == current.YearDay() {
+		return "Today, " + local.Format("15:04")
+	}
+	yesterday := current.AddDate(0, 0, -1)
+	if local.Year() == yesterday.Year() && local.YearDay() == yesterday.YearDay() {
+		return "Yesterday, " + local.Format("15:04")
+	}
+	return local.Format("Jan 2, 2006, 15:04")
+}
+
+func calculatorDisplayDate(value time.Time, dateOnly bool) string {
 	if value.IsZero() {
 		return "unknown"
 	}
 	if dateOnly {
-		return v.format.Date(value.UTC())
+		return value.Format("Jan 2, 2006")
 	}
-	return v.format.DateTime(value.UTC(), false)
+	return value.Local().Format("Jan 2, 2006, 15:04")
+}
+
+func calculatorEngineGuidance(status calculator.Status) string {
+	switch status {
+	case calculator.MissingDependency:
+		return "Install the system libqalculate runtime and data packages, then try again."
+	case calculator.CacheFailure:
+		return "Check free disk space and access to the application cache, then try again."
+	case calculator.LoadFailure:
+		return "Check the system libqalculate dependencies and library access. See diagnostics for details."
+	case calculator.IncompatibleABI, calculator.VersionMismatch:
+		return "Install matching versions of runix and the system libqalculate packages."
+	case calculator.Definitions:
+		return "Install the matching libqalculate data package, then try again."
+	case calculator.Initialization:
+		return "Check the system libqalculate runtime and data packages, then try again."
+	default:
+		return ""
+	}
 }
 
 func (v *calculatorView) settingsCommand(c calculatorCommand) bool {

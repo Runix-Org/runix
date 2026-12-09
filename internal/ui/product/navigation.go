@@ -245,6 +245,8 @@ func navigationScreen(destination, noteID string) (string, string) {
 		return "applications-search", ""
 	case "commands-search":
 		return "commands-search", ""
+	case "shortcuts-search":
+		return "shortcuts-search", ""
 	default:
 		if isNotesDestination(destination) {
 			if noteID != "" {
@@ -282,6 +284,8 @@ func (n *navigationAdapter) openChild(destination string) bool {
 		qmlMethod = "openApplicationsSearchFromCommand()"
 	case "commands-search":
 		qmlMethod = "openCommandsSearchFromCommand()"
+	case "shortcuts-search":
+		qmlMethod = "openShortcutsSearchFromCommand()"
 	default:
 		if qmlMethod == "" {
 			return false

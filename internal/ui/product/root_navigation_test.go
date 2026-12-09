@@ -19,6 +19,9 @@ func (s *rootNavigationSuite) TestScopedCollectionRoutes() {
 	commandsType, commandsDomain := navigationScreen("commands-search", "")
 	s.Require().Equal("commands-search", commandsType)
 	s.Require().Empty(commandsDomain)
+	shortcutsType, shortcutsDomain := navigationScreen("shortcuts-search", "")
+	s.Require().Equal("shortcuts-search", shortcutsType)
+	s.Require().Empty(shortcutsDomain)
 }
 
 func (s *rootNavigationSuite) TestDirectHistoryChildShortcutAndRootCompletion() {
@@ -210,6 +213,60 @@ const rootNavigationDriver = `
             case 18:
                 if (currentScreen.type !== "applications-search" || searchInfo.scope !== "applications"
                         || searchInfo.query !== "needle") return
+                if (!openShortcutsSearchFromCommand()) { fail("Shortcuts child entry rejected"); return }
+                stage = 19; break
+            case 19:
+                if (searchInfo.scope !== "shortcuts" || searchInfo.loading) return
+                if (searchInfo.query !== "" || searchInfo.count !== 1 || !contextFooter.item.backAvailable
+                        || searchInfo.selected_provider !== "shortcut" || searchContext.calculatorActive) {
+                    fail("Shortcuts inherited input, lost its full collection or exposed another provider"); return
+                }
+                searchContext.submitQuery("unmatched")
+                stage = 20; break
+            case 20:
+                if (searchInfo.loading || searchInfo.query !== "unmatched") return
+                const create = contextActions.find(value => value.id === "create-shortcut")
+                if (searchInfo.count !== 0 || !create || !create.enabled
+                        || contextActions.some(value =>
+                            ["primary", "edit-shortcut", "delete-shortcut"].includes(value.id))) {
+                    fail("empty collection lost Create or retained entity Actions"); return
+                }
+                if (!dispatchContextAction(create, create.context)) { fail("Create action rejected"); return }
+                stage = 21; break
+            case 21:
+                if (!shortcutFormOpen || !shortcutFormInfo.active) return
+                shortcutForm.item.request("edit", {name: "Unmatched saved", url: "https://example.invalid/new"})
+                stage = 22; break
+            case 22:
+                if (shortcutFormInfo.name !== "Unmatched saved") return
+                shortcutForm.item.submit()
+                stage = 23; break
+            case 23:
+                if (!shortcutCollection || searchInfo.loading
+                        || searchInfo.query !== "unmatched" || searchInfo.count !== 1) return
+                if (searchInfo.selected_provider !== "shortcut" || !searchContext.queryControl.focus) {
+                    fail("committed creation did not restore its actual collection focus"); return
+                }
+                beginRootReplacement()
+                installNavigationRoot("shortcuts-search", "shortcuts-search", "")
+                stage = 24; break
+            case 24:
+                if (searchInfo.loading || searchInfo.scope !== "shortcuts") return
+                if (screenStack.length !== 1 || contextFooter.item.backAvailable || searchInfo.query !== ""
+                        || searchInfo.count !== 2) {
+                    fail("direct Shortcuts root is not a fresh full collection"); return
+                }
+                if (!openShortcutFormFromCommand()) { fail("direct-root child form rejected"); return }
+                stage = 25; break
+            case 25:
+                if (!shortcutFormOpen) return
+                requestScreenExit(currentScreen.id)
+                stage = 26; break
+            case 26:
+                if (!shortcutCollection || searchInfo.loading) return
+                if (screenStack.length !== 1 || contextFooter.item.backAvailable) {
+                    fail("nested form did not return to direct Shortcuts root"); return
+                }
                 running = false
                 Qt.quit()
                 break

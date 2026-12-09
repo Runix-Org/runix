@@ -140,6 +140,7 @@ ApplicationWindow {
         : currentScreen.type === "hotkey-recovery" ? "Review shortcuts"
         : currentScreen.type === "applications-search" ? "Search Applications"
         : currentScreen.type === "commands-search" ? "Search Commands"
+        : currentScreen.type === "shortcuts-search" ? "Search Shortcuts"
         : currentScreen.type === "shortcut-form" ? shortcutFormLabel
         : currentScreen.type === "alias-editor" ? aliasFormLabel : onboarding ? "Shortcut setup" : "Search"
     readonly property string screenIcon: translateOpen ? translateScreenIcon : historyOpen ? historyScreenIcon
@@ -147,6 +148,7 @@ ApplicationWindow {
         : notesOpen ? notesScreenIcon : currentScreen.type === "hotkey-recovery" ? "keyboard"
         : currentScreen.type === "applications-search" ? applicationsScreenIcon
         : currentScreen.type === "commands-search" ? commandsScreenIcon
+        : currentScreen.type === "shortcuts-search" ? shortcutFormIcon
         : shortcutFormOpen ? shortcutFormIcon : aliasFormOpen ? aliasFormInfo.icon : searchScreenIcon
     readonly property bool historyOpen: currentScreen.type === "notifications-history"
     property int historyRequestEpoch: -1
@@ -159,6 +161,7 @@ ApplicationWindow {
     function searchScope(type) {
         return type === "applications-search" ? "applications"
             : type === "commands-search" ? "commands"
+            : type === "shortcuts-search" ? "shortcuts"
             : type === "search" ? "all" : ""
     }
     function activateSearchSession(screen) {
@@ -346,9 +349,12 @@ ApplicationWindow {
     function openCommandsSearchFromCommand() {
         return pushScreen("commands-search") !== 0
     }
+    function openShortcutsSearchFromCommand() {
+        return pushScreen("shortcuts-search") !== 0
+    }
     function pushScreen(type, domainInstance) {
         if (!["notifications-history", "shortcut-form", "alias-editor", "translate", "translate-comparison",
-                "applications-search", "commands-search", "notes-list", "notes-editor", "notes-trash",
+                "applications-search", "commands-search", "shortcuts-search", "notes-list", "notes-editor", "notes-trash",
                 "application-preview", "hotkey-recovery"].includes(type)
                 || !screenEntryAllowed(type)) return 0
         const callerState = captureScreenState()
@@ -642,6 +648,10 @@ ApplicationWindow {
     property var searchFooterActions: []
 
     readonly property var searchInfo: searchContext ? searchContext.info : ({})
+    readonly property bool shortcutCollection: currentScreen.type === "shortcuts-search"
+    readonly property bool shortcutCreationAllowed: shortcutCollection && !!resultsItem()
+        && !resultsItem().providerLoading && !resultsItem().providerUnavailable
+        && !dataEditingPaused && !shortcutFormInfo.active && !shortcutDeletion.busy && !launchInfo.busy
     property var favoriteInfo: ({known: false, pending: false, operation: 0})
     property var aliasInfo: ({known: false, pending: false, operation: 0})
     property var rankingResetInfo: ({known: false, pending: false, operation: 0, revision: 0, error: ""})
@@ -719,7 +729,7 @@ ApplicationWindow {
         return true
     }
     readonly property var calculatorInfo: calculatorContext && calculatorContext.state
-        ? JSON.parse(calculatorContext.state.snapshot) : ({visible: false})
+        ? JSON.parse(calculatorContext.state.snapshot) : ({visible: false, settings: {}})
     readonly property bool calculatorPending: currentScreen.type === "search" && !!searchContext
         && (calculatorInfo.input_revision !== searchContext.calculatorInputRevision || calculatorInfo.status === "loading")
     readonly property bool searchPresentationPending: !!searchInfo.loading
@@ -776,7 +786,7 @@ ApplicationWindow {
     }
     function usableFocus(item, host) {
         if (host && !host.visible) return false
-        if (!item || item.Window.window !== (host || window)) return false
+        if (!item || !item.Window || item.Window.window !== (host || window)) return false
         for (let owner = item; owner; owner = owner.parent)
             if (!owner.visible || !owner.enabled) return false
         return true
@@ -881,7 +891,7 @@ ApplicationWindow {
     function dataMutationAction(id) {
         if (notesOpen) return ["copy-markdown", "copy-plain", "mode", "recently-deleted"].indexOf(id) < 0
         if (aliasFormOpen || shortcutFormOpen) return id !== "cancel-alias"
-        return ["pin", "unpin", "assign-alias", "edit-alias", "remove-alias", "edit-shortcut", "delete-shortcut",
+        return ["create-shortcut", "pin", "unpin", "assign-alias", "edit-alias", "remove-alias", "edit-shortcut", "delete-shortcut",
             "assign-hotkey", "change-hotkey", "remove-hotkey", "recovery-check", "recovery-retry-all",
             "recovery-skip-session", "recovery-disable", "recovery-remove", "review-hotkey-recovery"].indexOf(id) >= 0
     }
@@ -889,7 +899,7 @@ ApplicationWindow {
         : onboarding ? "shortcut"
         : currentScreen.type === "shortcut-form" ? "create-shortcut"
         : currentScreen.type === "translate-comparison" ? "translate"
-        : ["search", "applications-search", "commands-search"].includes(currentScreen.type) ? "search"
+        : searchScope(currentScreen.type) ? "search"
         : currentScreen.type
     // Modal scrims opt into the guard; they remain above this nonmodal overlay.
     Overlay.modal: Rectangle {
@@ -924,6 +934,7 @@ ApplicationWindow {
             ? ["calculator", calculatorInfo.input_revision, calculatorInfo.result_revision,
                 searchInfo.generation, searchInfo.loading]
             : ["launchable", searchInfo.selected_id, searchInfo.generation,
+                shortcutCreationAllowed,
                 searchInfo.applied_generation, searchInfo.loading, searchInfo.selected_pinned,
                 favoriteInfo.known, favoriteInfo.pending, favoriteInfo.operation,
                 rankingResetInfo.known, rankingResetInfo.pending, rankingResetInfo.operation,
@@ -1032,8 +1043,10 @@ ApplicationWindow {
                 values.push(action("configure-calculator", "Configure", true))
                 return values
             }
+            const collectionActions = shortcutCollection
+                ? [action("create-shortcut", "Create shortcut", shortcutCreationAllowed, false)] : []
             if (!searchInfo.selected_id) return (shortcutInfo.recovery_rows || []).length || shortcutInfo.repair_required
-                ? [action("review-hotkey-recovery", "Review shortcuts", true, false)] : []
+                ? collectionActions.concat([action("review-hotkey-recovery", "Review shortcuts", true, false)]) : collectionActions
             const ready = searchInfo.activation_enabled && !searchInfo.loading
             const values = [action("primary", searchInfo.primary_action || "Open item",
                 ready, launchInfo.busy, false, "primary")]
@@ -1083,7 +1096,7 @@ ApplicationWindow {
                     values.push(remove)
                 }
             }
-            return values
+            return values.concat(collectionActions)
         }
         if (actionSurface === "shortcut" && shortcutContext) {
             const info = shortcutInfo, ready = !info.busy && !info.recording
@@ -1118,6 +1131,8 @@ ApplicationWindow {
                 return recoveryRequest(current.id, row)
             return false
         }
+        if (actionSurface === "search" && current.id === "create-shortcut")
+            return shortcutCreationAllowed && openShortcutFormFromCommand()
         if (actionSurface === "search" && current.id === "review-hotkey-recovery")
             return !searchPresentationPending && openHotkeyRecovery()
         if (actionSurface === "search" && searchPresentationPending) return false
@@ -1871,6 +1886,13 @@ ApplicationWindow {
                                 })
                                 item.providerLoading = Qt.binding(function() { return catalog.loading })
                                 item.providerUnavailable = Qt.binding(function() { return catalog.unavailable })
+                                item.emptyActionText = Qt.binding(() => window.shortcutCollection ? "Create shortcut" : "")
+                                item.emptyActionEnabled = Qt.binding(() => window.shortcutCreationAllowed
+                                    && window.contextualInputAllowed)
+                                item.emptyActionRequested.connect(function() {
+                                    const create = window.contextActions.find(value => value.id === "create-shortcut")
+                                    if (create) window.dispatchContextAction(create, create.context)
+                                })
                                 item.selectionVisible = Qt.binding(function() {
                                     return window.presentedTargetKind === "launchable"
                                 })

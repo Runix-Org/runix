@@ -152,6 +152,26 @@ Item {
                 if (info.query !== "" || info.selected_id !== "1:first") {
                     root.finish("retired collection retained stale state"); return
                 }
+                root.send({op: "session", id: "shortcuts", scope: "shortcuts"})
+                break
+            case 9:
+                if (info.query !== "" || info.scope !== "shortcuts" || info.selected_id !== "3:first") {
+                    root.finish("new shortcut collection inherited input or used another scope"); return
+                }
+                root.send(root.commandTarget)
+                root.send({op: "query", text: "shortcut query"})
+                break
+            case 10:
+                root.send({op: "select", index: 1})
+                root.send({op: "session", id: "root", scope: "all"})
+                break
+            case 11:
+                root.send({op: "session", id: "shortcuts", scope: "shortcuts"})
+                break
+            case 12:
+                if (info.query !== "shortcut query" || info.selected_id !== "3:second") {
+                    root.finish("shortcut caller query or identity lost"); return
+                }
                 root.finish("ok")
             }
         }

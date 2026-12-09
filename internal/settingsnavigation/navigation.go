@@ -200,14 +200,14 @@ var settings = []Setting{
 		Route: Route{Page: General, Anchor: "proxy-configure"},
 	},
 	{
-		ID: "rate-updates", Label: "Automatic rate updates",
+		ID: "rate-updates", Label: "Automatic updates",
 		Description: "Set how often rates are refreshed", Category: "Calculator",
 		Keywords: []string{"currency", "exchange", "обновление курса", "валюта"},
 		Route:    Route{Page: Calculator, Anchor: "rate-updates"},
 	},
 	{
-		ID: "calculator-runtime", Label: "Calculator runtime",
-		Description: "Check calculator availability and view runtime setup guidance", Category: "Calculator",
+		ID: "calculator-runtime", Label: "Calculator engine",
+		Description: "View calculator engine status", Category: "Calculator",
 		Keywords: []string{"runtime", "availability", "доступность", "вычислитель"},
 		Route:    Route{Page: Calculator, Anchor: "calculator-runtime"},
 	},
@@ -216,6 +216,18 @@ var settings = []Setting{
 		Description: "Download rates now without changing automatic updates", Category: "Calculator",
 		Keywords: []string{"currency", "exchange", "обновить курс", "валюта"},
 		Route:    Route{Page: Calculator, Anchor: "refresh-rates"},
+	},
+	{
+		ID: "calculator-sources", Label: "Exchange rate sources", Category: "Calculator",
+		Description: "View rate dates, source status and update details",
+		Keywords:    []string{"currency", "источники курсов", "валюта"},
+		Route:       Route{Page: Calculator, Object: "sources"},
+	},
+	{
+		ID: "calculator-diagnostics", Label: "Calculator diagnostics", Category: "Calculator",
+		Description: "View technical engine details and check again",
+		Keywords:    []string{"libqalculate", "runtime version", "диагностика калькулятора"},
+		Route:       Route{Page: Calculator, Object: "diagnostics"},
 	},
 	{
 		ID: "reset-search-ranking", Label: "Reset Search Ranking",
@@ -429,12 +441,8 @@ func Resolve(route Route) (Route, error) {
 		return Route{}, fmt.Errorf("%w: %q", ErrUnknownPage, route.Page)
 	}
 	validObject := route.Page == Appearance && (route.Object == "problems" || route.Object == "themes")
-	if route.Page == About {
-		id, detail := strings.CutPrefix(route.Object, "licenses/")
-		validObject = route.Object == "licenses" || detail && licenses.Contains(id)
-	}
-	if route.Object != "" && !validObject {
-		return Route{}, fmt.Errorf("%w: object %q", ErrUnknownTarget, route.Object)
+	if route.Page == Calculator {
+		validObject = route.Object == "sources" || route.Object == "diagnostics"
 	}
 	if route.Page == About {
 		id, detail := strings.CutPrefix(route.Object, "licenses/")

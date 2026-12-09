@@ -32,6 +32,8 @@ ApplicationWindow {
 	    : currentScreen.type === "appearance-themes" ? "Choose theme"
 	    : currentScreen.type === "network-profile" ? "Proxy profile"
 	    : currentScreen.type === "translator-languages" ? "Default languages"
+	    : currentScreen.type === "calculator-sources" ? "Exchange rate sources"
+	    : currentScreen.type === "calculator-diagnostics" ? "Calculator diagnostics"
 	    : currentScreen.type === "third-party-licenses" ? "Third-party licenses"
 	    : currentScreen.type === "third-party-license" ? "Third-party license" : "Settings"
     property bool applyingNavigation: false
@@ -133,6 +135,7 @@ ApplicationWindow {
         + ":" + JSON.stringify([owner.shortcutInfo.busy, owner.shortcutInfo.recording, owner.shortcutInfo.candidate])
     readonly property string actionInteraction: owner.notificationFocused && owner.feedbackHost === settings
         ? owner.actionInteraction : currentScreen.type.indexOf("third-party-") === 0 ? "list"
+        : currentScreen.type.indexOf("calculator-") === 0 ? "detail"
         : currentScreen.type === "settings" ? "settings" : "form"
 	readonly property var baseContextActions: {
 	    if (searching || owner.dataEditingPaused && page !== "storage") return []
@@ -436,6 +439,19 @@ ApplicationWindow {
 			applyingNavigation = false
 			return accepted
 		}
+        if (command.route.page === "calculator" && ["sources", "diagnostics"].includes(command.route.object)) {
+            const type = "calculator-" + command.route.object
+            if (screenStack.length > 1 && currentScreen.type !== type)
+                screenStack = screenStack.slice(0, 1)
+            if (currentScreen.type !== type && !pushScreen(type)) {
+                applyingNavigation = false
+                return false
+            }
+            const accepted = routeBridge.itemAt(0).send(command)
+            if (accepted) { clearSearch(false); Qt.callLater(restoreView) }
+            applyingNavigation = false
+            return accepted
+        }
         const licenseRoute = command.route.page === "about" &&
             (command.route.object === "licenses" || (command.route.object || "").indexOf("licenses/") === 0)
         if (licenseRoute) {
@@ -1316,12 +1332,20 @@ ApplicationWindow {
                 Loader {
                     id: calculatorSettings
                     objectName: "settings-calculator-panel"
-                    sourceComponent: settings.page === "calculator" ? runixCalculatorSettingsComponent : null
+                    sourceComponent: settings.page !== "calculator" ? null
+                        : settings.currentScreen.type.indexOf("calculator-") === 0
+                            ? runixCalculatorInformationComponent : runixCalculatorSettingsComponent
                     onLoaded: {
                         item.calculatorInfo = Qt.binding(function() { return owner.calculatorInfo.settings })
-                        item.availabilityStatus = Qt.binding(function() {
-                            return owner.calculatorInfo.availability ? owner.calculatorInfo.availability.Status : "not-loaded"
-                        })
+                        if (settings.currentScreen.type.indexOf("calculator-") === 0)
+                            item.mode = Qt.binding(function() {
+                                return settings.currentScreen.type === "calculator-sources" ? "sources" : "diagnostics"
+                            })
+                        else {
+                            item.navigate.connect(function(object) {
+                                settings.requestNavigation({action: "route", route: {page: "calculator", object: object}})
+                            })
+                        }
                         item.request.connect(function(operation, interval) {
                             owner.calculatorContext.state.command = JSON.stringify({
                                 action: operation === "refresh-rates" ? "settings-refresh-rates" : operation,
@@ -1483,6 +1507,7 @@ ApplicationWindow {
                 item.cancelExit = Qt.binding(function() {
                     return settings.currentScreen.type !== "settings"
                         && settings.currentScreen.type.indexOf("third-party-") !== 0
+                        && settings.currentScreen.type.indexOf("calculator-") !== 0
                 })
                 item.backAllowed = Qt.binding(function() {
                     return settings.actionInputAllowed && !(settings.currentPanel && settings.currentPanel.info

@@ -36,6 +36,21 @@ func (s *ProviderSuite) TestAliasesRankingAndValidatedNavigation() {
 		s.Require().Len(results, 1, query)
 		s.Equal(id.String(), results[0].ID)
 	}
+	shortcutsID := launchable.Identity{ProviderID: "runix", ItemID: "shortcuts-search"}
+	for _, query := range []string{"Search Shortcuts", "shortcuts", "ярлыки", "поиск ярлыков"} {
+		results := catalog.Search(context.Background(), query, personalization)
+		s.Require().NotEmpty(results, query)
+		s.Equal(shortcutsID.String(), results[0].ID, query)
+	}
+	_, shortcutsTarget, found := catalog.Lookup(shortcutsID.String())
+	s.Require().True(found)
+	shortcutsNavigation, shortcutsErr := registry.Execute(context.Background(), shortcutsTarget)
+	s.Require().NoError(shortcutsErr)
+	s.Equal("shortcuts-search", shortcutsNavigation.Navigation)
+	shortcutsTarget.Generation++
+	_, shortcutsErr = registry.Execute(context.Background(), shortcutsTarget)
+	s.Error(shortcutsErr)
+
 	s.Empty(catalog.Search(context.Background(), "zzzxqwv", personalization))
 	_, target, ok := catalog.Lookup(id.String())
 	s.Require().True(ok)

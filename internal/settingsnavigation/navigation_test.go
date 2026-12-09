@@ -162,6 +162,27 @@ func (s *NavigationSuite) TestResolveRejectsUnavailableTargetsAndLegacyPage() {
 	s.ErrorIs(err, ErrUnknownPage)
 }
 
+func (s *NavigationSuite) TestCalculatorInformationRoutesAndCallerView() {
+	state, err := NewState(Route{Page: Calculator, Anchor: "refresh-rates"})
+	s.Require().NoError(err)
+	caller := View{Scroll: 112, FocusID: "settings-calculator-refresh"}
+	state.SaveView(caller)
+	for _, object := range []string{"sources", "diagnostics"} {
+		route := Route{Page: Calculator, Object: object}
+		resolved, resolveErr := Resolve(route)
+		s.Require().NoError(resolveErr)
+		s.Equal(route, resolved)
+		_, navigateErr := state.Navigate(route)
+		s.Require().NoError(navigateErr)
+		s.Equal(View{}, state.Current().View)
+	}
+	_, err = Resolve(Route{Page: Calculator, Object: "not-a-source"})
+	s.ErrorIs(err, ErrUnknownTarget)
+	_, err = state.Navigate(Route{Page: Calculator, Anchor: "refresh-rates"})
+	s.Require().NoError(err)
+	s.Equal(caller, state.Current().View)
+}
+
 func (s *NavigationSuite) TestLicenseSearchAndRoutesStayLocalAndRejectUnknownComponents() {
 	for _, query := range []string{"licenses", "open source", "attributions", "лицензии", "открытый код"} {
 		s.Run(query, func() {

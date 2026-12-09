@@ -19,6 +19,9 @@ var settingsWindowDocument []byte
 //go:embed ShortcutSettings.qml
 var shortcutSettingsDocument []byte
 
+//go:embed CalculatorInformation.qml
+var calculatorInformationDocument []byte
+
 func installSettingsHost(engine *qml.QQmlApplicationEngine) error {
 	components, loadErr := licenses.Load()
 	encoded := []byte("[]")
@@ -41,6 +44,10 @@ func installSettingsHost(engine *qml.QQmlApplicationEngine) error {
 	resourceError.Delete()
 	settingsnavigation.Install(engine)
 	for _, resource := range [...]productResource{
+		{
+			"runixCalculatorInformationComponent", "CalculatorInformation.qml",
+			"calculator information", calculatorInformationDocument,
+		},
 		{"runixAboutLicensesComponent", "AboutLicenses.qml", "third-party licenses", aboutLicensesDocument},
 		{
 			"runixShortcutSettingsComponent", "ShortcutSettings.qml",

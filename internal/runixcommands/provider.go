@@ -106,6 +106,17 @@ func commandSnapshot() (*launchable.Snapshot, error) {
 			{Kind: search.FieldName, Value: "Search Commands"},
 			{Kind: search.FieldKeyword, Value: "commands"},
 		},
+	}, {
+		ID: "shortcuts-search", Title: "Search Shortcuts", IconName: "runix-shortcut",
+		Type: "Command", PrimaryAction: "Search Shortcuts",
+		Fields: []search.Field{
+			{Kind: search.FieldName, Value: "Search Shortcuts"},
+			{Kind: search.FieldKeyword, Value: "shortcuts"},
+			{Kind: search.FieldKeyword, Value: "shortcut"},
+			{Kind: search.FieldKeyword, Value: "ярлыки"},
+			{Kind: search.FieldKeyword, Value: "ярлык"},
+			{Kind: search.FieldKeyword, Value: "поиск ярлыков"},
+		},
 	}}, nil)
 }
 

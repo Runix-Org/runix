@@ -139,6 +139,7 @@ const (
 	ScopeAll Scope = iota
 	ScopeApplications
 	ScopeCommands
+	ScopeShortcuts
 )
 
 func (s Scope) eligible(record search.Record) bool {
@@ -147,6 +148,8 @@ func (s Scope) eligible(record search.Record) bool {
 		return record.ProviderID == "desktop" && record.PrimaryAction != ""
 	case ScopeCommands:
 		return record.ProviderID == "runix" && record.PrimaryAction != ""
+	case ScopeShortcuts:
+		return record.ProviderID == "shortcut" && record.PrimaryAction != ""
 	default:
 		return true
 	}
@@ -294,6 +297,8 @@ func scopeProvider(scope Scope) string {
 		return "desktop"
 	case ScopeCommands:
 		return "runix"
+	case ScopeShortcuts:
+		return "shortcut"
 	default:
 		return ""
 	}

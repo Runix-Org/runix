@@ -86,8 +86,10 @@ func (s *currencyServiceSuite) TestPersistedMetadataKeepsCheckAndQuoteDatesSepar
 	metadataStore := currencyMetadataFixture(s.T(), root)
 	checked := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
 	quoted := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
+	attempted := time.Date(2026, 11, 29, 1, 2, 0, 0, time.UTC)
 	saved, err := json.Marshal(currencyMetadataRecord{
-		Sources: map[string]currencyMetadata{"1": {CheckedAt: checked, QuoteTime: quoted}},
+		Sources:     map[string]currencyMetadata{"1": {CheckedAt: checked, QuoteTime: quoted}},
+		LastAttempt: attempted,
 	})
 	s.Require().NoError(err)
 	s.Require().NoError(policyStore.Update(func(values map[string]json.RawMessage) error {
@@ -105,6 +107,7 @@ func (s *currencyServiceSuite) TestPersistedMetadataKeepsCheckAndQuoteDatesSepar
 	})
 	s.Require().NoError(err)
 	defer service.Close()
+	s.Equal(attempted, service.State().LastAttempt)
 	freshness := service.StateForSources([]CurrencySource{{Index: 1}, {Index: 2}})
 	s.Require().Len(freshness, 2)
 	s.True(freshness[0].Fresh)
