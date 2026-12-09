@@ -47,7 +47,10 @@ func (a *shortcutAdapter) startPendingDialog() {
 		a.operationContext = hotkeysettings.WithDialogContext(a.operationContext, hotkeysettings.DialogContext{
 			ParentWindow: parent, ActivationToken: token,
 		})
-		a.commands <- shortcutCommand{command: command, ctx: a.operationContext}
+		a.commands <- shortcutCommand{
+			command: command, ctx: a.operationContext,
+			sourceGeneration: a.recordSourceGeneration,
+		}
 		a.publish()
 	})
 }

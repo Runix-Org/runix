@@ -60,10 +60,20 @@ ApplicationWindow {
     }
     property var recorder: runixHotkeyRecorderComponent.createObject(window, {
         "label": "Super + +",
-        "phase": "ready",
-        "countdownMs": 1500
+		"phase": "ready",
+		"title": "Change shortcut",
+		"itemTitle": "Launch Calculator",
+		"error": "Registration failed. Cancel and check the desktop shortcut settings. ".repeat(12)
     })
     function finish(result) { outcome = result; Qt.quit() }
+    function findControl(item, name) {
+        if (item.objectName === name) return item
+        for (const child of item.children || []) {
+            const found = findControl(child, name)
+            if (found) return found
+        }
+        return null
+    }
     Connections {
         target: window.recorder
         function onCancelled() { window.cancellations++ }
@@ -98,10 +108,20 @@ ApplicationWindow {
                 if (!window.activeFocusItem || window.activeFocusItem.objectName !== "recorder-cancel") {
                     window.finish("opening did not focus the recorder Cancel button"); return
                 }
-                const countdown = window.recorder.contentItem.children.find(
-                    item => item.objectName === "recorder-countdown")
-                if (!countdown || !countdown.visible || !countdown.text.includes("1.5")) {
-                    window.finish("ready recorder did not show the remaining countdown"); return
+				if (!window.recorder.visible || window.recorder.phase !== "ready" ||
+					window.recorder.title !== "Change shortcut" || window.recorder.itemTitle !== "Launch Calculator") {
+					window.finish("explicit confirmation or item title is missing"); return
+				}
+                for (const name of ["recorder-cancel", "recorder-confirm"]) {
+                    const control = findControl(window.recorder.contentItem, name)
+                    if (!control || !control.enabled) {
+                        window.finish("recorder action is unavailable"); return
+                    }
+                    const point = control.mapToItem(window.contentItem, 0, 0)
+                    if (point.x < 0 || point.y < 0 || point.x + control.width > window.width ||
+                            point.y + control.height > window.height) {
+                        window.finish("recorder action is outside the constrained viewport"); return
+                    }
                 }
                 window.recorder.close()
                 break

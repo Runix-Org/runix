@@ -2,7 +2,6 @@ package product
 
 import (
 	"testing"
-	"time"
 
 	"runix/internal/hotkeysettings"
 	"runix/internal/waylandhotkey"
@@ -85,31 +84,21 @@ func (s *recorderSuite) TestModifierOnlyUnsupportedAndMissingNativeSymbol() {
 	s.Zero(keypad.Modifiers)
 }
 
-func (s *recorderSuite) TestCountdownRequiresFullReleaseAndCurrentToken() {
-	now := time.Unix(100, 0)
+func (s *recorderSuite) TestCandidateNeedsFullReleaseAndExplicitConfirmation() {
 	var draft recorderDraft
 	draft.reset(true)
-	draft.release(now, true)
+	draft.release(true)
 	s.True(draft.opening)
 	s.False(draft.ready(draft.token, false))
-	draft.release(now, false)
+	draft.release(false)
 	s.False(draft.opening)
 	s.False(draft.ready(draft.token, false), "opening the recorder must not save the old assignment")
 	draft.candidate(waylandhotkey.Combination{Keysym: 'p', Modifiers: waylandhotkey.Super})
-	oldToken := draft.token
-	draft.release(now, true)
-	s.False(draft.due(now.Add(2*time.Second), oldToken, true))
-	draft.release(now, false)
-	s.True(draft.ready(oldToken, false), "Enter may confirm a fully released chord")
-	s.False(draft.due(now.Add(recorderDelay-time.Millisecond), oldToken, false))
-	s.True(draft.due(now.Add(recorderDelay), oldToken, false))
+	token := draft.token
+	draft.release(true)
+	s.False(draft.ready(token, true))
+	draft.release(false)
+	s.True(draft.ready(token, false), "a fully released candidate is ready but is not saved until confirmed")
 	draft.reset(false)
-	s.False(draft.due(now.Add(2*time.Second), oldToken, false))
-	draft.candidate(waylandhotkey.Combination{Keysym: 'q', Modifiers: waylandhotkey.Ctrl})
-	draft.release(now.Add(time.Second), false)
-	s.False(draft.due(now.Add(3*time.Second), oldToken, false), "a stale timer cannot save a replacement")
-	s.False(draft.due(now.Add(2*time.Second), draft.token, false))
-	s.True(draft.due(now.Add(3*time.Second), draft.token, false))
-	draft.reset(false)
-	s.False(draft.ready(draft.token, false), "cancel and invalid input erase the pending save")
+	s.False(draft.ready(token, false), "cancel invalidates the candidate")
 }

@@ -108,12 +108,14 @@ ScrollView {
     onAliasesChanged: refreshChoices()
     function syncRecorder() {
         if (!recorder) return
-        recorder.label = info.recorder_label || ""
+		recorder.title = info.recorder_title || "Record shortcut"
+		recorder.itemTitle = info.recorder_item_title || ""
+		recorder.label = info.recorder_label || ""
+		recorder.error = info.recorder_error || ""
+		recorder.waitingForSystem = !!info.external_dialog
         recorder.phase = info.recorder_phase || "waiting"
-        recorder.countdownMs = info.recorder_countdown_ms || 0
-        recorder.error = info.recorder_error || ""
-        if (info.recording && !recorder.visible) recorder.open()
-        else if (!info.recording && recorder.visible) recorder.dismiss()
+		if (info.recording && !info.recorder_source_instance && !recorder.visible) recorder.open()
+		else if ((!info.recording || info.recorder_source_instance) && recorder.visible) recorder.dismiss()
         if (recorderWasOpen && !info.recording) restoreRecorderFocus = true
         recorderWasOpen = !!info.recording
         if (restoreRecorderFocus && !info.recording && !info.busy) {

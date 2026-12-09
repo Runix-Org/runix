@@ -85,7 +85,7 @@ func (s *settingsWindowSuite) runSettingsWindow(driver string) string {
 		`"action":"command","provider_id":"runix","item_id":"translate",` +
 		`"preferred":{"kind":"keyboard","keyboard":{"keysym":107,"modifiers":14}},` +
 		`"enabled":true,"activation":"press"}]}`
-	if driver == hotkeyRoutesDriver {
+	if driver == hotkeyRoutesDriver || driver == hotkeyRemovalDriver {
 		var saved struct {
 			Assignments json.RawMessage `json:"assignments"`
 		}
@@ -133,7 +133,18 @@ func (s *settingsWindowSuite) runSettingsWindow(driver string) string {
 		committed, readErr := preferences.NewDatabase(data).Read()
 		s.Require().NoError(readErr)
 		s.NotContains(committed, hotkeysettings.AssignmentsKey,
-			"Assign Hotkey navigation must not create assignment intent")
+			"Opening and cancelling Assign Hotkey must not create assignment intent")
+		s.NoError(data.Close(ctx))
+	}
+	if driver == hotkeyRemovalDriver {
+		data, openErr := datadb.Open(ctx, datadb.Environment{DataHome: filepath.Join(root, "DATA")})
+		s.Require().NoError(openErr)
+		committed, readErr := preferences.NewDatabase(data).Read()
+		s.Require().NoError(readErr)
+		var remaining []hotkeysettings.Assignment
+		s.Require().NoError(json.Unmarshal(committed[hotkeysettings.AssignmentsKey], &remaining))
+		s.Require().Len(remaining, 1)
+		s.Equal("toggle", remaining[0].Action)
 		s.NoError(data.Close(ctx))
 	}
 	return root

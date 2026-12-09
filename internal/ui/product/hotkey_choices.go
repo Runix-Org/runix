@@ -7,19 +7,40 @@ import (
 
 // hotkeyChoice projects catalog targets and saved intent without owning eligibility.
 type hotkeyChoice struct {
-	ID             string                         `json:"id"`
-	Identity       string                         `json:"identity"`
-	Title          string                         `json:"title"`
-	Target         hotkeysettings.Assignment      `json:"target"`
-	Available      bool                           `json:"available"`
-	SavedLabel     string                         `json:"saved_label"`
-	Status         string                         `json:"status"`
-	Error          string                         `json:"error"`
-	CheckAgain     bool                           `json:"check_again"`
-	State          hotkeysettings.OperationResult `json:"state"`
-	EffectiveLabel string                         `json:"effective_label"`
-	Description    string                         `json:"description"`
-	Assigned       bool                           `json:"assigned"`
+	ID               string                         `json:"id"`
+	Identity         string                         `json:"identity"`
+	Title            string                         `json:"title"`
+	Target           hotkeysettings.Assignment      `json:"target"`
+	SourceGeneration uint64                         `json:"source_generation"`
+	Available        bool                           `json:"available"`
+	SavedLabel       string                         `json:"saved_label"`
+	Status           string                         `json:"status"`
+	Error            string                         `json:"error"`
+	CheckAgain       bool                           `json:"check_again"`
+	State            hotkeysettings.OperationResult `json:"state"`
+	EffectiveLabel   string                         `json:"effective_label"`
+	Description      string                         `json:"description"`
+	Assigned         bool                           `json:"assigned"`
+}
+
+func (a *shortcutAdapter) sourceGeneration(target hotkeysettings.Assignment) (uint64, bool) {
+	if a.catalog == nil || target.Action == "toggle" {
+		return 0, false
+	}
+	identity := launchable.Identity{ProviderID: target.ProviderID, ItemID: target.ItemID}
+	executable, found := a.catalog().ExecutableTarget(identity)
+	return executable.Generation, found
+}
+
+func (a *shortcutAdapter) sourceCurrent(target hotkeysettings.Assignment, generation uint64, allowMissing bool) bool {
+	if target.Action == "toggle" {
+		return true
+	}
+	current, found := a.sourceGeneration(target)
+	if generation == 0 {
+		return allowMissing && !found
+	}
+	return found && current == generation
 }
 
 func sameHotkeyTarget(a, b hotkeysettings.Assignment) bool {
@@ -89,9 +110,14 @@ func (a *shortcutAdapter) choices() []hotkeyChoice {
 		if identity.ProviderID == "runix" {
 			id = identity.ItemID
 		}
+		generation := uint64(0)
+		if executable, found := catalog.ExecutableTarget(identity); found {
+			generation = executable.Generation
+		}
 		choices = append(choices, hotkeyChoice{
 			ID: id, Identity: identity.String(), Title: record.Title, Target: target,
-			Available: true, Status: "unassigned",
+			SourceGeneration: generation,
+			Available:        true, Status: "unassigned",
 		})
 		seen[identity] = true
 	}

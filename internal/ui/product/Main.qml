@@ -240,6 +240,7 @@ ApplicationWindow {
         Qt.callLater(function() { window.restoreScreenState(instance, state) })
     }
     onSearchInfoChanged: {
+        validateRootHotkeyCaller()
         if (pendingScreenRestore && !searchInfo.loading) {
             const pending = pendingScreenRestore
             pendingScreenRestore = null
@@ -395,6 +396,60 @@ ApplicationWindow {
         return true
     }
     property var shortcutInfo: ({busy: true, onboarding: false, available: false})
+    property var rootHotkeyCaller: null
+    property int rootHotkeySequence: 0
+    property var rootHotkeyRecorder: null
+    function rootHotkeyRequest(action) {
+        const caller = rootHotkeyCaller
+        const bridge = shortcutPanel.itemAt(0)
+        if (!caller || !bridge) return false
+        bridge.request(action, caller.choice.target, {source_instance: caller.token,
+            source_generation: caller.choice.source_generation || 0})
+        return true
+    }
+    function validateRootHotkeyCaller() {
+        if (!rootHotkeyCaller) return true
+        if (window.visible && currentScreen.id === rootHotkeyCaller.instance
+                && currentScreen.type === "search" && searchInfo.query === rootHotkeyCaller.state.search.query) return true
+        rootHotkeyRequest("cancel")
+        return false
+    }
+    function syncRootHotkeyRecorder() {
+        const caller = rootHotkeyCaller
+        if (!caller) return
+        const owns = shortcutInfo.recorder_source_instance === caller.token
+        if (owns && shortcutInfo.recording) {
+            if (!rootHotkeyRecorder) {
+                rootHotkeyRecorder = runixHotkeyRecorderComponent.createObject(window.contentItem,
+                    {parent: window.Overlay.overlay})
+                rootHotkeyRecorder.cancelled.connect(function() { window.rootHotkeyRequest("cancel") })
+                rootHotkeyRecorder.confirmed.connect(function() {
+                    if (window.validateRootHotkeyCaller()) window.rootHotkeyRequest("confirm")
+                })
+            }
+            rootHotkeyRecorder.title = shortcutInfo.recorder_title || "Assign Hotkey"
+            rootHotkeyRecorder.itemTitle = shortcutInfo.recorder_item_title || caller.choice.title
+            rootHotkeyRecorder.label = shortcutInfo.recorder_label || ""
+            rootHotkeyRecorder.phase = shortcutInfo.recorder_phase || "waiting"
+            rootHotkeyRecorder.error = shortcutInfo.recorder_error || ""
+            rootHotkeyRecorder.waitingForSystem = !!shortcutInfo.external_dialog
+            rootHotkeyRecorder.systemManaged = shortcutInfo.capabilities.Ownership === 2
+            if (!rootHotkeyRecorder.visible) rootHotkeyRecorder.open()
+        } else if (!shortcutInfo.busy && !shortcutInfo.pending && !shortcutInfo.recording) {
+            if (rootHotkeyRecorder && rootHotkeyRecorder.visible) rootHotkeyRecorder.dismiss()
+            rootHotkeyCaller = null
+            Qt.callLater(function() { window.restoreScreenState(caller.instance, caller.state) })
+        }
+    }
+    function openRootHotkey(action, choice) {
+        if (rootHotkeyCaller || !choice || shortcutInfo.busy || shortcutInfo.recording) return false
+        rootHotkeyCaller = {instance: currentScreen.id, state: captureScreenState(), choice: choice,
+            token: "root-hotkey:" + currentScreen.id + ":" + (++rootHotkeySequence)}
+        useFeedbackHost(window)
+        if (action === "remove-item") prepareConfirmation(window)
+        return rootHotkeyRequest(action)
+    }
+    onCurrentScreenChanged: validateRootHotkeyCaller()
     property var searchContext: null
     property var calculatorContext: null
     property var selectedTarget: ({kind: "launchable"})
@@ -642,7 +697,7 @@ ApplicationWindow {
         if (notesOpen) return ["copy-markdown", "copy-plain", "mode", "recently-deleted"].indexOf(id) < 0
         if (aliasFormOpen || shortcutFormOpen) return id !== "cancel-alias"
         return ["pin", "unpin", "assign-alias", "edit-alias", "remove-alias", "edit-shortcut", "delete-shortcut",
-            "assign-hotkey", "edit-hotkey"].indexOf(id) >= 0
+            "assign-hotkey", "change-hotkey", "remove-hotkey"].indexOf(id) >= 0
     }
     readonly property string actionSurface: notificationFocused ? "notification-details"
         : onboarding ? "shortcut"
@@ -686,7 +741,8 @@ ApplicationWindow {
                 rankingResetInfo.known, rankingResetInfo.pending, rankingResetInfo.operation,
                 aliasInfo.known, aliasInfo.pending, aliasInfo.operation,
                 (aliasInfo.aliases || {})[searchInfo.selected_id], shortcutInfo.selected_target,
-                shortcutInfo.choices, shortcutInfo.busy, shortcutInfo.recording])
+                shortcutInfo.choices, shortcutInfo.busy, shortcutInfo.recording, shortcutInfo.revision,
+                shortcutInfo.backend_generation, shortcutInfo.target_revision])
         : actionSurface === "alias-editor" ? JSON.stringify([aliasFormInfo.instance,
             aliasFormInfo.revision, aliasFormInfo.busy, aliasFormInfo.submit_sequence])
         : actionSurface === "create-shortcut" ? JSON.stringify([shortcutFormInfo.instance,
@@ -801,14 +857,19 @@ ApplicationWindow {
                 values.push(action("delete-shortcut", "Delete shortcut…", ready && !aliasInfo.pending,
                     launchInfo.busy || shortcutDeletion.busy || aliasInfo.pending, true))
             }
-            if (!shortcutInfo.busy && !shortcutInfo.recording) {
-                const choice = (shortcutInfo.choices || []).find(value => value.available
-                    && value.identity === searchInfo.selected_id)
-                if (choice) {
-                    const hotkey = action(choice.assigned ? "edit-hotkey" : "assign-hotkey",
-                        choice.assigned ? "Edit Hotkey" : "Assign Hotkey", ready, false)
-                    hotkey.commandChoice = choice
-                    values.push(hotkey)
+            const choice = (shortcutInfo.choices || []).find(value => value.identity === searchInfo.selected_id)
+            if (choice && (choice.available || choice.assigned)) {
+                const available = ready && !shortcutInfo.busy && !shortcutInfo.recording && !rootHotkeyCaller
+                const hotkey = action(choice.assigned ? "change-hotkey" : "assign-hotkey",
+                    choice.assigned ? "Change Hotkey" : "Assign Hotkey", available, false)
+                hotkey.commandChoice = choice
+                hotkey.group = "Configuration"
+                values.push(hotkey)
+                if (choice.assigned) {
+                    const remove = action("remove-hotkey", "Remove Hotkey", available, false, true)
+                    remove.commandChoice = choice
+                    remove.group = "Configuration"
+                    values.push(remove)
                 }
             }
             return values
@@ -877,16 +938,16 @@ ApplicationWindow {
                 prepareConfirmation(window)
                 shortcutForm.item.request(current.id === "edit-shortcut" ? "open-edit" : "open-delete",
                     {target_id: searchInfo.selected_id, generation: searchInfo.applied_generation})
-            } else if (current.id === "assign-hotkey" || current.id === "edit-hotkey") {
+            } else if (["assign-hotkey", "change-hotkey", "remove-hotkey"].includes(current.id)) {
                 const capturedChoice = captured.commandChoice
-                const choice = (shortcutInfo.choices || []).find(value => value.available
-                    && value.identity === searchInfo.selected_id && capturedChoice
-                    && value.id === capturedChoice.id && value.identity === capturedChoice.identity
+                const choice = (shortcutInfo.choices || []).find(value => capturedChoice
+                    && value.identity === searchInfo.selected_id && value.id === capturedChoice.id
+                    && value.identity === capturedChoice.identity
+                    && value.source_generation === capturedChoice.source_generation
                     && JSON.stringify(value.target) === JSON.stringify(capturedChoice.target))
                 if (!choice || shortcutInfo.busy || shortcutInfo.recording
                         || !searchContext || searchInfo.loading || !searchInfo.activation_enabled) return false
-                const anchor = choice.target.provider_id === "runix" ? "command-" + choice.id : "hotkey-assignments"
-                return requestSettingsRoute("shortcut#" + anchor, choice.target)
+                return openRootHotkey(current.id === "remove-hotkey" ? "remove-item" : "record-item", choice)
             } else return false
         } else if (actionSurface === "alias-editor" && aliasForm.item) {
             if (current.id === "submit-alias") aliasForm.item.submit()
@@ -999,6 +1060,7 @@ ApplicationWindow {
     }
     onVisibleChanged: {
         if (visible) secretStorageForeground()
+        if (!visible && rootHotkeyCaller) rootHotkeyRequest("cancel")
         if (!visible) {
             if (notesPanel.item) notesPanel.item.request("hide")
             const entries = screenStack.slice()
@@ -1146,16 +1208,19 @@ ApplicationWindow {
         model: shortcutState
         delegate: Item {
             readonly property var info: JSON.parse(model.snapshot)
-            function request(action, target) {
+            function request(action, target, capture) {
                 const request = {action: action, expected_revision: info.revision,
                     expected_generation: info.backend_generation, expected_target_revision: info.target_revision}
                 if (target !== undefined && target !== null) request.target = target
+                if (capture) Object.assign(request, capture)
                 model.command = JSON.stringify(request)
             }
             onInfoChanged: {
                 window.shortcutInfo = info
                 if (window.shortcutStarted && (!info.busy || info.pending)) window.shortcutStartupResolved = true
                 window.onboarding = !!info.onboarding
+                window.validateRootHotkeyCaller()
+                window.syncRootHotkeyRecorder()
             }
         }
     }

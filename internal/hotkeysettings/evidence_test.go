@@ -141,6 +141,20 @@ func (s *controllerSuite) TestRejectedReplacementCanRetainConfirmedPreviousRegis
 	s.Equal(old.Preferred, actual.Targets[0].Effective)
 }
 
+func (s *controllerSuite) TestUnchangedChordWhileSuspendedDoesNotRebindOrSave() {
+	c, backend := newTestController(s.T())
+	old := assigned("toggle", "", "", 'p')
+	seedAssignments(s.T(), c, []Assignment{old})
+	c.observedStore = false
+	c.refresh()
+	before := rawAssignments(s.T(), c.preferences)
+	c.Run(context.Background(), UICommand{Action: "suspend"})
+	completed := saveCandidate(c, context.Background(), 'p')
+	s.True(completed.Completed)
+	s.Empty(backend.requests)
+	s.Equal(before, rawAssignments(s.T(), c.preferences))
+}
+
 func (s *controllerSuite) TestUnexpectedApplicationTriggerCannotReplaceWorkingAssignment() {
 	c, backend := newTestController(s.T())
 	old, candidate := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true}

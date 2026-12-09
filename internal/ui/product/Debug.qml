@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 
 Item {
     id: debug
@@ -12,6 +13,8 @@ Item {
         if (name === "context-footer" || name === "context-actions-panel" || name === "actions-search")
             return window.feedbackHost || window
         if (name === "shortcut-record") return window.onboarding ? window : settingsWindow
+        if (name.indexOf("recorder-") === 0)
+            return window.shortcutInfo.recorder_source_instance || window.onboarding ? window : settingsWindow
         if (name.indexOf("settings-") === 0 || name.indexOf("network-") === 0
                 || name.indexOf("appearance-") === 0 || name.indexOf("translator-") === 0
                 || name === "shortcut-autostart" || name === "hotkey-assignments"
@@ -55,7 +58,7 @@ Item {
 
     function control(name) {
         const owner = controlWindow(name)
-        const item = find(name, owner.contentItem)
+        const item = find(name, owner.contentItem) || find(name, owner.Overlay.overlay)
         return item && item.item ? item.item : item
     }
 
@@ -75,6 +78,16 @@ Item {
         if (control("hotkey-assignments")) {
             register("hotkey-assignments", "combobox", "Hotkey assignment", ["focus"])
         }
+    }
+    function registerRecorderControls() {
+        for (const id of ["recorder-cancel", "recorder-confirm"]) {
+            delete semanticDebug.controls[id]
+            if (control(id)) register(id, "button", id === "recorder-confirm" ? "Confirm" : "Cancel", ["focus"])
+        }
+    }
+    Connections {
+        target: window
+        function onShortcutInfoChanged() { Qt.callLater(debug.registerRecorderControls) }
     }
     function registerLicenseControls() {
         for (const id of Object.keys(semanticDebug.controls)) {
@@ -532,7 +545,9 @@ Item {
                     hotkey_recorder: {recording: !!window.shortcutInfo.recording,
                         label: window.shortcutInfo.recorder_label || "",
                         phase: window.shortcutInfo.recorder_phase || "waiting",
-                        countdown_ms: window.shortcutInfo.recorder_countdown_ms || 0,
+                        title: window.shortcutInfo.recorder_title || "",
+                        item_title: window.shortcutInfo.recorder_item_title || "",
+                        source_instance: window.shortcutInfo.recorder_source_instance || "",
                         error: window.shortcutInfo.recorder_error || ""},
                     action_context: {surface: window.feedbackHost === settingsWindow
                             ? settingsWindow.page : window.actionSurface,

@@ -397,6 +397,10 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 	switch command.Action {
 	case "startup":
 		c.startup(ctx, command.Hidden)
+	case "select":
+		if !c.invalid {
+			c.snapshot.Error, c.snapshot.ErrorEvent = "", false
+		}
 	case "refresh":
 		c.refresh()
 	case "candidate":
@@ -698,11 +702,13 @@ func (c *Controller) propose(ctx context.Context, desired Assignment) {
 	}
 	old, found := c.assignmentFor(desired)
 	runtime := c.state(desired)
-	if found && assignmentsEqual(old, desired) && runtime.binding != nil && runtime.binding.Valid() {
-		if !c.suspended {
+	if found && assignmentsEqual(old, desired) {
+		active := runtime.binding != nil && runtime.binding.Valid() && !c.suspended
+		if active {
 			runtime.binding.Activate()
+			c.snapshot.CandidateStatus = "active"
 		}
-		c.snapshot.Completed, c.snapshot.CandidateStatus = true, "active"
+		c.snapshot.Completed = true
 		c.snapshot.Onboarding, c.snapshot.CanSave = false, false
 		return
 	}
