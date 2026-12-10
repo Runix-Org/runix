@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,9 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 type shortcutFormAdapter struct {
@@ -54,6 +58,8 @@ type shortcutFormAdapter struct {
 	navigationSequence  uint64
 	confirmationChanged func()
 	deleteCancel        context.CancelFunc
+	groups              []shortcutform.Choice
+	groupsReady         bool
 }
 
 // Browser capabilities depend on routing inputs, not the draft's name or description.
@@ -121,7 +127,65 @@ func installShortcutForm(engine *qml.QQmlApplicationEngine, provider *shortcuts.
 		return true
 	})
 	engine.RootContext().SetContextProperty("shortcutFormState", a.model.QObject)
+	a.watchGroups()
 	return a
+}
+
+func (a *shortcutFormAdapter) watchGroups() {
+	updates, unsubscribe := a.provider.SubscribeGroupCommands()
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		defer unsubscribe()
+		for {
+			select {
+			case <-a.ctx.Done():
+				return
+			case update, ok := <-updates:
+				if !ok {
+					return
+				}
+				type orderedChoice struct {
+					shortcutform.Choice
+					key string
+				}
+				ordered := make([]orderedChoice, 0, len(update.Groups))
+				fold := cases.Fold()
+				for _, group := range update.Groups {
+					ordered = append(ordered, orderedChoice{
+						Choice: shortcutform.Choice{ID: group.ID, Label: group.Name},
+						key:    norm.NFC.String(fold.String(norm.NFC.String(group.Name))),
+					})
+				}
+				slices.SortFunc(ordered, func(left, right orderedChoice) int {
+					if left.ID == right.ID {
+						return 0
+					}
+					if left.ID == shortcuts.GeneralGroupID {
+						return -1
+					}
+					if right.ID == shortcuts.GeneralGroupID {
+						return 1
+					}
+					if order := strings.Compare(left.key, right.key); order != 0 {
+						return order
+					}
+					return strings.Compare(left.ID, right.ID)
+				})
+				choices := make([]shortcutform.Choice, len(ordered))
+				for index, choice := range ordered {
+					choices[index] = choice.Choice
+				}
+				mainthread.Start(func() {
+					if a.stopped {
+						return
+					}
+					a.groups, a.groupsReady = choices, true
+					a.refresh()
+				})
+			}
+		}
+	}()
 }
 
 func (a *shortcutFormAdapter) refresh() {
@@ -163,7 +227,11 @@ func (a *shortcutFormAdapter) command(command shortcutFormCommand) {
 	capabilities := a.capabilities(command.BrowserID, command.URL, command.Private)
 	switch command.Action {
 	case "open":
-		if a.state.Open(capabilities) {
+		groupID := command.GroupID
+		if groupID == "" {
+			groupID = shortcuts.GeneralGroupID
+		}
+		if a.state.OpenGroup(groupID, capabilities) {
 			a.cancelLeave()
 		}
 	case "open-edit", "open-delete":
@@ -341,10 +409,7 @@ func (a *shortcutFormAdapter) formSnapshot() shortcutFormSnapshot {
 func (a *shortcutFormAdapter) submit(instance, revision uint64, draft shortcutform.Draft) {
 	item, editing := a.state.EditTarget()
 	item.Name, item.URL, item.Description = draft.Name, draft.URL, draft.Description
-	item.BrowserID, item.Private = draft.BrowserID, draft.Private
-	if !editing {
-		item.GroupID = shortcuts.GeneralGroupID
-	}
+	item.BrowserID, item.Private, item.GroupID = draft.BrowserID, draft.Private, draft.GroupID
 	a.workers.Add(1)
 	go func() {
 		defer a.workers.Done()
@@ -439,10 +504,14 @@ func (a *shortcutFormAdapter) capabilities(browserID, rawURL string, _ bool) sho
 		}
 		return shortcutform.Capabilities{
 			Choices: choices, PrivateSupported: a.previewSupported, PrivateHint: a.previewHint,
-			BrowserHint: a.previewBrowserHint,
+			BrowserHint: a.previewBrowserHint, Groups: a.groups, GroupsReady: a.groupsReady,
+			GroupsHint: "Shortcut groups are not available. Wait for loading or reopen runix after a storage error.",
 		}
 	}
-	return shortcutform.Capabilities{Choices: choices, PrivateHint: hint}
+	return shortcutform.Capabilities{
+		Choices: choices, PrivateHint: hint, Groups: a.groups, GroupsReady: a.groupsReady,
+		GroupsHint: "Shortcut groups are not available. Wait for loading or reopen runix after a storage error.",
+	}
 }
 
 func (a *shortcutFormAdapter) schedulePreview(draft shortcutform.Snapshot) {

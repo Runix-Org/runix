@@ -117,7 +117,7 @@ const rootNavigationDriver = `
                     fail("direct shortcut form root shows Back"); return
                 }
                 shortcutForm.item.request("edit", {
-                    name: "Private root test", url: "https://example.invalid/root-test"
+                    name: "Private root test", url: "https://example.invalid/root-test", group_id: "general"
                 })
                 stage = 50; break
             case 50:
@@ -239,7 +239,9 @@ const rootNavigationDriver = `
                 stage = 21; break
             case 21:
                 if (!shortcutFormOpen || !shortcutFormInfo.active) return
-                shortcutForm.item.request("edit", {name: "Unmatched saved", url: "https://example.invalid/new"})
+                shortcutForm.item.request("edit", {
+                    name: "Unmatched saved", url: "https://example.invalid/new", group_id: "general"
+                })
                 stage = 22; break
             case 22:
                 if (shortcutFormInfo.name !== "Unmatched saved") return

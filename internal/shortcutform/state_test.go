@@ -13,9 +13,16 @@ type StateSuite struct{ suite.Suite }
 
 func TestStateSuite(t *testing.T) { suite.Run(t, new(StateSuite)) }
 
+func groupCapabilities() Capabilities {
+	return Capabilities{
+		Groups: []Choice{{ID: shortcuts.GeneralGroupID}, {ID: "custom-group"}}, GroupsReady: true,
+	}
+}
+
 func (s *StateSuite) TestLifecycleAndStaleCompletion() {
 	state := New()
-	cap := Capabilities{PrivateSupported: true}
+	cap := groupCapabilities()
+	cap.PrivateSupported = true
 	s.True(state.Open(cap))
 	before := state.Snapshot()
 	draft := Draft{Name: "Example", URL: "https://example.test", GroupID: shortcuts.GeneralGroupID}
@@ -41,40 +48,40 @@ func (s *StateSuite) TestSemanticDirtyReturnsToBaselineAndKeepsDraftSpelling() {
 	item := shortcuts.Shortcut{
 		GroupID: shortcuts.GeneralGroupID, Name: " Name ", URL: " https://example.test ", Description: " note ",
 	}
-	s.Require().True(state.OpenEdit(item, Capabilities{}))
+	s.Require().True(state.OpenEdit(item, groupCapabilities()))
 	snapshot := state.Snapshot()
 	draft := Draft{Name: "Name", URL: "https://example.test", Description: "note"}
-	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, draft, Capabilities{}))
+	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, draft, groupCapabilities()))
 	s.False(state.Snapshot().Dirty)
 	s.Equal(draft.Name, state.Snapshot().Name)
 	draft.Name = "Renamed"
 	snapshot = state.Snapshot()
-	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, draft, Capabilities{}))
+	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, draft, groupCapabilities()))
 	s.True(state.Snapshot().Dirty)
 	draft.Name = " Name "
 	snapshot = state.Snapshot()
-	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, draft, Capabilities{}))
+	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, draft, groupCapabilities()))
 	s.False(state.Snapshot().Dirty)
 }
 
 func (s *StateSuite) TestPendingAdmissionFailureRetryAndStaleCompletion() {
 	state := New()
-	s.Require().True(state.Open(Capabilities{}))
+	s.Require().True(state.Open(groupCapabilities()))
 	snapshot := state.Snapshot()
 	draft := Draft{Name: "Example", URL: "https://example.test", GroupID: shortcuts.GeneralGroupID}
-	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, draft, Capabilities{}))
+	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, draft, groupCapabilities()))
 	snapshot = state.Snapshot()
-	_, ok := state.BeginSubmit(snapshot.Instance, snapshot.Revision, Capabilities{})
+	_, ok := state.BeginSubmit(snapshot.Instance, snapshot.Revision, groupCapabilities())
 	s.Require().True(ok)
 	s.False(state.Discard(snapshot.Instance, snapshot.Revision))
-	_, ok = state.BeginSubmit(snapshot.Instance, snapshot.Revision, Capabilities{})
+	_, ok = state.BeginSubmit(snapshot.Instance, snapshot.Revision, groupCapabilities())
 	s.False(ok)
 	s.True(state.Complete(snapshot.Instance, snapshot.Revision, errors.New("storage unavailable"), false))
 	snapshot = state.Snapshot()
 	s.True(snapshot.Active)
 	s.Equal(draft, state.draft())
 	s.NotEmpty(snapshot.Errors["storage"])
-	_, ok = state.BeginSubmit(snapshot.Instance, snapshot.Revision, Capabilities{})
+	_, ok = state.BeginSubmit(snapshot.Instance, snapshot.Revision, groupCapabilities())
 	s.True(ok)
 	s.False(state.Complete(snapshot.Instance, snapshot.Revision-1, nil, false))
 	s.True(state.Complete(snapshot.Instance, snapshot.Revision, nil, false))
@@ -83,11 +90,13 @@ func (s *StateSuite) TestPendingAdmissionFailureRetryAndStaleCompletion() {
 
 func (s *StateSuite) TestUnsupportedPrivateRetainsIntentAndCanBeCleared() {
 	state := New()
-	cap := Capabilities{PrivateSupported: true}
+	cap := groupCapabilities()
+	cap.PrivateSupported = true
 	s.True(state.Open(cap))
 	draft := Draft{Name: "Example", URL: "https://example.test", Private: true}
 	s.True(state.Edit(1, 1, draft, cap))
-	unsupported := Capabilities{PrivateSupported: false, PrivateHint: "Private mode is not available."}
+	unsupported := groupCapabilities()
+	unsupported.PrivateHint = "Private mode is not available."
 	_, ok := state.BeginSubmit(1, 2, unsupported)
 	s.False(ok)
 	snapshot := state.Snapshot()
@@ -102,17 +111,17 @@ func (s *StateSuite) TestUnsupportedPrivateRetainsIntentAndCanBeCleared() {
 
 func (s *StateSuite) TestSharedValidationAndDuplicateFocus() {
 	state := New()
-	s.True(state.Open(Capabilities{}))
+	s.True(state.Open(groupCapabilities()))
 	draft := Draft{Name: " ", URL: "not a URL"}
-	s.True(state.Edit(1, 1, draft, Capabilities{}))
-	_, ok := state.BeginSubmit(1, 2, Capabilities{})
+	s.True(state.Edit(1, 1, draft, groupCapabilities()))
+	_, ok := state.BeginSubmit(1, 2, groupCapabilities())
 	s.False(ok)
 	snapshot := state.Snapshot()
 	s.Equal("name", snapshot.FirstInvalid)
 	s.NotEmpty(snapshot.Errors["name"])
 	draft = Draft{Name: "Example", URL: "https://example.test"}
-	s.True(state.Edit(1, 2, draft, Capabilities{}))
-	_, ok = state.BeginSubmit(1, 3, Capabilities{})
+	s.True(state.Edit(1, 2, draft, groupCapabilities()))
+	_, ok = state.BeginSubmit(1, 3, groupCapabilities())
 	s.True(ok)
 	s.True(state.Complete(1, 3, errors.New("duplicate"), true))
 	snapshot = state.Snapshot()
@@ -122,7 +131,7 @@ func (s *StateSuite) TestSharedValidationAndDuplicateFocus() {
 
 func (s *StateSuite) TestTouchedValidationAndSubmissionFocusSequence() {
 	state := New()
-	cap := Capabilities{}
+	cap := groupCapabilities()
 	s.True(state.Open(cap))
 	first := state.Snapshot()
 	s.Empty(first.Errors)
@@ -150,11 +159,11 @@ func (s *StateSuite) TestTouchedValidationAndSubmissionFocusSequence() {
 
 func (s *StateSuite) TestURLPrecedesDescriptionInSharedValidation() {
 	state := New()
-	s.True(state.Open(Capabilities{}))
+	s.True(state.Open(groupCapabilities()))
 	draft := Draft{Name: "Example", URL: "ftp://example.test", Description: "two\nlines"}
-	s.True(state.Edit(1, 1, draft, Capabilities{}))
+	s.True(state.Edit(1, 1, draft, groupCapabilities()))
 	snapshot := state.Snapshot()
-	_, ok := state.BeginSubmit(snapshot.Instance, snapshot.Revision, Capabilities{})
+	_, ok := state.BeginSubmit(snapshot.Instance, snapshot.Revision, groupCapabilities())
 	s.False(ok)
 	snapshot = state.Snapshot()
 	s.Equal("url", snapshot.FirstInvalid)
@@ -164,7 +173,7 @@ func (s *StateSuite) TestURLPrecedesDescriptionInSharedValidation() {
 
 func (s *StateSuite) TestSuccessCountsOnlyCommittedCreates() {
 	state := New()
-	cap := Capabilities{}
+	cap := groupCapabilities()
 	s.True(state.Open(cap))
 	draft := Draft{Name: "Example", URL: "https://example.test"}
 	s.True(state.Edit(1, 1, draft, cap))
@@ -176,13 +185,85 @@ func (s *StateSuite) TestSuccessCountsOnlyCommittedCreates() {
 	s.Equal(uint64(1), snapshot.Completed)
 }
 
+func (s *StateSuite) TestGroupScopeRetentionAvailabilityAndDirtyRevert() {
+	state := New()
+	cap := groupCapabilities()
+	s.Require().True(state.OpenEdit(shortcuts.Shortcut{
+		ID: "existing", Revision: 7, GroupID: "custom-group", Name: "Example", URL: "https://example.test",
+	}, cap))
+	snapshot := state.Snapshot()
+	s.Equal("custom-group", snapshot.GroupID)
+	s.False(snapshot.Dirty)
+
+	draft := Draft{Name: "Example", URL: "https://example.test", GroupID: "custom-group"}
+	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, draft, cap))
+	snapshot = state.Snapshot()
+	baselineRevision := snapshot.Revision
+
+	renamed := cap
+	renamed.Groups = []Choice{{ID: shortcuts.GeneralGroupID}, {ID: "custom-group", Label: "Renamed"}}
+	state.SetCapabilities(renamed)
+	snapshot = state.Snapshot()
+	s.Equal(baselineRevision, snapshot.Revision)
+	s.Equal("custom-group", snapshot.GroupID)
+	s.Empty(snapshot.GroupHint)
+
+	unavailable := renamed
+	unavailable.GroupsReady = false
+	unavailable.GroupsHint = "Groups could not be loaded."
+	state.SetCapabilities(unavailable)
+	snapshot = state.Snapshot()
+	s.Equal(draft, state.draft())
+	s.Equal("group", snapshot.FirstInvalid)
+	s.Equal(unavailable.GroupsHint, snapshot.Errors["group"])
+	_, ok := state.BeginSubmit(snapshot.Instance, snapshot.Revision, unavailable)
+	s.False(ok)
+
+	deleted := renamed
+	deleted.Groups = []Choice{{ID: shortcuts.GeneralGroupID}}
+	state.SetCapabilities(deleted)
+	snapshot = state.Snapshot()
+	s.Equal("custom-group", snapshot.GroupID)
+	s.Equal("group", snapshot.FirstInvalid)
+	valid := deleted
+	valid.Groups = append(valid.Groups, Choice{ID: "other-group"})
+	validDraft := draft
+	validDraft.GroupID = "other-group"
+	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, validDraft, valid))
+	s.True(state.Snapshot().Dirty)
+	validDraft.GroupID = "custom-group"
+	snapshot = state.Snapshot()
+	s.Require().True(state.Edit(snapshot.Instance, snapshot.Revision, validDraft, cap))
+	s.False(state.Snapshot().Dirty)
+}
+
+func (s *StateSuite) TestCapabilitiesPreserveFailedWriteAndDraft() {
+	state := New()
+	cap := groupCapabilities()
+	s.Require().True(state.Open(cap))
+	draft := Draft{Name: "Example", URL: "https://example.test", GroupID: shortcuts.GeneralGroupID}
+	s.Require().True(state.Edit(1, 1, draft, cap))
+	snapshot := state.Snapshot()
+	_, ok := state.BeginSubmit(1, snapshot.Revision, cap)
+	s.Require().True(ok)
+	s.Require().True(state.Complete(1, snapshot.Revision, errors.New("write failed"), false))
+	snapshot = state.Snapshot()
+	revision := snapshot.Revision
+	state.SetCapabilities(cap)
+	snapshot = state.Snapshot()
+	s.Equal(revision, snapshot.Revision)
+	s.Equal(draft, state.draft())
+	s.Equal("Could not save the shortcut.", snapshot.Errors["storage"])
+}
+
 func (s *StateSuite) TestEditRetainsCapturedIdentityAndConflictDraft() {
 	state := New()
 	item := shortcuts.Shortcut{
 		ID: "opaque", Revision: 9, GroupID: "custom-group", Name: "Original", URL: "https://example.test",
 		BrowserID: "missing.desktop", Private: true,
 	}
-	cap := Capabilities{PrivateSupported: true}
+	cap := groupCapabilities()
+	cap.PrivateSupported = true
 	s.Require().True(state.OpenEdit(item, cap))
 	s.False(state.Snapshot().Dirty)
 	draft := Draft{Name: "Renamed", URL: "https://example.test/changed", BrowserID: item.BrowserID, Private: true}
@@ -201,7 +282,7 @@ func (s *StateSuite) TestEditRetainsCapturedIdentityAndConflictDraft() {
 	s.True(current.Private)
 	s.Contains(current.Errors["storage"], "changed or was deleted")
 	s.True(state.Discard(1, 2))
-	s.True(state.Open(Capabilities{}))
+	s.True(state.Open(groupCapabilities()))
 	current = state.Snapshot()
 	s.False(current.Editing)
 	s.Empty(current.Name)
@@ -225,7 +306,7 @@ func (s *StateSuite) TestDeleteRequiresFreshIntentAfterFailureAndRejectsStaleCom
 	s.True(state.Snapshot().Deletion.Busy)
 	s.False(state.CancelDelete(2))
 	s.False(state.OpenDelete(item))
-	s.False(state.Open(Capabilities{}))
+	s.False(state.Open(groupCapabilities()))
 	_, ok = state.BeginDelete(2)
 	s.False(ok)
 	s.False(state.CompleteDelete(1, nil))

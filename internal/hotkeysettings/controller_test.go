@@ -257,6 +257,27 @@ func (s *controllerSuite) TestReplacementRetainsOldBindingOnPersistenceFailure()
 	s.Zero(replacement.activated)
 }
 
+func (s *controllerSuite) TestPreviewIsHeldWithoutSaveUntilConfirm() {
+	c, backend := newTestController(s.T())
+	c.available = true
+	binding := &testBinding{id: 7, valid: true}
+	backend.results = append(backend.results, requestResult{binding: binding})
+	preview := runComplete(c, context.Background(), UICommand{
+		Action: "preview", Combination: combo('p'), PreviewToken: 1,
+	})
+	s.Equal("ready", preview.CandidateStatus)
+	s.True(preview.CanSave)
+	s.Zero(binding.activated)
+	s.Empty(c.assignments)
+	snapshot := runComplete(c, context.Background(), UICommand{
+		Action: "confirm-preview", PreviewToken: preview.PreviewToken,
+	})
+	s.True(snapshot.Completed)
+	s.Same(binding, c.state(Assignment{Action: "toggle"}).binding)
+	s.Equal(1, binding.activated)
+	s.Empty(backend.requestAssignments[1:])
+}
+
 func (s *controllerSuite) TestBoundReplacementActivatesOnlyAfterCommit() {
 	c, b := newTestController(s.T())
 	old, replacement := &testBinding{id: 1, valid: true}, &testBinding{id: 2, valid: true}

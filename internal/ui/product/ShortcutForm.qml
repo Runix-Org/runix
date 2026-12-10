@@ -6,6 +6,7 @@ ScrollView {
     id: root
     property var info: ({active: false, instance: 0, revision: 0, dirty: false, busy: false,
         name: "", url: "", description: "", browser_id: "", private: false, choices: [],
+        group_id: "", groups: [], groups_ready: false, group_hint: "",
         private_supported: false, private_hint: "", errors: ({}), first_invalid: "", completed: 0})
     property Item focusControl: nameField.item
     property bool interactionActive: false
@@ -71,13 +72,16 @@ ScrollView {
         return {name: nameField.item ? nameField.item.text : info.name,
             url: urlField.item ? urlField.item.text : info.url,
             description: descriptionField.item ? descriptionField.item.text : info.description,
+            group_id: info.group_id,
             browser_id: browserBox.item ? (browserBox.item.currentIndex >= 0
                 ? info.choices[browserBox.item.currentIndex].id : info.browser_id) : info.browser_id,
             private: privateBox.item ? privateBox.item.checked : info.private}
     }
-    function editDraft() {
+    function editDraft(groupID) {
         if (applyingSnapshot || !info.active || info.busy || !commands.itemAt(0)) return
-        commands.itemAt(0).send("edit", values())
+        const draft = values()
+        if (groupID !== undefined) draft.group_id = groupID
+        commands.itemAt(0).send("edit", draft)
     }
     function focusFirst() {
         if (interactionActive && nameField.item) nameField.item.forceActiveFocus()
@@ -101,7 +105,8 @@ ScrollView {
         if (!interactionActive) return
         const field = info.first_invalid
         const control = field === "name" ? nameField.item : field === "url" ? urlField.item
-            : field === "description" ? descriptionField.item : field === "private" ? privateBox.item : null
+            : field === "description" ? descriptionField.item : field === "group" ? groupBox.item
+            : field === "private" ? privateBox.item : null
         if (control && control.enabled) { control.forceActiveFocus(); reveal(control) }
     }
     function prepare(control, dropdown) {
@@ -116,11 +121,12 @@ ScrollView {
         })
     }
     Component.onCompleted: Qt.callLater(function() {
-        const order = [nameField.item, urlField.item, descriptionField.item, browserBox.item, privateBox.item]
+        const order = [nameField.item, urlField.item, descriptionField.item, groupBox.item,
+            browserBox.item, privateBox.item]
         for (let i = 0; i < order.length; ++i) {
             const control = order[i]
             if (!control) continue
-            prepare(control, control === browserBox.item)
+            prepare(control, control === browserBox.item || control === groupBox.item)
             control.KeyNavigation.priority = KeyNavigation.BeforeItem
             control.KeyNavigation.tab = order[(i + 1) % order.length]
             control.KeyNavigation.backtab = order[(i + order.length - 1) % order.length]
@@ -256,6 +262,41 @@ ScrollView {
                 visible: !!root.info.errors.description
                 sourceComponent: runixFieldErrorComponent
                 onLoaded: item.text = Qt.binding(function() { return root.info.errors.description || "" })
+            }
+        }
+        FieldRow {
+            label: "Group"
+            Loader {
+                id: groupBox; objectName: "shortcut-form-group"
+                property string catalogKey: ""
+                Layout.fillWidth: true; sourceComponent: runixComboBoxComponent
+                onLoaded: {
+                    item.Accessible.name = "Group"
+                    item.textRole = "label"
+                    item.valueRole = "id"
+                    item.enabled = Qt.binding(function() { return root.info.active && !root.info.busy
+                        && root.info.groups_ready })
+                    item.activated.connect(function(index) {
+                        if (index >= 0 && index < item.model.length) root.editDraft(item.model[index].id)
+                    })
+                    refresh()
+                }
+                function refresh() {
+                    if (!item) return
+                    const choices = root.info.groups || []
+                    const key = JSON.stringify(choices)
+                    if (catalogKey !== key) { catalogKey = key; item.model = choices }
+                    item.currentIndex = choices.findIndex(function(choice) { return choice.id === root.info.group_id })
+                    item.displayText = item.currentIndex >= 0 ? choices[item.currentIndex].label : "Unavailable"
+                    item.Accessible.description = root.info.group_hint || ""
+                }
+                Connections { target: root; function onInfoChanged() { groupBox.refresh() } }
+            }
+            Loader {
+                Layout.fillWidth: true
+                visible: !!root.info.group_hint
+                sourceComponent: runixFieldErrorComponent
+                onLoaded: item.text = Qt.binding(function() { return root.info.group_hint || "" })
             }
         }
         FieldRow {

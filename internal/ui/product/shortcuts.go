@@ -54,6 +54,8 @@ type shortcutAdapter struct {
 	commands                 chan shortcutCommand
 	done                     chan struct{}
 	catalogUpdates           chan struct{}
+	queuedPreview            shortcutCommand
+	previewQueued            bool
 	value                    hotkeysettings.UISnapshot
 	autostart                autostart.Snapshot
 	snapshot                 string
@@ -70,6 +72,10 @@ type shortcutAdapter struct {
 	recordSourceGeneration   uint64
 	recordTarget             hotkeysettings.Assignment
 	recordChanged            bool
+	previewToken             uint64
+	previewCancel            context.CancelFunc
+	previewPending           bool
+	previewReady             bool
 	successMessage           string
 	held                     map[uint]bool
 	catalog                  func() *launchable.Catalog
@@ -304,6 +310,7 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 			})
 		})
 		pendingAction := ""
+		var pendingPreviewToken uint64
 		var pendingSourceGeneration uint64
 		var pendingTarget hotkeysettings.Assignment
 		executable, startupErr := os.Executable()
@@ -420,8 +427,14 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 					controller.Run(ctx, hotkeysettings.UICommand{Action: "cancel", Target: pendingTarget})
 				}
 				snapshot = controller.Complete(completion)
-				if pendingAction != "" && !snapshot.Pending {
+				completionDone := !snapshot.Pending ||
+					pendingAction == "preview" && snapshot.CandidateStatus != "pending"
+				if pendingAction != "" && completionDone {
 					command.Action = pendingAction
+					if pendingAction == "preview" {
+						command.PreviewToken = pendingPreviewToken
+						pendingPreviewToken = 0
+					}
 					pendingAction = ""
 				}
 			case <-a.catalogUpdates:
@@ -456,13 +469,17 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 					})
 				default:
 					commandContext := request.ctx
-					if command.Action == "record-apply" &&
+					if (command.Action == "record-apply" || command.Action == "preview" ||
+						command.Action == "confirm-preview") &&
 						!a.sourceCurrent(command.Target, request.sourceGeneration, false) {
+						controller.Run(commandContext, hotkeysettings.UICommand{Action: "discard-preview"})
 						snapshot = controller.Run(commandContext, hotkeysettings.UICommand{
 							Action: "refresh", Target: command.Target,
 						})
 						snapshot.Error = "This item changed or is unavailable. Cancel and select it again."
-						command.Action = "apply"
+						if command.Action == "record-apply" || command.Action == "confirm-preview" {
+							command.Action = "apply"
+						}
 						break
 					}
 					if controller.Capabilities().Ownership == hotkeysettings.SystemManaged &&
@@ -493,10 +510,24 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 						snapshot.Error, snapshot.ErrorEvent = "This item changed. Review its shortcut again.", true
 						break
 					}
+					requestAction := command.Action
 					snapshot = controller.Run(commandContext, command)
-					if snapshot.Pending {
+					if requestAction == "confirm-preview" {
+						command.Action = "apply"
+					}
+					pending := snapshot.Pending
+					switch requestAction {
+					case "preview":
+						pending = snapshot.CandidateStatus == "pending"
+					case "confirm-preview":
+						pending = false
+					}
+					if pending {
 						pendingSourceGeneration, pendingTarget = request.sourceGeneration, command.Target
 						pendingAction = command.Action
+						if requestAction == "preview" {
+							pendingPreviewToken = command.PreviewToken
+						}
 						command.Action = ""
 					}
 				}
@@ -514,11 +545,42 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 				if a.stopped {
 					return
 				}
-				// Native events do not acknowledge an unrelated in-flight command.
-				if command.Action != "" {
+				if command.Action == "preview" && command.PreviewToken != a.draft.token {
+					a.flushPreview()
+					return
+				}
+				// Preview results do not acknowledge an unrelated command.
+				if command.Action != "" && command.Action != "preview" && command.Action != "discard-preview" {
 					a.busy = false
 				}
+				if a.recording && a.previewToken != 0 && (snapshot.PreviewToken == a.previewToken ||
+					command.Action == "preview" && command.PreviewToken == a.previewToken) {
+					a.previewPending = snapshot.CandidateStatus == "pending"
+					a.previewReady = snapshot.PreviewToken == a.draft.token &&
+						snapshot.CandidateStatus == "ready" && snapshot.CanSave
+					if !a.previewPending && !a.previewReady && snapshot.CandidateStatus != "active" {
+						a.recorderError = snapshot.CandidateError
+						if a.recorderError == "" {
+							a.recorderError = snapshot.Error
+						}
+					}
+				}
 				a.value, a.autostart = snapshot, startupState
+				previewOutstanding := a.previewPending || a.previewReady || a.previewToken != 0
+				if a.recording && previewOutstanding &&
+					(!a.sourceCurrent(a.recordTarget, a.recordSourceGeneration, false) || !snapshot.Available ||
+						snapshot.BackendGeneration != a.recordGeneration ||
+						snapshot.PreviewToken == 0 && a.previewReady) {
+					a.discardPreview()
+					a.previewPending = false
+					a.recorderError = snapshot.CandidateError
+					if a.recorderError == "" {
+						a.recorderError = snapshot.Error
+					}
+					if a.recorderError == "" {
+						a.recorderError = "This item changed or is unavailable. Cancel and select it again."
+					}
+				}
 				if a.recoveryFeedback.observe(snapshot) {
 					a.value.ErrorEvent = false
 				}
@@ -551,6 +613,7 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 						}
 						a.recording = false
 						a.draft.reset(false)
+						a.discardPreview()
 						a.draining = len(a.held) != 0
 						if !a.draining {
 							a.finishCapture()
@@ -599,6 +662,7 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 				}
 				a.publish()
 				a.drainPending()
+				a.flushPreview()
 			})
 		}
 	}()
@@ -703,9 +767,12 @@ func (a *shortcutAdapter) publish() {
 	value.RecorderPhase = "waiting"
 	if a.recording && a.operationCancel != nil {
 		value.RecorderPhase = "saving"
+	} else if a.previewPending {
+		value.RecorderPhase = "checking"
 	} else if len(a.held) != 0 {
 		value.RecorderPhase = "held"
-	} else if a.captureActive && a.draft.ready(a.draft.token, false) {
+	} else if a.previewReady || a.value.Capabilities.Ownership == hotkeysettings.SystemManaged &&
+		a.captureActive && a.draft.ready(a.draft.token, false) {
 		value.RecorderPhase = "ready"
 	}
 	data, _ := json.Marshal(value)
@@ -750,6 +817,7 @@ func (a *shortcutAdapter) cancelRecording(message string) {
 	if !a.recording {
 		return
 	}
+	a.discardPreview()
 	a.draft.reset(false)
 	if a.operationCancel != nil {
 		a.operationCancel()
@@ -779,8 +847,11 @@ func (a *shortcutAdapter) keyEvent(event *qt.QEvent) bool {
 		}
 		if event.Type() == qt.QEvent__KeyRelease {
 			delete(a.held, scan)
-			if a.recording && !a.busy && a.captureActive {
+			if a.recording && a.captureActive {
 				a.draft.release(len(a.held) != 0)
+				if len(a.held) == 0 {
+					a.previewCandidate()
+				}
 				a.publish()
 			} else if !a.recording && len(a.held) == 0 && a.draining {
 				a.draining = false
@@ -793,16 +864,14 @@ func (a *shortcutAdapter) keyEvent(event *qt.QEvent) bool {
 			return consume
 		}
 		plain := key.Modifiers() & ^qt.KeypadModifier == 0
-		if (qt.Key(key.Key()) == qt.Key_Tab || qt.Key(key.Key()) == qt.Key_Backtab) &&
-			key.Modifiers() & ^(qt.KeypadModifier|qt.ShiftModifier) == 0 ||
-			qt.Key(key.Key()) == qt.Key_Space && plain {
-			return false
-		}
 		if qt.Key(key.Key()) == qt.Key_Escape && plain && !a.draft.opening {
 			a.cancelRecording("")
 			return true
 		}
-		if a.busy || !a.captureActive || a.draft.opening {
+		if a.busy {
+			return true
+		}
+		if !a.captureActive || a.draft.opening {
 			return true
 		}
 		if (qt.Key(key.Key()) == qt.Key_Return || qt.Key(key.Key()) == qt.Key_Enter) && plain {
@@ -812,6 +881,12 @@ func (a *shortcutAdapter) keyEvent(event *qt.QEvent) bool {
 			a.held[scan] = true
 			return true
 		}
+		if (qt.Key(key.Key()) == qt.Key_Tab || qt.Key(key.Key()) == qt.Key_Backtab) &&
+			key.Modifiers() & ^(qt.KeypadModifier|qt.ShiftModifier) == 0 ||
+			qt.Key(key.Key()) == qt.Key_Space && plain {
+			return false
+		}
+		a.discardPreview()
 		a.draft.reset(false)
 		if qt.Key(key.Key()) == qt.Key_Backspace && plain {
 			a.recorderError = ""
@@ -847,7 +922,10 @@ func (a *shortcutAdapter) keyEvent(event *qt.QEvent) bool {
 }
 
 func (a *shortcutAdapter) confirmRecording() bool {
-	if !a.recording || a.busy || !a.captureActive || !a.draft.ready(a.draft.token, len(a.held) != 0) {
+	if !a.recording || a.busy || !a.captureActive ||
+		(a.value.Capabilities.Ownership != hotkeysettings.SystemManaged &&
+			(!a.previewReady || a.previewToken != a.draft.token || !a.value.CanSave)) ||
+		!a.draft.ready(a.draft.token, len(a.held) != 0) {
 		return false
 	}
 	if !sameHotkeyTarget(a.value.SelectedTarget, a.recordTarget) ||
@@ -868,6 +946,8 @@ func (a *shortcutAdapter) confirmRecording() bool {
 		a.resumePending = false
 		return a.startExternalDialog(command)
 	}
+	command.Action = "confirm-preview"
+	command.PreviewToken = a.previewToken
 	a.operationContext, a.operationCancel = context.WithCancel(a.lifetimeContext)
 	a.busy = true
 	a.value.Completed = false
@@ -981,12 +1061,14 @@ func runixCaptureChanged(handle C.uintptr_t, active C.int) {
 		if a.recording && len(a.held) == 0 {
 			a.draft.release(false)
 		}
+		a.previewCandidate()
 		a.publish()
 	}
 }
 
 func (a *shortcutAdapter) stop(app *qt.QApplication) {
 	a.stopped = true
+	a.discardPreview()
 	a.cancelExternalDialog()
 	if a.operationCancel != nil {
 		a.operationCancel()

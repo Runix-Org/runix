@@ -6,6 +6,12 @@ import "context"
 // authorizes a refused registration.
 // The resolver and this method run on the controller's serial owner.
 func (c *Controller) TargetsChanged() UISnapshot {
+	if c.previewToken != 0 && c.assignmentState(c.selectedTarget) != "" {
+		c.discardPreview()
+		c.previewFailed(&OperationError{
+			Result: ResultUnavailable, Message: "This item is unavailable. Cancel and select it again.",
+		})
+	}
 	c.reconcileTargetReadiness()
 	c.restoreStartup()
 	return c.view()

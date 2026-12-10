@@ -60,7 +60,7 @@ ApplicationWindow {
     }
     property var recorder: runixHotkeyRecorderComponent.createObject(window, {
         "label": "Super + +",
-		"phase": "ready",
+		"phase": "checking",
 		"title": "Change shortcut",
 		"itemTitle": "Launch Calculator",
 		"error": "Registration failed. Cancel and check the desktop shortcut settings. ".repeat(12)
@@ -108,6 +108,11 @@ ApplicationWindow {
                 if (!window.activeFocusItem || window.activeFocusItem.objectName !== "recorder-cancel") {
                     window.finish("opening did not focus the recorder Cancel button"); return
                 }
+				if (window.recorder.phase !== "checking" ||
+					findControl(window.recorder.contentItem, "recorder-confirm").enabled) {
+					window.finish("Confirm was enabled before shortcut checking finished"); return
+				}
+				window.recorder.phase = "ready"
 				if (!window.recorder.visible || window.recorder.phase !== "ready" ||
 					window.recorder.title !== "Change shortcut" || window.recorder.itemTitle !== "Launch Calculator") {
 					window.finish("explicit confirmation or item title is missing"); return

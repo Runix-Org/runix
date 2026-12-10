@@ -26,7 +26,6 @@ ScrollView {
     readonly property string chosenLabel: !selecting ? info.saved_label || "" : ""
     readonly property string operationError: !selecting ? info.error || "" : ""
     readonly property string feedback: info.pending ? "Waiting for the system…"
-        : info.suspended ? "Own shortcuts are paused while recording."
         : operationError || (selectedStatus ? selectedStatus.error || "" : "")
             || (info.busy ? "Checking or saving shortcut…" : savedStatus(registrationState))
     readonly property bool feedbackError: !!operationError || !!(selectedStatus && selectedStatus.error)

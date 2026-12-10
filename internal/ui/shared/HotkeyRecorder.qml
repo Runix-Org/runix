@@ -98,18 +98,19 @@ Popup {
                 Label {
                     Layout.fillWidth: true
                     text: root.phase === "saving" ? "Saving shortcut…"
+                        : root.phase === "checking" ? "Checking shortcut…"
                         : root.phase === "held" ? "Release all keys to continue."
                         : root.phase === "ready" ? "Shortcut ready. Confirm to save."
                         : "Press the shortcut you want to use."
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
-                    color: root.phase === "saving" ? runixControlStyle.loader : runixControlStyle.secondary
+                    color: root.phase === "saving" || root.phase === "checking"
+                        ? runixControlStyle.loader : runixControlStyle.secondary
                 }
                 Label {
                     Layout.fillWidth: true
-                    text: root.systemManaged
-                        ? "Confirm may replace the whole system shortcut session. All shortcuts may stop until you finish the desktop dialog. Other applications may still receive these keys."
-                        : "Runix pauses its own shortcuts while recording. Other applications may still receive keys if the compositor does not block them."
+                    visible: root.systemManaged
+                    text: "Confirm may replace the whole system shortcut session. All shortcuts may stop until you finish the desktop dialog. Other applications may still receive these keys."
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     color: runixControlStyle.secondary

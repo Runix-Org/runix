@@ -18,6 +18,7 @@ FocusScope {
     property bool additionalResultsVisible: false
     property string emptyActionText: ""
     property bool emptyActionEnabled: false
+    readonly property Item emptyActionControl: emptyState.item ? emptyState.item.actionControl : null
     signal emptyActionRequested()
     readonly property bool presentationPending: !!info.loading || additionalResultsPending
     property var onMoveBoundary: null

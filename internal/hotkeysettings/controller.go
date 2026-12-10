@@ -15,6 +15,7 @@ type UICommand struct {
 	Combination            waylandhotkey.Combination `json:"combination"`
 	Target                 Assignment                `json:"target"`
 	Hidden                 bool                      `json:"hidden"`
+	PreviewToken           uint64                    `json:"preview_token,omitempty"`
 	ExpectedRevision       uint64                    `json:"expected_revision,omitempty"`
 	ExpectedGeneration     uint64                    `json:"expected_generation,omitempty"`
 	ExpectedTargetRevision uint64                    `json:"expected_target_revision,omitempty"`
@@ -139,6 +140,7 @@ type UISnapshot struct {
 	Revision          uint64                     `json:"revision"`
 	BackendGeneration uint64                     `json:"backend_generation"`
 	TargetRevision    uint64                     `json:"target_revision"`
+	PreviewToken      uint64                     `json:"preview_token"`
 }
 type RecoveryProblem struct {
 	Target   Assignment      `json:"target"`
@@ -246,6 +248,18 @@ type pendingRequest struct {
 	rebind       ReconfigurableBinding
 	compensation bool
 	oldEffective *waylandhotkey.Trigger
+	previewToken uint64
+}
+type provisionalBinding struct {
+	a           Assignment
+	binding     Binding
+	effective   *waylandhotkey.Trigger
+	description string
+	ctx         context.Context
+	cancel      context.CancelFunc
+	revision    uint64
+	generation  uint64
+	collection  uint64
 }
 
 // Controller and its state are owned by one serial worker. Only immutable
@@ -277,6 +291,8 @@ type Controller struct {
 	dispatch        func(Assignment, ActivationContext, func() bool)
 	recoveryAllowed bool
 	held            map[string]ActivationContext
+	preview         *provisionalBinding
+	previewToken    uint64
 	closed          bool
 	done            chan struct{}
 	tail            chan struct{}
@@ -310,7 +326,7 @@ func (c *Controller) SetBackend(backend Backend) {
 	if c.closed {
 		return
 	}
-	c.cancelPending(nil, false)
+	c.discardPreview()
 	c.closeBindings()
 	c.startupWaiting, c.startupContext = false, nil
 	c.generation++
@@ -369,6 +385,12 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 	if c.closed {
 		return c.view()
 	}
+	if command.Action == "discard-preview" {
+		if command.PreviewToken == 0 || command.PreviewToken == c.previewToken {
+			c.discardPreview()
+		}
+		return c.view()
+	}
 	if (command.ExpectedRevision != 0 && command.ExpectedRevision != c.revision) ||
 		(command.ExpectedGeneration != 0 && command.ExpectedGeneration != c.generation) ||
 		(command.ExpectedTargetRevision != 0 && command.ExpectedTargetRevision != c.targetRevision) {
@@ -377,7 +399,7 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 	}
 	switch command.Action {
 	case "candidate", "apply", "assign", "remove", "check", "retry-all", "skip-session", "select", "refresh",
-		"enable", "disable", "configure", "cancel":
+		"enable", "disable", "configure", "cancel", "preview", "confirm-preview":
 		target := command.Target
 		if target.Action == "" && target.ProviderID == "" && target.ItemID == "" {
 			target.Action = "toggle"
@@ -395,6 +417,7 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 				}
 			}
 			c.targetRevision++
+			c.discardPreview()
 			c.selectedTarget = target
 			c.snapshot.Candidate, c.snapshot.CandidateLabel = nil, ""
 			c.snapshot.CandidateStatus, c.snapshot.CandidateError, c.snapshot.ConflictOwner = "", "", ""
@@ -405,6 +428,10 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 		}
 	}
 	switch command.Action {
+	case "preview":
+		c.previewRequest(ctx, command.Combination, command.PreviewToken)
+	case "confirm-preview":
+		c.confirmPreview(ctx, command.PreviewToken)
 	case "startup":
 		c.startup(ctx, command.Hidden)
 	case "select":
@@ -426,6 +453,7 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 		desired.ID, desired.Preferred, desired.Enabled, desired.Activation = desired.BindingID(), nil, true, "press"
 		c.propose(ctx, desired)
 	case "cancel":
+		c.discardPreview()
 		c.cancelPending(&c.selectedTarget, true)
 		if c.startupWaiting {
 			c.startupWaiting, c.startupContext = false, nil
@@ -580,6 +608,7 @@ func (c *Controller) view() UISnapshot {
 		}
 	}
 	result.Revision, result.BackendGeneration, result.TargetRevision = c.revision, c.generation, c.targetRevision
+	result.PreviewToken = c.previewToken
 	result.Capabilities = c.Capabilities()
 	if result.Candidate != nil {
 		candidate := *result.Candidate
@@ -614,6 +643,7 @@ func (c *Controller) refresh() {
 	assignments, token, err := c.store.readAll()
 	changed := c.observedStore && token != c.storeToken
 	if changed || err != nil {
+		c.discardPreview()
 		c.revision++
 		c.generation++
 		c.cancelPending(nil, false)
@@ -649,6 +679,7 @@ func (c *Controller) unchangedStore() bool {
 }
 
 func (c *Controller) record(combination waylandhotkey.Combination) {
+	c.discardPreview()
 	c.snapshot.Candidate = &combination
 	c.snapshot.CandidateLabel = combination.Label()
 	c.snapshot.ConflictOwner = ""
@@ -951,6 +982,7 @@ func recoveryReason(state OperationResult) string {
 }
 
 func (c *Controller) setEnabled(ctx context.Context, enabled bool) {
+	c.discardPreview()
 	a, found := c.assignmentFor(c.selectedTarget)
 	if !found {
 		c.fail("There is no saved assignment to change.")
@@ -995,6 +1027,7 @@ func (c *Controller) setEnabled(ctx context.Context, enabled bool) {
 }
 
 func (c *Controller) remove(ctx context.Context) {
+	c.discardPreview()
 	c.snapshot.Error, c.snapshot.ErrorEvent = "", false
 	if !c.unchangedStore() {
 		return
@@ -1031,6 +1064,7 @@ func (c *Controller) remove(ctx context.Context) {
 }
 
 func (c *Controller) suspend() {
+	c.discardPreview()
 	if c.suspended {
 		return
 	}
@@ -1050,6 +1084,7 @@ func (c *Controller) suspend() {
 }
 
 func (c *Controller) resume(ctx context.Context) {
+	c.discardPreview()
 	if !c.suspended {
 		return
 	}

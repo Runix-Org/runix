@@ -58,6 +58,7 @@ func (c *Controller) Close() {
 	if c.closed {
 		return
 	}
+	c.discardPreview()
 	c.cancelPending(nil, true)
 	c.closed = true
 	c.generation++
@@ -112,7 +113,7 @@ func (c *Controller) begin(ctx context.Context, a Assignment, action string,
 		proposed: proposed, old: old, found: found, revision: runtime.revision,
 		generation: c.generation, collection: c.revision, system: system,
 		baseError: c.snapshot.Error, reconfigure: reconfigure, rebind: reconfigurable,
-		oldEffective: runtime.effective,
+		oldEffective: runtime.effective, previewToken: c.previewToken,
 	}
 	if reconfigure {
 		c.terminate(a, runtime)
@@ -441,6 +442,9 @@ func (c *Controller) Complete(completion Completion) UISnapshot {
 	delete(c.pending, completion.RequestID)
 	if request.compensation {
 		return c.completeCompensation(request, completion)
+	}
+	if request.action == "preview" {
+		return c.completePreview(request, completion)
 	}
 	defer request.cancel()
 	stale := request.generation != c.generation || request.revision != c.state(request.a).revision ||
@@ -774,6 +778,7 @@ func (c *Controller) Observe(ctx context.Context, event Event) UISnapshot {
 		wasAvailable := c.available
 		c.available = event.Available
 		if !event.Available {
+			c.discardPreview()
 			c.snapshot.ConnectionStatus = "unavailable"
 			c.snapshot.SessionStatus = event.Code
 			c.recordRecoveryEvent(RecoveryEvent{Code: event.Code, Message: event.Message})
@@ -814,11 +819,19 @@ func (c *Controller) Observe(ctx context.Context, event Event) UISnapshot {
 			}
 		}
 	case "session_closed":
+		c.discardPreview()
 		c.snapshot.ConnectionStatus = "closed_by_policy"
 		c.snapshot.SessionStatus = event.Code
 		c.recordRecoveryEvent(RecoveryEvent{Code: event.Code, Message: event.Message})
 		c.fail(event.Message)
 	case "revoked":
+		if c.preview != nil && event.Binding != nil && c.preview.binding == event.Binding {
+			c.discardPreview()
+			c.previewFailed(&OperationError{
+				Result: ResultRevoked, Message: revocationMessage(event.Reason, event.Message),
+			})
+			return c.view()
+		}
 		for _, a := range c.assignments {
 			if a.ID != event.BindingID {
 				continue

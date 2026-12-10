@@ -68,6 +68,17 @@ Item {
         semanticDebug.registerControl(name, item, role, label, actions, activate, false, controlWindow(name))
         return semanticDebug.controls[name]
     }
+    function registerSearchEmptyAction() {
+        delete semanticDebug.controls["search-empty-action"]
+        const results = control("search-results")
+        if (results && results.emptyActionControl)
+            semanticDebug.registerControl("search-empty-action", results.emptyActionControl,
+                "button", "Create shortcut", ["focus"], null, false, window)
+    }
+    Connections {
+        target: debug.control("search-results")
+        function onEmptyActionControlChanged() { debug.registerSearchEmptyAction() }
+    }
     function registerShortcutControls() {
         delete semanticDebug.controls["shortcut-record"]
         if (!control("shortcut-record")) return
@@ -337,6 +348,8 @@ Item {
     function registerShortcutFormControls() {
         for (const suffix of ["name", "url", "description"])
             register("shortcut-form-" + suffix, "textbox", suffix, ["focus", "replace", "select"])
+        const group = register("shortcut-form-group", "combobox", "Group", ["focus"])
+        group.readValue = function() { return control("shortcut-form-group").displayText }
         const browser = register("shortcut-form-browser", "combobox", "Open with", ["focus"])
         browser.readValue = function() { return control("shortcut-form-browser").displayText }
         register("shortcut-private-guidance", "text", "Private guidance", [])
@@ -677,6 +690,7 @@ Item {
             if (!/^[0-9]+$/.test(text)) return false
             return control("search-results").select(Number(text))
         }
+        registerSearchEmptyAction()
         registerFooterControls()
         registerAliasFormControls()
         registerShortcutFormControls()

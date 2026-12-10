@@ -18,6 +18,9 @@ type Capabilities struct {
 	PrivateSupported bool
 	PrivateHint      string
 	BrowserHint      string
+	Groups           []Choice
+	GroupsReady      bool
+	GroupsHint       string
 }
 
 type Draft struct {
@@ -26,7 +29,7 @@ type Draft struct {
 	Description string `json:"description"`
 	BrowserID   string `json:"browser_id"`
 	Private     bool   `json:"private"`
-	GroupID     string `json:"-"`
+	GroupID     string `json:"group_id"`
 }
 
 type DeletionSnapshot struct {
@@ -49,7 +52,11 @@ type Snapshot struct {
 	Description      string            `json:"description"`
 	BrowserID        string            `json:"browser_id"`
 	Private          bool              `json:"private"`
+	GroupID          string            `json:"group_id"`
 	Choices          []Choice          `json:"choices"`
+	Groups           []Choice          `json:"groups"`
+	GroupsReady      bool              `json:"groups_ready"`
+	GroupHint        string            `json:"group_hint"`
 	PrivateSupported bool              `json:"private_supported"`
 	PrivateHint      string            `json:"private_hint"`
 	BrowserHint      string            `json:"browser_hint"`
@@ -73,6 +80,7 @@ func New() *State { return &State{} }
 func (s *State) Snapshot() Snapshot {
 	out := s.snapshot
 	out.Choices = append(make([]Choice, 0, len(out.Choices)), out.Choices...)
+	out.Groups = append(make([]Choice, 0, len(out.Groups)), out.Groups...)
 	out.Errors = cloneErrors(out.Errors)
 	if out.Errors == nil {
 		out.Errors = make(map[string]string)
@@ -81,8 +89,15 @@ func (s *State) Snapshot() Snapshot {
 }
 
 func (s *State) Open(cap Capabilities) bool {
+	return s.OpenGroup(shortcuts.GeneralGroupID, cap)
+}
+
+func (s *State) OpenGroup(groupID string, cap Capabilities) bool {
 	if s.snapshot.Active || s.snapshot.Deletion.Active || s.snapshot.Deletion.Busy {
 		return false
+	}
+	if groupID == "" {
+		groupID = shortcuts.GeneralGroupID
 	}
 	s.snapshot.Instance++
 	if s.snapshot.Instance == 0 {
@@ -90,12 +105,13 @@ func (s *State) Open(cap Capabilities) bool {
 	}
 	s.snapshot.Active, s.snapshot.Editing = true, false
 	s.snapshot.Revision, s.snapshot.Busy = 1, false
-	s.baseline, s.editTarget = Draft{GroupID: shortcuts.GeneralGroupID}, shortcuts.Shortcut{}
+	s.baseline, s.editTarget = Draft{GroupID: groupID}, shortcuts.Shortcut{}
 	s.snapshot.Errors = make(map[string]string)
 	s.snapshot.FirstInvalid = ""
 	s.touched, s.submitted = make(map[string]bool), false
 	s.applyDraft(s.baseline)
 	s.applyCapabilities(cap)
+	s.refreshValidation()
 	return true
 }
 
@@ -118,6 +134,7 @@ func (s *State) OpenEdit(item shortcuts.Shortcut, cap Capabilities) bool {
 	s.touched, s.submitted = make(map[string]bool), false
 	s.applyDraft(s.baseline)
 	s.applyCapabilities(cap)
+	s.refreshValidation()
 	return true
 }
 
@@ -195,7 +212,12 @@ func (s *State) Edit(instance, revision uint64, draft Draft, cap Capabilities) b
 	if s.snapshot.Private != draft.Private {
 		s.touched["private"] = true
 	}
-	draft.GroupID = s.baseline.GroupID
+	if draft.GroupID == "" {
+		draft.GroupID = s.snapshot.GroupID
+	}
+	if s.snapshot.GroupID != draft.GroupID {
+		s.touched["group"] = true
+	}
 	s.snapshot.Revision++
 	s.applyDraft(draft)
 	s.applyCapabilities(cap)
@@ -260,8 +282,15 @@ func (s *State) Discard(instance, revision uint64) bool {
 }
 
 func (s *State) SetCapabilities(cap Capabilities) {
-	if s.snapshot.Active {
-		s.applyCapabilities(cap)
+	if !s.snapshot.Active {
+		return
+	}
+	storageMessage, hasStorageError := s.snapshot.Errors["storage"]
+	s.applyCapabilities(cap)
+	s.refreshValidation()
+	if hasStorageError {
+		s.snapshot.Errors["storage"] = storageMessage
+		s.snapshot.FirstInvalid = firstField(s.snapshot.Errors)
 	}
 }
 
@@ -272,13 +301,13 @@ func (s *State) matches(instance, revision uint64) bool {
 func (s *State) draft() Draft {
 	return Draft{
 		Name: s.snapshot.Name, URL: s.snapshot.URL, Description: s.snapshot.Description,
-		BrowserID: s.snapshot.BrowserID, Private: s.snapshot.Private, GroupID: s.baseline.GroupID,
+		BrowserID: s.snapshot.BrowserID, Private: s.snapshot.Private, GroupID: s.snapshot.GroupID,
 	}
 }
 
 func (s *State) applyDraft(d Draft) {
 	s.snapshot.Name, s.snapshot.URL, s.snapshot.Description = d.Name, d.URL, d.Description
-	s.snapshot.BrowserID, s.snapshot.Private = d.BrowserID, d.Private
+	s.snapshot.BrowserID, s.snapshot.Private, s.snapshot.GroupID = d.BrowserID, d.Private, d.GroupID
 	s.snapshot.Dirty = !sameSemanticDraft(d, s.baseline)
 }
 
@@ -286,11 +315,13 @@ func sameSemanticDraft(a, b Draft) bool {
 	return strings.TrimSpace(a.Name) == strings.TrimSpace(b.Name) &&
 		strings.TrimSpace(a.URL) == strings.TrimSpace(b.URL) &&
 		strings.TrimSpace(a.Description) == strings.TrimSpace(b.Description) &&
-		a.BrowserID == b.BrowserID && a.Private == b.Private
+		a.BrowserID == b.BrowserID && a.Private == b.Private && a.GroupID == b.GroupID
 }
 
 func (s *State) applyCapabilities(cap Capabilities) {
 	s.snapshot.Choices = append([]Choice(nil), cap.Choices...)
+	s.snapshot.Groups = append([]Choice(nil), cap.Groups...)
+	s.snapshot.GroupsReady, s.snapshot.GroupHint = cap.GroupsReady, cap.GroupsHint
 	s.snapshot.PrivateSupported, s.snapshot.PrivateHint = cap.PrivateSupported, cap.PrivateHint
 	s.snapshot.BrowserHint = cap.BrowserHint
 }
@@ -298,7 +329,7 @@ func (s *State) applyCapabilities(cap Capabilities) {
 func (s *State) refreshValidation() {
 	validation := shortcuts.Validate(shortcuts.Shortcut{
 		Name: s.snapshot.Name, URL: s.snapshot.URL, Description: s.snapshot.Description,
-		BrowserID: s.snapshot.BrowserID, Private: s.snapshot.Private, GroupID: s.baseline.GroupID,
+		BrowserID: s.snapshot.BrowserID, Private: s.snapshot.Private, GroupID: s.snapshot.GroupID,
 	})
 	if validation == nil {
 		validation = make(map[string]string)
@@ -306,9 +337,29 @@ func (s *State) refreshValidation() {
 	if s.snapshot.Private && !s.snapshot.PrivateSupported {
 		validation["private"] = s.snapshot.PrivateHint
 	}
+	groupValid := false
+	for _, choice := range s.snapshot.Groups {
+		if choice.ID == s.snapshot.GroupID && !choice.Unavailable {
+			groupValid = true
+			break
+		}
+	}
+	groupHint := ""
+	if !s.snapshot.GroupsReady {
+		groupHint = s.snapshot.GroupHint
+		if groupHint == "" {
+			groupHint = "Groups are not available. Try again before saving."
+		}
+		validation["group"] = groupHint
+	} else if !groupValid {
+		groupHint = "Choose an available group."
+		validation["group"] = groupHint
+	}
+	s.snapshot.GroupHint = groupHint
+	delete(validation, "group_id")
 	errors := make(map[string]string)
 	for field, message := range validation {
-		if s.submitted || s.touched[field] {
+		if s.submitted || field == "group" || s.touched[field] {
 			errors[field] = message
 		}
 	}
@@ -317,7 +368,7 @@ func (s *State) refreshValidation() {
 }
 
 func firstField(errors map[string]string) string {
-	for _, field := range []string{"name", "url", "description", "private", "storage"} {
+	for _, field := range []string{"name", "url", "description", "group", "private", "storage"} {
 		if errors[field] != "" {
 			return field
 		}

@@ -862,9 +862,9 @@ ApplicationWindow {
         confirmationDialog.item.present(confirmationInfo)
         if (decisionHost === window) launcher.query = confirmationDialog.item.cancelControl
     }
-    function openShortcutFormFromCommand() {
+    function openShortcutFormFromCommand(groupID) {
         if (!shortcutForm.item || shortcutFormInfo.active || !screenEntryAllowed("shortcut-form")) return false
-        shortcutForm.item.request("open")
+        shortcutForm.item.request("open", {group_id: groupID || "general"})
         return shortcutFormOpen
     }
     function leaveShortcutForm() {
@@ -954,7 +954,8 @@ ApplicationWindow {
         : actionSurface === "alias-editor" ? JSON.stringify([aliasFormInfo.instance,
             aliasFormInfo.revision, aliasFormInfo.busy, aliasFormInfo.submit_sequence])
         : actionSurface === "create-shortcut" ? JSON.stringify([shortcutFormInfo.instance,
-            shortcutFormInfo.revision, shortcutFormInfo.busy, shortcutFormInfo.private_supported])
+            shortcutFormInfo.revision, shortcutFormInfo.busy, shortcutFormInfo.private_supported,
+            shortcutFormInfo.groups_ready, shortcutFormInfo.group_hint])
         : actionSurface === "notifications-history" ? (historyPanel.item ? historyPanel.item.actionRevision : "")
         : actionSurface === "translate" ? (translatePanel.item ? translatePanel.item.contextKey : "")
         : notesOpen && notesPanel.item ? notesPanel.item.contextKey
@@ -1022,6 +1023,7 @@ ApplicationWindow {
                 action("cancel-alias", "Cancel", !aliasFormInfo.busy, aliasFormInfo.busy)]
         if (actionSurface === "create-shortcut")
             return [action("submit", "Submit", !shortcutFormInfo.busy
+                && shortcutFormInfo.groups_ready && !shortcutFormInfo.group_hint
                 && (!shortcutFormInfo.private || shortcutFormInfo.private_supported),
                 shortcutFormInfo.busy, false, "primary")]
         if (actionSurface === "hotkey-recovery" && recoveryPanel.item) {
@@ -1141,7 +1143,7 @@ ApplicationWindow {
             return false
         }
         if (actionSurface === "search" && current.id === "create-shortcut")
-            return shortcutCreationAllowed && openShortcutFormFromCommand()
+            return shortcutCreationAllowed && openShortcutFormFromCommand(shortcutGroupID)
         if (actionSurface === "search" && current.id === "review-hotkey-recovery")
             return !searchPresentationPending && openHotkeyRecovery()
         if (actionSurface === "search" && searchPresentationPending) return false

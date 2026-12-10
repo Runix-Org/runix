@@ -1,6 +1,7 @@
 package product
 
 import (
+	"context"
 	"testing"
 
 	"runix/internal/hotkeysettings"
@@ -101,4 +102,37 @@ func (s *recorderSuite) TestCandidateNeedsFullReleaseAndExplicitConfirmation() {
 	s.True(draft.ready(token, false), "a fully released candidate is ready but is not saved until confirmed")
 	draft.reset(false)
 	s.False(draft.ready(token, false), "cancel invalidates the candidate")
+}
+
+func (s *recorderSuite) TestSupersededPreviewCannotConfirmAndCancelsOutstandingWork() {
+	target := hotkeysettings.Assignment{Action: "toggle"}
+	combination := waylandhotkey.Combination{Keysym: 'p', Modifiers: waylandhotkey.Super}
+	adapter := &shortcutAdapter{
+		draft: recorderDraft{token: 7, combination: combination, valid: true},
+		value: hotkeysettings.UISnapshot{Capabilities: hotkeysettings.Capabilities{
+			Ownership: hotkeysettings.ApplicationManaged,
+		}},
+		recording: true, captureActive: true, recordTarget: target,
+		commands: make(chan shortcutCommand, 1), lifetimeContext: context.Background(),
+	}
+	adapter.previewCandidate()
+	first := <-adapter.commands
+	s.NoError(first.ctx.Err())
+	s.False(adapter.confirmRecording(), "a pending registration cannot be confirmed")
+	adapter.commands <- shortcutCommand{command: hotkeysettings.UICommand{Action: "refresh"}}
+	adapter.draft.candidate(waylandhotkey.Combination{Keysym: 'q', Modifiers: waylandhotkey.Super})
+	adapter.previewCandidate()
+	s.ErrorIs(first.ctx.Err(), context.Canceled)
+	second := adapter.queuedPreview
+	s.NoError(second.ctx.Err())
+	s.False(adapter.confirmRecording(), "the replacement must also wait for acceptance")
+	adapter.discardPreview()
+	s.ErrorIs(second.ctx.Err(), context.Canceled)
+	s.False(adapter.previewReady)
+	<-adapter.commands
+	adapter.flushPreview()
+	cleanup := <-adapter.commands
+	s.Equal("discard-preview", cleanup.command.Action,
+		"the last queued intent releases the resource rather than registering the abandoned chord")
+	s.Equal(second.command.PreviewToken, cleanup.command.PreviewToken)
 }
