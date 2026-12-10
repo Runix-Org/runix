@@ -189,6 +189,16 @@ func staticCommandItems() []launchable.Item {
 			{Kind: search.FieldKeyword, Value: "ярлык"},
 			{Kind: search.FieldKeyword, Value: "поиск ярлыков"},
 		},
+	}, {
+		ID: "shortcuts-groups-manage", Title: "Manage Shortcut Groups", IconName: "folder",
+		Type: "Command", PrimaryAction: "Open groups",
+		Fields: []search.Field{
+			{Kind: search.FieldName, Value: "Manage Shortcut Groups"},
+			{Kind: search.FieldKeyword, Value: "shortcut groups"},
+			{Kind: search.FieldKeyword, Value: "group management"},
+			{Kind: search.FieldKeyword, Value: "manage groups"},
+			{Kind: search.FieldKeyword, Value: "управление группами ярлыков"},
+		},
 	}}
 }
 

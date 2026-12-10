@@ -11,6 +11,7 @@ Item {
     property Item fallbackFocus: null
     property real bottomInset: 0
     property string title: "Choose an option"
+    property string filterPlaceholder: "Search names or codes"
     property string currentId: ""
     property bool opened: false
     readonly property var searchFieldItem: filterField.item
@@ -110,7 +111,8 @@ Item {
             move(event.key === Qt.Key_Down ? 1 : -1)
             event.accepted = true
         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            if (!event.isAutoRepeat) invoke(selectedId, String(snapshot.generation))
+            if (event.modifiers === Qt.NoModifier && !event.isAutoRepeat)
+                invoke(selectedId, String(snapshot.generation))
             event.accepted = true
         }
     }
@@ -124,8 +126,8 @@ Item {
             const top = Math.max(item.y + item.headerHeight, list.contentY)
             const bottom = Math.min(item.y + item.height, list.contentY + list.height)
             if (bottom <= top) continue
-            const point = window ? list.mapToItem(window.contentItem, 0, top - list.contentY) : item
-            visibleRows.push({id: item.modelData.id, x: point.x, y: point.y,
+            const point = item.mapToItem(window.contentItem, 0, top - item.y)
+            visibleRows.push({id: item.modelData.id, icon: item.semanticIcon, x: point.x, y: point.y,
                 width: item.width, height: bottom - top})
         }
         return {opened: opened, query: query, selectedId: selectedId, generation: String(snapshot.generation),
@@ -197,7 +199,7 @@ Item {
             onLoaded: {
                 item.objectName = "choice-search"
                 item.search = true
-                item.placeholderText = "Search names or codes"
+                item.placeholderText = Qt.binding(() => root.filterPlaceholder)
                 item.Accessible.name = Qt.binding(() => "Search " + root.title)
                 item.textChanged.connect(() => {
                     if (!root.opened) return
@@ -234,6 +236,7 @@ Item {
                 readonly property bool startsGroup: !!modelData.group
                     && (index === 0 || root.rows[index - 1].group !== modelData.group)
                 readonly property real headerHeight: startsGroup ? groupLabel.implicitHeight + 12 : 0
+                readonly property string semanticIcon: choiceIcon.item ? choiceIcon.item.name : ""
                 property string pressedId: ""
                 property string pressedGeneration: ""
                 property int pressedProjection: -1
@@ -264,11 +267,27 @@ Item {
                         : row.modelData.available && mouse.pressed ? runixControlStyle.press
                         : row.modelData.available && mouse.containsMouse ? runixControlStyle.hover : "transparent"
                 }
-                Text {
-                    id: label
+                Loader {
+                    id: choiceIcon
                     x: 24
                     y: row.headerHeight + 8
-                    width: Math.max(0, parent.width - 40)
+                    width: 16
+                    height: 16
+                    active: !!row.modelData.icon
+                    sourceComponent: runixIconComponent
+                    onLoaded: {
+                        item.name = Qt.binding(() => row.modelData.icon)
+                        item.size = 16
+                        item.color = Qt.binding(() => row.modelData.available
+                            ? runixControlStyle.text : runixControlStyle.disabled)
+                    }
+                    Accessible.ignored: true
+                }
+                Text {
+                    id: label
+                    x: row.modelData.icon ? 48 : 24
+                    y: row.headerHeight + 8
+                    width: Math.max(0, parent.width - x - 16)
                     text: row.modelData.name + (row.modelData.code ? " (" + row.modelData.code + ")" : "")
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap

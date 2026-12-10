@@ -95,6 +95,15 @@ func installLaunch(
 				a.navigationReady = nil
 				ready()
 			}
+		case "runix-command":
+			catalog := registry.Catalog()
+			id := (launchable.Identity{ProviderID: "runix", ItemID: command.ID}).String()
+			_, target, ok := catalog.Lookup(id)
+			if !ok {
+				return false
+			}
+			a.controller.SetCatalog(catalog)
+			return a.controller.Submit(id, target.Generation, launchable.QueryContext{})
 		case "notifications-history", "notes-search", "notes-create", "notes-open-last", "note":
 			catalog := registry.Catalog()
 			identity := launchable.Identity{ProviderID: "runix", ItemID: command.Action}

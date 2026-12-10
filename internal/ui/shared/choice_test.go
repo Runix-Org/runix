@@ -46,10 +46,11 @@ ApplicationWindow {
     property int oldProjection: 0
     property real savedY: 0
     property var catalog: [
-        {id: "en", name: "English", code: "en", group: "Priority", available: true, reason: ""},
-        {id: "ru", name: "Russian", code: "ru", group: "Priority", available: true, reason: ""},
+        {id: "en", name: "English", code: "en", group: "Priority", available: true, reason: "", icon: "folder"},
+        {id: "ru", name: "Russian", code: "ru", group: "Priority", available: true, reason: "", icon: "globe"},
         {id: "blocked", name: "Unavailable provider with a long display name", code: "", group: "Providers",
-            available: false, reason: "This provider has not passed admission. Choose an available provider instead."}
+            available: false, reason: "This provider has not passed admission. Choose an available provider instead.",
+            icon: "file-text"}
     ]
     function publish(query) {
         picker.snapshot = {generation: String(picker.snapshot.generation || "1"), query: query,
@@ -89,8 +90,14 @@ ApplicationWindow {
         running: true
         repeat: true
         property int stage: 0
+        property int ticks: 0
         onTriggered: {
             const p = window.picker
+            if (++ticks > 30) {
+                window.check(false, "Choice timed out at stage " + stage
+                    + "; picker=" + !!p + "; editor=" + !!editor.item)
+                return
+            }
             if (!p || !editor.item) return
             if (stage === 0) {
                 editor.item.forceActiveFocus()
@@ -99,8 +106,16 @@ ApplicationWindow {
                 window.savedY = sourceScroll.contentY
                 p.open()
             } else if (stage === 1) {
+                const preview = p.inspect().visible_rows[0]
+                if (!window.check(preview && preview.icon === "folder",
+                        "Semantic row icon was not previewed")) return
                 if (!window.check(p.searchFieldItem.activeFocus && window.commits === 0,
                         "Opening stole editor focus without focusing search or committed a choice")) return
+                const modified = {key: Qt.Key_Return, modifiers: Qt.ControlModifier,
+                    isAutoRepeat: false, accepted: false}
+                p.handleKey(modified)
+                if (!window.check(modified.accepted && p.opened && window.commits === 0,
+                        "Modified Enter confirmed a covered choice")) return
                 p.move(1)
                 if (!window.check(p.selectedId === "ru" && window.commits === 0, "Navigation committed")) return
                 p.close()

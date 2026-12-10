@@ -31,6 +31,7 @@ type navigationAdapter struct {
 	lifecycle *launcher.Adapter
 	launches  *launchAdapter
 	shortcuts *shortcutFormAdapter
+	groupForm *groupFormAdapter
 	groups    *shortcuts.Provider
 	aliases   *aliasAdapter
 	decisions *confirmation.Service
@@ -115,6 +116,7 @@ func (n *navigationAdapter) command(destination string, intent launchable.Naviga
 		return
 	}
 	form := n.shortcuts.state.Snapshot()
+	groupForm := n.groupForm.state.Snapshot()
 	alias := n.aliases.editor
 	interaction := n.launches.interactionRevision
 	current := func() bool {
@@ -123,9 +125,12 @@ func (n *navigationAdapter) command(destination string, intent launchable.Naviga
 			return false
 		}
 		live := n.shortcuts.state.Snapshot()
+		liveGroup := n.groupForm.state.Snapshot()
 		a := n.aliases.editor
 		return live.Active == form.Active && live.Instance == form.Instance && live.Revision == form.Revision &&
 			!live.Busy && !live.Deletion.Active && !live.Deletion.Busy &&
+			liveGroup.Active == groupForm.Active && liveGroup.Instance == groupForm.Instance &&
+			liveGroup.Revision == groupForm.Revision && !liveGroup.Busy &&
 			a.active == alias.active && a.instance == alias.instance && a.revision == alias.revision &&
 			a.operation == 0 && !n.aliases.history.Aliases().Operation().Pending
 	}
@@ -156,6 +161,11 @@ func (n *navigationAdapter) command(destination string, intent launchable.Naviga
 						n.shortcuts.previewCancel()
 					}
 				}
+				if groupForm.Active {
+					n.groupForm.cancelLeave()
+					n.groupForm.state.Discard(groupForm.Instance, groupForm.Revision)
+					n.groupForm.publish()
+				}
 				if alias.active {
 					n.aliases.cancelExit()
 					n.aliases.editor = aliasEditor{instance: alias.instance, completed: alias.completed}
@@ -184,7 +194,8 @@ func (n *navigationAdapter) command(destination string, intent launchable.Naviga
 		})
 	}
 	start := func() {
-		if (!form.Active || !form.Dirty) && (!alias.active || !aliasDirty(alias.baseline, alias.text)) {
+		if (!form.Active || !form.Dirty) && (!groupForm.Active || !groupForm.Dirty) &&
+			(!alias.active || !aliasDirty(alias.baseline, alias.text)) {
 			open()
 			return
 		}
@@ -214,7 +225,8 @@ func (n *navigationAdapter) command(destination string, intent launchable.Naviga
 			})
 		}()
 	}
-	needsDecisionHost := form.Active && form.Dirty || alias.active && aliasDirty(alias.baseline, alias.text) ||
+	needsDecisionHost := form.Active && form.Dirty || groupForm.Active && groupForm.Dirty ||
+		alias.active && aliasDirty(alias.baseline, alias.text) ||
 		n.notes.CurrentID() != ""
 	if !n.launches.visible && needsDecisionHost {
 		instance := n.launches.screenInstance
@@ -254,6 +266,8 @@ func navigationScreen(destination, noteID string) (string, string) {
 	switch destination {
 	case "create-shortcut":
 		return "shortcut-form", ""
+	case "shortcuts-groups-manage":
+		return "shortcut-groups", ""
 	case "notifications-history", "translate":
 		return destination, ""
 	case "applications-search":
@@ -295,6 +309,8 @@ func (n *navigationAdapter) openChild(destination string) bool {
 	switch destination {
 	case "settings":
 		qmlMethod = "openSettingsFromCommand()"
+	case "shortcuts-groups-manage":
+		qmlMethod = "openShortcutGroupsFromCommand()"
 	case "create-shortcut":
 		qmlMethod = "openShortcutFormFromCommand()"
 	case "notifications-history":

@@ -26,6 +26,12 @@ var networkSettingsDocument []byte
 //go:embed ShortcutForm.qml
 var shortcutFormDocument []byte
 
+//go:embed ShortcutGroupForm.qml
+var shortcutGroupFormDocument []byte
+
+//go:embed ShortcutGroups.qml
+var shortcutGroupsDocument []byte
+
 //go:embed AliasForm.qml
 var aliasFormDocument []byte
 
@@ -82,7 +88,9 @@ func installProductComponents(engine *qml.QQmlApplicationEngine) error {
 			"runixCalculatorSettingsComponent", "CalculatorSettings.qml",
 			"calculator settings", calculatorSettingsDocument,
 		},
+		{"runixShortcutGroupsComponent", "ShortcutGroups.qml", "shortcut groups", shortcutGroupsDocument},
 		{"runixNetworkSettingsComponent", "NetworkSettings.qml", "general settings", networkSettingsDocument},
+		{"runixShortcutGroupFormComponent", "ShortcutGroupForm.qml", "shortcut group form", shortcutGroupFormDocument},
 		{"runixShortcutFormComponent", "ShortcutForm.qml", "shortcut form", shortcutFormDocument},
 		{"runixAliasFormComponent", "AliasForm.qml", "alias form", aliasFormDocument},
 		{

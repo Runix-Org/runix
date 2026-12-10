@@ -24,26 +24,28 @@ const (
 // Provider borrows the shared DATA owner and publishes only committed shortcuts.
 // Call mutations off the GUI thread. Publication callbacks must only enqueue updates.
 type Provider struct {
-	mu              sync.Mutex
-	dataErr         error
-	browsers        *desktop.Browsers
-	defaultBrowser  func() string
-	deleted         func(launchable.Identity)
-	store           *Store
-	data            *datadb.Store
-	publish         func(launchable.ProviderUpdate)
-	current         map[string]Shortcut
-	groups          []Group
-	groupGeneration uint64
-	groupKey        []Group
-	groupObservers  map[uint64]chan GroupCommands
-	nextObserver    uint64
-	generation      uint64
-	started, closed bool
-	ctx             context.Context
-	cancel          context.CancelFunc
-	workers         sync.WaitGroup
-	closeOnce       sync.Once
+	mu                sync.Mutex
+	dataErr           error
+	browsers          *desktop.Browsers
+	defaultBrowser    func() string
+	deleted           func(launchable.Identity)
+	store             *Store
+	data              *datadb.Store
+	publish           func(launchable.ProviderUpdate)
+	current           map[string]Shortcut
+	groups            []Group
+	groupGeneration   uint64
+	groupKey          []Group
+	snapshotObservers map[uint64]chan SnapshotUpdate
+	groupObservers    map[uint64]chan GroupCommands
+	snapshotErr       error
+	nextObserver      uint64
+	generation        uint64
+	started, closed   bool
+	ctx               context.Context
+	cancel            context.CancelFunc
+	workers           sync.WaitGroup
+	closeOnce         sync.Once
 }
 
 // NewProvider captures a committed-deletion callback. It must not block or call back into the provider.
@@ -54,7 +56,8 @@ func NewProvider(
 ) *Provider {
 	return &Provider{
 		data: data, dataErr: dataErr, browsers: browsers, defaultBrowser: defaultBrowser, deleted: deleted,
-		groupObservers: make(map[uint64]chan GroupCommands),
+		snapshotObservers: make(map[uint64]chan SnapshotUpdate),
+		groupObservers:    make(map[uint64]chan GroupCommands),
 	}
 }
 
@@ -93,16 +96,31 @@ func (p *Provider) loadInitial() {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || err != nil {
-		if !p.closed && p.ctx.Err() == nil {
+	if p.closed {
+		return
+	}
+	if err != nil {
+		if p.ctx.Err() == nil {
+			p.snapshotErr = err
+			p.publishSnapshotsLocked(SnapshotUpdate{Err: err})
 			p.publishLocked([]launchable.Diagnostic{{Code: "start", Message: err.Error()}})
 		}
 		return
 	}
 	p.store = store
+	p.snapshotErr = nil
 	p.replaceLocked(snapshot)
+	p.publishSnapshotsLocked(SnapshotUpdate{Snapshot: snapshot, Ready: true})
 	p.publishGroupCommandsLocked()
 	p.publishLocked(nil)
+}
+
+func (p *Provider) replaceLocked(snapshot Snapshot) {
+	p.groups = snapshot.Groups
+	p.current = make(map[string]Shortcut, len(snapshot.Shortcuts))
+	for _, item := range snapshot.Shortcuts {
+		p.current[item.ID] = item
+	}
 }
 
 // publishLocked serializes source replacement and delivery, including initial loading.
@@ -207,13 +225,14 @@ func (p *Provider) mutate(ctx context.Context, operation mutation, item Shortcut
 	if err != nil {
 		return Shortcut{}, err
 	}
+	p.replaceLocked(snapshot)
 	if operation == deleteMutation {
 		// Permanent shortcut deletion alone requests STATE preference cleanup.
 		if p.deleted != nil {
 			p.deleted(launchable.Identity{ProviderID: p.ID(), ItemID: item.ID})
 		}
 	}
-	p.replaceLocked(snapshot)
+	p.publishSnapshotsLocked(SnapshotUpdate{Snapshot: snapshot, Ready: true})
 	p.publishLocked(nil)
 	return result, nil
 }
@@ -231,11 +250,69 @@ func (p *Provider) Delete(ctx context.Context, id string, revision int64) error 
 	return err
 }
 
-func (p *Provider) replaceLocked(snapshot Snapshot) {
-	p.groups = snapshot.Groups
-	p.current = make(map[string]Shortcut, len(snapshot.Shortcuts))
-	for _, item := range snapshot.Shortcuts {
-		p.current[item.ID] = item
+func cloneSnapshot(snapshot Snapshot) Snapshot {
+	return Snapshot{Groups: slices.Clone(snapshot.Groups), Shortcuts: slices.Clone(snapshot.Shortcuts)}
+}
+
+// SubscribeSnapshots observes coherent committed group and shortcut state.
+// The first update reports loading, success, or initial-load failure.
+func (p *Provider) SubscribeSnapshots() (<-chan SnapshotUpdate, func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.nextObserver++
+	id := p.nextObserver
+	updates := make(chan SnapshotUpdate, 1)
+	p.snapshotObservers[id] = updates
+	p.publishSnapshotToObserverLocked(updates)
+	var once sync.Once
+	return updates, func() {
+		once.Do(func() {
+			p.mu.Lock()
+			delete(p.snapshotObservers, id)
+			close(updates)
+			p.mu.Unlock()
+		})
+	}
+}
+
+func (p *Provider) publishSnapshotToObserverLocked(observer chan SnapshotUpdate) {
+	observer <- p.currentSnapshotUpdateLocked()
+}
+
+func (p *Provider) currentSnapshotUpdateLocked() SnapshotUpdate {
+	if p.store == nil {
+		if p.snapshotErr != nil {
+			return SnapshotUpdate{Err: p.snapshotErr}
+		}
+		return SnapshotUpdate{}
+	}
+	return SnapshotUpdate{Snapshot: p.snapshotLocked(), Ready: true}
+}
+
+func (p *Provider) sendSnapshotUpdate(observer chan SnapshotUpdate, update SnapshotUpdate) {
+	update.Snapshot = cloneSnapshot(update.Snapshot)
+	select {
+	case observer <- update:
+	default:
+		select {
+		case <-observer:
+		default:
+		}
+		observer <- update
+	}
+}
+
+func (p *Provider) snapshotLocked() Snapshot {
+	snapshot := Snapshot{Groups: slices.Clone(p.groups), Shortcuts: make([]Shortcut, 0, len(p.current))}
+	for _, item := range p.current {
+		snapshot.Shortcuts = append(snapshot.Shortcuts, item)
+	}
+	return snapshot
+}
+
+func (p *Provider) publishSnapshotsLocked(update SnapshotUpdate) {
+	for _, observer := range p.snapshotObservers {
+		p.sendSnapshotUpdate(observer, update)
 	}
 }
 
@@ -329,6 +406,7 @@ func (p *Provider) mutateGroup(
 		return Group{}, err
 	}
 	p.replaceLocked(snapshot)
+	p.publishSnapshotsLocked(SnapshotUpdate{Snapshot: snapshot, Ready: true})
 	p.publishGroupCommandsLocked()
 	p.publishLocked(nil)
 	return result, nil

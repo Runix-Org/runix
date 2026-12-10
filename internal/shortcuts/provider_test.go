@@ -184,12 +184,27 @@ func (s *ProviderSuite) TestCaptureRejectsBusyStaleAndDeletedSources() {
 func (s *ProviderSuite) TestLoadFailurePublishesIsolatedDiagnostic() {
 	env := datadb.Environment{DataHome: "relative", Home: "relative"}
 	p, updates := s.start(env)
+	snapshotUpdates, unsubscribe := p.SubscribeSnapshots()
+	defer unsubscribe()
 	update := s.initial(updates)
 	s.Empty(update.Items())
 	diagnostics := update.Diagnostics()
 	s.Require().Len(diagnostics, 1)
 	s.Equal("shortcut", diagnostics[0].ProviderID)
 	s.Equal("start", diagnostics[0].Code)
+	var failure SnapshotUpdate
+	deadline := time.After(5 * time.Second)
+	for failure.Err == nil {
+		select {
+		case failure = <-snapshotUpdates:
+		case <-deadline:
+			s.FailNow("snapshot load failure was not published")
+		}
+	}
+	lateUpdates, unsubscribeLate := p.SubscribeSnapshots()
+	defer unsubscribeLate()
+	lateFailure := <-lateUpdates
+	s.Error(lateFailure.Err)
 	_, err := p.Create(context.Background(), Shortcut{
 		GroupID: GeneralGroupID, Name: "Unavailable", URL: "https://invalid.test/",
 	})
@@ -312,6 +327,42 @@ func (s *ProviderSuite) TestGroupCommandPublicationTracksEffectiveCommandsOnly()
 		if candidate.ID == group.ID {
 			found = true
 			s.Equal(group.Name, candidate.Name)
+		}
+	}
+	s.True(found)
+}
+
+func (s *ProviderSuite) TestSnapshotSubscriptionTracksCommittedMembership() {
+	provider, _ := s.start(datadb.Environment{DataHome: filepath.Join(s.T().TempDir(), "data")})
+	updates, unsubscribe := provider.SubscribeSnapshots()
+	defer unsubscribe()
+	var initial SnapshotUpdate
+	deadline := time.After(5 * time.Second)
+	for !initial.Ready {
+		select {
+		case initial = <-updates:
+		case <-deadline:
+			s.FailNow("initial snapshot did not load")
+		}
+	}
+	s.Require().Len(initial.Snapshot.Groups, 1)
+	created, err := provider.Create(context.Background(), Shortcut{
+		GroupID: GeneralGroupID, Name: "One", URL: "https://one.invalid/",
+	})
+	s.Require().NoError(err)
+	committed := <-updates
+	s.Require().True(committed.Ready)
+	s.Require().Len(committed.Snapshot.Shortcuts, 1)
+	s.Equal(created.ID, committed.Snapshot.Shortcuts[0].ID)
+	group, err := provider.CreateGroup(context.Background(), NewGroup("Reading"))
+	s.Require().NoError(err)
+	committed = <-updates
+	s.Require().True(committed.Ready)
+	s.Require().Len(committed.Snapshot.Groups, 2)
+	var found bool
+	for _, candidate := range committed.Snapshot.Groups {
+		if candidate.ID == group.ID {
+			found = true
 		}
 	}
 	s.True(found)

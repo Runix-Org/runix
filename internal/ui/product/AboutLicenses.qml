@@ -205,24 +205,12 @@ Item {
                 visible: root.selected !== null
                 Layout.fillWidth: true
                 spacing: runixControlStyle.spacing
-                RowLayout {
+                Label {
                     Layout.fillWidth: true
-                    Label {
-                        Layout.fillWidth: true
-                        text: root.selected ? root.selected.name : ""
-                        font.pixelSize: runixControlStyle.headingSize
-                        color: runixControlStyle.text
-                        wrapMode: Text.Wrap
-                    }
-                    Loader {
-                        sourceComponent: runixButtonComponent
-                        onLoaded: {
-                            item.objectName = "third-party-license-copy"
-                            item.text = "Copy"
-                            item.Accessible.name = "Copy license text"
-                            item.clicked.connect(root.copyDetail)
-                        }
-                    }
+                    text: root.selected ? root.selected.name : ""
+                    font.pixelSize: runixControlStyle.headingSize
+                    color: runixControlStyle.text
+                    wrapMode: Text.Wrap
                 }
                 Label {
                     Layout.fillWidth: true
@@ -238,26 +226,21 @@ Item {
                 }
                 Repeater {
                     model: root.selected ? root.selected.urls : []
-                    delegate: RowLayout {
+                    delegate: Loader {
                         required property string modelData
                         required property int index
-                        spacing: runixControlStyle.spacing
-                        Label {
-                            Layout.fillWidth: true
-                            text: modelData
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WrapAnywhere
-                            color: runixControlStyle.text
-                            Accessible.name: "Source URL " + modelData
-                        }
-                        Loader {
-                            objectName: "third-party-license-source-" + index
-                            sourceComponent: runixButtonComponent
-                            onLoaded: {
-                                item.text = "Open"
-                                item.Accessible.name = "Open source " + modelData
-                                item.clicked.connect(function() { root.openSource(root.selected.id, modelData) })
-                            }
+                        Layout.fillWidth: true
+                        sourceComponent: runixDetailLinkComponent
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                        onLoaded: {
+                            item.objectName = "third-party-license-source-" + index
+                            item.text = modelData
+                            item.url = modelData
+                            item.Accessible.name = "Open source " + modelData
+                            item.activeFocusChanged.connect(function() {
+                                if (item && item.activeFocus) root.reveal(item)
+                            })
+                            item.activationRequested.connect(function(url) { root.openSource(root.selected.id, url) })
                         }
                     }
                 }
@@ -281,10 +264,44 @@ Item {
                     radius: runixControlStyle.radius
                 }
                 ScrollBar.vertical: runixScrollBarComponent.createObject(null)
+                Loader {
+                    id: copyButton
+                    parent: detailScroller
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    anchors.topMargin: runixControlStyle.spacing / 2
+                    anchors.rightMargin: detailScroller.ScrollBar.vertical.width + runixControlStyle.spacing / 2
+                    z: 1
+                    sourceComponent: runixButtonComponent
+                    onLoaded: {
+                        item.objectName = "third-party-license-copy"
+                        item.iconOnly = true
+                        item.iconName = "copy"
+                        item.text = "Copy license text"
+                        item.Accessible.name = item.text
+                        item.focusPolicy = Qt.TabFocus
+                        item.showActiveFocus = true
+                        item.activeFocusChanged.connect(function() {
+                            if (item && item.activeFocus) root.reveal(item)
+                        })
+                        item.clicked.connect(root.copyDetail)
+                    }
+                }
+                Loader {
+                    visible: false
+                    sourceComponent: runixToolTipComponent
+                    onLoaded: {
+                        item.parent = copyButton.item
+                        item.text = "Copy license text"
+                        item.visible = Qt.binding(() => !!copyButton.item
+                            && (copyButton.item.hovered || copyButton.item.activeFocus))
+                    }
+                }
                 TextArea.flickable: TextArea {
                     id: detailText
                     objectName: "third-party-license-text"
                     rightPadding: leftPadding + detailScroller.ScrollBar.vertical.width
+                        + copyButton.width + runixControlStyle.spacing
                     readOnly: true
                     selectByMouse: true
                     selectByKeyboard: true

@@ -468,6 +468,15 @@ func Run(args []string, options Options) error {
 	life.adapters.add(shortcutForm.stop)
 	shortcutForm.confirmationChanged = confirmationUI.refresh
 	shortcutForm.editingPaused = aliases.editingPaused
+	groupForm := installGroupForm(engine, shortcutProvider, confirmationService)
+	navigation.groupForm = groupForm
+	life.adapters.add(groupForm.stop)
+	groupForm.confirmation = confirmationService
+	groupForm.confirmationChanged = confirmationUI.refresh
+	groupForm.editingPaused = aliases.editingPaused
+	groupManagement := installGroupManagement(engine, shortcutProvider)
+	life.adapters.add(groupManagement.stop)
+	groupForm.management = groupManagement
 	maintenanceHost.pending = func() bool {
 		return life.stopped || browserPreferences.saving ||
 			history.Aliases().Operation().Pending || history.Favorites().Operation().Pending

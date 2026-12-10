@@ -1510,10 +1510,7 @@ ApplicationWindow {
             sourceComponent: runixActionFooterComponent
             onLoaded: {
                 item.contextLabel = Qt.binding(function() { return settings.screenTitle })
-                item.contextIcon = Qt.binding(function() {
-                    return settings.page === "about" || settings.currentScreen.type.indexOf("third-party-") === 0
-                        ? "runix-icon:info" : settingsScreenIcon
-                })
+                item.contextIcon = settingsScreenIcon
                 item.screenIdentity = Qt.binding(function() { return settings.currentScreen.id })
                 item.backAvailable = true
                 item.cancelExit = Qt.binding(function() {

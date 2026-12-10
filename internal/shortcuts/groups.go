@@ -72,6 +72,14 @@ type Snapshot struct {
 	Shortcuts []Shortcut
 }
 
+// SnapshotUpdate reports the provider's committed snapshot availability and state.
+// Err is set only when the initial DATA snapshot could not be loaded.
+type SnapshotUpdate struct {
+	Snapshot Snapshot
+	Ready    bool
+	Err      error
+}
+
 // GroupCapture binds deletion approval to exact membership and captured revisions.
 // A nil Members slice is not an approved empty group; use CaptureGroup.
 type GroupCapture struct {
@@ -101,12 +109,53 @@ func (s Snapshot) CaptureGroup(id string) (GroupCapture, error) {
 	return GroupCapture{}, ErrConflict
 }
 
+type groupValidation uint8
+
+const (
+	groupInvalidName groupValidation = 1 << iota
+	groupInvalidIcon
+	groupInvalidSystem
+)
+
+// ValidateGroup returns field-local errors without changing the supplied group.
+// Name uniqueness is checked atomically when the repository commits the group.
+func ValidateGroup(group Group) map[string]string {
+	fields := groupValidationFields(group)
+	if fields == 0 {
+		return nil
+	}
+	result := make(map[string]string, 2)
+	if fields&groupInvalidName != 0 {
+		result["name"] = "Enter a valid single-line name."
+	}
+	if fields&groupInvalidSystem != 0 {
+		result["name"] = "The General group name cannot change."
+	}
+	if fields&groupInvalidIcon != 0 {
+		result["icon"] = "Choose an available icon."
+	}
+	return result
+}
+
+func groupValidationFields(group Group) groupValidation {
+	name := strings.TrimSpace(group.Name)
+	var fields groupValidation
+	if name == "" || !utf8.ValidString(name) || hasLineOrControl(name) {
+		fields |= groupInvalidName
+	}
+	if !validGroupIcon(group.Icon) {
+		fields |= groupInvalidIcon
+	}
+	if (group.System && (group.ID != GeneralGroupID || name != "General")) ||
+		(!group.System && group.ID == GeneralGroupID) {
+		fields |= groupInvalidSystem
+	}
+	return fields
+}
+
 func validateGroup(group Group) (Group, string, error) {
 	group.Name = strings.TrimSpace(group.Name)
-	if group.Name == "" || !utf8.ValidString(group.Name) || hasLineOrControl(group.Name) ||
-		!validGroupIcon(group.Icon) ||
-		(group.System && (group.ID != GeneralGroupID || group.Name != "General")) ||
-		(!group.System && group.ID == GeneralGroupID) {
+	if groupValidationFields(group) != 0 {
 		return Group{}, "", ErrValidation
 	}
 	return group, norm.NFC.String(cases.Fold().String(norm.NFC.String(group.Name))), nil

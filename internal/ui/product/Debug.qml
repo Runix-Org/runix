@@ -513,6 +513,55 @@ Item {
         target: debug.find("application-preview-panel", window.contentItem)
         function onLoaded() { Qt.callLater(debug.registerApplicationPreviewControls) }
     }
+    function registerShortcutGroupsControls() {
+        delete semanticDebug.controls["groups-query"]
+        delete semanticDebug.controls["groups-list"]
+        const panel = control("shortcut-groups-panel")
+        if (!panel) return
+        if (control("groups-query"))
+            register("groups-query", "textbox", "Search shortcut groups", ["focus", "replace", "select"])
+        if (control("groups-list")) {
+            const list = register("groups-list", "list", "Shortcut groups", ["focus", "select"])
+            list.inspect = function() { return panel.inspect().list }
+            list.select = function(text) {
+                if (!/^[0-9]+$/.test(text)) return false
+                const index = Number(text)
+                const rows = panel.visibleRows || []
+                if (index < 0 || index >= rows.length) return false
+                panel.select(rows[index].id, index)
+                return true
+            }
+        }
+    }
+    Connections {
+        target: debug.window
+        function onCurrentScreenChanged() { Qt.callLater(debug.registerShortcutGroupsControls) }
+    }
+    Connections {
+        target: debug.find("shortcut-groups-panel", window.contentItem)
+        function onLoaded() { Qt.callLater(debug.registerShortcutGroupsControls) }
+        function onItemChanged() { Qt.callLater(debug.registerShortcutGroupsControls) }
+    }
+    function registerShortcutGroupFormControls() {
+        for (const id of ["group-form-name", "group-form-icon", "group-form-root", "group-form-search"])
+            delete semanticDebug.controls[id]
+        const panel = control("shortcut-group-form-panel")
+        if (!panel || !panel.info.active) return
+        if (control("group-form-name"))
+            register("group-form-name", "textbox", "Name", ["focus", "replace", "select"])
+        if (control("group-form-icon")) register("group-form-icon", "button", "Choose group icon", ["focus"])
+        if (control("group-form-root")) register("group-form-root", "checkbox", "Show in Root Search", ["focus"])
+        if (control("group-form-search")) register("group-form-search", "checkbox", "Include in Search Shortcuts", ["focus"])
+    }
+    Connections {
+        target: debug.window
+        function onCurrentScreenChanged() { Qt.callLater(debug.registerShortcutGroupFormControls) }
+    }
+    Connections {
+        target: debug.find("shortcut-group-form-panel", window.contentItem)
+        function onLoaded() { Qt.callLater(debug.registerShortcutGroupFormControls) }
+        function onItemChanged() { Qt.callLater(debug.registerShortcutGroupFormControls) }
+    }
     Component.onCompleted: {
         semanticDebug.window = window
         semanticDebug.windowID = "runix"
@@ -551,6 +600,8 @@ Item {
                         : window.historyOpen ? "notifications-history"
                         : window.currentScreen.type === "applications-search" ? "applications-search"
                         : window.currentScreen.type === "commands-search" ? "commands-search"
+						: window.currentScreen.type === "shortcut-groups" ? "shortcut-groups"
+						: window.currentScreen.type === "shortcut-group-form" ? "shortcut-group-form"
                         : window.currentScreen.type === "shortcuts-search" ? "shortcuts-search" : "search",
                     ready: window.shortcutStartupResolved,
                     navigation: {current_id: window.currentScreen.id, current_type: window.currentScreen.type,
@@ -595,6 +646,10 @@ Item {
                     } : null,
                     alias_form: window.aliasFormInfo,
                     shortcut_form: window.shortcutFormInfo,
+					shortcut_groups: control("shortcut-groups-panel")
+						? control("shortcut-groups-panel").inspect() : null,
+					shortcut_group_form: control("shortcut-group-form-panel")
+						? control("shortcut-group-form-panel").inspect() : window.shortcutGroupFormInfo,
                     shortcut_settings: window.shortcutInfo,
                     hotkey_recorder: {recording: !!window.shortcutInfo.recording,
                         label: window.shortcutInfo.recorder_label || "",

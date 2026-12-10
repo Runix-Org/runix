@@ -554,6 +554,10 @@ const thirdPartyLicenseDriver = `
         }
         onTriggered: {
             if (++ticks > 500) { fail("timed out"); return }
+            if (settings && settings.visible && settings.actionFooter
+                    && settings.actionFooter.contextIcon !== settingsScreenIcon) {
+                fail("Settings icon changed while browsing About or licenses"); return
+            }
             switch (stage) {
             case 0:
                 if (!window.shortcutStartupResolved || window.searchInfo.loading || !window.visible) return

@@ -107,6 +107,7 @@ func (s *ProviderSuite) TestAliasesRankingAndValidatedNavigation() {
 		{"notes-open-last", "последняя заметка"},
 		{"applications-search", "apps"},
 		{"commands-search", "commands"},
+		{"shortcuts-groups-manage", "Manage Shortcut Groups"},
 	} {
 		results := catalog.Search(context.Background(), command.query, personalization)
 		s.Require().NotEmpty(results, command.id)
