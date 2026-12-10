@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/launchable"
 	"runix/internal/search"
 )
 
@@ -149,6 +150,12 @@ func (s *ActivationSuite) TestCommittedTextStartsFreshSelectionButSameTextDoesNo
 		s.False(a.changeQuery(text))
 		s.Equal(revision+1, a.value.QueryRevision)
 	}
+}
+
+func (s *ActivationSuite) TestCollectionScopeParsesShortcutGroups() {
+	s.Equal(launchable.ScopeAll, collectionScope("all"))
+	s.Equal(launchable.ShortcutGroupScope("work"), collectionScope("shortcuts-group:work"))
+	s.Equal(launchable.ScopeAll, collectionScope("shortcuts-group:"))
 }
 
 func (s *ActivationSuite) TestObsoleteCompletionCannotReplaceCurrentProjection() {

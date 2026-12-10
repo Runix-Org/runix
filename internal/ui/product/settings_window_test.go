@@ -46,6 +46,10 @@ func (s *settingsWindowSuite) TestStorageRouteLoadsRealSnapshotAndControls() {
 	s.runSettingsWindow(storageSettingsDriver)
 }
 
+func (s *settingsWindowSuite) TestCategoryInitialViewportAndRestoration() {
+	s.runSettingsWindow(settingsViewportDriver)
+}
+
 func (s *settingsWindowSuite) runSettingsWindow(driver string) string {
 	if runQtTestSubprocess(s.T()) {
 		return ""
@@ -628,13 +632,14 @@ const storageSettingsDriver = `
         running: true
         repeat: true
         property int ticks: 0
+        property int stage: 0
         property var settings: null
         function fail(message) {
             console.error("Storage settings regression: " + message)
             Qt.exit(80)
         }
         onTriggered: {
-            if (++ticks > 500) { fail("timed out"); return }
+            if (++ticks > 500) { fail("timed out at stage " + stage); return }
             if (!settings) {
                 if (!window.shortcutStartupResolved || window.searchInfo.loading || !window.visible) return
                 if (!window.requestSettingsRoute("storage")) { fail("Storage route was rejected"); return }
@@ -642,16 +647,157 @@ const storageSettingsDriver = `
                 return
             }
             if (!settings.visible || settings.page !== "storage") return
-            if (!settings.storageInfo || !settings.storageInfo.statsReady) return
-            if (!settings.storageInfo.stats || settings.storageInfo.stats.MainBytes <= 0) {
-                fail("DATA snapshot did not report the physical main file")
+            if (stage === 0) {
+                if (!settings.storageInfo || !settings.storageInfo.statsReady) return
+                if (!settings.storageInfo.stats || settings.storageInfo.stats.MainBytes <= 0) {
+                    fail("DATA snapshot did not report the physical main file"); return
+                }
+                for (const id of ["settings-storage-automatic", "settings-storage-optimize"])
+                    if (!settings.find(id, settings.contentItem)) { fail("missing Storage control " + id); return }
+                const actions = settings.currentPanel.contextActions.map(value => value.id)
+                if (JSON.stringify(actions) !== JSON.stringify([
+                        "optimize", "details", "refresh", "collect", "compact", "diagnostics"])) {
+                    fail("Storage Actions order changed: " + JSON.stringify(actions)); return
+                }
+                if (settings.dataEditingPaused) { fail("edit admission remained paused"); return }
+                if (!settings.requestNavigation({action: "route", route: {page: "storage", object: "details"}})) {
+                    fail("Storage details route was rejected"); return
+                }
+                stage = 1
                 return
             }
-            for (const id of ["settings-storage-automatic", "settings-storage-refresh",
-                              "settings-storage-collect", "settings-storage-compact"])
-                if (!settings.find(id, settings.contentItem)) { fail("missing Storage control " + id); return }
-            if (settings.dataEditingPaused) { fail("edit admission remained paused without an operation"); return }
-            Qt.exit(0)
+            if (stage === 1 && settings.currentScreen.type === "storage-details") {
+                if (!settings.find("settings-storage-panel", settings.contentItem)) {
+                    fail("Storage details did not load"); return
+                }
+                if (!settings.requestNavigation({action: "pop", instance: settings.currentScreen.id})) {
+                    fail("Storage details Back was rejected"); return
+                }
+                stage = 2
+                return
+            }
+            if (stage === 2 && settings.currentScreen.type === "settings") {
+                if (!settings.storageInfo.statsReady) { fail("Storage caller snapshot was not retained"); return }
+                if (!settings.requestNavigation({action: "route", route: {page: "storage", object: "diagnostics"}})) {
+                    fail("Storage diagnostics route was rejected"); return
+                }
+                stage = 3
+                return
+            }
+            if (stage === 3 && settings.currentScreen.type === "storage-diagnostics") {
+                if (!settings.find("settings-storage-copy-diagnostics", settings.contentItem)) {
+                    fail("Storage diagnostics copy control is missing"); return
+                }
+                if (!settings.requestNavigation({action: "pop", instance: settings.currentScreen.id})) {
+                    fail("Storage diagnostics Back was rejected"); return
+                }
+				stage = 4
+				return
+			}
+			if (stage === 4 && settings.currentScreen.type === "settings") {
+				if (!settings.storageInfo.statsReady) { fail("diagnostics Back did not restore Storage"); return }
+				Qt.exit(0)
+			}
+        }
+    }
+}`
+
+const settingsViewportDriver = `
+    Timer {
+        interval: 20
+        running: true
+        repeat: true
+        property int stage: 0
+        property int ticks: 0
+        property int settled: 0
+        property int pageIndex: 0
+        property var settings: null
+        property var pages: ["general", "appearance", "calculator", "translator", "notes", "storage", "about"]
+        property real savedScroll: 0
+        function fail(message) {
+            console.error("Settings viewport stage " + stage + ": " + message)
+            Qt.exit(90 + stage)
+        }
+        function route(page, anchor) {
+            settled = 0
+            if (!settings.requestNavigation({action: "route", route: {page: page, anchor: anchor || ""}}))
+                fail("route rejected: " + page)
+        }
+        onTriggered: {
+            if (++ticks > 500) { fail("timed out"); return }
+            if (!settings) {
+                if (!window.shortcutStartupResolved || window.searchInfo.loading || !window.visible) return
+                if (!window.requestSettingsRoute("general")) { fail("initial route rejected"); return }
+                settings = window.settingsWindow
+                settings.width = 720
+                settings.height = 480
+                return
+            }
+            if (!settings.visible || !settings.currentPanel) return
+            const view = settings.currentPanel.contentItem
+            switch (stage) {
+            case 0:
+                if (settings.page !== pages[pageIndex]) return
+                if (settings.page === "storage"
+                        && (!settings.storageInfo.statsReady || settings.storageInfo.busy)) return
+                if (++settled < 8) return
+                if (view.contentY !== 0) { fail(pages[pageIndex] + " skipped leading content"); return }
+                if (++pageIndex < pages.length) { route(pages[pageIndex]); return }
+                route("storage")
+                stage++
+                break
+            case 1: {
+                if (settings.page !== "storage" || settings.storageInfo.busy || ++settled < 8) return
+                const automatic = settings.find("settings-storage-automatic", settings.contentItem)
+                const optimize = settings.find("settings-storage-optimize", settings.contentItem)
+                if (!automatic || !optimize) { fail("three Storage rows are incomplete"); return }
+                automatic.forceActiveFocus(Qt.OtherFocusReason)
+                savedScroll = view.contentY
+                route("about")
+                stage++
+                break
+            }
+            case 2:
+                if (settings.page !== "about" || ++settled < 8) return
+                route("storage")
+                stage++
+                break
+            case 3: {
+                if (settings.page !== "storage" || ++settled < 8) return
+                if (Math.abs(view.contentY - savedScroll) > 1) {
+                    fail("restored viewport " + view.contentY + " instead of " + savedScroll
+                        + "; saved " + JSON.stringify(settings.navigation.current.view)
+                        + "; focus " + settings.pageFocusID + "; reflow blocked "
+                        + settings.restoredFocusOutsideViewport); return
+                }
+                const automatic = settings.find("settings-storage-automatic", settings.contentItem)
+                if (!automatic.activeFocus) { fail("saved control focus was lost"); return }
+                settings.find("settings-storage-optimize", settings.contentItem).forceActiveFocus(Qt.TabFocusReason)
+                settled = 0
+                stage++
+                break
+            }
+            case 4: {
+                if (++settled < 8) return
+                const optimize = settings.find("settings-storage-optimize", settings.contentItem)
+                const position = optimize.mapToItem(view, 0, 0)
+                if (position.y < 0 || position.y + optimize.height > view.height) {
+                    fail("Optimize control was not visible"); return
+                }
+                route("storage", "storage-optimize")
+                stage++
+                break
+            }
+            case 5: {
+                if (++settled < 8) return
+                const optimize = settings.find("settings-storage-optimize", settings.contentItem)
+                const point = optimize.mapToItem(view, 0, 0)
+                if (!optimize.activeFocus || point.y < 0 || point.y + optimize.height > view.height) {
+                    fail("explicit Optimize anchor did not reveal and focus its control"); return
+                }
+                Qt.exit(0)
+            }
+            }
         }
     }
 }`

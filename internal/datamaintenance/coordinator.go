@@ -62,7 +62,58 @@ type Coordinator struct {
 	optimized bool
 	status    Status
 	now       func() time.Time
+	subs      map[chan struct{}]struct{}
 }
+
+// OptimizeHooks provide UI decisions without coupling this package to Qt.
+type OptimizeHooks struct {
+	ConfirmCleanup func(*datadb.CompactionPlan, error) (bool, error)
+	ConfirmCompact func(datadb.CompactionPlan) (bool, error)
+	Progress       func(string)
+}
+
+// OptimizeResult preserves cleanup and physical-size observations if compaction fails.
+type OptimizeResult struct {
+	Collection       media.CollectionResult
+	Before           datadb.Snapshot
+	After            datadb.Snapshot
+	Compaction       *datadb.CompactionResult
+	CompactSkipped   string
+	CleanupCompleted bool
+	Cancelled        bool
+}
+
+// Subscribe returns bounded coalescing coordinator change notifications.
+func (c *Coordinator) Subscribe() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	c.mu.Lock()
+	if c.subs == nil {
+		c.subs = make(map[chan struct{}]struct{})
+	}
+	c.subs[ch] = struct{}{}
+	c.mu.Unlock()
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			c.mu.Lock()
+			delete(c.subs, ch)
+			close(ch)
+			c.mu.Unlock()
+		})
+	}
+}
+
+func (c *Coordinator) changedLocked() {
+	for ch := range c.subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// FilePath returns the actual DATA database path owned by this coordinator.
+func (c *Coordinator) FilePath() string { return c.data.FilePath() }
 
 func Open(ctx context.Context, data *datadb.Store, resources *media.Store, hooks Hooks) (*Coordinator, error) {
 	if data == nil || resources == nil || hooks.Ready == nil || hooks.Quiesce == nil {
@@ -155,6 +206,7 @@ func (c *Coordinator) begin(operation string) (func(), error) {
 	c.status.Operation = operation
 	c.status.Deferred = false
 	c.status.Error = ""
+	c.changedLocked()
 	c.mu.Unlock()
 	return release, nil
 }
@@ -169,10 +221,11 @@ func (c *Coordinator) finish(err error, deferred bool) {
 	} else if !deferred {
 		c.status.LastSuccess = c.now()
 	}
+	c.changedLocked()
 }
 
-// Collect removes a single bounded batch of unused Media, never trash. Bytes are
-// logical encoded bytes actually deleted, not a physical file-size reduction.
+// Collect removes one bounded batch of unused Media, never trash. Bytes are logical
+// encoded bytes actually deleted, not a physical file-size reduction.
 func (c *Coordinator) Collect(ctx context.Context) (result media.CollectionResult, err error) {
 	release, err := c.begin("collect")
 	if err != nil {
@@ -200,8 +253,234 @@ func (c *Coordinator) Compact(ctx context.Context) (result datadb.CompactionResu
 		return result, err
 	}
 	defer resume()
+	c.phase("Compacting database…")
 	// Store.Compact acquires ordinary admission only after every flush has won.
 	return c.data.Compact(ctx)
+}
+
+const (
+	optimizeThresholdBytes         = 1 << 20
+	optimizeAbsoluteThresholdBytes = 16 << 20
+)
+
+func shouldOfferCompact(snapshot datadb.Snapshot) bool {
+	maxInt64 := int64(^uint64(0) >> 1)
+	if snapshot.PageSize <= 0 || snapshot.PageCount < 0 || snapshot.FreePages < 0 ||
+		snapshot.FreePages > maxInt64/snapshot.PageSize {
+		return false
+	}
+	if snapshot.PageCount > 0 && (snapshot.PageCount > maxInt64/snapshot.PageSize ||
+		snapshot.FreePages > snapshot.PageCount) {
+		return false
+	}
+	reusable := snapshot.ReusableBytes()
+	if reusable < 0 {
+		return false
+	}
+	if reusable >= optimizeAbsoluteThresholdBytes {
+		return true
+	}
+	if snapshot.PageCount == 0 {
+		return false
+	}
+	logical := snapshot.PageCount * snapshot.PageSize
+	minimumRatio := logical / 10
+	if logical%10 != 0 {
+		minimumRatio++
+	}
+	return reusable >= optimizeThresholdBytes && reusable >= minimumRatio
+}
+
+const insufficientSpace = "Not enough free disk space to compact the database."
+
+func planUnavailableReason(plan datadb.CompactionPlan) string {
+	if plan.RequiredBytes <= 0 {
+		return "Compaction space requirements are not available."
+	}
+	if plan.DBFreeBytes < plan.RequiredBytes || plan.TempFreeBytes < plan.RequiredBytes {
+		return insufficientSpace
+	}
+	return "Compaction is not currently useful."
+}
+
+func compactPlanSafe(plan datadb.CompactionPlan) bool {
+	return plan.RequiredBytes > 0 && plan.DBFreeBytes >= plan.RequiredBytes &&
+		plan.TempFreeBytes >= plan.RequiredBytes
+}
+
+func plansNoRiskier(before, after datadb.CompactionPlan) bool {
+	return after.RequiredBytes <= before.RequiredBytes
+}
+
+func (c *Coordinator) phase(operation string) {
+	c.mu.Lock()
+	c.status.Operation = operation
+	c.changedLocked()
+	c.mu.Unlock()
+}
+
+// Optimize performs one bounded cleanup and optionally a freshly preflighted compaction.
+func (c *Coordinator) Optimize(ctx context.Context, hooks OptimizeHooks) (result OptimizeResult, returnErr error) {
+	release, err := c.begin("optimize")
+	if err != nil {
+		return result, err
+	}
+	defer release()
+	defer func() { c.finish(returnErr, result.Cancelled && !result.CleanupCompleted) }()
+	progress := func(text string) {
+		if hooks.Progress != nil {
+			hooks.Progress(text)
+		}
+	}
+	progress("Checking storage…")
+	var cleanupAttempted bool
+	defer func() {
+		if !cleanupAttempted {
+			return
+		}
+		result.After = datadb.Snapshot{}
+		after, snapshotErr := c.data.Snapshot(context.WithoutCancel(ctx))
+		if snapshotErr != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("read storage after Optimize: %w", snapshotErr))
+			return
+		}
+		result.After = after
+	}()
+	var snapshotErr error
+	result.Before, snapshotErr = c.data.Snapshot(ctx)
+	initialPlan, preflightErr := c.data.Preflight(ctx)
+	if snapshotErr != nil {
+		result.Before = datadb.Snapshot{}
+		preflightErr = snapshotErr
+	}
+	var initialPlanPtr *datadb.CompactionPlan
+	var initialUnavailable error
+	if preflightErr != nil {
+		initialUnavailable = preflightErr
+	} else if shouldOfferCompact(initialPlan.Snapshot) {
+		if compactPlanSafe(initialPlan) {
+			initialPlanPtr = &initialPlan
+		} else {
+			initialUnavailable = errors.New(planUnavailableReason(initialPlan))
+		}
+	}
+	if hooks.ConfirmCleanup == nil {
+		return result, errors.New("cleanup confirmation is required")
+	}
+	c.phase("confirm cleanup")
+	approved, err := hooks.ConfirmCleanup(initialPlanPtr, initialUnavailable)
+	if err != nil {
+		return result, err
+	}
+	if !approved {
+		result.Cancelled = true
+		result.CompactSkipped = "cleanup was not confirmed"
+		return result, nil
+	}
+	progress("Removing unused images…")
+	c.phase("collect")
+	cleanupAttempted = true
+	result.Collection, err = c.media.Collect(ctx, c.now().UTC().UnixMilli(), false)
+	if err != nil {
+		return result, err
+	}
+	result.CleanupCompleted = true
+	progress("Preparing the database…")
+	c.phase("preflight")
+	freshPlan, err := c.data.Preflight(ctx)
+	if err != nil {
+		result.CompactSkipped = err.Error()
+		return result, nil
+	}
+	if !shouldOfferCompact(freshPlan.Snapshot) {
+		return result, nil
+	}
+	if !compactPlanSafe(freshPlan) {
+		result.CompactSkipped = planUnavailableReason(freshPlan)
+		return result, nil
+	}
+	var confirmedPlan datadb.CompactionPlan
+	if initialPlanPtr != nil {
+		confirmedPlan = *initialPlanPtr
+	}
+	if initialPlanPtr == nil || !plansNoRiskier(confirmedPlan, freshPlan) {
+		if hooks.ConfirmCompact == nil {
+			result.CompactSkipped = "compaction confirmation is required"
+			return result, nil
+		}
+		c.phase("confirm compaction")
+		approved, err = hooks.ConfirmCompact(freshPlan)
+		if err != nil {
+			return result, err
+		}
+		if !approved {
+			result.Cancelled = true
+			result.CompactSkipped = "compaction was not confirmed"
+			return result, nil
+		}
+		confirmedPlan = freshPlan
+	}
+	resumeBackground := c.data.SuspendBackground()
+	defer resumeBackground()
+	resume, err := c.hooks.Quiesce(ctx)
+	if err != nil {
+		result.CompactSkipped = err.Error()
+		return result, err
+	}
+	defer func() {
+		if resume != nil {
+			resume()
+		}
+	}()
+	var finalPlan datadb.CompactionPlan
+	for {
+		finalPlan, err = c.data.Preflight(ctx)
+		if err != nil {
+			result.CompactSkipped = err.Error()
+			return result, nil
+		}
+		if !shouldOfferCompact(finalPlan.Snapshot) {
+			return result, nil
+		}
+		if !compactPlanSafe(finalPlan) {
+			result.CompactSkipped = planUnavailableReason(finalPlan)
+			return result, nil
+		}
+		if plansNoRiskier(confirmedPlan, finalPlan) {
+			break
+		}
+		if hooks.ConfirmCompact == nil {
+			result.CompactSkipped = "compaction confirmation is required"
+			return result, nil
+		}
+		resume()
+		resume = nil
+		c.phase("confirm compaction")
+		approved, err = hooks.ConfirmCompact(finalPlan)
+		if err != nil {
+			return result, err
+		}
+		if !approved {
+			result.Cancelled = true
+			result.CompactSkipped = "compaction was not confirmed"
+			return result, nil
+		}
+		confirmedPlan = finalPlan
+		resume, err = c.hooks.Quiesce(ctx)
+		if err != nil {
+			result.CompactSkipped = err.Error()
+			return result, err
+		}
+	}
+	progress("Compacting database…")
+	c.phase("Compacting database…")
+	compacted, err := c.data.Compact(ctx)
+	if err != nil {
+		result.CompactSkipped = err.Error()
+		return result, err
+	}
+	result.Compaction = &compacted
+	return result, nil
 }
 
 func (c *Coordinator) idle(now time.Time, interval bool) bool {

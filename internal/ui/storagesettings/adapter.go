@@ -16,6 +16,7 @@ import (
 	"runix/internal/confirmation"
 	"runix/internal/datadb"
 	"runix/internal/datamaintenance"
+	"runix/internal/notifications"
 )
 
 const (
@@ -32,12 +33,18 @@ type state struct {
 	Feedback          string                 `json:"feedback"`
 	FeedbackOperation string                 `json:"feedbackOperation"`
 	Operation         string                 `json:"operation"`
+	StatusText        string                 `json:"statusText"`
 	Stats             datadb.Snapshot        `json:"stats"`
 	StatsReady        bool                   `json:"statsReady"`
-	Plan              datadb.CompactionPlan  `json:"plan"`
-	PlanReady         bool                   `json:"planReady"`
+	StatsStale        bool                   `json:"statsStale"`
 	Status            datamaintenance.Status `json:"status"`
+	Path              string                 `json:"path"`
+	Diagnostics       string                 `json:"diagnostics"`
+	SnapshotTime      string                 `json:"snapshotTime"`
+	LastSuccess       string                 `json:"lastSuccess"`
+	Maintenance       string                 `json:"maintenance"`
 }
+
 type command struct {
 	Action  string `json:"action"`
 	Enabled bool   `json:"enabled"`
@@ -47,6 +54,7 @@ type command struct {
 type Adapter struct {
 	coordinator   *datamaintenance.Coordinator
 	confirmations *confirmation.Service
+	publisher     notifications.Publisher
 	initialErr    error
 	model         *qt.QAbstractListModel
 	value         state
@@ -76,7 +84,11 @@ func Install(engine *qml.QQmlApplicationEngine, coordinator *datamaintenance.Coo
 	runtime.SetFinalizer(a.model, nil)
 	a.value = state{
 		Automatic: coordinator != nil && coordinator.Automatic(), Ready: initialErr == nil,
-		Error: errorText(initialErr), ErrorOperation: "storage", Status: datamaintenance.Status{},
+		Error: errorText(initialErr), ErrorOperation: "storage", Path: "Not available",
+	}
+	if coordinator != nil {
+		a.value.Path = privatePath(coordinator.FilePath())
+		a.watch()
 	}
 	a.model.OnRowCount(func(parent *qt.QModelIndex) int {
 		if parent != nil && parent.IsValid() {
@@ -114,14 +126,35 @@ func Install(engine *qml.QQmlApplicationEngine, coordinator *datamaintenance.Coo
 	return a, nil
 }
 
+// SetNotifications connects operation feedback to the product's shared notification lifetime.
+func (a *Adapter) SetNotifications(publisher notifications.Publisher) { a.publisher = publisher }
+
 func errorText(err error) string {
 	if err == nil {
 		return ""
 	}
-	return err.Error()
+	if errors.Is(err, datadb.ErrMaintenanceBusy) {
+		return "Storage maintenance is already running."
+	}
+	return privateText(err.Error())
 }
 
 func (a *Adapter) publish() {
+	if !a.value.Busy {
+		a.value.StatusText = ""
+	} else if a.value.StatusText == "" {
+		a.value.StatusText = operationText(a.value.Operation)
+	}
+	a.value.Maintenance = maintenanceText(a.value.Status)
+	if a.coordinator == nil {
+		a.value.Maintenance = "Not available"
+	}
+	a.value.SnapshotTime = storageTime(a.value.Stats.At)
+	a.value.LastSuccess = storageTime(a.value.Status.LastSuccess)
+	if a.value.Status.LastSuccess.IsZero() {
+		a.value.LastSuccess = "No successful maintenance this session"
+	}
+	a.value.Diagnostics = diagnostics(a.value)
 	encoded, err := json.Marshal(a.value)
 	if err != nil {
 		return
@@ -137,6 +170,11 @@ func (a *Adapter) publish() {
 }
 
 func (a *Adapter) dispatch(request command) {
+	if request.Action == "copy-diagnostics" {
+		qt.QGuiApplication_Clipboard().SetText(a.value.Diagnostics)
+		a.notify("Diagnostics copied", "", nil, notifications.Ephemeral, notifications.Success)
+		return
+	}
 	if a.coordinator == nil || a.initialErr != nil {
 		a.setError(a.initialErr)
 		return
@@ -145,23 +183,30 @@ func (a *Adapter) dispatch(request command) {
 	case "refresh":
 		a.refresh()
 	case "automatic":
-		a.setAutomatic(request.Enabled)
+		a.start("automatic", func(ctx context.Context) (string, error) {
+			return "", a.coordinator.SetAutomatic(ctx, request.Enabled)
+		})
 	case "collect":
 		a.start("collect", func(ctx context.Context) (string, error) {
 			result, err := a.coordinator.Collect(ctx)
 			if err != nil {
 				return "", err
 			}
-			return fmt.Sprintf("Removed %s of unused media. Trash and Undo-held images were kept.",
-				formatBytes(result.Bytes)), nil
+			if result.Bytes == 0 {
+				return "No unused images to remove.", nil
+			}
+			return fmt.Sprintf("Removed %s of unused images.", formatBytes(result.Bytes)), nil
 		})
 	case "compact":
 		a.confirmCompact()
+	case "optimize":
+		a.optimize()
 	}
 }
 
 func (a *Adapter) setError(err error) {
 	a.value.Error, a.value.ErrorOperation, a.value.Feedback = errorText(err), "storage", ""
+	a.notify("Could not read storage", "", err, notifications.Persistent, notifications.Error)
 	a.publish()
 }
 
@@ -173,99 +218,6 @@ func (a *Adapter) refresh() {
 	a.start("refresh", func(context.Context) (string, error) { return "", nil })
 }
 
-func (a *Adapter) setAutomatic(enabled bool) {
-	a.start("automatic", func(ctx context.Context) (string, error) {
-		err := a.coordinator.SetAutomatic(ctx, enabled)
-		mainthread.Start(func() {
-			if a.stopped.Load() {
-				return
-			}
-			a.value.Automatic = a.coordinator.Automatic()
-			a.value.Error = errorText(err)
-			a.value.Status = a.coordinator.Status()
-			a.publish()
-		})
-		return "", err
-	})
-}
-
-func (a *Adapter) confirmCompact() {
-	if a.confirmations == nil || !a.busy.CompareAndSwap(false, true) {
-		return
-	}
-	a.value.Busy, a.value.Operation, a.value.Error = true, "Checking free space", ""
-	a.publish()
-	a.workers.Add(1)
-	go func() {
-		defer a.workers.Done()
-		plan, err := a.coordinator.Preflight(a.ctx)
-		if err != nil {
-			a.finish("compact", "", err, nil)
-			return
-		}
-		mainthread.Start(func() {
-			if !a.stopped.Load() {
-				a.value.Plan, a.value.PlanReady = plan, true
-				a.publish()
-			}
-		})
-		message := "Compaction may need substantial temporary free space. " +
-			"DATA will be unavailable to editors while it runs, and interruption can leave the operation unfinished. " +
-			"This is not a secure erase. If needed, an existing database changes to incremental mode " +
-			"during this same compaction. Estimated free space needed: " + formatBytes(plan.RequiredBytes) +
-			". DATA filesystem free: " + formatBytes(plan.DBFreeBytes) +
-			". Temporary filesystem free: " + formatBytes(plan.TempFreeBytes) + "."
-		ctx, cancel := context.WithCancel(a.ctx)
-		ticket, submitErr := a.confirmations.Submit(ctx, confirmation.Request{
-			Kind: confirmation.Warning, Title: "Compact the DATA database?", Message: message,
-			ConfirmLabel: "Compact database", CancelLabel: "Cancel", Source: "settings:storage",
-			InitialAction: confirmation.CancelAction,
-		})
-		if submitErr != nil {
-			cancel()
-			a.finish("compact", "", submitErr, nil)
-			return
-		}
-		select {
-		case outcome := <-ticket.Result:
-			if outcome != confirmation.Confirmed {
-				cancel()
-				a.finish("compact", "", nil, nil)
-				return
-			}
-		case <-ctx.Done():
-			cancel()
-			return
-		}
-		cancel()
-		mainthread.Start(func() {
-			if !a.stopped.Load() {
-				a.value.Operation = "Compacting database"
-				a.publish()
-			}
-		})
-		result, err := a.coordinator.Compact(a.ctx)
-		feedback := ""
-		if err == nil {
-			if result.NoGain {
-				feedback = fmt.Sprintf("Compaction completed with no measured size reduction (%s before, %s after).",
-					formatBytes(result.Before.PhysicalBytes()), formatBytes(result.After.PhysicalBytes()))
-			} else {
-				feedback = fmt.Sprintf("Compaction reduced DATA main plus WAL from %s to %s (%s saved).",
-					formatBytes(result.Before.PhysicalBytes()), formatBytes(result.After.PhysicalBytes()),
-					formatBytes(result.SavedBytes))
-			}
-		}
-		var report *datamaintenance.Report
-		if value, snapErr := a.coordinator.Snapshot(a.ctx); snapErr == nil {
-			report = &value
-		} else if err == nil {
-			err = snapErr
-		}
-		a.finish("compact", feedback, err, report)
-	}()
-}
-
 func (a *Adapter) finish(name, message string, err error, report *datamaintenance.Report) {
 	mainthread.Start(func() {
 		if a.stopped.Load() {
@@ -274,13 +226,19 @@ func (a *Adapter) finish(name, message string, err error, report *datamaintenanc
 		a.busy.Store(false)
 		a.value.Busy, a.value.Operation = false, ""
 		a.value.Error, a.value.ErrorOperation = errorText(err), name
-		a.value.Feedback, a.value.FeedbackOperation = message, name
-		a.value.Status = a.coordinator.Status()
-		if report != nil {
-			a.value.Stats, a.value.StatsReady = report.Database, true
+		if name != "refresh" && name != "automatic" {
+			a.value.Feedback, a.value.FeedbackOperation = message, name
 		}
-		if name == "compact" {
-			a.value.PlanReady = false
+		a.value.Status, a.value.Automatic = a.coordinator.Status(), a.coordinator.Automatic()
+		if report != nil {
+			a.value.Stats, a.value.StatsReady, a.value.StatsStale = report.Database, true, false
+		} else {
+			a.value.StatsStale = a.value.StatsReady
+		}
+		if err != nil {
+			a.notify(failureTitle(name), message, err, notifications.Persistent, notifications.Error)
+		} else if message != "" {
+			a.notify(message, "", nil, notifications.Persistent, notifications.Success)
 		}
 		a.publish()
 	})
@@ -290,28 +248,83 @@ type operation func(context.Context) (string, error)
 
 func (a *Adapter) start(name string, work operation) {
 	if !a.busy.CompareAndSwap(false, true) {
+		if name != "refresh" {
+			a.notify("Storage maintenance is already running.", "", nil, notifications.Ephemeral, notifications.Info)
+		}
 		return
 	}
 	a.value.Busy, a.value.Operation, a.value.Error = true, name, ""
+	a.value.StatusText = ""
 	a.publish()
-	a.run(name, work)
-}
-
-func (a *Adapter) run(name string, work operation) {
 	a.workers.Add(1)
 	go func() {
 		defer a.workers.Done()
 		message, err := work(a.ctx)
 		var report *datamaintenance.Report
-		if name == "collect" || name == "refresh" || name == "compact" {
-			if value, snapErr := a.coordinator.Snapshot(a.ctx); snapErr == nil {
-				report = &value
-			} else if err == nil {
-				err = snapErr
-			}
+		if value, snapErr := a.coordinator.Snapshot(a.ctx); snapErr == nil {
+			report = &value
+		} else {
+			err = errors.Join(err, snapErr)
 		}
 		a.finish(name, message, err, report)
 	}()
+}
+
+func (a *Adapter) progress(text string) {
+	mainthread.Start(func() {
+		if !a.stopped.Load() {
+			a.value.StatusText = text
+			a.publish()
+		}
+	})
+}
+
+func (a *Adapter) watch() {
+	changes, unsubscribe := a.coordinator.Subscribe()
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		defer unsubscribe()
+		for {
+			select {
+			case <-a.ctx.Done():
+				return
+			case _, ok := <-changes:
+				if !ok {
+					return
+				}
+				mainthread.Start(func() {
+					if a.stopped.Load() {
+						return
+					}
+					status := a.coordinator.Status()
+					if a.value.Busy && status.Pending && status.Operation == "Compacting database…" {
+						a.value.StatusText = status.Operation
+					}
+					a.value.Status = status
+					a.publish()
+					if !status.Pending && !a.value.Busy {
+						a.refresh()
+					}
+				})
+			}
+		}
+	}()
+}
+
+func (a *Adapter) notify(title, message string, err error, persistence notifications.Persistence,
+	severity notifications.Severity,
+) {
+	if a.publisher == nil || a.stopped.Load() {
+		return
+	}
+	if err != nil {
+		severity = notifications.Error
+		message = messageWithReason(message, errorText(err))
+	}
+	a.publisher.Create(notifications.Message{
+		Source: "storage", Title: title, Message: message, Severity: severity, Persistence: persistence,
+	})
 }
 
 func (a *Adapter) Stop() {
@@ -327,19 +340,4 @@ func (a *Adapter) Delete() {
 		a.model.Delete()
 		a.model = nil
 	}
-}
-
-func formatBytes(value int64) string {
-	if value < 1024 {
-		return fmt.Sprintf("%d B", value)
-	}
-	units := []string{"KiB", "MiB", "GiB", "TiB"}
-	amount := float64(value)
-	for _, unit := range units {
-		amount /= 1024
-		if amount < 1024 {
-			return fmt.Sprintf("%.1f %s", amount, unit)
-		}
-	}
-	return fmt.Sprintf("%.1f PiB", amount)
 }

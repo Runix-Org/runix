@@ -7,6 +7,7 @@ import (
 
 	"runix/internal/launchable"
 	"runix/internal/search"
+	"runix/internal/shortcuts"
 
 	"github.com/stretchr/testify/suite"
 )
@@ -128,4 +129,62 @@ func (s *ProviderSuite) TestAliasesRankingAndValidatedNavigation() {
 	provider.Close()
 	_, err = provider.Execute(context.Background(), "settings", 1)
 	s.Error(err)
+}
+
+type groupCommandSource struct {
+	updates chan shortcuts.GroupCommands
+}
+
+func (s *groupCommandSource) SubscribeGroupCommands() (<-chan shortcuts.GroupCommands, func()) {
+	return s.updates, func() {}
+}
+
+func (s *ProviderSuite) TestLiveGroupCommandsAndRetirement() {
+	source := &groupCommandSource{updates: make(chan shortcuts.GroupCommands, 4)}
+	provider := NewProvider(source)
+	updates := make(chan launchable.ProviderUpdate, 4)
+	s.Require().NoError(provider.Start(context.Background(), func(update launchable.ProviderUpdate) {
+		updates <- update
+	}))
+	defer provider.Close()
+	static := <-updates
+	s.Require().NotNil(static.Snapshot)
+	s.Equal(uint64(1), static.Snapshot.Generation())
+	source.updates <- shortcuts.GroupCommands{Generation: 1, Groups: []shortcuts.Group{{
+		ID: shortcuts.GeneralGroupID, Name: "General", Icon: "folder", System: true,
+	}}}
+	generalUpdate := <-updates
+	groupID := shortcuts.GroupCommandID(shortcuts.GeneralGroupID)
+	var item launchable.Item
+	for _, candidate := range generalUpdate.Snapshot.Items() {
+		if candidate.ID == groupID {
+			item = candidate
+		}
+	}
+	s.Equal("General Shortcuts", item.Title)
+	s.Equal("Open", item.PrimaryAction)
+	s.Equal("runix-shortcut-group-folder", item.IconName)
+	result, err := provider.Execute(context.Background(), groupID, generalUpdate.Snapshot.Generation())
+	s.Require().NoError(err)
+	s.Equal(groupID, result.Navigation)
+	source.updates <- shortcuts.GroupCommands{Generation: 2, Groups: []shortcuts.Group{{
+		ID: shortcuts.GeneralGroupID, Name: "Home", Icon: "link", System: true,
+	}}}
+	rename := <-updates
+	var renamedItem launchable.Item
+	for _, candidate := range rename.Snapshot.Items() {
+		if candidate.ID == groupID {
+			renamedItem = candidate
+		}
+	}
+	s.Equal(groupID, renamedItem.ID)
+	s.Equal("Home Shortcuts", renamedItem.Title)
+	s.Equal("runix-shortcut-group-link", renamedItem.IconName)
+	source.updates <- shortcuts.GroupCommands{Generation: 3}
+	retired := <-updates
+	_, err = provider.Execute(context.Background(), groupID, rename.Snapshot.Generation())
+	s.Error(err, "renamed command generation must be stale")
+	for _, candidate := range retired.Snapshot.Items() {
+		s.NotEqual(groupID, candidate.ID)
+	}
 }

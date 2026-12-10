@@ -33,9 +33,11 @@ ApplicationWindow {
 	    : currentScreen.type === "network-profile" ? "Proxy profile"
 	    : currentScreen.type === "translator-languages" ? "Default languages"
 	    : currentScreen.type === "calculator-sources" ? "Exchange rate sources"
-	    : currentScreen.type === "calculator-diagnostics" ? "Calculator diagnostics"
-	    : currentScreen.type === "third-party-licenses" ? "Third-party licenses"
-	    : currentScreen.type === "third-party-license" ? "Third-party license" : "Settings"
+        : currentScreen.type === "storage-details" ? "Storage details"
+        : currentScreen.type === "storage-diagnostics" ? "Storage diagnostics"
+        : currentScreen.type === "calculator-diagnostics" ? "Calculator diagnostics"
+        : currentScreen.type === "third-party-licenses" ? "Third-party licenses"
+        : currentScreen.type === "third-party-license" ? "Third-party license" : "Settings"
     property bool applyingNavigation: false
     function captureScreenState() {
         if (actionPanel.item && actionPanel.item.opened) actionPanel.item.close()
@@ -116,7 +118,7 @@ ApplicationWindow {
     readonly property Item transientFallbackFocus: actionFocusControl
     onNativePopupActiveChanged: if (!nativePopupActive) Qt.callLater(owner.restoreConfirmationFocus)
 	readonly property bool dataEditingPaused: !!owner.dataEditingPaused
-	readonly property var storageInfo: currentPanel && currentPanel.info ? currentPanel.info : ({})
+    readonly property var storageInfo: page === "storage" && storageSettings.item ? storageSettings.item.info : ({})
     readonly property bool dataEditorsBusy: !!focusedEditState && !!focusedEditState.pending
 	    || !!generalPage.secretInfo.secret_busy
 	    || page !== "storage" && !!currentPanel && (!!currentPanel.dirty
@@ -135,7 +137,7 @@ ApplicationWindow {
         + ":" + JSON.stringify([owner.shortcutInfo.busy, owner.shortcutInfo.recording, owner.shortcutInfo.candidate])
     readonly property string actionInteraction: owner.notificationFocused && owner.feedbackHost === settings
         ? owner.actionInteraction : currentScreen.type.indexOf("third-party-") === 0 ? "list"
-        : currentScreen.type.indexOf("calculator-") === 0 ? "detail"
+        : currentScreen.type.indexOf("calculator-") === 0 || currentScreen.type.indexOf("storage-") === 0 ? "detail"
         : currentScreen.type === "settings" ? "settings" : "form"
 	readonly property var baseContextActions: {
 	    if (searching || owner.dataEditingPaused && page !== "storage") return []
@@ -168,10 +170,12 @@ ApplicationWindow {
     property var pendingNavigation: null
     property int leaveToken: 0
     property bool restoringView: false
+    property bool restoredFocusOutsideViewport: false
     property string highlightedAnchor: ""
     property var highlightedControl: null
     property string pageFocusID: ""
     onActiveFocusItemChanged: {
+        restoredFocusOutsideViewport = false
         if (activeFocusItem && activeFocusItem.editLifecycle) trackedEditState = activeFocusItem.editLifecycle
         let belongs = false
         for (let ancestor = activeFocusItem; ancestor; ancestor = ancestor.parent)
@@ -182,7 +186,8 @@ ApplicationWindow {
         }
     }
     function revealFocusedRow() {
-        if (!visible || searching || !currentPanel || !currentPanel.reveal) return
+        if (!visible || searching || restoringView || restoredFocusOutsideViewport
+                || !currentPanel || !currentPanel.reveal || activeFocusItem === currentPanel) return
         for (let ancestor = activeFocusItem; ancestor; ancestor = ancestor.parent) {
             if (ancestor === currentPanel) {
                 currentPanel.reveal(activeFocusItem)
@@ -319,7 +324,7 @@ ApplicationWindow {
         if (!visible || !inputAllowed || owner.onboarding) return false
         if (command.instance !== undefined && command.instance !== currentScreen.id) return false
         if (!["route", "close", "pop"].includes(command.action)) return false
-        if (currentPanel && currentPanel.info && currentPanel.info.busy) return false
+        if (page !== "storage" && currentPanel && currentPanel.info && currentPanel.info.busy) return false
         if (command.action === "route") {
             const route = routeBridge.itemAt(0).resolveRoute(command.route)
             if (!route) return false
@@ -452,6 +457,17 @@ ApplicationWindow {
             applyingNavigation = false
             return accepted
         }
+        if (command.route.page === "storage" && ["details", "diagnostics"].includes(command.route.object)) {
+            const type = "storage-" + command.route.object
+            if (currentScreen.type !== type && !pushScreen(type)) {
+                applyingNavigation = false
+                return false
+            }
+            const accepted = routeBridge.itemAt(0).send(command)
+            if (accepted) { clearSearch(false); Qt.callLater(restoreView) }
+            applyingNavigation = false
+            return accepted
+        }
         const licenseRoute = command.route.page === "about" &&
             (command.route.object === "licenses" || (command.route.object || "").indexOf("licenses/") === 0)
         if (licenseRoute) {
@@ -507,19 +523,33 @@ ApplicationWindow {
         owner.requestVisibility("focus-settings")
         Qt.callLater(restoreView)
     }
-    function restoreView() {
+    Timer {
+        id: viewRestoreTimer
+        interval: 16
+        onTriggered: settings.restoreView(true)
+    }
+    function restoreView(layoutReady) {
         if (!visible || searching || !navigation.current || owner.confirmationActive) return
         const entry = navigation.current
+        if (!layoutReady && entry.view.scroll > 0
+                || currentPanel && currentPanel.info && currentPanel.info.busy) {
+            viewRestoreTimer.restart()
+            return
+        }
         pageFocusID = entry.view.focusId || ""
         const view = currentPanel && currentPanel.contentItem
         restoringView = true
-        if (view && view.contentY !== undefined)
-            view.contentY = Math.max(0, Math.min(entry.view.scroll || 0, Math.max(0, view.contentHeight - view.height)))
         const target = find(entry.view.focusId || "", contentItem)
         const focus = target && target.visible && target.enabled ? target : actionFocusControl
         if (focus) {
-            focus.forceActiveFocus(Qt.TabFocusReason)
-            if (currentPanel && currentPanel.reveal) currentPanel.reveal(focus)
+            focus.forceActiveFocus(Qt.OtherFocusReason)
+        }
+        if (view && view.contentY !== undefined)
+            view.contentY = Math.max(0, Math.min(entry.view.scroll || 0, Math.max(0, view.contentHeight - view.height)))
+        restoredFocusOutsideViewport = false
+        if (focus && view && view.contentY !== undefined && focus !== currentPanel) {
+            const point = focus.mapToItem(view, 0, 0)
+            restoredFocusOutsideViewport = point.y < 0 || point.y + focus.height > view.height
         }
         restoringView = false
         revealRoute()
@@ -540,8 +570,8 @@ ApplicationWindow {
             "rate-updates": "settings-calculator-interval", "appearance-mode": "settings-appearance-mode",
             "calculator-runtime": "settings-calculator-probe", "refresh-rates": "settings-calculator-refresh",
             "notes-retention": "settings-notes-retention",
-            "storage-automatic": "settings-storage-automatic", "storage-unused-media": "settings-storage-collect",
-            "storage-compact": "settings-storage-compact",
+            "storage-automatic": "settings-storage-automatic", "storage-optimize": "settings-storage-optimize",
+            "storage-information": "settings-storage-details",
             "light-theme": "settings-light-theme", "dark-theme": "settings-dark-theme",
             "improve-contrast": "settings-improve-contrast", "theme-problems": "settings-theme-problems",
             "background-mode": "settings-background-mode", "background-transparency": "settings-background-transparency",
@@ -1344,12 +1374,23 @@ ApplicationWindow {
                     sourceComponent: settings.page === "notes" ? runixNotesSettingsComponent : null
                     onLoaded: Qt.callLater(settings.restoreView)
                 }
-	                Loader {
-	                    id: storageSettings
-	                    objectName: "settings-storage-panel"
-	                    sourceComponent: settings.page === "storage" ? runixStorageSettingsComponent : null
-	                    onLoaded: Qt.callLater(settings.restoreView)
-	                }
+                Loader {
+                    id: storageSettings
+                    objectName: "settings-storage-panel"
+                    sourceComponent: settings.page !== "storage" ? null
+                        : settings.currentScreen.type === "storage-details" || settings.currentScreen.type === "storage-diagnostics"
+                            ? runixStorageInformationComponent : runixStorageSettingsComponent
+                    onLoaded: {
+                        if (settings.currentScreen.type === "storage-details" || settings.currentScreen.type === "storage-diagnostics") {
+                            item.mode = Qt.binding(() => settings.currentScreen.type === "storage-diagnostics" ? "diagnostics" : "details")
+                            item.request.connect(action => item.send(action))
+                            item.send("refresh")
+                        } else {
+                            item.navigate.connect(object => settings.requestNavigation({action: "route", route: {page: "storage", object: object}}))
+                        }
+                        Qt.callLater(settings.restoreView)
+                    }
+                }
                 Loader {
                     id: aboutSettings
                     objectName: "settings-about-panel"

@@ -49,11 +49,11 @@ func (s *NavigationSuite) TestSearchCoversLazyPagesOperationsAndBilingualSynonym
 		Search("background opacity")[0].Route)
 	s.Equal(Route{Page: Notes, Anchor: "notes-retention"}, Search("keep deleted notes")[0].Route)
 	s.Equal(Route{Page: Notes, Anchor: "notes-retention"}, Search("корзина")[0].Route)
-	s.Equal(Route{Page: Storage, Anchor: "storage-maintenance"}, Search("database wal media")[0].Route)
-	s.Equal(Route{Page: Storage, Anchor: "storage-maintenance"}, Search("хранилище изображения")[0].Route)
+	s.Equal(Route{Page: Storage, Anchor: "storage-information"}, Search("database wal media")[0].Route)
+	s.Equal(Route{Page: Storage, Anchor: "storage-information"}, Search("хранилище изображения")[0].Route)
 	s.Equal(Route{Page: Storage, Anchor: "storage-automatic"}, Search("automatic maintenance")[0].Route)
-	s.Equal(Route{Page: Storage, Anchor: "storage-unused-media"}, Search("clean unused media")[0].Route)
-	s.Equal(Route{Page: Storage, Anchor: "storage-compact"}, Search("compact database")[0].Route)
+	s.Equal(Route{Page: Storage, Anchor: "storage-optimize"}, Search("clean unused media")[0].Route)
+	s.Equal(Route{Page: Storage, Anchor: "storage-optimize"}, Search("compact database")[0].Route)
 	s.Empty(Search(""))
 	s.Empty(Search("credential-password"))
 	s.Empty(Search("secret-endpoint-value"))
@@ -179,6 +179,27 @@ func (s *NavigationSuite) TestCalculatorInformationRoutesAndCallerView() {
 	_, err = Resolve(Route{Page: Calculator, Object: "not-a-source"})
 	s.ErrorIs(err, ErrUnknownTarget)
 	_, err = state.Navigate(Route{Page: Calculator, Anchor: "refresh-rates"})
+	s.Require().NoError(err)
+	s.Equal(caller, state.Current().View)
+}
+
+func (s *NavigationSuite) TestStorageInformationRoutesRestoreCallerView() {
+	state, err := NewState(Route{Page: Storage, Anchor: "storage-information"})
+	s.Require().NoError(err)
+	caller := View{Scroll: 36, FocusID: "settings-storage-details"}
+	state.SaveView(caller)
+	for _, object := range []string{"details", "diagnostics"} {
+		route := Route{Page: Storage, Object: object}
+		resolved, resolveErr := Resolve(route)
+		s.Require().NoError(resolveErr)
+		s.Equal(route, resolved)
+		_, navigateErr := state.Navigate(route)
+		s.Require().NoError(navigateErr)
+		s.Equal(View{}, state.Current().View)
+	}
+	_, err = Resolve(Route{Page: Storage, Object: "unknown"})
+	s.ErrorIs(err, ErrUnknownTarget)
+	_, err = state.Navigate(Route{Page: Storage, Anchor: "storage-information"})
 	s.Require().NoError(err)
 	s.Equal(caller, state.Current().View)
 }

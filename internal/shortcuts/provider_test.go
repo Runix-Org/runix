@@ -12,7 +12,6 @@ import (
 	"runix/internal/datadb"
 	"runix/internal/desktop"
 	"runix/internal/launchable"
-	"runix/internal/runixcommands"
 	"runix/internal/search"
 )
 
@@ -197,34 +196,6 @@ func (s *ProviderSuite) TestLoadFailurePublishesIsolatedDiagnostic() {
 	s.Error(err)
 }
 
-func (s *ProviderSuite) TestLoadFailureDoesNotDisableOtherProviders() {
-	data, dataErr := datadb.Open(context.Background(), datadb.Environment{DataHome: "relative", Home: "relative"})
-	shortcuts := NewProvider(data, dataErr, nil, nil, nil)
-	registry, err := launchable.NewRegistry(runixcommands.NewProvider(), shortcuts)
-	s.Require().NoError(err)
-	updates := make(chan launchable.Update, 8)
-	s.Require().NoError(registry.Start(context.Background(), func(update launchable.Update) { updates <- update }))
-	defer registry.Close()
-	deadline := time.After(5 * time.Second)
-	for {
-		select {
-		case update := <-updates:
-			if update.Catalog == nil || !update.Catalog.Unavailable() {
-				continue
-			}
-			results := update.Catalog.Search(context.Background(), "Settings", search.Personalization{})
-			s.Require().Len(results, 1)
-			s.Equal("runix", results[0].ProviderID)
-			diagnostics := update.Catalog.Diagnostics()
-			s.Require().Len(diagnostics, 1)
-			s.Equal("shortcut", diagnostics[0].ProviderID)
-			return
-		case <-deadline:
-			s.T().Fatal("failed shortcuts did not leave the command provider searchable")
-		}
-	}
-}
-
 func (s *ProviderSuite) TestExecuteUsesCurrentDefaultAndPrivateMode() {
 	directory := s.T().TempDir()
 	applications := filepath.Join(directory, "applications")
@@ -296,4 +267,73 @@ func (s *ProviderSuite) waitReport(path string) []string {
 	}
 	s.T().Fatal("browser helper did not write its report")
 	return nil
+}
+
+func (s *ProviderSuite) TestGroupCommandPublicationTracksEffectiveCommandsOnly() {
+	provider, _ := s.start(datadb.Environment{DataHome: filepath.Join(s.T().TempDir(), "data")})
+	updates, unsubscribe := provider.SubscribeGroupCommands()
+	defer unsubscribe()
+	var initial GroupCommands
+	select {
+	case initial = <-updates:
+	case <-time.After(5 * time.Second):
+		s.FailNow("initial group commands did not load")
+	}
+	s.Require().Len(initial.Groups, 1)
+	s.Equal(GeneralGroupID, initial.Groups[0].ID)
+	_, err := provider.Create(context.Background(), Shortcut{
+		GroupID: GeneralGroupID, Name: "One", URL: "https://one.invalid/",
+	})
+	s.Require().NoError(err)
+	select {
+	case update := <-updates:
+		s.Fail("shortcut-only mutation changed group commands", update)
+	default:
+	}
+	group, err := provider.CreateGroup(context.Background(), NewGroup("Reading"))
+	s.Require().NoError(err)
+	created := <-updates
+	s.Equal(initial.Generation+1, created.Generation)
+	group.ShowInRoot = !group.ShowInRoot
+	group, err = provider.UpdateGroup(context.Background(), group)
+	s.Require().NoError(err)
+	select {
+	case update := <-updates:
+		s.Fail("visibility-only mutation changed group commands", update)
+	default:
+	}
+	group.Name = "Research"
+	group, err = provider.UpdateGroup(context.Background(), group)
+	s.Require().NoError(err)
+	renamed := <-updates
+	s.Equal(created.Generation+1, renamed.Generation)
+	var found bool
+	for _, candidate := range renamed.Groups {
+		if candidate.ID == group.ID {
+			found = true
+			s.Equal(group.Name, candidate.Name)
+		}
+	}
+	s.True(found)
+}
+
+func (s *ProviderSuite) TestShortcutItemsCarryCommittedGroupVisibility() {
+	provider, updates := s.start(datadb.Environment{DataHome: filepath.Join(s.T().TempDir(), "data")})
+	s.initial(updates)
+	group := NewGroup("Hidden from search")
+	group.ShowInRoot = true
+	group.IncludeInSearch = false
+	group, err := provider.CreateGroup(context.Background(), group)
+	s.Require().NoError(err)
+	s.initial(updates)
+	created, err := provider.Create(context.Background(), Shortcut{
+		GroupID: group.ID, Name: "Saved", URL: "https://saved.invalid/",
+	})
+	s.Require().NoError(err)
+	snapshot := s.initial(updates)
+	s.Require().Len(snapshot.Items(), 1)
+	item := snapshot.Items()[0]
+	s.Equal(created.GroupID, item.GroupID)
+	s.False(item.HideInRoot)
+	s.True(item.HideInSearch)
 }

@@ -124,10 +124,14 @@ ApplicationWindow {
     property var screenStack: [{id: 1, type: "search", state: null}]
     property int nextScreenInstance: 2
     readonly property var currentScreen: screenStack.length
-        ? {id: screenStack[screenStack.length - 1].id, type: screenStack[screenStack.length - 1].type}
+        ? {id: screenStack[screenStack.length - 1].id, type: screenStack[screenStack.length - 1].type,
+            domainInstance: screenStack[screenStack.length - 1].domainInstance || ""}
         : {id: 0, type: "search"}
     readonly property bool notesOpen: currentScreen.type === "notes-list" || currentScreen.type === "notes-editor"
         || currentScreen.type === "notes-trash"
+    readonly property string shortcutGroupID: currentScreen.type === "shortcuts-search"
+        ? String(currentScreen.domainInstance || "") : ""
+    property var shortcutGroupInfo: ({id: "", title: "", icon: ""})
     readonly property var notesInfo: notesPanel.item ? notesPanel.item.info : ({id: "", busy: false})
     readonly property string notesIcon: notesScreenIcon
     readonly property string screenTitle: currentScreen.type === "translate-comparison" ? "Compare Translations"
@@ -140,7 +144,8 @@ ApplicationWindow {
         : currentScreen.type === "hotkey-recovery" ? "Review shortcuts"
         : currentScreen.type === "applications-search" ? "Search Applications"
         : currentScreen.type === "commands-search" ? "Search Commands"
-        : currentScreen.type === "shortcuts-search" ? "Search Shortcuts"
+        : currentScreen.type === "shortcuts-search" ? shortcutGroupID ? shortcutGroupInfo.title || "Shortcuts"
+            : "Search Shortcuts"
         : currentScreen.type === "shortcut-form" ? shortcutFormLabel
         : currentScreen.type === "alias-editor" ? aliasFormLabel : onboarding ? "Shortcut setup" : "Search"
     readonly property string screenIcon: translateOpen ? translateScreenIcon : historyOpen ? historyScreenIcon
@@ -148,7 +153,7 @@ ApplicationWindow {
         : notesOpen ? notesScreenIcon : currentScreen.type === "hotkey-recovery" ? "keyboard"
         : currentScreen.type === "applications-search" ? applicationsScreenIcon
         : currentScreen.type === "commands-search" ? commandsScreenIcon
-        : currentScreen.type === "shortcuts-search" ? shortcutFormIcon
+        : currentScreen.type === "shortcuts-search" ? shortcutGroupID ? shortcutGroupInfo.icon : shortcutFormIcon
         : shortcutFormOpen ? shortcutFormIcon : aliasFormOpen ? aliasFormInfo.icon : searchScreenIcon
     readonly property bool historyOpen: currentScreen.type === "notifications-history"
     property int historyRequestEpoch: -1
@@ -165,7 +170,8 @@ ApplicationWindow {
             : type === "search" ? "all" : ""
     }
     function activateSearchSession(screen) {
-        const scope = screen ? searchScope(screen.type) : ""
+        const scope = screen ? screen.type === "shortcuts-search" && screen.domainInstance
+            ? "shortcuts-group:" + screen.domainInstance : searchScope(screen.type) : ""
         if (!scope || !searchContext) return false
         selectedTarget = {kind: "launchable"}
         searchContext.stateModel.command = JSON.stringify({op: "session", id: String(screen.id), scope: scope})
@@ -190,6 +196,8 @@ ApplicationWindow {
         if (type === "notes-editor")
             return String(current.domainInstance || notesInfo.id || "") !== String(domainInstance || "")
                 && current.destination !== destination
+        if (type === "shortcuts-search")
+            return String(current.domainInstance || "") !== String(domainInstance || "")
         return false
     }
     function beginRootReplacement() {
@@ -234,7 +242,7 @@ ApplicationWindow {
         pendingScreenRestore = null
         actionEpoch++
     }
-    function screenEntryAllowed(type, allowHidden) {
+    function screenEntryAllowed(type, allowHidden, domainInstance) {
         if (dataEditingPaused && (type === "shortcut-form" || type === "alias-editor"
                 || type.indexOf("notes-") === 0)) return false
         return (window.visible || allowHidden === true) && !onboarding && !confirmationActive && !nativePopupActive
@@ -243,7 +251,8 @@ ApplicationWindow {
             && !(currentScreen.type === "shortcut-form" && shortcutFormInfo.busy)
             && !(currentScreen.type === "alias-editor" && aliasFormInfo.busy)
             && !(currentScreen.type === "notes-editor" && notesInfo.busy)
-            && !screenStack.some(entry => entry.type === type)
+            && !screenStack.some(entry => entry.type === type && (type !== "shortcuts-search"
+                || String(entry.domainInstance || "") === String(domainInstance || "")))
     }
     function currentFocusControl() {
         if (applicationPreviewOpen && applicationPreviewPanel.item) return applicationPreviewPanel.item.focusControl
@@ -349,14 +358,14 @@ ApplicationWindow {
     function openCommandsSearchFromCommand() {
         return pushScreen("commands-search") !== 0
     }
-    function openShortcutsSearchFromCommand() {
-        return pushScreen("shortcuts-search") !== 0
+    function openShortcutsSearchFromCommand(groupID) {
+        return pushScreen("shortcuts-search", groupID || "") !== 0
     }
     function pushScreen(type, domainInstance) {
         if (!["notifications-history", "shortcut-form", "alias-editor", "translate", "translate-comparison",
                 "applications-search", "commands-search", "shortcuts-search", "notes-list", "notes-editor", "notes-trash",
                 "application-preview", "hotkey-recovery"].includes(type)
-                || !screenEntryAllowed(type)) return 0
+                || !screenEntryAllowed(type, false, domainInstance)) return 0
         const callerState = captureScreenState()
         const entries = screenStack.slice()
         entries[entries.length - 1] = Object.assign({}, entries[entries.length - 1], {state: callerState})
@@ -1627,6 +1636,14 @@ ApplicationWindow {
                 visible: window.actionSurface === "search"
                 readonly property bool loading: model.loading
                 readonly property bool unavailable: model.unavailable
+                readonly property var groupInfo: JSON.parse(model.group)
+                function updateGroup() { model.command = window.shortcutGroupID }
+                onGroupInfoChanged: window.shortcutGroupInfo = groupInfo
+                Component.onCompleted: { updateGroup(); window.shortcutGroupInfo = groupInfo }
+                Connections {
+                    target: window
+                    function onShortcutGroupIDChanged() { catalog.updateGroup() }
+                }
                 Repeater {
                     model: searchState
                     delegate: ColumnLayout {

@@ -45,17 +45,27 @@ func (s *collectionSessionSuite) TestNestedSessionsRestoreTargetsAndRejectCovere
 	app := qt.NewQApplication([]string{"collection-session-test", "-platform", "offscreen"})
 	defer app.Delete()
 	engine := qml.NewQQmlApplicationEngine()
-	var scope atomic.Uint32
+	var scope atomic.Value
 	var activations []Activation
 	adapter, err := Install(engine, func(_ context.Context, query string) []search.Record {
-		current := scope.Load()
+		current, _ := scope.Load().(launchable.Scope)
+		prefix := 0
+		if current == launchable.ScopeApplications {
+			prefix = 1
+		}
+		if current == launchable.ScopeCommands {
+			prefix = 2
+		}
+		if current == launchable.ScopeShortcuts {
+			prefix = 3
+		}
 		return []search.Record{
-			{ID: fmt.Sprintf("%d:first", current), Title: query + " first"},
-			{ID: fmt.Sprintf("%d:second", current), Title: query + " second"},
+			{ID: fmt.Sprintf("%d:first", prefix), Title: query + " first"},
+			{ID: fmt.Sprintf("%d:second", prefix), Title: query + " second"},
 		}
 	}, func(value Activation) { activations = append(activations, value) }, icons.New(nil, nil))
 	s.Require().NoError(err)
-	adapter.SetSessionScopeHandler(func(value launchable.Scope) { scope.Store(uint32(value)) })
+	adapter.SetSessionScopeHandler(func(value launchable.Scope) { scope.Store(value) })
 	defer func() {
 		adapter.Stop()
 		engine.Delete()

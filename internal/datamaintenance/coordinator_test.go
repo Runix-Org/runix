@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +74,16 @@ func (s *coordinatorSuite) garbage(count int) {
 			}
 		}
 		return nil
+	}))
+}
+
+func (s *coordinatorSuite) garbagePayload(size int) {
+	s.T().Helper()
+	prepared, err := media.Prepare(make([]byte, size), "png", 1, 1)
+	s.Require().NoError(err)
+	s.Require().NoError(s.data.Write(s.ctx, func(tx *sql.Tx) error {
+		_, err := s.resources.PutOrReuse(s.ctx, tx, prepared)
+		return err
 	}))
 }
 
@@ -290,4 +301,181 @@ func (s *coordinatorSuite) TestIncrementalThresholdRequiresModeBytesAndPageRatio
 			}))
 		})
 	}
+}
+
+func (s *coordinatorSuite) TestOptimizeThresholdBoundariesAndUnknownMetrics() {
+	for _, tc := range []struct {
+		name     string
+		snapshot datadb.Snapshot
+		want     bool
+	}{
+		{"one MiB and ten percent", datadb.Snapshot{PageSize: 4096, PageCount: 2560, FreePages: 256}, true},
+		{"one page below ratio", datadb.Snapshot{PageSize: 4096, PageCount: 2560, FreePages: 255}, false},
+		{"sixteen MiB threshold", datadb.Snapshot{PageSize: 4096, PageCount: 8192, FreePages: 4096}, true},
+		{"absolute threshold with unknown page count", datadb.Snapshot{PageSize: 4096, FreePages: 4096}, true},
+		{"missing page size", datadb.Snapshot{PageCount: 100, FreePages: 100}, false},
+	} {
+		s.Run(tc.name, func() { s.Equal(tc.want, shouldOfferCompact(tc.snapshot)) })
+	}
+}
+
+func (s *coordinatorSuite) TestCompactPlanChangesRequireReconfirmation() {
+	base := datadb.CompactionPlan{
+		DBFreeBytes: 100, TempFreeBytes: 100, RequiredBytes: 50,
+		Snapshot: datadb.Snapshot{MainBytes: 40},
+	}
+	s.True(compactPlanSafe(base))
+	s.True(plansNoRiskier(base, base))
+	needsMoreSpace := datadb.CompactionPlan{
+		DBFreeBytes: 100, TempFreeBytes: 100, RequiredBytes: 51,
+		Snapshot: datadb.Snapshot{MainBytes: 40},
+	}
+	s.False(plansNoRiskier(base, needsMoreSpace))
+	lessAvailableButSafe := datadb.CompactionPlan{
+		DBFreeBytes: 99, TempFreeBytes: 99, RequiredBytes: 50,
+		Snapshot: datadb.Snapshot{MainBytes: 41},
+	}
+	s.True(compactPlanSafe(lessAvailableButSafe))
+	s.True(plansNoRiskier(base, lessAvailableButSafe))
+	newlyUnsafe := datadb.CompactionPlan{DBFreeBytes: 49, TempFreeBytes: 100, RequiredBytes: 50}
+	s.False(compactPlanSafe(newlyUnsafe))
+}
+
+func (s *coordinatorSuite) TestOptimizeCancellationAndCleanupOnlySuccess() {
+	s.garbage(2)
+	subscribed, unsubscribe := s.coordinator.Subscribe()
+	defer unsubscribe()
+	_, err := s.coordinator.Optimize(s.ctx, OptimizeHooks{
+		ConfirmCleanup: func(plan *datadb.CompactionPlan, unavailable error) (bool, error) {
+			s.Nil(plan, "small database must not offer compaction")
+			s.NoError(unavailable)
+			return false, nil
+		},
+	})
+	s.NoError(err)
+	s.Equal(int64(2), s.snapshot().MediaCount)
+	s.True(s.coordinator.Status().LastSuccess.IsZero(), "cancelled work is not a success")
+	select {
+	case <-subscribed:
+	default:
+		s.Fail("maintenance status change was not published")
+	}
+	result, err := s.coordinator.Optimize(s.ctx, OptimizeHooks{
+		ConfirmCleanup: func(*datadb.CompactionPlan, error) (bool, error) { return true, nil },
+	})
+	s.Require().NoError(err)
+	s.True(result.CleanupCompleted)
+	s.Equal(int64(0), s.snapshot().MediaCount)
+	s.Nil(result.Compaction)
+	s.Empty(result.CompactSkipped)
+	s.Positive(result.Before.MainBytes)
+	s.Positive(result.After.MainBytes)
+}
+
+func (s *coordinatorSuite) TestOptimizeUsesPostCleanupThresholdAndCompacts() {
+	const payloadSize = 2 << 20
+	s.garbagePayload(payloadSize)
+	compactConfirmations := 0
+	result, err := s.coordinator.Optimize(s.ctx, OptimizeHooks{
+		ConfirmCleanup: func(plan *datadb.CompactionPlan, unavailable error) (bool, error) {
+			s.Nil(plan, "initially small storage must not offer compaction")
+			s.NoError(unavailable)
+			return true, nil
+		},
+		ConfirmCompact: func(plan datadb.CompactionPlan) (bool, error) {
+			compactConfirmations++
+			s.True(shouldOfferCompact(plan.Snapshot))
+			s.True(compactPlanSafe(plan))
+			return true, nil
+		},
+	})
+	s.Require().NoError(err)
+	s.True(result.CleanupCompleted)
+	s.Equal(int64(payloadSize), result.Collection.Bytes)
+	s.Equal(1, compactConfirmations, "fresh cleanup metrics require separate consent")
+	s.NotNil(result.Compaction)
+	s.Empty(result.CompactSkipped)
+	s.Equal(int64(0), s.snapshot().MediaCount)
+	s.False(s.coordinator.Status().Pending)
+	s.Positive(result.Before.MainBytes)
+	s.Positive(result.After.MainBytes)
+}
+
+func (s *coordinatorSuite) TestOptimizeDeclinesGrowthReconfirmationAfterResumingEditors() {
+	s.garbagePayload(2 << 20)
+	session, err := s.notes.Editors().Open(s.ctx, "")
+	s.Require().NoError(err)
+	baseQuiesce := s.notes.Editors().Quiesce
+	confirmations := 0
+	var confirmedRequired int64
+	quiesces := 0
+	s.coordinator.hooks.Quiesce = func(ctx context.Context) (func(), error) {
+		resume, quiesceErr := baseQuiesce(ctx)
+		if quiesceErr != nil {
+			return resume, quiesceErr
+		}
+		quiesces++
+		if quiesces <= 2 {
+			largeValue := `"` + strings.Repeat("x", (3+quiesces*3)<<20) + `"`
+			writeErr := s.data.Write(ctx, func(tx *sql.Tx) error {
+				_, insertErr := tx.ExecContext(ctx,
+					"INSERT INTO settings(key,value) VALUES('optimize_growth',?)", largeValue)
+				return insertErr
+			})
+			if writeErr == nil {
+				writeErr = s.data.Write(ctx, func(tx *sql.Tx) error {
+					_, deleteErr := tx.ExecContext(ctx, "DELETE FROM settings WHERE key='optimize_growth'")
+					return deleteErr
+				})
+			}
+			if writeErr != nil {
+				resume()
+				return nil, writeErr
+			}
+			grownPlan, planErr := s.data.Preflight(ctx)
+			s.Require().NoError(planErr)
+			s.Greater(grownPlan.RequiredBytes, confirmedRequired)
+			s.True(shouldOfferCompact(grownPlan.Snapshot))
+		}
+		return resume, nil
+	}
+	result, err := s.coordinator.Optimize(s.ctx, OptimizeHooks{
+		ConfirmCleanup: func(*datadb.CompactionPlan, error) (bool, error) { return true, nil },
+		ConfirmCompact: func(plan datadb.CompactionPlan) (bool, error) {
+			confirmations++
+			if confirmations > 1 {
+				s.Require().NoError(session.Edit("Editors resumed for confirmation"))
+				s.Require().NoError(session.Flush(s.ctx))
+			}
+			if confirmations <= 2 {
+				confirmedRequired = plan.RequiredBytes
+				return true, nil
+			}
+			return false, nil
+		},
+	})
+	s.Require().NoError(err)
+	s.True(result.CleanupCompleted)
+	s.True(result.Cancelled)
+	s.Equal("compaction was not confirmed", result.CompactSkipped)
+	s.Nil(result.Compaction)
+	s.Equal(3, confirmations)
+	s.Equal(int64(0), s.snapshot().MediaCount)
+	s.False(s.coordinator.Status().Pending)
+}
+
+func (s *coordinatorSuite) TestOptimizeCollectionFailureKeepsPhysicalSnapshots() {
+	s.garbage(1)
+	s.exec(`CREATE TRIGGER reject_optimize_gc BEFORE DELETE ON media_objects
+		BEGIN SELECT RAISE(ABORT,'Optimize GC blocked'); END`)
+	result, err := s.coordinator.Optimize(s.ctx, OptimizeHooks{
+		ConfirmCleanup: func(*datadb.CompactionPlan, error) (bool, error) { return true, nil },
+	})
+	s.Require().ErrorContains(err, "Optimize GC blocked")
+	s.False(result.CleanupCompleted)
+	s.Nil(result.Compaction)
+	s.Positive(result.Before.MainBytes)
+	s.Positive(result.After.MainBytes)
+	s.Equal(int64(1), s.snapshot().MediaCount)
+	s.False(s.coordinator.Status().Pending)
 }

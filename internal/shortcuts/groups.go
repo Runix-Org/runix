@@ -20,6 +20,34 @@ const (
 	DefaultGroupIcon = datadb.DefaultGroupIcon
 )
 
+const groupCommandPrefix = "shortcuts-group:"
+
+// GroupCommandID returns the stable runix command ID for a shortcut group.
+func GroupCommandID(id string) string { return groupCommandPrefix + id }
+
+// GroupIDFromCommand returns the group ID encoded in a group command ID.
+func GroupIDFromCommand(command string) (string, bool) {
+	if !strings.HasPrefix(command, groupCommandPrefix) {
+		return "", false
+	}
+	id := strings.TrimPrefix(command, groupCommandPrefix)
+	if id == "" {
+		return "", false
+	}
+	return id, true
+}
+
+// GroupCommands is a committed, coherent group catalog for command projection.
+type GroupCommands struct {
+	Generation uint64
+	Groups     []Group
+}
+
+// GroupCommandsSource provides an owned update stream after the initial load succeeds.
+type GroupCommandsSource interface {
+	SubscribeGroupCommands() (<-chan GroupCommands, func())
+}
+
 // Group owns presentation and membership policy, not command preferences or history.
 type Group struct {
 	ID              string

@@ -181,7 +181,10 @@ Item {
 	        Qt.callLater(debug.registerStorageSettingsControls)
 	        Qt.callLater(debug.registerSecretStorageControls)
 	    }
-        function onCurrentScreenChanged() { Qt.callLater(debug.registerLicenseControls) }
+        function onCurrentScreenChanged() {
+            Qt.callLater(debug.registerLicenseControls)
+            Qt.callLater(debug.registerStorageSettingsControls)
+        }
         function onActionContextKeyChanged() {
             Qt.callLater(debug.registerFooterControls)
             Qt.callLater(debug.registerLicenseControls)
@@ -268,21 +271,24 @@ Item {
         choice.readValue = function() { return control("settings-notes-retention").displayText }
     }
     function registerStorageSettingsControls() {
-        for (const id of ["settings-storage-automatic", "settings-storage-refresh",
-                          "settings-storage-collect", "settings-storage-compact"])
+        for (const id of ["settings-storage-automatic", "settings-storage-optimize",
+                          "settings-storage-diagnostics-refresh", "settings-storage-copy-diagnostics"]) {
+            delete semanticDebug.controls[id]
             if (control(id)) register(id, id.indexOf("automatic") >= 0 ? "switch" : "button", id, ["focus"])
-        const toggle = control("settings-storage-automatic")
-        if (toggle) semanticDebug.controls["settings-storage-automatic"].readValue = function() { return !!toggle.checked }
+        }
+        if (control("settings-storage-automatic"))
+            semanticDebug.controls["settings-storage-automatic"].readValue = function() {
+                const toggle = control("settings-storage-automatic")
+                return !!toggle && !!toggle.checked
+            }
     }
     Connections {
         target: debug.find("settings-storage-panel", settingsWindow.contentItem)
         function onLoaded() { Qt.callLater(debug.registerStorageSettingsControls) }
         function onItemChanged() {
-            if (!control("settings-storage-panel")) {
-                for (const id of ["settings-storage-automatic", "settings-storage-refresh",
-                                  "settings-storage-collect", "settings-storage-compact"])
-                    delete semanticDebug.controls[id]
-            }
+            for (const id of ["settings-storage-automatic", "settings-storage-optimize",
+                              "settings-storage-diagnostics-refresh", "settings-storage-copy-diagnostics"])
+                delete semanticDebug.controls[id]
         }
     }
     Connections {
@@ -586,7 +592,7 @@ Item {
                         error: window.shortcutInfo.recorder_error || ""},
                     action_context: {surface: window.feedbackHost === settingsWindow
                             ? settingsWindow.page : window.actionSurface,
-                        key: (window.feedbackHost === settingsWindow ? settingsWindow : window).actionContextKey,
+                        key: Qt.md5((window.feedbackHost === settingsWindow ? settingsWindow : window).actionContextKey),
                         allowed: (window.feedbackHost === settingsWindow ? settingsWindow.inputAllowed : window.actionInputAllowed),
                         modal: window.confirmationActive || (window.feedbackHost === settingsWindow
                             ? settingsWindow.nativePopupActive : window.nativePopupActive),
@@ -666,7 +672,7 @@ Item {
         semanticDebug.registerControl("footer-notification", control("context-footer").notificationControl,
                                       "button", "Notification details", [], null, false)
         const results = register("search-results", "list", "Search results", ["focus", "select"])
-        results.inspect = function() { return control("search-results").inspect() }
+        // The full result model is already reported as snapshot.search.
         results.select = function(text) {
             if (!/^[0-9]+$/.test(text)) return false
             return control("search-results").select(Number(text))

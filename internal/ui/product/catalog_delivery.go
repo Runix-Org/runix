@@ -23,7 +23,7 @@ import (
 type catalogDelivery struct {
 	catalog            atomic.Pointer[launchable.Catalog]
 	input              atomic.Pointer[catalogSearch]
-	scope              atomic.Uint32
+	scope              atomic.Value
 	inputChanged       chan struct{}
 	mu                 sync.Mutex
 	scheduled          bool
@@ -71,20 +71,28 @@ func (d *catalogDelivery) capture(catalog *launchable.Catalog) *catalogSearch {
 }
 
 func (d *catalogDelivery) selectScope(scope launchable.Scope) {
-	d.scope.Store(uint32(scope))
+	d.scope.Store(scope)
 	d.refreshState()
+}
+
+func (d *catalogDelivery) currentScope() launchable.Scope {
+	if scope, ok := d.scope.Load().(launchable.Scope); ok {
+		return scope
+	}
+	return launchable.ScopeAll
 }
 
 func (d *catalogDelivery) refreshState() {
 	catalog := d.catalog.Load()
-	scope := launchable.Scope(d.scope.Load())
+	scope := d.currentScope()
+	d.state.catalog = catalog
 	d.state.loading = catalog.ScopeLoading(scope)
 	d.state.unavailable = catalog.ScopeUnavailable(scope)
 	d.state.refresh()
 }
 
 func (d *catalogDelivery) find(ctx context.Context, query string) []search.Record {
-	scope := launchable.Scope(d.scope.Load())
+	scope := d.currentScope()
 	empty := search.DefaultPolicy().Normalize(query) == ""
 	for {
 		d.mu.Lock()
@@ -108,6 +116,10 @@ func (d *catalogDelivery) activate(captured searchview.Activation) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.launches.controller.SetCatalog(d.catalog.Load())
+	identity := launchable.Identity{ProviderID: captured.Record.ProviderID, ItemID: captured.Record.DisplayID}
+	if !d.catalog.Load().Eligible(captured.Scope, identity) {
+		return
+	}
 	d.launches.controller.Submit(captured.Record.ID, captured.Record.CatalogGeneration,
 		rootSearchQuery(captured, d.history))
 }
@@ -178,7 +190,11 @@ func (d *catalogDelivery) flushCatalog() {
 		}
 	}
 	if catalogChanged {
-		d.results.RefreshCatalog(iconsChanged)
+		if !d.results.PruneIneligible(current) {
+			d.results.RefreshCatalog(iconsChanged)
+		} else if iconsChanged {
+			d.results.RefreshIcons()
+		}
 	} else if iconsChanged {
 		d.results.RefreshIcons()
 	}

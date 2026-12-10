@@ -285,32 +285,38 @@ var settings = []Setting{
 		Route: Route{Page: Notes, Anchor: "notes-retention"},
 	},
 	{
-		ID: "storage-maintenance", Label: "Storage maintenance", Category: "Storage",
-		Description: "View DATA database and media use; clean unused media or compact the database",
+		ID: "storage-information", Label: "User data", Category: "Storage",
+		Description: "View the space used by your notes, images, shortcuts and other saved data",
 		Keywords: []string{
-			"data", "database", "sqlite", "wal", "media", "images", "unused media", "compact", "compaction",
-			"automatic maintenance", "storage size", "free pages", "space", "хранилище", "данные",
+			"data", "database", "sqlite", "wal", "media", "images",
+			"storage size", "free pages", "space", "хранилище", "данные",
 			"база данных", "медиа", "изображения", "очистка", "сжатие", "свободное место",
 		},
-		Route: Route{Page: Storage, Anchor: "storage-maintenance"},
+		Route: Route{Page: Storage, Anchor: "storage-information"},
 	},
 	{
-		ID: "storage-automatic", Label: "Automatic maintenance", Category: "Storage",
-		Description: "Run bounded unused-media cleanup and incremental work while idle",
-		Keywords:    []string{"automatic cleanup", "idle", "автоматическое обслуживание"},
+		ID: "storage-automatic", Label: "Clean up automatically", Category: "Storage",
+		Description: "Clean unused images and reclaim space while runix is idle",
+		Keywords:    []string{"automatic cleanup", "automatic maintenance", "idle", "автоматическое обслуживание"},
 		Route:       Route{Page: Storage, Anchor: "storage-automatic"},
 	},
 	{
-		ID: "storage-unused-media", Label: "Clean unused media", Category: "Storage",
-		Description: "Remove unused original images while retaining trash and Undo-held media",
-		Keywords:    []string{"unused images", "garbage collection", "очистить медиа"},
-		Route:       Route{Page: Storage, Anchor: "storage-unused-media"},
+		ID: "storage-unused-media", Label: "Clean unused images", Category: "Storage",
+		Description: "Remove unused original images while retaining deleted notes and Undo-held images",
+		Keywords:    []string{"unused media", "garbage collection", "очистить медиа"},
+		Route:       Route{Page: Storage, Anchor: "storage-optimize"},
 	},
 	{
-		ID: "storage-compact", Label: "Compact database", Category: "Storage",
-		Description: "Confirm a DATA rebuild and view measured physical size reduction",
-		Keywords:    []string{"vacuum", "compaction", "сжать базу"},
-		Route:       Route{Page: Storage, Anchor: "storage-compact"},
+		ID: "storage-optimize", Label: "Optimize storage", Category: "Storage",
+		Description: "Clean unused images and reclaim reusable database space",
+		Keywords:    []string{"compact", "vacuum", "compaction", "сжать базу"},
+		Route:       Route{Page: Storage, Anchor: "storage-optimize"},
+	},
+	{
+		ID: "storage-compact", Label: "Compact database…", Category: "Storage",
+		Description: "Free up unused database space with a separate confirmation",
+		Keywords:    []string{"compact database", "vacuum", "compaction", "сжать базу"},
+		Route:       Route{Page: Storage, Anchor: "storage-optimize"},
 	},
 	{
 		ID: "third-party-licenses", Label: "Third-party licenses", Category: "About",
@@ -443,6 +449,9 @@ func Resolve(route Route) (Route, error) {
 	validObject := route.Page == Appearance && (route.Object == "problems" || route.Object == "themes")
 	if route.Page == Calculator {
 		validObject = route.Object == "sources" || route.Object == "diagnostics"
+	}
+	if route.Page == Storage {
+		validObject = route.Object == "details" || route.Object == "diagnostics"
 	}
 	if route.Page == About {
 		id, detail := strings.CutPrefix(route.Object, "licenses/")

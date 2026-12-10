@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"runix/internal/shortcuts"
 )
 
 type rootNavigationSuite struct{ suite.Suite }
@@ -22,6 +23,9 @@ func (s *rootNavigationSuite) TestScopedCollectionRoutes() {
 	shortcutsType, shortcutsDomain := navigationScreen("shortcuts-search", "")
 	s.Require().Equal("shortcuts-search", shortcutsType)
 	s.Require().Empty(shortcutsDomain)
+	groupType, groupDomain := navigationScreen(shortcuts.GroupCommandID(shortcuts.GeneralGroupID), "")
+	s.Equal("shortcuts-search", groupType)
+	s.Equal(shortcuts.GeneralGroupID, groupDomain)
 }
 
 func (s *rootNavigationSuite) TestDirectHistoryChildShortcutAndRootCompletion() {
@@ -267,9 +271,35 @@ const rootNavigationDriver = `
                 if (screenStack.length !== 1 || contextFooter.item.backAvailable) {
                     fail("nested form did not return to direct Shortcuts root"); return
                 }
+                if (!openShortcutsSearchFromCommand("general")) { fail("group child entry rejected"); return }
+                stage = 27; break
+            case 27:
+                if (searchInfo.loading || searchInfo.scope !== "shortcuts-group:general") return
+                if (screenTitle !== "General Shortcuts" || searchInfo.count !== 2
+                        || screenStack.length !== 2 || !contextFooter.item.backAvailable
+                        || openShortcutsSearchFromCommand("general")) {
+                    fail("group identity, membership or duplicate guard failed"); return
+                }
+                if (!openShortcutFormFromCommand()) { fail("group child form rejected"); return }
+                stage = 28; break
+            case 28:
+                if (!shortcutFormOpen) return
+                requestScreenExit(currentScreen.id)
+                stage = 29; break
+            case 29:
+                if (searchInfo.loading || searchInfo.scope !== "shortcuts-group:general") return
+                if (screenTitle !== "General Shortcuts" || screenStack.length !== 2) {
+                    fail("group child return lost identity"); return
+                }
+                if (!popScreen(currentScreen.id)) { fail("group Back rejected"); return }
+                stage = 30; break
+            case 30:
+                if (searchInfo.loading || searchInfo.scope !== "shortcuts") return
+                if (screenStack.length !== 1 || contextFooter.item.backAvailable) {
+                    fail("aggregate return lost direct root"); return
+                }
                 running = false
                 Qt.quit()
-                break
             }
         }
     }

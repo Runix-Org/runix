@@ -215,6 +215,92 @@ func (s *LaunchableSuite) TestCatalogAliasSearchPreservesMatchAndFreshPresentati
 	s.Equal(uint8(2), got[0].RelevanceClass)
 }
 
+func (s *LaunchableSuite) TestShortcutVisibilityPrecedesAliasesAndHomeRanking() {
+	fields := []search.Field{{Kind: search.FieldName, Value: "Orchid"}}
+	items := []Item{
+		{ID: "visible", Title: "Orchid", PrimaryAction: "launch", GroupID: "work", Fields: fields},
+		{
+			ID: "root-hidden", Title: "Orchid", PrimaryAction: "launch", GroupID: "work",
+			HideInRoot: true, Fields: fields,
+		},
+		{
+			ID: "search-hidden", Title: "Orchid", PrimaryAction: "launch", GroupID: "work",
+			HideInSearch: true, Fields: fields,
+		},
+		{
+			ID: "both-hidden", Title: "Orchid", PrimaryAction: "launch", GroupID: "work",
+			HideInRoot: true, HideInSearch: true, Fields: fields,
+		},
+	}
+	snapshot, err := NewSnapshot(1, items, nil)
+	s.Require().NoError(err)
+	catalog := buildCatalog(map[string]*Snapshot{"shortcut": snapshot}, nil)
+	s.Equal(4, catalog.Count(), "visibility must not remove executable catalog entries")
+	for _, item := range items {
+		_, ok := catalog.ExecutableTarget(Identity{"shortcut", item.ID})
+		s.True(ok, "hidden entries remain executable by stable identity")
+	}
+	exactName := catalog.Search(context.Background(), "orchid", search.Personalization{})
+	s.ElementsMatch([]string{"visible", "search-hidden"}, displayIDs(exactName),
+		"Root exact-name matching must apply HideInRoot")
+	visits := make(map[string]int)
+	aliases := func(record search.Record) (search.Alias, bool) {
+		visits[record.DisplayID]++
+		return search.Alias{Key: "orchid", Length: 6}, true
+	}
+	root := catalog.SearchWithAliases(context.Background(), "no-match", "orchid", search.Personalization{}, aliases)
+	s.ElementsMatch([]string{"visible", "search-hidden"}, displayIDs(root))
+	s.ElementsMatch([]string{"visible", "search-hidden"}, displayKeys(visits),
+		"aliases must not be queried for records hidden from Root")
+	clear(visits)
+	aggregate := catalog.SearchScoped(context.Background(), ScopeShortcuts, "no-match", "orchid",
+		search.Personalization{}, aliases)
+	s.ElementsMatch([]string{"visible", "root-hidden"}, displayIDs(aggregate))
+	s.ElementsMatch([]string{"visible", "root-hidden"}, displayKeys(visits),
+		"aliases must not be queried for records hidden from aggregate shortcuts")
+	group := catalog.SearchScoped(context.Background(), ShortcutGroupScope("work"), "no-match", "orchid",
+		search.Personalization{}, aliases)
+	s.Len(group, 4, "the owning group ignores both visibility flags")
+	s.ElementsMatch([]string{"visible", "root-hidden", "search-hidden", "both-hidden"}, displayKeys(visits))
+	updatedItems := snapshot.Items()
+	updatedItems[0].HideInRoot = true
+	updated, err := NewSnapshot(2, updatedItems, nil)
+	s.Require().NoError(err)
+	refreshed := buildCatalog(map[string]*Snapshot{"shortcut": updated}, catalog)
+	s.Same(catalog.index, refreshed.index, "visibility-only updates may reuse searchable index")
+	s.False(refreshed.Eligible(ScopeAll, Identity{"shortcut", "visible"}))
+	s.True(refreshed.Eligible(ShortcutGroupScope("work"), Identity{"shortcut", "visible"}))
+	s.ElementsMatch([]string{"search-hidden"},
+		displayIDs(refreshed.Search(context.Background(), "orchid", search.Personalization{})),
+		"Root eligibility must use the current catalog flags, not indexed metadata")
+
+	pins := []Identity{{"shortcut", "root-hidden"}, {"shortcut", "both-hidden"}}
+	counts := map[string]int64{
+		(Identity{"shortcut", "root-hidden"}).String(): 100,
+		(Identity{"shortcut", "both-hidden"}).String(): 200,
+		(Identity{"shortcut", "visible"}).String():     1,
+	}
+	home := catalog.Home(context.Background(), pins, counts, nil)
+	s.ElementsMatch([]string{"visible", "search-hidden"}, displayIDs(home),
+		"hidden pinned or high-usage shortcuts must not enter Root Home")
+}
+
+func displayIDs(records []search.Record) []string {
+	result := make([]string, len(records))
+	for i, record := range records {
+		result[i] = record.DisplayID
+	}
+	return result
+}
+
+func displayKeys(values map[string]int) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	return keys
+}
+
 func (s *LaunchableSuite) TestCatalogRestoresLayoutRepairProvenance() {
 	snapshot, err := NewSnapshot(1, []Item{{
 		ID: "firefox", Title: "Firefox", Fields: []search.Field{{Kind: search.FieldName, Value: "Firefox"}},

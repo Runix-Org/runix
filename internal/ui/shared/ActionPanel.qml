@@ -108,7 +108,7 @@ Item {
     }
     function inspect() {
         const geometry = activeWindow ? panel.mapToItem(activeWindow.contentItem, 0, 0) : panel
-        return { opened: opened, query: searchText, selectedIndex: selectedIndex, context: capturedContext,
+        return { opened: opened, query: searchText, selectedIndex: selectedIndex, context: Qt.md5(capturedContext),
             x: geometry.x, y: geometry.y, width: panel.width, height: panel.height,
             rows: visibleActions.map(a => ({ id: a.id, label: a.label, shortcut: a.shortcut || "",
                 enabled: !!a.enabled, busy: !!a.busy, destructive: !!a.destructive })) }

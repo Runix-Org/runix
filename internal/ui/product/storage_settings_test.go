@@ -70,10 +70,12 @@ const storageDirtyFlushDriver = `
 				if (notesInfo.state === "clean") {
 					fail("draft unexpectedly saved before maintenance admission"); return
 				}
-				const compact = settings.find("settings-storage-compact", settings.contentItem)
-				if (!compact || !compact.enabled) return
-				prepareConfirmation(window)
-				compact.clicked(); stage++; break
+				const action = settings.contextActions.find(value => value.id === "compact")
+				if (!action || !action.enabled) return
+				settings.toggleActions()
+				if (!settings.actionsPanel || !settings.actionsPanel.opened
+						|| !settings.actionsPanel.invoke(action)) return
+				stage++; break
 			case 5:
 				if (!confirmationActive) return
 				if (decisionHost !== settings) { fail("decision opened in the wrong window"); return }
@@ -122,16 +124,19 @@ const storageFailedFlushDriver = `
                 requestSettingsRoute("storage"); settings = settingsWindow; stage++; break
 			case 4:
 				if (!settings.visible || settings.page !== "storage" || !settings.storageInfo.statsReady) return
-				const compact = settings.find("settings-storage-compact", settings.contentItem)
-				if (!compact) return
-				if (!compact.enabled) {
+				const action = settings.contextActions.find(value => value.id === "compact")
+				if (!action) return
+				if (!action.enabled) {
 					if (settings.storageInfo.busy || confirmationActive || notesInfo.state !== "save_error"
 							|| notesInfo.source.length <= 1048576) {
 						fail("maintenance gate did not preserve the rejected Notes draft"); return
 					}
 					Qt.exit(0); break
 				}
-				compact.clicked(); stage++; break
+				settings.toggleActions()
+				if (!settings.actionsPanel || !settings.actionsPanel.opened
+						|| !settings.actionsPanel.invoke(action)) return
+				stage++; break
             case 5:
                 if (!confirmationActive) return
                 confirmationDialog.item.confirmControl.clicked(); stage++; break

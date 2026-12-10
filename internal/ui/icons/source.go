@@ -149,6 +149,16 @@ func ownedSemantic(name string) string {
 		return "keyboard"
 	case "runix-search":
 		return "runix"
+	case "runix-shortcut-group-folder":
+		return "folder"
+	case "runix-shortcut-group-link":
+		return "link"
+	case "runix-shortcut-group-globe":
+		return "globe"
+	case "runix-shortcut-group-file-text":
+		return "file-text"
+	case "runix-shortcut-group-inbox":
+		return "inbox"
 	}
 	return ""
 }

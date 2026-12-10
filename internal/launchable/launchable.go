@@ -64,6 +64,8 @@ type (
 	Item struct {
 		ID, Title, Subtitle, IconName, IconPath string
 		Type, PrimaryAction                     string
+		GroupID                                 string
+		HideInRoot, HideInSearch                bool
 		Fields                                  []search.Field
 	}
 	ExecutionResult struct{ Navigation string }
@@ -133,14 +135,27 @@ func (s *Snapshot) Diagnostics() []Diagnostic {
 }
 
 // Scope selects a structural projection of the merged executable catalog.
-type Scope uint32
+type Scope string
 
 const (
-	ScopeAll Scope = iota
-	ScopeApplications
-	ScopeCommands
-	ScopeShortcuts
+	ScopeAll            Scope = ""
+	ScopeApplications   Scope = "applications"
+	ScopeCommands       Scope = "commands"
+	ScopeShortcuts      Scope = "shortcuts"
+	shortcutGroupPrefix       = "shortcuts-group:"
 )
+
+// ShortcutGroupScope selects one shortcut group without applying its visibility flags.
+func ShortcutGroupScope(groupID string) Scope { return Scope(shortcutGroupPrefix + groupID) }
+
+// GroupID returns the shortcut group ID selected by scope, if any.
+func (s Scope) GroupID() string {
+	value := string(s)
+	if strings.HasPrefix(value, shortcutGroupPrefix) && len(value) > len(shortcutGroupPrefix) {
+		return value[len(shortcutGroupPrefix):]
+	}
+	return ""
+}
 
 func (s Scope) eligible(record search.Record) bool {
 	switch s {
@@ -151,7 +166,7 @@ func (s Scope) eligible(record search.Record) bool {
 	case ScopeShortcuts:
 		return record.ProviderID == "shortcut" && record.PrimaryAction != ""
 	default:
-		return true
+		return s == ScopeAll
 	}
 }
 
@@ -185,8 +200,15 @@ type (
 		unavailable         bool
 		providerLoading     map[string]bool
 		providerUnavailable map[string]bool
+		visibility          map[string]visibility
 	}
 )
+
+type visibility struct {
+	groupID    string
+	hideRoot   bool
+	hideSearch bool
+}
 
 func cloneRecords(in []search.Record) []search.Record {
 	out := append([]search.Record(nil), in...)
@@ -214,7 +236,10 @@ func (c *Catalog) SearchWithAliases(
 	if c == nil || c.index == nil {
 		return nil
 	}
-	r := c.index.SearchWithAliases(ctx, q, aliasKey, personalization, aliases)
+	r := c.index.SearchWithAliasesWhere(ctx, q, aliasKey, personalization, aliases,
+		func(record search.Record) bool {
+			return c.Eligible(ScopeAll, Identity{record.ProviderID, record.DisplayID})
+		})
 	c.applyPresentation(r)
 	return r
 }
@@ -230,7 +255,9 @@ func (c *Catalog) SearchScoped(
 	if c == nil || c.index == nil {
 		return nil
 	}
-	rows := c.index.SearchWithAliasesWhere(ctx, q, aliasKey, personalization, aliases, scope.eligible)
+	rows := c.index.SearchWithAliasesWhere(ctx, q, aliasKey, personalization, aliases, func(record search.Record) bool {
+		return c.Eligible(scope, Identity{record.ProviderID, record.DisplayID})
+	})
 	c.applyPresentation(rows)
 	return rows
 }
@@ -242,9 +269,62 @@ func (c *Catalog) Explain(
 	if c == nil || c.index == nil {
 		return nil, nil
 	}
-	rows, explanations := c.index.Explain(ctx, q, aliasKey, personalization, aliases)
+	eligible := make([]search.Record, 0, len(c.records))
+	for _, record := range c.records {
+		if c.Eligible(ScopeAll, Identity{record.ProviderID, record.DisplayID}) {
+			eligible = append(eligible, record)
+		}
+	}
+	index := search.NewIndex(eligible, search.DefaultPolicy())
+	rows, explanations := index.Explain(ctx, q, aliasKey, personalization, aliases)
 	c.applyPresentation(rows)
-	return rows, explanations
+	filtered := rows[:0]
+	filteredEvidence := explanations[:0]
+	for i, row := range rows {
+		if c.Eligible(ScopeAll, Identity{row.ProviderID, row.DisplayID}) {
+			filtered = append(filtered, row)
+			if i < len(explanations) {
+				filteredEvidence = append(filteredEvidence, explanations[i])
+			}
+		}
+	}
+	return filtered, filteredEvidence
+}
+
+// Eligible reports whether identity is visible in scope using current catalog metadata.
+func (c *Catalog) Eligible(scope Scope, identity Identity) bool {
+	if c == nil || identity.ProviderID == "" || identity.ItemID == "" {
+		return false
+	}
+	key := identity.String()
+	record, ok := c.byID[key]
+	if !ok {
+		for _, candidate := range c.records {
+			if candidate.ID == key {
+				record, ok = candidate, true
+				break
+			}
+		}
+	}
+	if !ok {
+		return false
+	}
+	if groupID := scope.GroupID(); groupID != "" {
+		return record.ProviderID == "shortcut" && c.visibility[key].groupID == groupID
+	}
+	if !scope.eligible(record) {
+		return false
+	}
+	flags := c.visibility[key]
+	if record.ProviderID == "shortcut" {
+		if scope == ScopeAll && flags.hideRoot {
+			return false
+		}
+		if scope == ScopeShortcuts && flags.hideSearch {
+			return false
+		}
+	}
+	return true
 }
 
 // The index can be reused across presentation-only changes. Keep match evidence
@@ -292,6 +372,9 @@ func (c *Catalog) ScopeUnavailable(scope Scope) bool {
 }
 
 func scopeProvider(scope Scope) string {
+	if scope.GroupID() != "" {
+		return "shortcut"
+	}
 	switch scope {
 	case ScopeApplications:
 		return "desktop"
@@ -494,6 +577,7 @@ func buildCatalog(snaps map[string]*Snapshot, prev *Catalog) *Catalog {
 	c := &Catalog{
 		byID: make(map[string]search.Record), targets: make(map[string]Target), generation: 1,
 		providerLoading: make(map[string]bool), providerUnavailable: make(map[string]bool),
+		visibility: make(map[string]visibility),
 	}
 	pids := make([]string, 0, len(snaps))
 	for pid := range snaps {
@@ -526,6 +610,7 @@ func buildCatalog(snaps map[string]*Snapshot, prev *Catalog) *Catalog {
 			c.records = append(c.records, rec)
 			c.byID[id] = rec
 			c.targets[id] = Target{Identity{pid, it.ID}, s.Generation()}
+			c.visibility[id] = visibility{groupID: it.GroupID, hideRoot: it.HideInRoot, hideSearch: it.HideInSearch}
 		}
 	}
 	if prev != nil {

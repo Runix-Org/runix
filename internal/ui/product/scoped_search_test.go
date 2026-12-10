@@ -36,7 +36,7 @@ func (s *scopedSearchSuite) TestCommandsHomeDoesNotWaitForUnrelatedDesktopDiscov
 	s.True(registry.Catalog().Loading())
 	delivery := &catalogDelivery{inputChanged: make(chan struct{})}
 	delivery.input.Store(newCatalogSearch(registry.Catalog(), &usage.Snapshot{}, &usage.PreferenceSnapshot{}, nil))
-	delivery.scope.Store(uint32(launchable.ScopeCommands))
+	delivery.scope.Store(launchable.ScopeCommands)
 	bounded, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer cancel()
 	rows := delivery.find(bounded, "")
@@ -47,7 +47,7 @@ func (s *scopedSearchSuite) TestCommandsHomeDoesNotWaitForUnrelatedDesktopDiscov
 		foundApplications = foundApplications || row.DisplayID == "applications-search"
 	}
 	s.True(foundApplications)
-	delivery.scope.Store(uint32(launchable.ScopeApplications))
+	delivery.scope.Store(launchable.ScopeApplications)
 	cancelled, stop := context.WithCancel(ctx)
 	stop()
 	s.Empty(delivery.find(cancelled, ""), "an obsolete scoped request must not publish rows")

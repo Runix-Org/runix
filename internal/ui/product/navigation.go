@@ -15,6 +15,7 @@ import (
 	"runix/internal/confirmation"
 	"runix/internal/launchable"
 	"runix/internal/settingsnavigation"
+	"runix/internal/shortcuts"
 	"runix/internal/ui/launcher"
 	"runix/internal/ui/notesview"
 	"runix/internal/usage"
@@ -22,7 +23,6 @@ import (
 
 // navigationAdapter owns command-to-QML routing and guarded session replacement.
 type navigationAdapter struct {
-	engine    *qml.QQmlApplicationEngine
 	root      *qt.QObject
 	stopped   func() bool
 	notes     *notesview.Adapter
@@ -31,6 +31,7 @@ type navigationAdapter struct {
 	lifecycle *launcher.Adapter
 	launches  *launchAdapter
 	shortcuts *shortcutFormAdapter
+	groups    *shortcuts.Provider
 	aliases   *aliasAdapter
 	decisions *confirmation.Service
 	ctx       context.Context
@@ -64,7 +65,8 @@ func (n *navigationAdapter) evaluate(source string) bool {
 	if n.stopped() {
 		return false
 	}
-	expression := qml.NewQQmlExpression2(n.engine.RootContext(), n.root, source)
+	// Component IDs belong to the object's QML context, not the engine's outer context.
+	expression := qml.NewQQmlExpression2(qml.QQmlEngine_ContextForObject(n.root), n.root, source)
 	defer expression.Delete()
 	value := expression.Evaluate()
 	runtime.SetFinalizer(value, nil)
@@ -94,7 +96,7 @@ func (n *navigationAdapter) itemHotkeyAllowed() bool {
 func (n *navigationAdapter) command(destination string, intent launchable.NavigationIntent,
 	valid func() bool, complete func(bool),
 ) {
-	if !valid() {
+	if !valid() || !n.groupDestinationCurrent(destination) {
 		complete(false)
 		return
 	}
@@ -116,7 +118,8 @@ func (n *navigationAdapter) command(destination string, intent launchable.Naviga
 	alias := n.aliases.editor
 	interaction := n.launches.interactionRevision
 	current := func() bool {
-		if !valid() || n.stopped() || n.launches.interactionRevision != interaction {
+		if !valid() || n.stopped() || n.launches.interactionRevision != interaction ||
+			!n.groupDestinationCurrent(destination) {
 			return false
 		}
 		live := n.shortcuts.state.Snapshot()
@@ -235,6 +238,18 @@ func (n *navigationAdapter) command(destination string, intent launchable.Naviga
 	start()
 }
 
+func (n *navigationAdapter) groupDestinationCurrent(destination string) bool {
+	id, group := shortcuts.GroupIDFromCommand(destination)
+	if !group {
+		return true
+	}
+	if n.groups == nil {
+		return false
+	}
+	_, err := n.groups.CaptureGroup(id)
+	return err == nil
+}
+
 func navigationScreen(destination, noteID string) (string, string) {
 	switch destination {
 	case "create-shortcut":
@@ -248,6 +263,9 @@ func navigationScreen(destination, noteID string) (string, string) {
 	case "shortcuts-search":
 		return "shortcuts-search", ""
 	default:
+		if groupID, ok := shortcuts.GroupIDFromCommand(destination); ok {
+			return "shortcuts-search", groupID
+		}
 		if isNotesDestination(destination) {
 			if noteID != "" {
 				return "notes-editor", noteID
@@ -260,6 +278,9 @@ func navigationScreen(destination, noteID string) (string, string) {
 
 func (n *navigationAdapter) openChild(destination string) bool {
 	qmlMethod := ""
+	if !n.groupDestinationCurrent(destination) {
+		return false
+	}
 	if isNotesDestination(destination) {
 		guardDestination := destination
 		if destination == "notes-open-last" && n.notes.PreparedID() == "" {
@@ -287,6 +308,9 @@ func (n *navigationAdapter) openChild(destination string) bool {
 	case "shortcuts-search":
 		qmlMethod = "openShortcutsSearchFromCommand()"
 	default:
+		if groupID, ok := shortcuts.GroupIDFromCommand(destination); ok {
+			qmlMethod = fmt.Sprintf("openShortcutsSearchFromCommand(%q)", groupID)
+		}
 		if qmlMethod == "" {
 			return false
 		}

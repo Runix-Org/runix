@@ -289,7 +289,7 @@ func Run(args []string, options Options) error {
 		})
 	registry, registryErr := launchable.NewRegistry(
 		desktopProvider,
-		runixcommands.NewProvider(),
+		runixcommands.NewProvider(shortcutProvider),
 		shortcutProvider,
 		noteProvider,
 	)
@@ -408,10 +408,12 @@ func Run(args []string, options Options) error {
 	if err != nil {
 		return err
 	}
+	storageUI.SetNotifications(notificationService)
 	life.admission.add(storageUI.Stop)
 	life.afterEngine.add(storageUI.Delete)
 	navigation := &navigationAdapter{
-		engine: engine, stopped: life.isStopped, notes: notesUI, history: history, catalog: registry.Catalog,
+		stopped: life.isStopped, notes: notesUI, history: history, catalog: registry.Catalog,
+		groups: shortcutProvider,
 	}
 	navigation.ctx, navigation.cancel = context.WithCancel(ctx)
 	navigation.lifecycle, navigation.launches = lifecycle, launches

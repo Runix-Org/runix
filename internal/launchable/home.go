@@ -49,7 +49,7 @@ func (c *Catalog) HomeScoped(
 			return nil
 		}
 		record := &c.records[i]
-		if !scope.eligible(*record) {
+		if !c.Eligible(scope, Identity{record.ProviderID, record.DisplayID}) {
 			continue
 		}
 		position, favorite := favoritePosition[record.ID]

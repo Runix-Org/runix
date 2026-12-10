@@ -44,6 +44,9 @@ var notesSettingsDocument []byte
 //go:embed StorageSettings.qml
 var storageSettingsDocument []byte
 
+//go:embed StorageInformation.qml
+var storageInformationDocument []byte
+
 //go:embed ApplicationPreview.qml
 var applicationPreviewDocument []byte
 
@@ -94,6 +97,10 @@ func installProductComponents(engine *qml.QQmlApplicationEngine) error {
 		{
 			"runixTranslatorSettingsComponent", "TranslatorSettings.qml",
 			"translator settings", translatorSettingsDocument,
+		},
+		{
+			"runixStorageInformationComponent", "StorageInformation.qml",
+			"storage information", storageInformationDocument,
 		},
 	} {
 		if err := resource.install(engine); err != nil {

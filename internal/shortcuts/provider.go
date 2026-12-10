@@ -34,6 +34,10 @@ type Provider struct {
 	publish         func(launchable.ProviderUpdate)
 	current         map[string]Shortcut
 	groups          []Group
+	groupGeneration uint64
+	groupKey        []Group
+	groupObservers  map[uint64]chan GroupCommands
+	nextObserver    uint64
 	generation      uint64
 	started, closed bool
 	ctx             context.Context
@@ -48,7 +52,10 @@ func NewProvider(
 	data *datadb.Store, dataErr error, browsers *desktop.Browsers,
 	defaultBrowser func() string, deleted func(launchable.Identity),
 ) *Provider {
-	return &Provider{data: data, dataErr: dataErr, browsers: browsers, defaultBrowser: defaultBrowser, deleted: deleted}
+	return &Provider{
+		data: data, dataErr: dataErr, browsers: browsers, defaultBrowser: defaultBrowser, deleted: deleted,
+		groupObservers: make(map[uint64]chan GroupCommands),
+	}
 }
 
 func (p *Provider) ID() string { return "shortcut" }
@@ -94,6 +101,7 @@ func (p *Provider) loadInitial() {
 	}
 	p.store = store
 	p.replaceLocked(snapshot)
+	p.publishGroupCommandsLocked()
 	p.publishLocked(nil)
 }
 
@@ -105,9 +113,17 @@ func (p *Provider) publishLocked(diagnostics []launchable.Diagnostic) {
 			{Kind: search.FieldName, Value: item.Name},
 			{Kind: search.FieldComment, Value: item.Description},
 		}
+		var group Group
+		for _, candidate := range p.groups {
+			if candidate.ID == item.GroupID {
+				group = candidate
+				break
+			}
+		}
 		projected = append(projected, launchable.Item{
 			ID: item.ID, Title: item.Name, Subtitle: item.Description,
 			IconName: "runix-shortcut", Type: "Shortcut", PrimaryAction: "Open", Fields: fields,
+			GroupID: item.GroupID, HideInRoot: !group.ShowInRoot, HideInSearch: !group.IncludeInSearch,
 		})
 	}
 	slices.SortFunc(projected, func(a, b launchable.Item) int { return strings.Compare(a.ID, b.ID) })
@@ -223,6 +239,53 @@ func (p *Provider) replaceLocked(snapshot Snapshot) {
 	}
 }
 
+// SubscribeGroupCommands observes committed group commands without exposing provider-owned memory.
+// The first update arrives only after a coherent initial DATA snapshot has loaded.
+func (p *Provider) SubscribeGroupCommands() (<-chan GroupCommands, func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.nextObserver++
+	id := p.nextObserver
+	updates := make(chan GroupCommands, 1)
+	p.groupObservers[id] = updates
+	if p.store != nil {
+		updates <- GroupCommands{Generation: p.groupGeneration, Groups: slices.Clone(p.groups)}
+	}
+	var once sync.Once
+	return updates, func() {
+		once.Do(func() {
+			p.mu.Lock()
+			delete(p.groupObservers, id)
+			close(updates)
+			p.mu.Unlock()
+		})
+	}
+}
+
+func (p *Provider) publishGroupCommandsLocked() {
+	groups := slices.Clone(p.groups)
+	slices.SortFunc(groups, func(a, b Group) int { return strings.Compare(a.ID, b.ID) })
+	if slices.EqualFunc(groups, p.groupKey, func(a, b Group) bool {
+		return a.ID == b.ID && a.Name == b.Name && a.Icon == b.Icon
+	}) {
+		return
+	}
+	p.groupKey = groups
+	p.groupGeneration++
+	update := GroupCommands{Generation: p.groupGeneration, Groups: slices.Clone(groups)}
+	for _, observer := range p.groupObservers {
+		select {
+		case observer <- GroupCommands{Generation: update.Generation, Groups: slices.Clone(update.Groups)}:
+		default:
+			select {
+			case <-observer:
+			default:
+			}
+			observer <- GroupCommands{Generation: update.Generation, Groups: slices.Clone(update.Groups)}
+		}
+	}
+}
+
 // CaptureSnapshot returns coherent owned values without reading SQL on the GUI thread.
 func (p *Provider) CaptureSnapshot() (Snapshot, error) {
 	if !p.mu.TryLock() {
@@ -266,6 +329,7 @@ func (p *Provider) mutateGroup(
 		return Group{}, err
 	}
 	p.replaceLocked(snapshot)
+	p.publishGroupCommandsLocked()
 	p.publishLocked(nil)
 	return result, nil
 }

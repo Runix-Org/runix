@@ -101,6 +101,46 @@ type Adapter struct {
 	scopeChanged func(launchable.Scope)
 }
 
+func (a *Adapter) PruneIneligible(catalog *launchable.Catalog) bool {
+	if a.stopped || catalog == nil {
+		return false
+	}
+	selected, previous := a.value.SelectedID, a.value.SelectedIndex
+	var eligible []search.Record
+	changed := false
+	for index, record := range a.records {
+		identity, err := launchable.ParseIdentity(record.ID)
+		if err != nil || !catalog.Eligible(collectionScope(a.value.Scope), identity) {
+			if !changed {
+				eligible = make([]search.Record, 0, len(a.records)-1)
+				eligible = append(eligible, a.records[:index]...)
+			}
+			changed = true
+			continue
+		}
+		if changed {
+			eligible = append(eligible, record)
+		}
+	}
+	if !changed {
+		return false
+	}
+	// This accepted query invalidates old completions and refreshes the projection.
+	a.value.Generation = a.controller.Submit(a.value.Query)
+	a.value.Loading = true
+	a.value.ExactAliasID = ""
+	a.value.RowsRevision++
+	a.publish()
+	a.updateRows(eligible)
+	a.value.SelectedID = selected
+	a.selectRow(refreshIndex(a.records, selected, previous))
+	a.value.Count = len(a.records)
+	a.value.AppliedGeneration = 0
+	a.value.RowIDs = a.value.RowIDs[:0]
+	a.publish()
+	return true
+}
+
 // Install exposes searchState, searchRows and the embedded resultListComponent.
 func Install(
 	engine *qml.QQmlApplicationEngine, find search.Find, activate func(Activation), source *icons.Source,
@@ -542,14 +582,23 @@ func collectionScope(scope string) launchable.Scope {
 		return launchable.ScopeCommands
 	case "shortcuts":
 		return launchable.ScopeShortcuts
+	case "all":
+		return launchable.ScopeAll
 	default:
+		if len(scope) > len("shortcuts-group:") && scope[:len("shortcuts-group:")] == "shortcuts-group:" {
+			return launchable.ShortcutGroupScope(scope[len("shortcuts-group:"):])
+		}
 		return launchable.ScopeAll
 	}
 }
 
 // switchSession keeps only interaction state; all instances share the executable catalog and models.
 func (a *Adapter) switchSession(id, scope string) bool {
-	if id == "" || scope != "all" && scope != "applications" && scope != "commands" && scope != "shortcuts" {
+	validScope := scope == "all" || scope == "applications" || scope == "commands" || scope == "shortcuts"
+	if len(scope) > len("shortcuts-group:") && scope[:len("shortcuts-group:")] == "shortcuts-group:" {
+		validScope = true
+	}
+	if id == "" || !validScope {
 		return false
 	}
 	if id == a.value.SessionID {

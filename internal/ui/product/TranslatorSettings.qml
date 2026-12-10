@@ -24,7 +24,7 @@ Item {
     property Item preferredLanguageControl: null
     property Item reverseLanguageControl: null
     readonly property Item actionFocusControl: editorOpen ? sourceLanguageControl
-        : languageSummaryControl || defaultProviderControl
+        : defaultProviderControl || languageSummaryControl
     readonly property bool choicePopupActive: !!providerChoicePopup.item && providerChoicePopup.item.opened
         || !!sourceChoicePopup.item && sourceChoicePopup.item.opened
         || !!targetChoicePopup.item && targetChoicePopup.item.opened
