@@ -153,7 +153,8 @@ const translatorToggleDriver = `
                     "translator-provider-yandex", "translator-provider-route-yandex",
                     "translator-provider-google", "translator-provider-route-google"].every(function(id) {
                     const item = settings.find(id, panel)
-                    return item && item.enabled
+                    return item && (id === "translator-default-provider"
+                        ? item.enabled === !!panel.info.default_provider : item.enabled)
                 }) && String(settings.actionFooter.backControl.contentItem.item.color) === backColor
         }
         onTriggered: {
@@ -202,6 +203,13 @@ const translatorToggleDriver = `
                         || !settings.actionFooter.backControl.enabled || backChanges.length) {
                     fail("completion duplicated the write, replaced the control or lost its value"); return
                 }
+                if (ids[index] === "translator-provider-yandex") {
+                    const select = settings.find("translator-default-provider", panel)
+                    if (panel.info.default_provider || select.displayText !== "None" || select.enabled
+                            || select.count !== 0 || panel.openProviderChoice()) {
+                        fail("last provider Off did not expose a disabled None selector"); return
+                    }
+                }
                 revision = panel.info.revision
                 panel.info = Object.assign({}, panel.info, {revision: revision - 1})
                 changes = []
@@ -221,8 +229,26 @@ const translatorToggleDriver = `
                         || JSON.stringify(changes) !== JSON.stringify([!expected, expected])) {
                     fail("rejected save did not roll back once to the committed value"); return
                 }
-                if (++index === ids.length) { Qt.quit(); return }
+                if (++index === ids.length) { stage = 4; return }
                 stage = 1
+                break
+            case 4:
+                control = settings.find("translator-provider-google", panel)
+                if (!control || !control.enabled || control.checked) {
+                    fail("Google enable control is unavailable"); return
+                }
+                toggle(true)
+                stage++
+                break
+            case 5:
+                if (panel.info.busy) return
+                const defaultSelect = settings.find("translator-default-provider", panel)
+                if (panel.info.error || panel.info.default_provider !== "google"
+                        || !defaultSelect.enabled || defaultSelect.displayText !== "Google"
+                        || defaultSelect.count !== 1) {
+                    fail("first enabled provider did not restore the default selector"); return
+                }
+                Qt.quit()
                 break
             }
         }

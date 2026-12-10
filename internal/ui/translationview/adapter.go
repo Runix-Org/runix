@@ -50,6 +50,7 @@ type snapshot struct {
 	AutoTranslate         bool            `json:"autoTranslate"`
 	State                 string          `json:"state"`
 	Result                string          `json:"result"`
+	ResultStale           bool            `json:"resultStale"`
 	ActualSource          string          `json:"actualSource"`
 	ActualTarget          string          `json:"actualTarget"`
 	Reversed              bool            `json:"reversed"`
@@ -119,6 +120,7 @@ type Adapter struct {
 	savingDefaults      bool
 	effect              string
 	catalogRevision     uint64
+	choiceProvider      string
 	effectSequence      uint64
 }
 
@@ -250,7 +252,8 @@ func (a *Adapter) watch() {
 				mainthread.Start(func() {
 					a.deliveryPending.Store(false)
 					if !a.stopped {
-						if revision := a.service.Snapshot().CatalogRevision; revision != a.catalogRevision {
+						if revision := a.service.Snapshot().CatalogRevision; revision != a.catalogRevision ||
+							a.session.View().Choices.Provider != a.choiceProvider {
 							a.catalogRevision = revision
 							a.refreshChoices()
 						}
@@ -277,6 +280,7 @@ func (a *Adapter) publish() {
 		ReverseTargetLanguage: c.ReverseTarget,
 		AutoReverse:           c.AutoReverse, AutoTranslate: c.AutoTranslate,
 		State: string(v.State), Result: v.Result.Text,
+		ResultStale:  v.ResultStale,
 		ActualSource: v.Result.Source, ActualTarget: v.Result.Target, Reversed: v.Result.Reversed,
 		UnknownSource: v.Result.UnknownSource, UnchangedWarning: v.Result.UnchangedWarning, CanCopy: v.CanCopy,
 		CanSwap: v.CanSwap, DetectedSource: v.Result.Source, SwapReason: v.SwapReason,
@@ -337,6 +341,15 @@ func comparisonSnapshot(v translation.ComparisonView) comparisonState {
 func (a *Adapter) actions(v translation.SessionView) []action {
 	primary := primaryAction(v)
 	ready := v.Active && !v.Preedit
+	eligibleDefault := false
+	settings := a.service.Snapshot().Settings
+	for _, provider := range a.service.Providers() {
+		if provider.ID == v.Choices.Provider {
+			eligibleDefault = provider.Admitted && provider.UnavailableReason == "" &&
+				slices.Contains(settings.EnabledProviders, provider.ID)
+			break
+		}
+	}
 	return []action{
 		primary,
 		{ID: "copy-source", Label: "Copy Source", Enabled: ready && v.Source != ""},
@@ -348,7 +361,7 @@ func (a *Adapter) actions(v translation.SessionView) []action {
 		{ID: "clear", Label: "Clear Source", Enabled: ready && v.Source != ""},
 		{
 			ID: "default-provider", Label: "Set Current Provider as Default",
-			Enabled: ready && !a.savingDefaults, Busy: a.savingDefaults,
+			Enabled: ready && eligibleDefault && !a.savingDefaults, Busy: a.savingDefaults,
 		},
 		{
 			ID: "default-languages", Label: "Save Languages as Defaults",
@@ -379,10 +392,16 @@ func primaryAction(v translation.SessionView) action {
 }
 
 func status(v translation.SessionView) string {
+	if v.Feedback != "" {
+		return v.Feedback
+	}
 	switch v.State {
 	case translation.Idle:
 		return ""
 	case translation.Disabled:
+		if v.Choices.Provider == "" {
+			return "No provider is enabled. Open Translation Settings to enable one."
+		}
 		return "This provider is off. Enable it in Settings to send text."
 	case translation.AwaitingInput:
 		return "Ready to translate."
@@ -624,6 +643,7 @@ func (a *Adapter) chooseLanguage(source bool, id string) {
 
 func (a *Adapter) refreshChoices() {
 	v := a.session.View()
+	a.choiceProvider = v.Choices.Provider
 	var provider translation.Provider
 	for _, p := range a.service.Providers() {
 		if p.ID == v.Choices.Provider {

@@ -93,8 +93,9 @@ func (s *PreferencesSuite) TestUnavailableIDsAndInvalidLanguageChoicesRemainVisi
 	s.Require().NoError(err)
 	s.Equal("fr", settings.Source)
 	s.Equal("de", settings.Target)
-	s.Equal("gone", settings.DefaultProvider)
+	s.Empty(settings.DefaultProvider)
 	s.Equal([]string{"gone"}, settings.EnabledProviders)
+	s.Equal(1, store.writes)
 }
 
 func (s *PreferencesSuite) TestFailedSaveKeepsDiskAndReturnsSafeError() {
@@ -116,16 +117,17 @@ func (s *PreferencesSuite) TestLanguageValidationAllowsExplicitSameLanguage() {
 
 func (s *PreferencesSuite) TestEnabledProvidersRoundTripWithoutStartupWrites() {
 	for _, test := range []struct {
-		name      string
-		providers []string
+		name, defaultProvider string
+		providers             []string
 	}{
-		{name: "without default provider", providers: []string{"microsoft"}},
+		{name: "without original provider", defaultProvider: "microsoft", providers: []string{"microsoft"}},
 		{name: "explicit empty list", providers: []string{}},
 	} {
 		s.Run(test.name, func() {
 			store := &memoryPreferenceStore{}
 			settings := DefaultSettings()
 			settings.EnabledProviders = test.providers
+			settings.DefaultProvider = test.defaultProvider
 			s.Require().NoError(saveSettings(store, cloneSettings(settings)))
 			writes := store.writes
 			loaded, err := loadSettings(store)
@@ -159,4 +161,78 @@ func (s *PreferencesSuite) TestLanguageDefaultsAcceptRegistryLanguagesWithoutPro
 	s.NoError(validateLanguages(LanguageDefaults{Source: "ja", Target: "fr", ReverseTarget: "pt-br"}))
 	s.Error(validateLanguages(LanguageDefaults{Source: "not-a-language", Target: "fr", ReverseTarget: "en"}))
 	s.Error(validateLanguages(LanguageDefaults{Source: "auto", Target: "auto", ReverseTarget: "en"}))
+}
+
+func (s *PreferencesSuite) TestDefaultRepairUsesRegistryOrderAndAllowsNone() {
+	settings := DefaultSettings()
+	settings.EnabledProviders = []string{"google", "deepl"}
+	s.Equal("google", repairDefault(settings).DefaultProvider)
+	settings.DefaultProvider = "deepl"
+	settings.EnabledProviders = []string{"google"}
+	s.Equal("google", repairDefault(settings).DefaultProvider)
+	settings.EnabledProviders = nil
+	s.Empty(repairDefault(settings).DefaultProvider)
+	settings.DefaultProvider = "removed-provider"
+	settings.EnabledProviders = []string{"deepl", "google"}
+	s.Equal("google", repairDefault(settings).DefaultProvider)
+}
+
+func (s *PreferencesSuite) TestLoadRepairsDefaultsAndPreservesSavedIntent() {
+	cases := []struct {
+		name, defaultProvider, expected string
+		enabled                         []string
+	}{
+		{
+			name: "disabled known default cycles", defaultProvider: "deepl",
+			enabled: []string{"yandex", "google"}, expected: "yandex",
+		},
+		{
+			name: "removed ID starts at registry beginning", defaultProvider: "removed",
+			enabled: []string{"deepl", "google", "yandex"}, expected: "yandex",
+		},
+		{name: "no eligible providers", defaultProvider: "yandex", enabled: []string{}, expected: ""},
+	}
+	for _, test := range cases {
+		s.Run(test.name, func() {
+			encoded, err := json.Marshal(map[string]any{
+				"defaultProvider": test.defaultProvider, "enabledProviders": test.enabled,
+				"providerRoutes": map[string]string{"google": "proxy"},
+				"futureOption":   map[string]bool{"keep": true},
+			})
+			s.Require().NoError(err)
+			store := &memoryPreferenceStore{root: map[string]json.RawMessage{
+				"translation": encoded, "other": json.RawMessage(`{"keep":true}`),
+			}}
+			loaded, err := loadSettings(store)
+			s.Require().NoError(err)
+			s.Equal(test.expected, loaded.DefaultProvider)
+			if test.expected == test.defaultProvider {
+				s.Zero(store.writes)
+			} else {
+				s.Equal(1, store.writes)
+			}
+			var nested map[string]json.RawMessage
+			s.Require().NoError(json.Unmarshal(store.root[settingsKey], &nested))
+			s.Equal(json.RawMessage(`{"keep":true}`), nested["futureOption"])
+			s.Equal(json.RawMessage(`{"keep":true}`), store.root["other"])
+			s.Equal(json.RawMessage(`{"google":"proxy"}`), nested["providerRoutes"])
+			reloaded, err := loadSettings(store)
+			s.Require().NoError(err)
+			s.Equal(test.expected, reloaded.DefaultProvider)
+			s.Equal(1, store.writes)
+		})
+	}
+}
+
+func (s *PreferencesSuite) TestLoadRepairFailureDoesNotPublishRepairedSettings() {
+	original := json.RawMessage(`{"defaultProvider":"yandex","enabledProviders":[]}`)
+	store := &memoryPreferenceStore{
+		root:      map[string]json.RawMessage{settingsKey: original},
+		updateErr: errors.New("synthetic write failure"),
+	}
+	loaded, err := loadSettings(store)
+	s.Require().Error(err)
+	s.Equal("yandex", loaded.DefaultProvider)
+	s.Equal(original, store.root[settingsKey])
+	s.Equal(1, store.writes)
 }

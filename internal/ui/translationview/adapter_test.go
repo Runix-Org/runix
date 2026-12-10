@@ -6,8 +6,8 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
-	"runix/internal/networksettings"
 	"runix/internal/choices"
+	"runix/internal/networksettings"
 	"runix/internal/notifications"
 	"runix/internal/preferences"
 	"runix/internal/secretstorage"
@@ -119,10 +119,14 @@ func (s *AdapterSuite) TestPrimaryActionTracksTranslationEligibility() {
 		s.True(primaryAction(translation.SessionView{Active: true, State: state}).Enabled)
 		s.False(primaryAction(translation.SessionView{Active: true, Preedit: true, State: state}).Enabled)
 	}
-	disabledView := translation.SessionView{Active: true, State: translation.Disabled}
+	disabledView := translation.SessionView{
+		Active: true, State: translation.Disabled, Choices: translation.SessionChoices{Provider: "google"},
+	}
 	disabled := primaryAction(disabledView)
 	s.False(disabled.Enabled)
 	s.Equal("This provider is off. Enable it in Settings to send text.", status(disabledView))
+	disabledView.Choices.Provider = ""
+	s.Equal("No provider is enabled. Open Translation Settings to enable one.", status(disabledView))
 }
 
 func (s *AdapterSuite) TestDisabledAndStaleActionsNeverReachEditorOrDefaults() {
@@ -131,7 +135,7 @@ func (s *AdapterSuite) TestDisabledAndStaleActionsNeverReachEditorOrDefaults() {
 	session := translation.NewSession(service)
 	defer session.Close()
 	session.Open("")
-	a := &Adapter{session: session, savingDefaults: true}
+	a := &Adapter{service: service, session: session, savingDefaults: true}
 	identity := identityKey(session.View().Identity)
 	committed := service.Snapshot()
 	for _, id := range []string{
@@ -158,4 +162,28 @@ func (s *AdapterSuite) TestCopyFeedbackNeverContainsTranslationText() {
 	s.Empty(message.Details)
 	s.Empty(message.SessionDetails)
 	s.Empty(message.Actions)
+}
+
+func (s *AdapterSuite) TestDefaultActionRequiresAnEnabledProvider() {
+	service, closeService := offlineService(s.T())
+	defer closeService()
+	session := translation.NewSession(service)
+	defer session.Close()
+	session.Open("")
+	a := &Adapter{service: service, session: session}
+	defaultAction := func() action {
+		for _, candidate := range a.actions(session.View()) {
+			if candidate.ID == "default-provider" {
+				return candidate
+			}
+		}
+		s.FailNow("missing default provider action")
+		return action{}
+	}
+	s.True(defaultAction().Enabled)
+	s.Require().NoError(service.SetProviderEnabled(service.Snapshot().Revision, "yandex", false))
+	s.False(defaultAction().Enabled)
+	current := session.View()
+	a.dispatch(command{Action: "default-provider", ContextKey: identityKey(current.Identity)})
+	s.Empty(service.Snapshot().Settings.DefaultProvider)
 }

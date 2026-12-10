@@ -3,6 +3,7 @@ package translation
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -52,12 +53,13 @@ type ComparisonItem struct {
 }
 
 type comparisonRun struct {
-	id      uint64
-	request Request
-	grant   *ComparisonGrant
-	intent  *Intent
-	cancel  context.CancelFunc
-	items   []ComparisonItem
+	id        uint64
+	request   Request
+	grant     *ComparisonGrant
+	intent    *Intent
+	cancel    context.CancelFunc
+	items     []ComparisonItem
+	revisions [3]uint64
 }
 
 type SessionView struct {
@@ -68,6 +70,8 @@ type SessionView struct {
 	Choices                      SessionChoices
 	State                        SessionState
 	Result                       Result
+	ResultStale                  bool
+	Feedback                     string
 	Failure                      *Error
 	CanCopy, CanSwap, CanCompare bool
 	SwapReason                   string
@@ -78,22 +82,23 @@ type SessionView struct {
 // Changes are coalesced wake-ups for in-memory GUI delivery, not debug exports.
 // All methods except End and Close are nonblocking with respect to network and persistence IO.
 type Session struct {
-	mu            sync.Mutex
-	service       *Service
-	clock         operationClock
-	view          SessionView
-	policy        Snapshot
-	intent        *Intent
-	cancel        context.CancelFunc
-	tails         map[string]<-chan struct{}
-	workers       sync.WaitGroup
-	changes       chan struct{}
-	stop          chan struct{}
-	watchDone     chan struct{}
-	unsubscribe   func()
-	closed        bool
-	comparison    *comparisonRun
-	compareCancel context.CancelFunc
+	mu              sync.Mutex
+	service         *Service
+	clock           operationClock
+	view            SessionView
+	policy          Snapshot
+	intent          *Intent
+	cancel          context.CancelFunc
+	tails           map[string]<-chan struct{}
+	workers         sync.WaitGroup
+	changes         chan struct{}
+	stop            chan struct{}
+	watchDone       chan struct{}
+	unsubscribe     func()
+	closed          bool
+	comparison      *comparisonRun
+	compareCancel   context.CancelFunc
+	autoSendBlocked bool
 }
 
 func NewSession(service *Service) *Session { return newSession(service, wallClock{}) }
@@ -161,35 +166,107 @@ func (s *Session) invalidateLocked() {
 	s.view.Identity.Revision++
 	s.view.Identity.Operation++
 	s.view.Result = Result{}
+	s.view.ResultStale = false
 	s.view.Failure = nil
+	s.view.Feedback = ""
 	s.view.CanCopy, s.view.CanSwap, s.view.CanCompare = false, false, false
 }
 
 func (s *Session) refreshLocked() {
 	committed := s.service.committed.Load()
-	if committed.Revision == s.policy.Revision && committed.CatalogRevision == s.policy.CatalogRevision {
+	if committed.Revision == s.policy.Revision && committed.CatalogRevision == s.policy.CatalogRevision &&
+		maps.Equal(committed.ProviderRevisions, s.policy.ProviderRevisions) {
 		return
 	}
+	previous := s.policy
 	policy := s.service.Snapshot()
-	catalogChanged := policy.CatalogRevision != s.policy.CatalogRevision
-	affected := policy.ProviderRevisions[s.view.Choices.Provider] != s.policy.ProviderRevisions[s.view.Choices.Provider]
-	for _, item := range s.view.Comparison.Items {
-		if policy.ProviderRevisions[item.Provider] != s.policy.ProviderRevisions[item.Provider] {
-			affected = true
+	catalogChanged := policy.CatalogRevision != previous.CatalogRevision
+	providerChanged := func(id string) bool {
+		return policy.ProviderRevisions[id] != previous.ProviderRevisions[id]
+	}
+	provider := s.view.Choices.Provider
+	mainChanged := providerChanged(provider)
+	disabledCurrent := s.view.Active && mainChanged &&
+		!slices.Contains(policy.Settings.EnabledProviders, provider) &&
+		slices.Contains(previous.Settings.EnabledProviders, provider)
+	s.policy = policy
+	if s.view.Active && disabledCurrent {
+		result := s.view.Result
+		s.invalidateMainLocked()
+		s.view.Result = Result{Text: result.Text}
+		s.view.ResultStale = result.Text != ""
+		s.view.Choices.Provider = policy.Settings.DefaultProvider
+		s.view.Failure = nil
+		s.view.Feedback = "The selected provider is off. Choose another provider or translate again."
+		if policy.Settings.DefaultProvider == "" {
+			s.view.Feedback = "No provider is available. Open Translation Settings to enable one."
+		}
+		s.autoSendBlocked = true
+		s.prepareLocked(false)
+		s.view.CanCopy, s.view.CanSwap, s.view.CanCompare = false, false, false
+	}
+	comparisonChanged := false
+	if s.view.Active {
+		comparisonChanged = s.refreshComparisonProvidersLocked(providerChanged)
+		if mainChanged && !disabledCurrent {
+			pending := s.view.State == Pending || s.view.State == Loading
+			if pending {
+				s.invalidateMainLocked()
+				s.view.State = AwaitingInput
+				s.view.Failure = nil
+			} else if s.view.State == Disabled && slices.Contains(policy.Settings.EnabledProviders, provider) {
+				s.prepareLocked(false)
+			}
+		}
+		if catalogChanged {
+			s.refreshCatalogActionsLocked()
 		}
 	}
-	s.policy = policy
-	if s.view.Active && affected {
-		s.invalidateLocked()
-		s.prepareLocked(false)
-		s.publishLocked()
-	} else if s.view.Active && catalogChanged {
-		s.refreshCatalogActionsLocked()
+	if s.view.Active && (disabledCurrent || mainChanged || comparisonChanged || catalogChanged) {
 		s.publishLocked()
 	}
 }
 
+func (s *Session) invalidateMainLocked() {
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+	if s.intent != nil {
+		s.intent.Cancel()
+		s.intent = nil
+	}
+	s.view.Identity.Revision++
+	s.view.Identity.Operation++
+	s.view.Failure = nil
+	s.view.CanCopy, s.view.CanSwap, s.view.CanCompare = false, false, false
+}
+
+func (s *Session) refreshComparisonProvidersLocked(changed func(string) bool) bool {
+	run := s.comparison
+	if run == nil {
+		return false
+	}
+	anyChanged := false
+	for index := range run.items {
+		item := &run.items[index]
+		if !changed(item.Provider) {
+			continue
+		}
+		anyChanged = true
+		item.State, item.Result, item.Failure = Disabled, Result{}, nil
+	}
+	if anyChanged {
+		s.view.Comparison.Items = slices.Clone(run.items)
+	}
+	return anyChanged
+}
+
 func (s *Session) refreshCatalogActionsLocked() {
+	if s.view.ResultStale {
+		s.view.CanCopy, s.view.CanSwap, s.view.CanCompare = false, false, false
+		return
+	}
 	var provider Provider
 	for _, candidate := range s.service.Providers() {
 		if candidate.ID == s.view.Choices.Provider {
@@ -220,6 +297,7 @@ func (s *Session) Open(initialText string) {
 	s.invalidateLocked()
 	s.policy = s.service.Snapshot()
 	settings := s.policy.Settings
+	s.autoSendBlocked = false
 	s.view = SessionView{
 		Active: true, Source: initialText,
 		Identity: SessionIdentity{Session: nextSession.Add(1), Revision: s.view.Identity.Revision},
@@ -294,6 +372,7 @@ func (s *Session) Edit(committed string, preedit bool) {
 	}
 	s.invalidateLocked()
 	s.view.Source, s.view.Preedit = committed, preedit
+	s.autoSendBlocked = false
 	s.prepareLocked(true)
 	s.publishLocked()
 }
@@ -302,11 +381,26 @@ func (s *Session) Choose(choices SessionChoices) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refreshLocked()
-	if !s.view.Active || s.closed || s.view.Choices == choices {
+	if !s.view.Active || s.closed {
 		return
 	}
+	if s.view.Choices == choices {
+		if s.autoSendBlocked {
+			s.autoSendBlocked = false
+			s.prepareLocked(true)
+			if s.view.ResultStale {
+				s.view.CanCopy, s.view.CanSwap, s.view.CanCompare = false, false, false
+			}
+			s.publishLocked()
+		}
+		return
+	}
+	previous := s.view.Choices
 	s.invalidateLocked()
 	s.view.Choices = choices
+	if previous.Provider != choices.Provider || previous.LanguageDefaults != choices.LanguageDefaults {
+		s.autoSendBlocked = false
+	}
 	s.prepareLocked(true)
 	s.publishLocked()
 }
@@ -344,7 +438,11 @@ func (s *Session) prepareLocked(automatic bool) {
 		return
 	}
 	if !provider.Admitted {
-		s.view.State, s.view.Failure = Invalid, &Error{Category: Unavailable}
+		if c.Provider == "" {
+			s.view.State = Disabled
+		} else {
+			s.view.State, s.view.Failure = Invalid, &Error{Category: Unavailable}
+		}
 		return
 	}
 	if err := validateRequest(s.requestLocked(), provider); err != nil {
@@ -361,13 +459,17 @@ func (s *Session) prepareLocked(automatic bool) {
 		return
 	}
 	s.view.State = AwaitingInput
-	if automatic && c.AutoTranslate {
+	if automatic && c.AutoTranslate && !s.autoSendBlocked {
 		s.launchLocked(editDebounce)
 	}
 }
 
 func (s *Session) currentLocked(identity SessionIdentity) bool {
 	return !s.closed && s.view.Active && s.view.Identity == identity
+}
+
+func (s *Session) sameSessionLocked(identity SessionIdentity) bool {
+	return !s.closed && s.view.Active && s.view.Identity.Session == identity.Session
 }
 
 func (s *Session) TranslateNow(identity SessionIdentity) error {
@@ -386,6 +488,7 @@ func (s *Session) TranslateNow(identity SessionIdentity) error {
 	if s.view.Preedit {
 		return &Error{Category: InvalidInput}
 	}
+	s.autoSendBlocked = false
 	s.invalidateLocked()
 	s.prepareLocked(false)
 	if s.view.State != AwaitingInput {
@@ -465,6 +568,7 @@ func (s *Session) launchLocked(delay time.Duration) {
 			s.view.State = SameLanguage
 		} else {
 			s.view.State, s.view.Result, s.view.CanCopy = Ready, result, true
+			s.view.ResultStale, s.view.Feedback = false, ""
 			s.view.CanCompare = result.Source != "" && !result.UnknownSource
 			s.view.CanSwap = s.view.CanCompare
 			if s.view.CanSwap {
@@ -649,6 +753,10 @@ func (s *Session) BeginComparison(identity SessionIdentity, recipients []string)
 	ctx, cancel := context.WithCancel(context.Background())
 	intent := s.service.NewIntent(ctx)
 	run := &comparisonRun{id: nextComparison.Add(1), request: request, intent: intent, cancel: cancel}
+	run.revisions[0] = s.policy.ProviderRevisions[request.Provider]
+	for index, provider := range ordered {
+		run.revisions[index+1] = s.policy.ProviderRevisions[provider]
+	}
 	s.comparison, s.compareCancel = run, cancel
 	s.workers.Add(1)
 	s.mu.Unlock()
@@ -658,7 +766,7 @@ func (s *Session) BeginComparison(identity SessionIdentity, recipients []string)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.refreshLocked()
-		if !s.currentLocked(identity) || s.comparison != run || ctx.Err() != nil {
+		if !s.sameSessionLocked(identity) || s.comparison != run || ctx.Err() != nil {
 			reply <- ErrStaleIntent
 			return
 		}
@@ -672,9 +780,18 @@ func (s *Session) BeginComparison(identity SessionIdentity, recipients []string)
 		}
 		run.grant = grant
 		run.items = make([]ComparisonItem, 1, len(ordered)+1)
-		run.items[0] = ComparisonItem{Provider: request.Provider, State: Ready, Result: s.view.Result}
-		for _, provider := range ordered {
-			run.items = append(run.items, ComparisonItem{Provider: provider, State: Pending})
+		base := ComparisonItem{Provider: request.Provider, State: Ready, Result: s.view.Result}
+		if s.policy.ProviderRevisions[request.Provider] != run.revisions[0] {
+			base.State, base.Result = Disabled, Result{}
+		}
+		run.items[0] = base
+		for index, provider := range ordered {
+			item := ComparisonItem{Provider: provider, State: Pending}
+			if s.policy.ProviderRevisions[provider] != run.revisions[index+1] ||
+				!slices.Contains(s.policy.Settings.EnabledProviders, provider) {
+				item.State = Disabled
+			}
+			run.items = append(run.items, item)
 		}
 		s.view.Comparison = ComparisonView{Run: run.id, Items: slices.Clone(run.items)}
 		s.startComparisonItemsLocked(run, false, nil)
@@ -727,9 +844,16 @@ func (s *Session) startComparisonItemsLocked(run *comparisonRun, retry bool, sel
 		go func(indices []int) {
 			defer s.workers.Done()
 			for _, index := range indices {
+				s.mu.Lock()
+				if index >= len(run.items) || run.items[index].State == Disabled {
+					s.mu.Unlock()
+					continue
+				}
 				item := run.items[index]
 				request := run.request
 				request.Provider = item.Provider
+				revision := run.revisions[index]
+				s.mu.Unlock()
 				var result Result
 				var err error
 				if retry {
@@ -738,7 +862,10 @@ func (s *Session) startComparisonItemsLocked(run *comparisonRun, retry bool, sel
 					result, err = s.service.TranslateComparison(run.intent, run.grant, request)
 				}
 				s.mu.Lock()
-				if s.currentLocked(identity) && s.comparison == run && s.view.Comparison.Run == runID {
+				s.refreshLocked()
+				if s.sameSessionLocked(identity) && s.comparison == run && s.view.Comparison.Run == runID &&
+					index < len(run.items) && run.items[index].Provider == item.Provider &&
+					run.items[index].State != Disabled && s.policy.ProviderRevisions[item.Provider] == revision {
 					if err != nil {
 						failure := normalizeError(err)
 						if failure.Category == Cancelled {
@@ -774,7 +901,7 @@ func (s *Session) CopyComparison(identity SessionIdentity, run uint64, provider 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refreshLocked()
-	if !s.currentLocked(identity) {
+	if !s.sameSessionLocked(identity) {
 		return "", ErrStaleIntent
 	}
 	index, err := s.comparisonItemLocked(run, provider)
@@ -788,7 +915,7 @@ func (s *Session) UseComparison(identity SessionIdentity, run uint64, provider s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refreshLocked()
-	if !s.currentLocked(identity) || s.comparison == nil || s.view.Comparison.Run != run {
+	if !s.sameSessionLocked(identity) || s.comparison == nil || s.view.Comparison.Run != run {
 		return ErrStaleIntent
 	}
 	index, err := s.comparisonItemLocked(run, provider)
@@ -798,6 +925,8 @@ func (s *Session) UseComparison(identity SessionIdentity, run uint64, provider s
 	result := s.comparison.items[index].Result
 	s.view.Choices.Provider = provider
 	s.view.Result = result
+	s.view.ResultStale, s.view.Feedback = false, ""
+	s.autoSendBlocked = false
 	s.view.State, s.view.Failure = Ready, nil
 	s.view.CanCopy, s.view.CanCompare = true, result.Source != "" && !result.UnknownSource
 	s.view.CanSwap = s.view.CanCompare
@@ -810,7 +939,7 @@ func (s *Session) RetryComparison(identity SessionIdentity, run uint64, provider
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refreshLocked()
-	if !s.currentLocked(identity) || s.comparison == nil || s.view.Comparison.Run != run {
+	if !s.sameSessionLocked(identity) || s.comparison == nil || s.view.Comparison.Run != run {
 		return ErrStaleIntent
 	}
 	index, err := s.comparisonItemLocked(run, provider)

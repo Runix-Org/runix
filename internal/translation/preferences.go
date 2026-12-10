@@ -99,7 +99,17 @@ func loadSettings(store preferenceStore) (Settings, error) {
 		}
 	}
 	// Obsolete consent preferences are intentionally ignored.
-	return settings, decodeErr
+	if decodeErr != nil {
+		return settings, decodeErr
+	}
+	repaired := repairDefault(settings)
+	if repaired.DefaultProvider != settings.DefaultProvider {
+		if err := saveSettings(store, repaired); err != nil {
+			return settings, errors.New("could not repair translation default")
+		}
+		settings = repaired
+	}
+	return settings, nil
 }
 
 func saveSettings(store preferenceStore, settings Settings) error {
@@ -189,4 +199,74 @@ func (s Settings) ProviderRoute(id string) Route {
 		}
 	}
 	return ""
+}
+
+func eligibleProvider(settings Settings, id string) bool {
+	if !slices.Contains(settings.EnabledProviders, id) {
+		return false
+	}
+	for _, provider := range builtinProviders() {
+		if provider.ID == id {
+			return provider.Admitted && provider.UnavailableReason == ""
+		}
+	}
+	return false
+}
+
+func hasEligibleDefault(settings Settings) bool {
+	return eligibleProvider(settings, settings.DefaultProvider)
+}
+
+func firstEligible(settings Settings) string {
+	for _, provider := range builtinProviders() {
+		if eligibleProvider(settings, provider.ID) {
+			return provider.ID
+		}
+	}
+	return ""
+}
+
+func nextEligibleAfter(settings Settings, id string) string {
+	providers := builtinProviders()
+	start := 0
+	for i, provider := range providers {
+		if provider.ID == id {
+			start = (i + 1) % len(providers)
+			break
+		}
+	}
+	for offset := range len(providers) {
+		provider := providers[(start+offset)%len(providers)]
+		if eligibleProvider(settings, provider.ID) {
+			return provider.ID
+		}
+	}
+	return ""
+}
+
+func repairDefault(settings Settings) Settings {
+	if hasEligibleDefault(settings) {
+		return settings
+	}
+	for _, provider := range builtinProviders() {
+		if provider.ID == settings.DefaultProvider {
+			settings.DefaultProvider = nextEligibleAfter(settings, provider.ID)
+			return settings
+		}
+	}
+	settings.DefaultProvider = firstEligible(settings)
+	return settings
+}
+
+func validateDefault(settings Settings) error {
+	if settings.DefaultProvider == "" {
+		if firstEligible(settings) != "" {
+			return &Error{Category: Unavailable}
+		}
+		return nil
+	}
+	if !eligibleProvider(settings, settings.DefaultProvider) {
+		return &Error{Category: Unavailable}
+	}
+	return nil
 }

@@ -163,9 +163,9 @@ func (s *sessionSuite) TestOtherProviderRouteChangePreservesReadySession() {
 	s.True(after.CanCopy)
 	s.Require().NoError(service.SaveProviderRoute(service.Snapshot().Revision, "yandex", RouteProxy))
 	changed := controller.View()
-	s.NotEqual(ready.Identity, changed.Identity)
-	s.Empty(changed.Result.Text)
-	s.False(changed.CanCopy)
+	s.Equal(ready.Identity, changed.Identity)
+	s.Equal(ready.Result, changed.Result)
+	s.True(changed.CanCopy)
 	s.Len(provider.snapshot(), 1)
 }
 
@@ -249,6 +249,7 @@ func (s *serviceSuite) TestNetworkChangeCancelsProxyButJoinsWithoutTouchingDirec
 	}()
 	<-proxyStarted
 	<-directStarted
+	beforePolicy := service.Snapshot()
 	s.Require().NoError(manager.Save(s.T().Context(), networksettings.Config{Mode: "direct"}, "", false))
 	select {
 	case translateErr := <-proxyDone:
@@ -256,6 +257,8 @@ func (s *serviceSuite) TestNetworkChangeCancelsProxyButJoinsWithoutTouchingDirec
 	case <-time.After(time.Second):
 		s.FailNow("network policy change did not cancel proxy work")
 	}
+	s.Equal(beforePolicy.Revision, service.Snapshot().Revision,
+		"network policy must not replace the translation preference revision")
 	select {
 	case translateErr := <-directDone:
 		s.FailNow("unrelated Direct work finished before release", translateErr)

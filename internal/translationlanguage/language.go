@@ -1,6 +1,7 @@
 package translationlanguage
 
 import (
+	"sort"
 	"strings"
 
 	"golang.org/x/text/language"
@@ -123,6 +124,17 @@ func Canonical(code string) string {
 		return parsed
 	}
 	return ""
+}
+
+// Catalog returns the registry in stable ID order with caller-owned alias slices.
+func Catalog() []Language {
+	out := make([]Language, 0, len(known))
+	for _, item := range known {
+		item.Aliases = append([]string(nil), item.Aliases...)
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 // Lookup returns the registry record for a recognized code or alias.

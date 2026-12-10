@@ -6,6 +6,7 @@ ApplicationWindow {
     id: window
     color: "transparent"
     property var formItem: null
+    property var preferredEdit: runixSettingsEditComponent.createObject(window, {committedValue: ["en", "ru"]})
     property var searchInput: null
     property int renderedFrameRevision: 0
     property string specimenMode: "search"
@@ -42,8 +43,9 @@ ApplicationWindow {
         : specimenMode === "detail" || detailContext ? "detail" : "list"
     readonly property string screenTitle: specimenMode === "form" ? "Form specimen"
         : specimenMode === "table" ? "Table specimen" : specimenMode === "gallery" ? "Control specimens"
-        : specimenMode === "detail" ? "Detail specimen"
-        : detailContext ? "Detail specimen" : "Search specimen"
+            : specimenMode === "detail" ? "Detail specimen"
+            : specimenMode === "languages" ? "Preferred languages"
+            : detailContext ? "Detail specimen" : "Search specimen"
     readonly property string screenIcon: "runix-icon:" + (specimenMode === "table" ? "table-2"
         : specimenMode === "form" || specimenMode === "detail" || detailContext ? "file-text" : "search")
     readonly property string actionContextKey: JSON.stringify([modeRevision, specimenMode, detailContext,
@@ -51,7 +53,7 @@ ApplicationWindow {
         specimenMode === "detail" ? "detail-specimen" : specimenMode === "table" ? tableInfo
             : [searchInfo.selected_id, searchInfo.generation, searchInfo.applied_generation, searchInfo.loading]])
     readonly property var rawContextActions: {
-        if (specimenMode === "gallery") return []
+        if (specimenMode === "gallery" || specimenMode === "languages") return []
         if (specimenMode === "form") return [{id: "submit", role: "primary", label: "Submit",
             enabled: !!formItem && !formItem.info.busy, busy: !!formItem && !!formItem.info.busy}]
         if (specimenMode === "table") return [{id: "open-table", role: "primary", label: "Open record",
@@ -94,6 +96,7 @@ ApplicationWindow {
     function requestExit(intent) {
         if (confirmationActive || nativePopupActive || inputComposing) return false
         if (actionsPanel && actionsPanel.opened) { actionsPanel.close(); return false }
+        if (specimenMode === "languages" && preferredEdit && preferredEdit.pending) return false
         if (specimenMode === "form" && formItem) {
             if (formItem.info.busy) return false
             if (formItem.dirty) {
@@ -129,7 +132,9 @@ ApplicationWindow {
         specimenMode = mode
         detailContext = false
         modeRevision++
-        const target = mode === "form" && formItem ? formItem.initialFocus
+        const target = mode === "languages" && preferredEditor.editorControl
+            ? preferredEditor.editorControl.addControl
+            : mode === "form" && formItem ? formItem.initialFocus
             : mode === "table" && tableItem ? tableItem.view
             : mode === "detail" && detailSpecimenLoader.item ? detailSpecimenLoader.item.view.focusControl
             : mode === "gallery" && controlsGallery.item ? controlsGallery.item.firstInput : searchInput
@@ -260,7 +265,8 @@ ApplicationWindow {
                 event.accepted = true
                 if (event.isAutoRepeat) return
                 if (window.actionsPanel && window.actionsPanel.handleEscape(event)) return
-                if (controlsGallery.item && controlsGallery.item.closeChoice()) return
+                if (controlsGallery.item && controlsGallery.item.closeChoice()) return true
+                if (preferredEditor.editorControl && preferredEditor.editorControl.closeChoice()) return true
                 if (controlsGallery.item && controlsGallery.item.closeContextActions()) return
                 window.requestExit("hide")
             })
@@ -461,7 +467,9 @@ ApplicationWindow {
                 }
             }
         }
-        RowLayout {
+        GridLayout {
+            Layout.fillWidth: true
+            columns: width < 560 ? 3 : 6
             Layout.leftMargin: window.specimenMode === "detail" ? runixControlStyle.contentInset : 0
             Layout.rightMargin: window.specimenMode === "detail" ? runixControlStyle.contentInset : 0
             Action {
@@ -494,6 +502,12 @@ ApplicationWindow {
                 checked: window.specimenMode === "detail"
                 onClicked: window.requestMode("detail")
             }
+            Action {
+                id: languageMode
+                text: "Languages"
+                checked: window.specimenMode === "languages"
+                onClicked: window.requestMode("languages")
+            }
             Component.onCompleted: {
                 if (typeof semanticDebug === "undefined") return
                 window.registerControl("search-mode", searchMode, "button", "Search mode", ["activate"], function() { searchMode.clicked() }, false)
@@ -502,6 +516,136 @@ ApplicationWindow {
                 window.registerControl("gallery-mode", galleryMode, "button", "Control specimens", ["activate"], function() { galleryMode.clicked() }, false)
                 window.registerControl("detail-mode", detailMode, "button", "Detail specimen", ["activate"],
                     function() { detailMode.clicked() }, false)
+                window.registerControl("language-mode", languageMode, "button", "Preferred languages", ["activate"],
+                    function() { languageMode.clicked() }, false)
+            }
+        }
+        Repeater {
+            id: languageOperationsBridge
+            property var view: null
+            onItemAdded: (index, item) => view = item
+            model: galleryPreferredLanguageOps
+            delegate: Item {
+                readonly property var snapshot: JSON.parse(model.snapshot)
+                function apply(action, id, current, index) {
+                    model.command = JSON.stringify({action: action, id: id, current: current, index: index})
+                }
+            }
+        }
+        Repeater {
+            id: languageChoiceBridge
+            property var view: null
+            onItemAdded: (index, item) => view = item
+            model: galleryLanguageChoices
+            delegate: Item {
+                readonly property var snapshot: JSON.parse(model.snapshot)
+                function filter(query) { model.command = JSON.stringify({action: "filter", query: query}) }
+                function choose(id, generation) {
+                    model.command = JSON.stringify({action: "choose", id: id, generation: generation})
+                }
+            }
+        }
+        Loader {
+            id: preferredEditor
+            property var editorControl: null
+            Layout.minimumWidth: 0
+            visible: window.specimenMode === "languages"
+            active: true
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            sourceComponent: Component {
+                ColumnLayout {
+                    id: languageFixture
+                    property bool failNextSave: false
+                    property var editorControl: null
+                    property var failControl: null
+                    function exposeControls() {
+                        if (typeof semanticDebug === "undefined" || !editorControl || !editorControl.addControl) return
+                        const editorInstance = editorControl
+                        window.registerControl("preferred-list", editorInstance, "list", "Preferred languages",
+                            ["inspect"], null, false)
+                        semanticDebug.controls["preferred-list"].inspect = () => editorInstance.inspect()
+                        window.registerControl("preferred-add", editorInstance.addControl, "button", "Add language",
+                            ["focus", "activate"], () => editorInstance.addControl.clicked(), false)
+                        if (failControl)
+                            window.registerControl("preferred-fail-save", failControl, "checkbox", "Fail next save",
+                                ["focus", "activate"], () => failControl.clicked(), false)
+                        if (editorInstance.filterControl)
+                            window.registerControl("preferred-filter", editorInstance.filterControl, "textbox",
+                                "Search preferred languages", ["focus", "replace", "select", "key"], null, false)
+                        for (const id of window.preferredEdit.localValue) {
+                            for (const action of ["up", "down", "remove"]) {
+                                const key = "preferred-" + id + "-" + action
+                                const control = editorInstance.findControl(editorInstance, key)
+                                if (!control) continue
+                                window.registerControl(key, control, "button", action + " language",
+                                    ["focus", "activate"], () => control.clicked(), false)
+                            }
+                        }
+                    }
+                    Loader {
+                        id: orderedEditor
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.fillHeight: true
+                        sourceComponent: runixOrderedLanguageEditorComponent
+                        onLoaded: {
+                            item.languages = JSON.parse(galleryLanguages)
+                            item.editState = window.preferredEdit
+                            item.choiceView = Qt.binding(() => languageChoiceBridge.view)
+                            item.operationView = Qt.binding(() => languageOperationsBridge.view)
+                            languageFixture.editorControl = item
+                            preferredEditor.editorControl = item
+                            item.pickerOpened.connect(languageFixture.exposeControls)
+                            Qt.callLater(languageFixture.exposeControls)
+                        }
+                    }
+                    Connections {
+                        target: languageFixture.editorControl
+                        function onAddControlChanged() { Qt.callLater(languageFixture.exposeControls) }
+                    }
+                    RowLayout {
+                        Loader {
+                            sourceComponent: runixButtonComponent
+                            onLoaded: {
+                                item.text = "Fail next save"
+                                item.objectName = "preferred-fail-save"
+                                item.checkable = true
+                                item.checked = Qt.binding(() => languageFixture.failNextSave)
+                                languageFixture.failControl = item
+                                item.clicked.connect(() => languageFixture.failNextSave = item.checked)
+                                Qt.callLater(languageFixture.exposeControls)
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: "This sample uses an in-memory owner. It does not write app settings."
+                            color: runixControlStyle.secondary
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    Timer {
+                        id: saveCompletion
+                        property var candidate: []
+                        property int token: 0
+                        interval: 180
+                        onTriggered: {
+                            const failure = parent.failNextSave
+                            parent.failNextSave = false
+                            window.preferredEdit.complete(token, candidate,
+                                failure ? "The sample save failed. Your previous list was restored." : "")
+                        }
+                    }
+                    Connections {
+                        target: window.preferredEdit
+                        function onCommitRequested(candidate, token) {
+                            saveCompletion.candidate = candidate
+                            saveCompletion.token = token
+                            saveCompletion.restart()
+                        }
+                        function onLocalValueChanged() { Qt.callLater(languageFixture.exposeControls) }
+                    }
+                }
             }
         }
         Loader {

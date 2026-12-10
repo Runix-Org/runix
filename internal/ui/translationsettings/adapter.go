@@ -192,28 +192,14 @@ func Install(engine *qml.QQmlApplicationEngine, service *translation.Service,
 
 func (a *Adapter) providerChoices(settings translation.Settings) []choices.Item {
 	items := make([]choices.Item, 0)
-	foundDefault := false
 	for _, provider := range a.service.Providers() {
-		available := provider.Admitted && provider.UnavailableReason == ""
-		reason := provider.UnavailableReason
-		if !available && reason == "" {
-			reason = "This provider has not passed admission."
+		if !provider.Admitted || provider.UnavailableReason != "" ||
+			!slices.Contains(settings.EnabledProviders, provider.ID) {
+			continue
 		}
-		if available && !slices.Contains(settings.EnabledProviders, provider.ID) {
-			reason = "Enable this provider before choosing it as the default."
-		}
-		foundDefault = foundDefault || provider.ID == settings.DefaultProvider
 		items = append(items, choices.Item{
 			ID: provider.ID, Name: provider.Name, Code: provider.ID,
-			Group: "Translation providers", Reason: reason,
-			Available: available && slices.Contains(settings.EnabledProviders, provider.ID),
-		})
-	}
-	if settings.DefaultProvider != "" && !foundDefault {
-		items = append(items, choices.Item{
-			ID: settings.DefaultProvider, Name: settings.DefaultProvider,
-			Code: settings.DefaultProvider, Group: "Translation providers",
-			Reason: "This saved provider is no longer available.", Available: false,
+			Group: "Translation providers", Available: true,
 		})
 	}
 	return items

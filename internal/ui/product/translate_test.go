@@ -44,7 +44,7 @@ func (s *translateSuite) TestCommandEditorDisabledProviderTranslationAndSessionL
 	s.Require().NoError(preferences.New(filepath.Join(root, "CONFIG")).Update(
 		func(settings map[string]json.RawMessage) error {
 			settings["translation"] = json.RawMessage(
-				`{"defaultProvider":"google","autoTranslate":false,"enabledProviders":["yandex"]}`,
+				`{"defaultProvider":"","autoTranslate":false,"enabledProviders":[]}`,
 			)
 			return nil
 		},

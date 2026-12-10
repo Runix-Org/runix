@@ -244,7 +244,7 @@ var settings = []Setting{
 	},
 	{
 		ID: "translator-default-provider", Label: "Default translation provider", Category: "Translator",
-		Description: "Choose the provider for new Translate sessions",
+		Description: "Choose an enabled provider for new Translate sessions; none when all are off",
 		Keywords:    []string{"translator", "переводчик", "провайдер", "перевод"},
 		Route:       Route{Page: Translator, Anchor: "translator-default-provider"},
 	},

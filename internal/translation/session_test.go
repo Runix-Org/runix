@@ -324,18 +324,29 @@ func (s *sessionSuite) TestProviderControlsRetainSourceAndRequireExplicitManualD
 	s.Empty(provider.snapshot())
 	s.NoError(service.SetProviderEnabled(service.Snapshot().Revision, "yandex", true))
 	view := controller.View()
-	s.Equal(AwaitingInput, view.State)
+	s.Equal(Disabled, view.State)
+	s.Empty(view.Choices.Provider)
 	s.Equal("second", view.Source)
 	s.Empty(provider.snapshot(), "enabling a provider must not dispatch the current editor")
+	choices := view.Choices
+	choices.Provider = "yandex"
+	controller.Choose(choices)
+	view = controller.View()
+	s.Equal(AwaitingInput, view.State)
+	s.Equal("second", view.Source)
 	s.NoError(controller.TranslateNow(view.Identity))
 	ready := s.state(controller, Ready)
 	s.Equal([]adapterCall{{"auto", "ru", "second"}}, provider.snapshot())
 	s.NoError(service.SetProviderEnabled(service.Snapshot().Revision, "yandex", false))
 	_, err := controller.CopyTranslation(ready.Identity)
 	s.ErrorIs(err, ErrStaleIntent)
-	s.Equal(Disabled, controller.View().State)
-	s.Equal("second", controller.View().Source)
-	s.Empty(controller.View().Result.Text)
+	view = controller.View()
+	s.Equal(Disabled, view.State)
+	s.Equal("second", view.Source)
+	s.Equal("result", view.Result.Text)
+	s.True(view.ResultStale)
+	s.False(view.CanCopy)
+	s.Contains(view.Feedback, "Open Translation Settings")
 }
 
 func (s *sessionSuite) TestEndJoinsClearsAndReopenUsesCommittedDefaults() {
@@ -551,11 +562,238 @@ func (s *sessionSuite) TestComparisonReusesPrimaryPromotesRetriesAndInvalidatesS
 	s.Len(promoted.Comparison.Items, 2)
 	s.Len(yandex.snapshot(), 1)
 	s.Len(microsoft.snapshot(), 2)
+	s.Require().NoError(service.SetProviderEnabled(service.Snapshot().Revision, "microsoft", false))
+	afterDisable := controller.View()
+	s.Equal(Ready, afterDisable.Comparison.Items[0].State)
+	s.Equal("основа", afterDisable.Comparison.Items[0].Result.Text)
+	s.Equal(Disabled, afterDisable.Comparison.Items[1].State)
 	controller.Edit("changed", false)
 	_, err = controller.CopyComparison(promoted.Identity, failedRun, "microsoft")
 	s.ErrorIs(err, ErrStaleIntent)
 	s.ErrorIs(controller.UseComparison(promoted.Identity, failedRun, "microsoft"), ErrStaleIntent)
 	s.Empty(controller.View().Comparison.Items)
+}
+
+func (s *sessionSuite) TestDisablingCurrentProviderRetainsStaleResultWithoutAutomaticSend() {
+	provider := &recordingAdapter{replies: []adapterReply{{
+		result: exchange{Text: "old result", Source: "en"},
+	}}}
+	controller, service, clock := s.fixture(authorizedSettings(), provider)
+	controller.Open("exact source")
+	pending := s.wait(clock)
+	s.NoError(controller.TranslateNow(controller.View().Identity))
+	s.Error(pending.ctx.Err())
+	ready := s.state(controller, Ready)
+	s.Equal("old result", ready.Result.Text)
+
+	s.NoError(service.SetProviderEnabled(service.Snapshot().Revision, "yandex", false))
+	view := controller.View()
+	s.Equal("exact source", view.Source)
+	s.Equal("old result", view.Result.Text)
+	s.Empty(view.Result.Source)
+	s.Empty(view.Result.Target)
+	s.True(view.ResultStale)
+	s.False(view.CanCopy)
+	s.False(view.CanSwap)
+	s.Contains(view.Feedback, "Open Translation Settings")
+	s.Len(provider.snapshot(), 1)
+
+	controller.Edit("new source", false)
+	s.Equal(Disabled, controller.View().State)
+	select {
+	case <-clock.waits:
+		s.Fail("disabled provider scheduled an automatic translation")
+	default:
+	}
+}
+
+func (s *sessionSuite) TestDisablePendingBlocksReplacementUntilExplicitChoice() {
+	settings := authorizedSettings()
+	settings.AutoTranslate = true
+	settings.EnabledProviders = []string{"yandex", "microsoft"}
+	yandex := &recordingAdapter{}
+	microsoft := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "new result", Source: "en"}}}}
+	engine := newEngine(map[string]adapter{"yandex": yandex, "microsoft": microsoft}, newTestOperationClock())
+	service := newService(&memoryPreferenceStore{}, engine, settings)
+	clock := &sessionClock{waits: make(chan sessionWait, 8)}
+	controller := newSession(service, clock)
+	s.T().Cleanup(func() { controller.Close(); service.Close() })
+
+	controller.Open("exact text")
+	pending := s.wait(clock)
+	s.NoError(service.SetProviderEnabled(service.Snapshot().Revision, "yandex", false))
+	view := controller.View()
+	s.Equal("microsoft", view.Choices.Provider)
+	s.Equal("exact text", view.Source)
+	s.Equal(AwaitingInput, view.State)
+	s.Error(pending.ctx.Err())
+	s.Empty(yandex.snapshot())
+	s.Empty(microsoft.snapshot())
+	select {
+	case <-clock.waits:
+		s.Fail("provider disable scheduled a replacement translation")
+	default:
+	}
+	openingChoices := view.Choices
+	snapshot := service.Snapshot()
+	s.NoError(service.SaveProviderDefault(snapshot.Revision, "microsoft"))
+	snapshot = service.Snapshot()
+	s.NoError(service.SaveAutoTranslate(snapshot.Revision, false))
+	snapshot = service.Snapshot()
+	s.NoError(service.SaveLanguageDefaults(snapshot.Revision, LanguageDefaults{
+		Source: "en", Target: "ru", ReverseTarget: "en",
+	}))
+	view = controller.View()
+	s.Equal(openingChoices, view.Choices)
+	s.Contains(view.Feedback, "provider is off")
+	select {
+	case <-clock.waits:
+		s.Fail("preference saves released the no-send barrier")
+	default:
+	}
+
+	choices := view.Choices
+	choices.AutoTranslate = false
+	controller.Choose(choices)
+	choices.AutoTranslate = true
+	controller.Choose(choices)
+	select {
+	case <-clock.waits:
+		s.Fail("an automatic-translation preference change released the barrier")
+	default:
+	}
+	controller.Choose(choices)
+	replacement := s.wait(clock)
+	s.Empty(microsoft.snapshot())
+	close(replacement.fire)
+	ready := s.state(controller, Ready)
+	s.Equal("new result", ready.Result.Text)
+	s.Equal([]adapterCall{{"auto", "ru", "exact text"}}, microsoft.snapshot())
+}
+
+func (s *sessionSuite) TestPreferenceSavesPreserveOpeningSessionAndWork() {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	provider := &recordingAdapter{replies: []adapterReply{{
+		started: started, release: release, result: exchange{Text: "result", Source: "en"},
+	}}}
+	settings := authorizedSettings()
+	settings.AutoTranslate = true
+	settings.EnabledProviders = []string{"yandex", "microsoft"}
+	engine := newEngine(map[string]adapter{
+		"yandex": provider, "microsoft": &recordingAdapter{},
+	}, newTestOperationClock())
+	service := newService(&memoryPreferenceStore{}, engine, settings)
+	clock := &sessionClock{waits: make(chan sessionWait, 8)}
+	controller := newSession(service, clock)
+	s.T().Cleanup(func() { controller.Close(); service.Close() })
+
+	controller.Open("opening text")
+	opening := controller.View()
+	pending := s.wait(clock)
+	before := service.Snapshot()
+	s.NoError(service.SaveProviderDefault(before.Revision, "microsoft"))
+	afterDefault := service.Snapshot()
+	s.NoError(service.SaveAutoTranslate(afterDefault.Revision, false))
+	afterAuto := service.Snapshot()
+	changedLanguages := LanguageDefaults{Source: "en", Target: "ru", ReverseTarget: "en"}
+	s.NoError(service.SaveLanguageDefaults(afterAuto.Revision, changedLanguages))
+	afterLanguages := service.Snapshot()
+	s.Equal(before.ProviderRevisions, afterLanguages.ProviderRevisions)
+	s.Equal(opening.Choices, controller.View().Choices)
+	s.Equal(Pending, controller.View().State)
+	s.NoError(pending.ctx.Err())
+	close(pending.fire)
+	<-started
+	s.Equal(Loading, controller.View().State)
+
+	current := service.Snapshot()
+	s.NoError(service.SaveProviderDefault(current.Revision, "yandex"))
+	current = service.Snapshot()
+	s.NoError(service.SaveAutoTranslate(current.Revision, true))
+	current = service.Snapshot()
+	s.NoError(service.SaveLanguageDefaults(current.Revision, opening.Choices.LanguageDefaults))
+	s.Equal(Loading, controller.View().State)
+	s.NoError(pending.ctx.Err())
+	unblock()
+	ready := s.state(controller, Ready)
+	s.Equal("result", ready.Result.Text)
+
+	current = service.Snapshot()
+	s.NoError(service.SaveProviderDefault(current.Revision, "microsoft"))
+	current = service.Snapshot()
+	s.NoError(service.SaveAutoTranslate(current.Revision, false))
+	current = service.Snapshot()
+	s.NoError(service.SaveLanguageDefaults(current.Revision, changedLanguages))
+	view := controller.View()
+	s.Equal(Ready, view.State)
+	s.Equal("result", view.Result.Text)
+	s.Equal(opening.Choices, view.Choices)
+}
+
+func (s *sessionSuite) TestUnrelatedComparisonProviderChangePreservesOtherWork() {
+	settings := authorizedSettings()
+	settings.AutoTranslate = false
+	settings.EnabledProviders = []string{"yandex", "google", "microsoft"}
+	yandex := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "primary", Source: "en"}}}}
+	googleStarted, googleRelease := make(chan struct{}), make(chan struct{})
+	google := &recordingAdapter{replies: []adapterReply{{
+		started: googleStarted, release: googleRelease, result: exchange{Text: "google", Source: "en"},
+	}}}
+	microsoft := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "microsoft", Source: "en"}}}}
+	engine := newEngine(map[string]adapter{
+		"yandex": yandex, "google": google, "microsoft": microsoft,
+	}, newTestOperationClock())
+	service := newService(&memoryPreferenceStore{}, engine, settings)
+	controller := newSession(service, &sessionClock{waits: make(chan sessionWait, 8)})
+	s.T().Cleanup(func() { controller.Close(); service.Close() })
+
+	controller.Open("source")
+	s.NoError(controller.TranslateNow(controller.View().Identity))
+	ready := s.state(controller, Ready)
+	s.Require().NoError(<-controller.BeginComparison(ready.Identity, []string{"google", "microsoft"}))
+	<-googleStarted
+	comparison := s.comparisonState(controller, func(view SessionView) bool {
+		return len(view.Comparison.Items) == 3 &&
+			view.Comparison.Items[1].State == Pending && view.Comparison.Items[2].State == Ready
+	})
+	s.NoError(service.SetProviderEnabled(service.Snapshot().Revision, "google", false))
+	view := controller.View()
+	s.Equal(Ready, view.State)
+	s.Equal("primary", view.Result.Text)
+	s.True(view.CanCopy)
+	s.Equal(Disabled, view.Comparison.Items[1].State)
+	s.Equal(Ready, view.Comparison.Items[2].State)
+	s.Equal("microsoft", view.Comparison.Items[2].Result.Text)
+
+	close(googleRelease)
+	controller.workers.Wait()
+	view = controller.View()
+	s.Equal(Ready, view.State)
+	s.Equal("primary", view.Result.Text)
+	s.Equal(Disabled, view.Comparison.Items[1].State)
+	s.Equal("microsoft", view.Comparison.Items[2].Result.Text)
+	_, err := controller.CopyComparison(comparison.Identity, comparison.Comparison.Run, "google")
+	s.ErrorIs(err, ErrStaleIntent)
+
+	s.NoError(service.SetProviderEnabled(service.Snapshot().Revision, "yandex", false))
+	view = controller.View()
+	s.Equal("source", view.Source)
+	s.Equal("primary", view.Result.Text)
+	s.True(view.ResultStale)
+	s.False(view.CanCopy)
+	s.False(view.CanSwap)
+	s.Equal(Disabled, view.Comparison.Items[0].State)
+	s.Equal("microsoft", view.Comparison.Items[2].Result.Text)
+	_, err = controller.CopyComparison(comparison.Identity, comparison.Comparison.Run, "yandex")
+	s.ErrorIs(err, ErrStaleIntent)
+	s.ErrorIs(controller.UseComparison(comparison.Identity, comparison.Comparison.Run, "yandex"), ErrStaleIntent)
+	s.NoError(controller.UseComparison(comparison.Identity, comparison.Comparison.Run, "microsoft"))
+	s.Equal("microsoft", controller.View().Choices.Provider)
+	s.False(controller.View().ResultStale)
 }
 
 func providerIDs(providers []Provider) []string {

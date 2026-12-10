@@ -294,7 +294,7 @@ Item {
                     objectName: "translate-provider"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    label: root.choiceName(root.choiceSnapshot(choiceProviderBridge), root.info.provider, "Choose provider")
+                    label: root.choiceName(root.choiceSnapshot(choiceProviderBridge), root.info.provider, "None")
                     accessibleLabel: "Provider"
                     onActivated: root.openChoice(providerPickerLoader.item)
                 }
@@ -404,7 +404,7 @@ Item {
                 Layout.fillWidth: true
                 Label {
                     visible: !root.comparisonMode
-                    text: "Result"
+                    text: root.info.resultStale ? "Previous result (outdated)" : "Result"
                     font.bold: true
                     color: runixControlStyle.text
                     textFormat: Text.PlainText

@@ -622,6 +622,7 @@ Item {
                         sourceLanguage: window.translateInfo.sourceLanguage, targetLanguage: window.translateInfo.targetLanguage,
                         actualSource: window.translateInfo.actualSource, actualTarget: window.translateInfo.actualTarget,
                         canCopy: !!window.translateInfo.canCopy, canSwap: !!window.translateInfo.canSwap,
+                        resultStale: !!window.translateInfo.resultStale,
                         comparison: {run: Number(window.translateInfo.comparison && window.translateInfo.comparison.run || 0),
                             items: (window.translateInfo.comparison && window.translateInfo.comparison.items || []).map(function(item) {
                                 return {provider: item.provider, state: item.state}

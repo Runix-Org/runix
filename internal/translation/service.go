@@ -100,6 +100,7 @@ func NewService(store *preferences.Store, network *networksettings.Manager) (*Se
 }
 
 func newService(store preferenceStore, engine *Engine, settings Settings) *Service {
+	settings = repairDefault(settings)
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{
 		store: store, engine: engine, settings: cloneSettings(settings), revision: 1,
@@ -140,7 +141,6 @@ func (s *Service) refreshNetworkLocked() {
 		return
 	}
 	s.networkRevision = revision
-	s.revision++
 	s.invalidateProvidersLocked(func(id string) bool { return s.settings.ProviderRoute(id) == RouteProxy })
 	s.publishPolicyLocked()
 }
@@ -241,12 +241,19 @@ func (s *Service) NewComparison(i *Intent, recipients []string, request Request)
 }
 
 func (s *Service) commit(next Settings) error {
+	if err := validateDefault(next); err != nil {
+		return err
+	}
 	if err := saveSettings(s.store, next); err != nil {
 		return ErrSave
 	}
+	previous := s.settings
 	s.settings = cloneSettings(next)
 	s.revision++
-	s.invalidateProvidersLocked(func(string) bool { return true })
+	s.invalidateProvidersLocked(func(id string) bool {
+		return previous.ProviderRoute(id) != next.ProviderRoute(id) ||
+			slices.Contains(previous.EnabledProviders, id) != slices.Contains(next.EnabledProviders, id)
+	})
 	s.publishPolicyLocked()
 	return nil
 }
@@ -281,31 +288,32 @@ func (s *Service) SaveAutoTranslate(revision uint64, enabled bool) error {
 	return s.commit(next)
 }
 
-// SetProviderEnabled commits provider choice immediately.
 func (s *Service) SetProviderEnabled(revision uint64, provider string, enabled bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || revision != s.revision {
 		return ErrStaleIntent
 	}
-	if enabled {
-		p, ok := s.provider(provider)
-		if !ok || !p.Admitted {
-			return &Error{Category: Unavailable}
-		}
-
-		if slices.Contains(s.settings.EnabledProviders, provider) {
-			return nil
-		}
-		next := cloneSettings(s.settings)
-		next.EnabledProviders = append(next.EnabledProviders, provider)
-		return s.commit(next)
+	metadata, ok := s.provider(provider)
+	if !ok || !metadata.Admitted {
+		return &Error{Category: Unavailable}
 	}
 	next := cloneSettings(s.settings)
-	if !slices.Contains(next.EnabledProviders, provider) {
+	wasEnabled := slices.Contains(next.EnabledProviders, provider)
+	if wasEnabled == enabled {
 		return nil
 	}
-	next.EnabledProviders = slices.DeleteFunc(next.EnabledProviders, func(id string) bool { return id == provider })
+	if enabled {
+		next.EnabledProviders = append(next.EnabledProviders, provider)
+		if !hasEligibleDefault(next) {
+			next.DefaultProvider = provider
+		}
+	} else {
+		next.EnabledProviders = slices.DeleteFunc(next.EnabledProviders, func(id string) bool { return id == provider })
+		if next.DefaultProvider == provider {
+			next.DefaultProvider = nextEligibleAfter(next, provider)
+		}
+	}
 	return s.commit(next)
 }
 
@@ -338,12 +346,8 @@ func (s *Service) authorized(i *Intent, provider string, grant *ComparisonGrant)
 	if s.settings.ProviderRoute(provider) == "" {
 		return &Error{Category: RouteUnavailable}
 	}
-	if grant != nil {
-		for _, recipient := range grant.providers {
-			if grant.providerRevisions[recipient.ID] != s.providerRevisions[recipient.ID] {
-				return ErrStaleIntent
-			}
-		}
+	if grant != nil && grant.providerRevisions[provider] != s.providerRevisions[provider] {
+		return ErrStaleIntent
 	}
 	if grant != nil && (grant.intent != i ||
 		!slices.ContainsFunc(grant.providers, func(old Provider) bool {

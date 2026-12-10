@@ -3,6 +3,7 @@ package qmlbridge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"runtime"
@@ -16,12 +17,14 @@ import (
 	"runix/internal/table"
 	"runix/internal/theme"
 	"runix/internal/translation"
+	"runix/internal/translationlanguage"
 	"runix/internal/ui/appearanceview"
 	"runix/internal/ui/choiceview"
 	"runix/internal/ui/detailview"
 	"runix/internal/ui/formview"
 	"runix/internal/ui/icons"
 	"runix/internal/ui/launcher"
+	"runix/internal/ui/orderedlanguageview"
 	"runix/internal/ui/searchview"
 	"runix/internal/ui/semanticdebug"
 	"runix/internal/ui/shared"
@@ -117,6 +120,7 @@ func Run(
 	var grid *tableview.Adapter
 	var form *formview.Adapter
 	var choiceAdapters []*choiceview.Adapter
+	var orderedLanguages *orderedlanguageview.Adapter
 	var labConfirmation *labConfirmationAdapter
 	var detail *detailview.Adapter
 	defer func() {
@@ -138,6 +142,9 @@ func Run(
 		for _, adapter := range choiceAdapters {
 			adapter.Stop()
 		}
+		if orderedLanguages != nil {
+			orderedLanguages.Stop()
+		}
 		qt.QCoreApplication_SendPostedEvents2(nil, int(qt.QEvent__MetaCall))
 		if labConfirmation != nil {
 			labConfirmation.Delete()
@@ -154,6 +161,9 @@ func Run(
 		}
 		for _, adapter := range choiceAdapters {
 			adapter.Delete()
+		}
+		if orderedLanguages != nil {
+			orderedLanguages.Delete()
 		}
 	}()
 	labConfirmation, err = installLabConfirmation(app, engine)
@@ -173,6 +183,45 @@ func Run(
 		return err
 	}
 	if len(options.ControlsGallery) > 0 {
+		orderedLanguages, err = orderedlanguageview.Install(engine, "galleryPreferredLanguageOps")
+		if err != nil {
+			return err
+		}
+		languageCatalog := translationlanguage.Catalog()
+		languageRows := make([]struct {
+			ID         string   `json:"id"`
+			Name       string   `json:"name"`
+			NativeName string   `json:"nativeName"`
+			Aliases    []string `json:"aliases"`
+		}, len(languageCatalog))
+		for index, language := range languageCatalog {
+			languageRows[index] = struct {
+				ID         string   `json:"id"`
+				Name       string   `json:"name"`
+				NativeName string   `json:"nativeName"`
+				Aliases    []string `json:"aliases"`
+			}{language.ID, language.Name, language.NativeName, language.Aliases}
+		}
+		languageJSON, marshalErr := json.Marshal(languageRows)
+		if marshalErr != nil {
+			return fmt.Errorf("encode laboratory language catalog: %w", marshalErr)
+		}
+		languageValue := qt.NewQVariant14(string(languageJSON))
+		runtime.SetFinalizer(languageValue, nil)
+		engine.RootContext().SetContextProperty2("galleryLanguages", languageValue)
+		languageValue.Delete()
+		languageItems := make([]choices.Item, 0, len(languageCatalog))
+		for _, language := range languageCatalog {
+			languageItems = append(languageItems, choices.Item{
+				ID: language.ID, Name: language.Name, Code: language.ID,
+				Terms: append([]string{language.NativeName}, language.Aliases...), Available: true,
+			})
+		}
+		languageView, choiceErr := choiceview.Install(engine, "galleryLanguageChoices", languageItems, nil)
+		if choiceErr != nil {
+			return choiceErr
+		}
+		choiceAdapters = append(choiceAdapters, languageView)
 		providerCatalog := translation.Providers()
 		// Admission metadata is local; gallery construction never starts a translation service.
 		providerView, choiceErr := choiceview.Install(
@@ -312,6 +361,9 @@ func Run(
 		stopWindow()
 		stopTray()
 		labConfirmation.Stop()
+		if orderedLanguages != nil {
+			orderedLanguages.Stop()
+		}
 		qt.QCoreApplication_SendPostedEvents2(nil, int(qt.QEvent__MetaCall))
 	})
 	fmt.Printf("UI backend: %s\n", qt.QGuiApplication_PlatformName())

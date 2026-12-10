@@ -68,7 +68,7 @@ func (s *serviceSuite) TestProviderEnablementCommitsDirectlyWithoutSending() {
 	s.Require().NoError(service.SetProviderEnabled(afterProvider.Revision, "yandex", false))
 	afterDisable := service.Snapshot()
 	s.Empty(afterDisable.Settings.EnabledProviders)
-	s.Equal("yandex", afterDisable.Settings.DefaultProvider)
+	s.Empty(afterDisable.Settings.DefaultProvider)
 	saved, loadErr := loadSettings(store)
 	s.Require().NoError(loadErr)
 	s.Equal(afterDisable.Settings, saved)

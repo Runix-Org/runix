@@ -38,6 +38,15 @@ func (s *AdapterSuite) TestLanguageProjectionUsesVerifiedPairsAndRetainsUnavaila
 	s.Require().NoError(err)
 	s.T().Cleanup(service.Close)
 	adapter := &Adapter{service: service}
+	initialDefaults := adapter.providerChoices(service.Snapshot().Settings)
+	s.Require().Len(initialDefaults, 1)
+	s.Equal("yandex", initialDefaults[0].ID)
+	s.Require().NoError(service.SetProviderEnabled(service.Snapshot().Revision, "yandex", false))
+	s.Empty(adapter.providerChoices(service.Snapshot().Settings))
+	s.Require().NoError(service.SetProviderEnabled(service.Snapshot().Revision, "google", true))
+	defaults := adapter.providerChoices(service.Snapshot().Settings)
+	s.Require().Len(defaults, 1)
+	s.Equal("google", defaults[0].ID)
 	settings := translation.DefaultSettings()
 	catalog := adapter.languageChoices(settings)
 	find := func(items []choices.Item, id string) (choices.Item, bool) {

@@ -63,9 +63,12 @@ Item {
         const source = languageOption("source", next.source)
         const preferred = languageOption("preferred", next.preferred)
         const reverse = languageOption("reverse", next.reverse)
-        languageError = !source || !source.available ? "Choose an available source language."
-            : !preferred || !preferred.available ? "Choose an available preferred language."
-            : next.auto_reverse && (!reverse || !reverse.available || next.preferred === next.reverse)
+        languageError = (!source || !source.available) && next.source !== languages.source
+            ? "Choose an available source language."
+            : (!preferred || !preferred.available) && next.preferred !== languages.preferred
+                ? "Choose an available preferred language."
+            : next.auto_reverse && ((!reverse || !reverse.available) && next.reverse !== languages.reverse
+                || next.preferred === next.reverse)
                 ? "Choose different available preferred and reverse languages." : ""
         if (languageError) return false
         languages = next
@@ -92,7 +95,7 @@ Item {
         })
     }
     function openProviderChoice() {
-        if (!interactionActive || info.busy || !defaultProviderControl) return false
+        if (!interactionActive || info.busy || !defaultProviderControl || !defaultProviderControl.enabled) return false
         defaultProviderControl.popup.open()
         return true
     }
@@ -291,7 +294,7 @@ Item {
             spacing: 0
             Row {
                 label: "Default provider"; anchorId: "translator-default-provider"
-                status: root.defaultProviderUnavailable ? "The saved default is unavailable. Choose an available provider; it will not be replaced automatically." : ""
+                status: !root.info.default_provider ? "Enable a provider below to choose a default." : ""
                 editor: Component {
                     Loader {
                         id: defaultProviderControl
@@ -303,6 +306,7 @@ Item {
                             root.defaultProviderControl = item
                             item.objectName = "translator-default-provider"
                             item.Accessible.name = "Default provider"
+                            item.enabled = Qt.binding(() => defaultProviderControl.choices.length > 0)
                             item.model = Qt.binding(() => defaultProviderControl.choices)
                             item.textRole = "name"
                             item.valueRole = "id"
@@ -467,11 +471,10 @@ Item {
             }
         }
     }
-    property bool defaultProviderUnavailable: !(info.providers || []).some(p => p.id === info.default_provider && p.available)
     property string defaultProviderName: {
         const value = (info.providers || []).find(p => p.id === info.default_provider)
         if (value) return (value.name || value.id) + (value.available ? "" : " (Unavailable)")
-        return info.default_provider || "Unavailable"
+        return info.default_provider || "None"
     }
     function languageName(id, field) {
         const value = languageOption(field, id)
