@@ -379,7 +379,6 @@ func (s *catalogSuite) TestRefreshPreservesReadyCopyButRechecksSwapAndNewSends()
 	choices := session.View().Choices
 	choices.Source = "en"
 	choices.Target = "ru"
-	choices.AutoReverse = false
 	session.Choose(choices)
 	s.Require().NoError(session.TranslateNow(session.View().Identity))
 	s.eventually(func() bool { return session.View().State == Ready })

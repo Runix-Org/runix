@@ -11,6 +11,9 @@ Item {
     property var choiceView: null
     property var operationView: null
     property var editState: null
+    property bool busy: false
+    property string anchorId: ""
+    readonly property bool pickerOpen: !!picker.item && picker.item.opened
     readonly property var filteredChoiceSnapshot: {
         if (!choiceView) return ({generation: "", query: "", rows: []})
         const source = choiceView.snapshot
@@ -84,6 +87,7 @@ Item {
             onLoaded: {
                 item.label = "Preferred languages"
                 item.description = "Choose and order target languages for automatic selection."
+                item.anchorId = Qt.binding(() => editor.anchorId)
                 item.editorComponent = rowEditorComponent
                 item.errorText = Qt.binding(() => editor.editState ? editor.editState.errorText : "")
                 item.pending = Qt.binding(() => !!editor.editState && editor.editState.pending)
@@ -101,8 +105,9 @@ Item {
                 onLoaded: {
                     item.text = "Add language"
                     item.objectName = "preferred-add"
+                    item.editLifecycle = Qt.binding(() => editor.editState)
                     item.showActiveFocus = true
-                    item.enabled = Qt.binding(() => !!editor.editState && !editor.editState.pending)
+                    item.enabled = Qt.binding(() => !!editor.editState && !editor.editState.pending && !editor.busy)
                     item.Accessible.name = "Add language"
                     editor.addControl = item
                     item.clicked.connect(function() {
@@ -154,7 +159,8 @@ Item {
                                     onLoaded: {
                                         item.text = "Move up"
                                         item.objectName = Qt.binding(() => "preferred-" + row.modelData + "-up")
-                                        item.enabled = Qt.binding(() => row.index > 0 && !editor.editState.pending)
+                                        item.editLifecycle = Qt.binding(() => editor.editState)
+                                        item.enabled = Qt.binding(() => row.index > 0 && !editor.editState.pending && !editor.busy)
                                         item.Accessible.name = Qt.binding(() => "Move " + editor.languageName(row.modelData) + " up")
                                         item.Accessible.description = Qt.binding(() => row.index > 0
                                             ? "Move this language earlier" : "This is already first")
@@ -168,8 +174,9 @@ Item {
                                     onLoaded: {
                                         item.text = "Move down"
                                         item.objectName = Qt.binding(() => "preferred-" + row.modelData + "-down")
+                                        item.editLifecycle = Qt.binding(() => editor.editState)
                                         item.enabled = Qt.binding(() => row.index < editor.editState.localValue.length - 1
-                                            && !editor.editState.pending)
+                                            && !editor.editState.pending && !editor.busy)
                                         item.Accessible.name = Qt.binding(() => "Move " + editor.languageName(row.modelData) + " down")
                                         item.Accessible.description = Qt.binding(() => row.index < editor.editState.localValue.length - 1
                                             ? "Move this language later" : "This is already last")
@@ -184,8 +191,9 @@ Item {
                                         item.text = "Remove"
                                         item.showActiveFocus = true
                                         item.objectName = Qt.binding(() => "preferred-" + row.modelData + "-remove")
+                                        item.editLifecycle = Qt.binding(() => editor.editState)
                                         item.enabled = Qt.binding(() => editor.editState.localValue.length > 1
-                                            && !editor.editState.pending)
+                                            && !editor.editState.pending && !editor.busy)
                                         item.Accessible.name = Qt.binding(() => "Remove " + editor.languageName(row.modelData))
                                         item.Accessible.description = Qt.binding(() => item.enabled
                                             ? "Remove this language" : "At least one preferred language is required")
@@ -225,6 +233,7 @@ Item {
         sourceComponent: runixSearchableChoiceComponent
         onLoaded: {
             item.snapshot = Qt.binding(function() { return editor.filteredChoiceSnapshot })
+            item.allowed = Qt.binding(() => !!editor.editState && !editor.busy && !editor.editState.pending)
             item.currentId = ""
             item.contextKey = "preferred-languages"
             item.title = "Add a preferred language"

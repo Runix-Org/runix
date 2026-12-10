@@ -167,8 +167,7 @@ func (s *serviceSuite) TestDisablingProviderCancelsActiveAutoBeforeCorrection() 
 	done := make(chan error, 1)
 	go func() {
 		_, err := service.Translate(intent, Request{
-			Provider: "yandex", Source: "auto", Target: "ru", ReverseTarget: "en",
-			AutoReverse: true, Text: "same",
+			Provider: "yandex", Source: "auto", Target: "ru", PreferredLanguages: []string{"ru", "en"}, Text: "same",
 		})
 		done <- err
 	}()

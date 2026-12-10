@@ -44,6 +44,48 @@ func (s *choicesSuite) choice(items []choices.Item, id string) choices.Item {
 	return choices.Item{}
 }
 
+func (s *choicesSuite) TestSessionChoicesKeepAutomaticModesAndPreferredOrder() {
+	provider := Providers()[0]
+	items := SessionLanguageChoices(provider, false, []string{"ru", "en"}, "automatic")
+	s.Require().NotEmpty(items)
+	s.Equal("automatic", items[0].ID)
+	s.Equal("ru", items[1].ID)
+	s.Equal("en", items[2].ID)
+	for _, item := range items {
+		s.NotEqual("automatic", item.Code)
+	}
+	source := SessionLanguageChoices(provider, true, []string{"ru", "en"}, "auto")
+	s.Require().NotEmpty(source)
+	s.Equal("auto", source[0].ID)
+	s.Equal("ru", source[1].ID)
+}
+
+func (s *choicesSuite) TestSessionCatalogKeepsPreferredAndSideCatalogPolicy() {
+	provider := Providers()[0]
+	provider.Capabilities.Sources = []string{"fr", "ja", "en", "ja"}
+	provider.Capabilities.Targets = []string{"de", "fr"}
+	items := SessionLanguageChoices(provider, true, []string{"xx", "de", "ja", "fr", "ja"}, "auto")
+	s.Require().Len(items, 4)
+	s.Equal("auto", items[0].ID)
+	s.Equal("ja", items[1].ID)
+	s.Equal("fr", items[2].ID)
+	s.Equal("en", items[3].ID)
+	s.Equal("Preferred languages", items[1].Group)
+	s.Equal("All languages", items[3].Group)
+
+	targets := SessionLanguageChoices(provider, false, []string{"fr", "de"}, "automatic")
+	s.Require().Len(targets, 3)
+	s.Equal("automatic", targets[0].ID)
+	s.Equal("Choose from preferred languages", targets[0].Description)
+	s.Equal([]string{"fr", "de"}, []string{targets[1].ID, targets[2].ID})
+
+	same := s.choice(SessionLanguageChoices(provider, false, nil, "automatic"), "fr")
+	s.True(same.Available, "same-language catalog entry stays selectable")
+	unavailable := SessionLanguageChoices(provider, true, nil, "xx")
+	s.Equal("Unavailable", unavailable[len(unavailable)-1].Group)
+	s.Equal("xx", unavailable[len(unavailable)-1].ID)
+}
+
 func (s *choicesSuite) TestProviderChoicesExplainUnavailableProviders() {
 	items := ProviderChoices([]Provider{{ID: "ok", Name: "Ready", Admitted: true}, {
 		ID: "blocked", Name: "Blocked", UnavailableReason: "Not admitted yet.",

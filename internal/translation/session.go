@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"runix/internal/translationlanguage"
 )
 
 const editDebounce = 700 * time.Millisecond
@@ -18,20 +20,22 @@ var nextSession atomic.Uint64
 type SessionState string
 
 const (
-	Idle          SessionState = "idle"
-	Disabled      SessionState = "disabled"
-	AwaitingInput SessionState = "awaiting_input"
-	Pending       SessionState = "pending"
-	Loading       SessionState = "loading"
-	Ready         SessionState = "ready"
-	SameLanguage  SessionState = "same_language"
-	Invalid       SessionState = "invalid"
-	Failed        SessionState = "error"
+	Idle             SessionState = "idle"
+	Disabled         SessionState = "disabled"
+	AwaitingInput    SessionState = "awaiting_input"
+	Pending          SessionState = "pending"
+	Loading          SessionState = "loading"
+	Ready            SessionState = "ready"
+	SameLanguage     SessionState = "same_language"
+	NoSuitableTarget SessionState = "no_suitable_target"
+	Invalid          SessionState = "invalid"
+	Failed           SessionState = "error"
 )
 
-// SessionChoices are session-only preferences, never detected or effective languages.
+// SessionChoices are independent session-only source and target modes.
 type SessionChoices struct {
-	LanguageDefaults
+	Source        string
+	Target        string
 	Provider      string
 	AutoTranslate bool
 }
@@ -66,6 +70,9 @@ type SessionView struct {
 	Identity                     SessionIdentity
 	Active                       bool
 	Source                       string
+	DetectedSource               string
+	EffectiveTarget              string
+	PreferredLanguages           []string
 	Preedit                      bool
 	Choices                      SessionChoices
 	State                        SessionState
@@ -166,6 +173,7 @@ func (s *Session) invalidateLocked() {
 	s.view.Identity.Revision++
 	s.view.Identity.Operation++
 	s.view.Result = Result{}
+	s.view.DetectedSource, s.view.EffectiveTarget = "", ""
 	s.view.ResultStale = false
 	s.view.Failure = nil
 	s.view.Feedback = ""
@@ -299,11 +307,11 @@ func (s *Session) Open(initialText string) {
 	settings := s.policy.Settings
 	s.autoSendBlocked = false
 	s.view = SessionView{
-		Active: true, Source: initialText,
+		Active: true, Source: initialText, PreferredLanguages: slices.Clone(settings.PreferredLanguages),
 		Identity: SessionIdentity{Session: nextSession.Add(1), Revision: s.view.Identity.Revision},
 		Choices: SessionChoices{
-			LanguageDefaults: settings.LanguageDefaults,
-			Provider:         settings.DefaultProvider, AutoTranslate: settings.AutoTranslate,
+			Source: "auto", Target: "automatic",
+			Provider: settings.DefaultProvider, AutoTranslate: settings.AutoTranslate,
 		},
 	}
 	s.prepareLocked(true)
@@ -348,7 +356,8 @@ func (s *Session) View() SessionView {
 		failure := *view.Failure
 		view.Failure = &failure
 	}
-	view.Comparison.Items = slices.Clone(view.Comparison.Items)
+	view.Comparison.Items = slices.Clone(s.view.Comparison.Items)
+	view.PreferredLanguages = slices.Clone(s.view.PreferredLanguages)
 	for index := range view.Comparison.Items {
 		if view.Comparison.Items[index].Failure != nil {
 			failure := *view.Comparison.Items[index].Failure
@@ -398,7 +407,7 @@ func (s *Session) Choose(choices SessionChoices) {
 	previous := s.view.Choices
 	s.invalidateLocked()
 	s.view.Choices = choices
-	if previous.Provider != choices.Provider || previous.LanguageDefaults != choices.LanguageDefaults {
+	if previous.Provider != choices.Provider || previous.Source != choices.Source || previous.Target != choices.Target {
 		s.autoSendBlocked = false
 	}
 	s.prepareLocked(true)
@@ -407,10 +416,12 @@ func (s *Session) Choose(choices SessionChoices) {
 
 func (s *Session) requestLocked() Request {
 	c := s.view.Choices
-	return Request{
-		Provider: c.Provider, Text: s.view.Source, Source: c.Source, Target: c.Target,
-		ReverseTarget: c.ReverseTarget, AutoReverse: c.AutoReverse,
+	request := Request{Provider: c.Provider, Text: s.view.Source, Source: c.Source, Target: c.Target}
+	if c.Target == "automatic" {
+		request.PreferredLanguages = slices.Clone(s.view.PreferredLanguages)
+		request.Target = s.view.EffectiveTarget
 	}
+	return request
 }
 
 func (s *Session) prepareLocked(automatic bool) {
@@ -429,14 +440,6 @@ func (s *Session) prepareLocked(automatic bool) {
 	if s.view.CanSwap {
 		s.view.SwapReason = ""
 	}
-	if strings.TrimSpace(s.view.Source) == "" {
-		return
-	}
-	if s.view.Preedit {
-		s.view.CanSwap = false
-		s.view.State = AwaitingInput
-		return
-	}
 	if !provider.Admitted {
 		if c.Provider == "" {
 			s.view.State = Disabled
@@ -445,12 +448,46 @@ func (s *Session) prepareLocked(automatic bool) {
 		}
 		return
 	}
-	if err := validateRequest(s.requestLocked(), provider); err != nil {
-		s.view.State, s.view.Failure = Invalid, normalizeError(err)
+	if c.Source == "auto" &&
+		!slices.ContainsFunc(provider.Capabilities.Targets, provider.Capabilities.SupportsAutoDetectTo) {
+		s.view.State, s.view.Failure = Invalid, &Error{Category: Unsupported}
+		s.view.Feedback = "This provider cannot detect the source language. Choose a source language."
 		return
 	}
-	if c.Source != "auto" && provider.Capabilities.SameLanguage(c.Source, c.Target) {
+	if c.Target == "automatic" {
+		source := ""
+		if c.Source != "auto" {
+			source = c.Source
+		}
+		resolution := translationlanguage.ResolveTarget(s.view.PreferredLanguages, provider.Capabilities, source, "")
+		if !resolution.Found {
+			s.view.EffectiveTarget = ""
+			s.view.State = NoSuitableTarget
+			return
+		}
+		s.view.EffectiveTarget = resolution.Target
+	} else {
+		s.view.EffectiveTarget = c.Target
+	}
+	if strings.TrimSpace(s.view.Source) == "" {
+		return
+	}
+	if s.view.Preedit {
+		s.view.CanSwap = false
+		s.view.State = AwaitingInput
+		return
+	}
+	if c.Source != "auto" && provider.Capabilities.SameLanguage(c.Source, s.view.EffectiveTarget) &&
+		provider.Capabilities.SupportsSource(c.Source) && provider.Capabilities.SupportsTarget(s.view.EffectiveTarget) {
 		s.view.State = SameLanguage
+		return
+	}
+	if !supports(provider, c.Source, s.view.EffectiveTarget) {
+		s.view.State, s.view.Failure = Invalid, &Error{Category: Unsupported}
+		return
+	}
+	if err := validateRequest(s.requestLocked(), provider); err != nil {
+		s.view.State, s.view.Failure = Invalid, normalizeError(err)
 		return
 	}
 	settings := s.policy.Settings
@@ -564,10 +601,28 @@ func (s *Session) launchLocked(delay time.Duration) {
 					s.view.State, s.view.Failure = Failed, failure
 				}
 			}
+		} else if result.NoSuitableTarget {
+			result.Identity = identity
+			s.view.Result = result
+			s.view.State = NoSuitableTarget
+			if s.view.Choices.Source == "auto" {
+				s.view.DetectedSource = result.Source
+			}
+			s.view.EffectiveTarget = ""
 		} else if result.SameLanguage {
+			result.Identity = identity
 			s.view.State = SameLanguage
+			if s.view.Choices.Source == "auto" {
+				s.view.DetectedSource = result.Source
+			}
+			s.view.EffectiveTarget = result.Target
 		} else {
+			result.Identity = identity
 			s.view.State, s.view.Result, s.view.CanCopy = Ready, result, true
+			if s.view.Choices.Source == "auto" {
+				s.view.DetectedSource = result.Source
+			}
+			s.view.EffectiveTarget = result.Target
 			s.view.ResultStale, s.view.Feedback = false, ""
 			s.view.CanCompare = result.Source != "" && !result.UnknownSource
 			s.view.CanSwap = s.view.CanCompare
@@ -617,14 +672,10 @@ func (s *Session) Swap(identity SessionIdentity) error {
 		return &Error{Category: Unsupported}
 	}
 	c, text := s.view.Choices, s.view.Source
-	oldTarget := c.Target
 	if s.view.State == Ready {
 		c.Source, c.Target, text = s.view.Result.Target, s.view.Result.Source, s.view.Result.Text
 	} else {
 		c.Source, c.Target = c.Target, c.Source
-	}
-	if c.Target == c.ReverseTarget {
-		c.ReverseTarget = oldTarget
 	}
 	s.invalidateLocked()
 	s.view.Choices, s.view.Source = c, text
@@ -635,15 +686,10 @@ func (s *Session) Swap(identity SessionIdentity) error {
 
 // SaveProviderDefault captures the provider choice and policy revision before asynchronous IO.
 func (s *Session) SaveProviderDefault(identity SessionIdentity) <-chan error {
-	return s.saveCapturedDefaults(identity, true)
+	return s.saveCapturedProviderDefault(identity)
 }
 
-// SaveLanguageDefaults captures preferred language choices, not actual result directions.
-func (s *Session) SaveLanguageDefaults(identity SessionIdentity) <-chan error {
-	return s.saveCapturedDefaults(identity, false)
-}
-
-func (s *Session) saveCapturedDefaults(identity SessionIdentity, provider bool) <-chan error {
+func (s *Session) saveCapturedProviderDefault(identity SessionIdentity) <-chan error {
 	reply := make(chan error, 1)
 	s.mu.Lock()
 	s.refreshLocked()
@@ -657,11 +703,7 @@ func (s *Session) saveCapturedDefaults(identity SessionIdentity, provider bool) 
 	s.mu.Unlock()
 	go func() {
 		defer s.workers.Done()
-		if provider {
-			reply <- s.service.SaveProviderDefault(revision, choices.Provider)
-			return
-		}
-		reply <- s.service.SaveLanguageDefaults(revision, choices.LanguageDefaults)
+		reply <- s.service.SaveProviderDefault(revision, choices.Provider)
 	}()
 	return reply
 }
@@ -691,7 +733,8 @@ func (s *Session) ComparisonSnapshot(identity SessionIdentity) (Request, Result,
 		return Request{}, Result{}, ErrStaleIntent
 	}
 	request := s.requestLocked()
-	request.Source, request.Target, request.AutoReverse = s.view.Result.Source, s.view.Result.Target, false
+	request.Source, request.Target = s.view.Result.Source, s.view.Result.Target
+	request.PreferredLanguages = nil
 	return request, s.view.Result, nil
 }
 
@@ -744,7 +787,8 @@ func (s *Session) BeginComparison(identity SessionIdentity, recipients []string)
 		return reply
 	}
 	request := s.requestLocked()
-	request.Source, request.Target, request.AutoReverse = s.view.Result.Source, s.view.Result.Target, false
+	request.Source, request.Target = s.view.Result.Source, s.view.Result.Target
+	request.PreferredLanguages = nil
 	if s.comparison != nil {
 		s.comparison.cancel()
 		s.comparison.intent.Cancel()
@@ -874,6 +918,8 @@ func (s *Session) startComparisonItemsLocked(run *comparisonRun, retry bool, sel
 							run.items[index].State, run.items[index].Failure = Failed, failure
 						}
 					} else {
+						result.Identity = identity
+						result.Identity.Operation += runID
 						run.items[index].State, run.items[index].Result, run.items[index].Failure = Ready, result, nil
 					}
 					s.view.Comparison.Items = slices.Clone(run.items)
@@ -923,14 +969,30 @@ func (s *Session) UseComparison(identity SessionIdentity, run uint64, provider s
 		return ErrStaleIntent
 	}
 	result := s.comparison.items[index].Result
+	s.view.Identity = result.Identity
 	s.view.Choices.Provider = provider
 	s.view.Result = result
+	s.view.DetectedSource = ""
+	if s.view.Choices.Source == "auto" {
+		s.view.DetectedSource = result.Source
+	}
+	s.view.EffectiveTarget = result.Target
 	s.view.ResultStale, s.view.Feedback = false, ""
 	s.autoSendBlocked = false
 	s.view.State, s.view.Failure = Ready, nil
 	s.view.CanCopy, s.view.CanCompare = true, result.Source != "" && !result.UnknownSource
-	s.view.CanSwap = s.view.CanCompare
-	s.view.SwapReason = ""
+	s.view.CanSwap = false
+	for _, candidate := range s.service.Providers() {
+		if candidate.ID == provider {
+			s.view.CanSwap = s.view.CanCompare && supports(candidate, result.Target, result.Source)
+			break
+		}
+	}
+	if s.view.CanSwap {
+		s.view.SwapReason = ""
+	} else {
+		s.view.SwapReason = "Choose supported explicit languages to swap."
+	}
 	s.publishLocked()
 	return nil
 }

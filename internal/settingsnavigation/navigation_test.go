@@ -90,6 +90,23 @@ func (s *NavigationSuite) TestProviderRouteAnchorsResolveAndSearch() {
 	s.Equal("provider-route-deepl", results[0].Route.Anchor)
 }
 
+func (s *NavigationSuite) TestPreferredLanguagesOwnCanonicalSearchRoute() {
+	results := Search("preferred languages automatic target")
+	s.Require().NotEmpty(results)
+	s.Equal("translator-preferred-languages", results[0].ID)
+	canonical := Route{Page: Translator, Anchor: "translator-preferred-languages"}
+	resolved, err := Resolve(canonical)
+	s.Require().NoError(err)
+	s.Equal(canonical, resolved)
+	for _, old := range []string{
+		"translator-languages", "translator-preferred-language",
+		"translator-reverse-language", "translator-auto-reverse",
+	} {
+		_, err := Resolve(Route{Page: Translator, Anchor: old})
+		s.ErrorIs(err, ErrUnknownTarget)
+	}
+}
+
 func (s *NavigationSuite) TestTranslatorSearchResolvesUnloadedPageWithoutValues() {
 	results := Search("translator providers")
 	s.Require().NotEmpty(results)

@@ -2,7 +2,6 @@ package translation
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -53,6 +52,7 @@ func (s *sessionSuite) fixture(settings Settings, provider adapter) (*Session, *
 
 func authorizedSettings() Settings {
 	settings := DefaultSettings()
+	settings.PreferredLanguages = []string{"ru"}
 	return settings
 }
 
@@ -194,67 +194,41 @@ func categoryName(err error) string {
 	return string(operationError(err).Category)
 }
 
-func (s *sessionSuite) TestManualPolicyChoicesValidationAndDefaultsStaySeparate() {
+func (s *sessionSuite) TestSessionModesResolveTargetsWithoutChangingPreferences() {
 	settings := authorizedSettings()
+	settings.PreferredLanguages = []string{"ru", "en"}
 	settings.AutoTranslate = false
-	provider := &recordingAdapter{replies: []adapterReply{
-		{result: exchange{Text: "hello", Source: "ru"}},
-		{result: exchange{Text: "hello", Source: "ru"}},
-	}}
+	provider := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "hello", Source: "en"}}}}
 	controller, service, _ := s.fixture(settings, provider)
 	controller.Open("привет")
-	s.Equal(AwaitingInput, controller.View().State)
-	s.Empty(provider.snapshot())
-	choices := controller.View().Choices
-	choices.Provider = "unknown-provider"
-	controller.Choose(choices)
 	view := controller.View()
-	s.Equal(Invalid, view.State)
-	s.Equal(Unavailable, view.Failure.Category)
-	s.Equal("привет", view.Source)
-	s.Equal("unknown-provider", view.Choices.Provider)
-	choices.Provider, choices.Source, choices.Target = "yandex", "en", "en"
+	s.Equal("auto", view.Choices.Source)
+	s.Equal("automatic", view.Choices.Target)
+	s.Equal("ru", view.EffectiveTarget)
+	s.Equal([]string{"ru", "en"}, view.PreferredLanguages)
+	choices := view.Choices
+	choices.Source, choices.Target = "en", "automatic"
 	controller.Choose(choices)
-	s.Equal(SameLanguage, controller.View().State)
-	choices.Source = "not-a-language"
-	controller.Choose(choices)
-	s.Equal(Invalid, controller.View().State)
-	choices.Source, choices.Target = "auto", "ru"
-	controller.Choose(choices)
+	s.Equal("ru", controller.View().EffectiveTarget)
 	s.NoError(controller.TranslateNow(controller.View().Identity))
 	ready := s.state(controller, Ready)
-	s.Equal("en", ready.Result.Target)
-	s.Equal("ru", ready.Choices.Target)
-	s.Equal("auto", ready.Choices.Source)
-	s.NoError(<-controller.SaveLanguageDefaults(ready.Identity))
-	s.Equal(choices.LanguageDefaults, service.Snapshot().Settings.LanguageDefaults)
-	s.Equal("auto", service.Snapshot().Settings.Source)
+	s.Equal("ru", ready.Result.Target)
+	s.Equal(ready.Identity, ready.Result.Identity)
+	s.Empty(ready.DetectedSource)
+	s.Equal("ru", ready.EffectiveTarget)
+	s.Equal([]string{"ru", "en"}, service.Snapshot().Settings.PreferredLanguages)
 }
 
-func (s *sessionSuite) TestExplicitDefaultActionsSaveOnlyTheirCapturedPreference() {
+func (s *sessionSuite) TestProviderDefaultActionDoesNotChangeSessionOrLanguagePolicy() {
 	controller, service, _ := s.fixture(authorizedSettings(), &recordingAdapter{})
 	controller.Open("привет")
-	choices := controller.View().Choices
-	choices.Provider = "yandex"
-	choices.Source, choices.Target, choices.ReverseTarget = "auto", "ru", "en"
-	choices.AutoReverse = true
-	controller.Choose(choices)
 	identity := controller.View().Identity
 	before := service.Snapshot()
 	s.NoError(<-controller.SaveProviderDefault(identity))
-	providerSaved := service.Snapshot()
-	s.Equal("yandex", providerSaved.Settings.DefaultProvider)
-	s.Equal(before.Settings.LanguageDefaults, providerSaved.Settings.LanguageDefaults)
-	s.Equal(before.Settings.AutoTranslate, providerSaved.Settings.AutoTranslate)
-
-	identity = controller.View().Identity
-	s.NoError(<-controller.SaveLanguageDefaults(identity))
 	saved := service.Snapshot()
-	s.Equal(choices.LanguageDefaults, saved.Settings.LanguageDefaults)
-	s.Equal(providerSaved.Settings.DefaultProvider, saved.Settings.DefaultProvider)
-	s.Equal(providerSaved.Settings.AutoTranslate, saved.Settings.AutoTranslate)
-	s.Equal("auto", saved.Settings.Source)
-	s.Equal("ru", saved.Settings.Target)
+	s.Equal(before.Settings.PreferredLanguages, saved.Settings.PreferredLanguages)
+	s.Equal(before.Settings.AutoTranslate, saved.Settings.AutoTranslate)
+	s.Equal(identity, controller.View().Identity)
 }
 
 func (s *sessionSuite) TestSwapUsesCurrentActualDirectionAndResultOnly() {
@@ -272,10 +246,9 @@ func (s *sessionSuite) TestSwapUsesCurrentActualDirectionAndResultOnly() {
 	s.Equal("перевод\nполный", view.Source)
 	s.Equal("ru", view.Choices.Source)
 	s.Equal("en", view.Choices.Target)
-	s.Equal("ru", view.Choices.ReverseTarget)
 	s.Equal(AwaitingInput, view.State)
 	s.False(view.CanCopy)
-	s.Equal("auto", service.Snapshot().Settings.Source)
+	s.Equal(settings.PreferredLanguages, service.Snapshot().Settings.PreferredLanguages)
 	s.NoError(controller.Swap(view.Identity))
 	s.Equal("перевод\nполный", controller.View().Source)
 	s.Equal("en", controller.View().Choices.Source)
@@ -312,7 +285,7 @@ func (s *sessionSuite) TestUnknownDirectionAndErrorsNeverEnableResultActions() {
 
 func (s *sessionSuite) TestProviderControlsRetainSourceAndRequireExplicitManualDispatch() {
 	provider := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "result", Source: "en"}}}}
-	settings := DefaultSettings()
+	settings := authorizedSettings()
 	settings.AutoTranslate = false
 	settings.EnabledProviders = nil
 	controller, service, _ := s.fixture(settings, provider)
@@ -366,6 +339,7 @@ func (s *sessionSuite) TestEndJoinsClearsAndReopenUsesCommittedDefaults() {
 	s.NotEqual(old.Session, controller.View().Identity.Session)
 	s.Equal(Idle, controller.View().State)
 	s.Equal("auto", controller.View().Choices.Source)
+	s.Equal("ru", controller.View().EffectiveTarget)
 	s.ErrorIs(controller.Swap(old), ErrStaleIntent)
 }
 
@@ -384,56 +358,6 @@ func (s *sessionSuite) TestCooldownSurvivesReopenAndRateWaitReplacement() {
 	s.Equal(RateLimited, view.Failure.Category)
 	s.Equal(defaultCooldown, view.Failure.RetryAfter)
 	s.Len(provider.snapshot(), 1)
-}
-
-func (s *sessionSuite) TestFailedDefaultsKeepCommittedPolicyAndSessionChoices() {
-	controller, service, _ := s.fixture(authorizedSettings(), &recordingAdapter{})
-	store, ok := service.store.(*memoryPreferenceStore)
-	s.Require().True(ok)
-	store.updateErr = errors.New("synthetic save failure")
-	controller.Open("")
-	choices := controller.View().Choices
-	choices.Target, choices.ReverseTarget = "en", "ru"
-	controller.Choose(choices)
-	s.ErrorIs(<-controller.SaveLanguageDefaults(controller.View().Identity), ErrSave)
-	s.Equal(authorizedSettings().LanguageDefaults, service.Snapshot().Settings.LanguageDefaults)
-	s.Equal(authorizedSettings().AutoTranslate, service.Snapshot().Settings.AutoTranslate)
-	s.Equal("en", controller.View().Choices.Target)
-	s.Equal(Idle, controller.View().State)
-}
-
-type blockingSessionStore struct {
-	memoryPreferenceStore
-	entered chan struct{}
-	release <-chan struct{}
-}
-
-func (b *blockingSessionStore) Update(update func(map[string]json.RawMessage) error) error {
-	close(b.entered)
-	<-b.release
-	return b.memoryPreferenceStore.Update(update)
-}
-
-func (s *sessionSuite) TestPersistenceNeverBlocksEditsOrPublishesUncommittedPolicy() {
-	controller, service, _ := s.fixture(authorizedSettings(), &recordingAdapter{})
-	release := make(chan struct{})
-	store := &blockingSessionStore{entered: make(chan struct{}), release: release}
-	service.store = store
-	controller.Open("")
-	choices := controller.View().Choices
-	choices.Target, choices.ReverseTarget = "en", "ru"
-	controller.Choose(choices)
-	result := controller.SaveLanguageDefaults(controller.View().Identity)
-	<-store.entered
-	// A blocked writer holds Service.mu. Neither snapshot nor edits may acquire it.
-	controller.Edit("new committed text", false)
-	s.Equal("new committed text", controller.View().Source)
-	s.Equal(authorizedSettings().LanguageDefaults, service.Snapshot().Settings.LanguageDefaults)
-	close(release)
-	s.NoError(<-result)
-	s.Equal(choices.LanguageDefaults, service.Snapshot().Settings.LanguageDefaults)
-	s.Equal(authorizedSettings().AutoTranslate, service.Snapshot().Settings.AutoTranslate)
-	s.Equal("new committed text", controller.View().Source)
 }
 
 func (s *sessionSuite) TestReplacementDuringProviderSpacingSendsOnlyLatestAndProviderOffCancels() {
@@ -494,7 +418,7 @@ func (s *sessionSuite) TestComparisonAndClearRejectCapturedOldResults() {
 	s.Equal("  exact source\n", request.Text)
 	s.Equal("en", request.Source)
 	s.Equal("ru", request.Target)
-	s.False(request.AutoReverse)
+	s.Nil(request.PreferredLanguages)
 	s.Equal("result", result.Text)
 	s.NoError(controller.Clear(ready.Identity))
 	s.Equal(Idle, controller.View().State)
@@ -508,7 +432,7 @@ func (s *sessionSuite) TestComparisonAndClearRejectCapturedOldResults() {
 
 func (s *sessionSuite) TestEndingDisabledSessionCannotReviveCapturedWork() {
 	provider := &recordingAdapter{}
-	controller, _, _ := s.fixture(DefaultSettings(), provider)
+	controller, _, _ := s.fixture(authorizedSettings(), provider)
 	controller.Open("private")
 	identity := controller.View().Identity
 	controller.End()
@@ -520,7 +444,7 @@ func (s *sessionSuite) TestEndingDisabledSessionCannotReviveCapturedWork() {
 
 func (s *sessionSuite) TestComparisonReusesPrimaryPromotesRetriesAndInvalidatesStaleActions() {
 	settings := authorizedSettings()
-	settings.DefaultProvider, settings.LanguageDefaults = "yandex", LanguageDefaults{Source: "en", Target: "ru"}
+	settings.DefaultProvider, settings.PreferredLanguages = "yandex", []string{"ru", "en"}
 	settings.AutoTranslate = false
 	settings.EnabledProviders = []string{"yandex", "microsoft"}
 	yandex := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "основа", Source: "en"}}}}
@@ -544,6 +468,7 @@ func (s *sessionSuite) TestComparisonReusesPrimaryPromotesRetriesAndInvalidatesS
 	})
 	s.Equal(Ready, comparison.Comparison.Items[0].State)
 	s.Equal("основа", comparison.Comparison.Items[0].Result.Text)
+	s.Equal(ready.Identity, comparison.Comparison.Items[0].Result.Identity)
 	s.Len(yandex.snapshot(), 1)
 	s.Len(microsoft.snapshot(), 1)
 	failedRun := comparison.Comparison.Run
@@ -554,6 +479,7 @@ func (s *sessionSuite) TestComparisonReusesPrimaryPromotesRetriesAndInvalidatesS
 	copyText, err := controller.CopyComparison(comparison.Identity, failedRun, "microsoft")
 	s.NoError(err)
 	s.Equal("перевод", copyText)
+	s.NotEqual(ready.Result.Identity, comparison.Comparison.Items[1].Result.Identity)
 	s.NoError(controller.UseComparison(comparison.Identity, failedRun, "microsoft"))
 	promoted := controller.View()
 	s.Equal("microsoft", promoted.Choices.Provider)
@@ -640,9 +566,7 @@ func (s *sessionSuite) TestDisablePendingBlocksReplacementUntilExplicitChoice() 
 	snapshot = service.Snapshot()
 	s.NoError(service.SaveAutoTranslate(snapshot.Revision, false))
 	snapshot = service.Snapshot()
-	s.NoError(service.SaveLanguageDefaults(snapshot.Revision, LanguageDefaults{
-		Source: "en", Target: "ru", ReverseTarget: "en",
-	}))
+	s.NoError(service.SavePreferredLanguages(snapshot.Revision, []string{"ru", "en"}))
 	view = controller.View()
 	s.Equal(openingChoices, view.Choices)
 	s.Contains(view.Feedback, "provider is off")
@@ -699,11 +623,12 @@ func (s *sessionSuite) TestPreferenceSavesPreserveOpeningSessionAndWork() {
 	afterDefault := service.Snapshot()
 	s.NoError(service.SaveAutoTranslate(afterDefault.Revision, false))
 	afterAuto := service.Snapshot()
-	changedLanguages := LanguageDefaults{Source: "en", Target: "ru", ReverseTarget: "en"}
-	s.NoError(service.SaveLanguageDefaults(afterAuto.Revision, changedLanguages))
+	changedLanguages := []string{"ru", "en"}
+	s.NoError(service.SavePreferredLanguages(afterAuto.Revision, changedLanguages))
 	afterLanguages := service.Snapshot()
 	s.Equal(before.ProviderRevisions, afterLanguages.ProviderRevisions)
 	s.Equal(opening.Choices, controller.View().Choices)
+	s.Equal(opening.PreferredLanguages, controller.View().PreferredLanguages)
 	s.Equal(Pending, controller.View().State)
 	s.NoError(pending.ctx.Err())
 	close(pending.fire)
@@ -715,7 +640,7 @@ func (s *sessionSuite) TestPreferenceSavesPreserveOpeningSessionAndWork() {
 	current = service.Snapshot()
 	s.NoError(service.SaveAutoTranslate(current.Revision, true))
 	current = service.Snapshot()
-	s.NoError(service.SaveLanguageDefaults(current.Revision, opening.Choices.LanguageDefaults))
+	s.NoError(service.SavePreferredLanguages(current.Revision, opening.PreferredLanguages))
 	s.Equal(Loading, controller.View().State)
 	s.NoError(pending.ctx.Err())
 	unblock()
@@ -727,7 +652,7 @@ func (s *sessionSuite) TestPreferenceSavesPreserveOpeningSessionAndWork() {
 	current = service.Snapshot()
 	s.NoError(service.SaveAutoTranslate(current.Revision, false))
 	current = service.Snapshot()
-	s.NoError(service.SaveLanguageDefaults(current.Revision, changedLanguages))
+	s.NoError(service.SavePreferredLanguages(current.Revision, changedLanguages))
 	view := controller.View()
 	s.Equal(Ready, view.State)
 	s.Equal("result", view.Result.Text)

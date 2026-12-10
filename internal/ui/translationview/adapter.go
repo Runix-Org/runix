@@ -19,6 +19,7 @@ import (
 	"runix/internal/choices"
 	"runix/internal/notifications"
 	"runix/internal/translation"
+	"runix/internal/translationlanguage"
 	"runix/internal/ui/choiceview"
 )
 
@@ -36,39 +37,40 @@ type action struct {
 }
 
 type snapshot struct {
-	ContextKey            string          `json:"contextKey"`
-	Active                bool            `json:"active"`
-	Source                string          `json:"source"`
-	Preedit               bool            `json:"preedit"`
-	Provider              string          `json:"provider"`
-	RouteLabel            string          `json:"routeLabel"`
-	RouteReason           string          `json:"routeReason"`
-	SourceLanguage        string          `json:"sourceLanguage"`
-	TargetLanguage        string          `json:"targetLanguage"`
-	ReverseTargetLanguage string          `json:"reverseTargetLanguage"`
-	AutoReverse           bool            `json:"autoReverse"`
-	AutoTranslate         bool            `json:"autoTranslate"`
-	State                 string          `json:"state"`
-	Result                string          `json:"result"`
-	ResultStale           bool            `json:"resultStale"`
-	ActualSource          string          `json:"actualSource"`
-	ActualTarget          string          `json:"actualTarget"`
-	Reversed              bool            `json:"reversed"`
-	UnknownSource         bool            `json:"unknownSource"`
-	UnchangedWarning      bool            `json:"unchangedWarning"`
-	CanCopy               bool            `json:"canCopy"`
-	CanCompare            bool            `json:"canCompare"`
-	CanSwap               bool            `json:"canSwap"`
-	DetectedSource        string          `json:"detectedSource"`
-	Status                string          `json:"status"`
-	Error                 string          `json:"error"`
-	SwapReason            string          `json:"swapReason"`
-	Actions               []action        `json:"actions"`
-	Comparison            comparisonState `json:"comparison"`
-	SelectedRecipients    []string        `json:"selectedRecipients"`
-	CodePoints            int             `json:"codePoints"`
-	Effect                string          `json:"effect"`
-	EffectSequence        string          `json:"effectSequence"`
+	ContextKey         string            `json:"contextKey"`
+	Active             bool              `json:"active"`
+	Source             string            `json:"source"`
+	Preedit            bool              `json:"preedit"`
+	Provider           string            `json:"provider"`
+	RouteLabel         string            `json:"routeLabel"`
+	RouteReason        string            `json:"routeReason"`
+	SourceChoice       string            `json:"sourceChoice"`
+	TargetChoice       string            `json:"targetChoice"`
+	SourceMode         string            `json:"sourceMode"`
+	TargetMode         string            `json:"targetMode"`
+	EffectiveTarget    string            `json:"effectiveTarget"`
+	AutoTranslate      bool              `json:"autoTranslate"`
+	State              string            `json:"state"`
+	Result             string            `json:"result"`
+	ResultStale        bool              `json:"resultStale"`
+	ActualSource       string            `json:"actualSource"`
+	ActualTarget       string            `json:"actualTarget"`
+	UnknownSource      bool              `json:"unknownSource"`
+	UnchangedWarning   bool              `json:"unchangedWarning"`
+	CanCopy            bool              `json:"canCopy"`
+	CanCompare         bool              `json:"canCompare"`
+	CanSwap            bool              `json:"canSwap"`
+	DetectedSource     string            `json:"detectedSource"`
+	LanguageNames      map[string]string `json:"languageNames"`
+	Status             string            `json:"status"`
+	Error              string            `json:"error"`
+	SwapReason         string            `json:"swapReason"`
+	Actions            []action          `json:"actions"`
+	Comparison         comparisonState   `json:"comparison"`
+	SelectedRecipients []string          `json:"selectedRecipients"`
+	CodePoints         int               `json:"codePoints"`
+	Effect             string            `json:"effect"`
+	EffectSequence     string            `json:"effectSequence"`
 }
 
 type comparisonState struct {
@@ -267,6 +269,16 @@ func (a *Adapter) watch() {
 	}
 }
 
+func languageNames(codes ...string) map[string]string {
+	names := make(map[string]string, len(codes))
+	for _, code := range codes {
+		if language, ok := translationlanguage.Lookup(code); ok {
+			names[code] = language.Name
+		}
+	}
+	return names
+}
+
 func (a *Adapter) publish() {
 	if a.stopped {
 		return
@@ -276,14 +288,16 @@ func (a *Adapter) publish() {
 	s := snapshot{
 		ContextKey: identityKey(v.Identity), Active: v.Active, Source: v.Source,
 		CodePoints: utf8.RuneCountInString(v.Source), Preedit: v.Preedit,
-		Provider: c.Provider, SourceLanguage: c.Source, TargetLanguage: c.Target,
-		ReverseTargetLanguage: c.ReverseTarget,
-		AutoReverse:           c.AutoReverse, AutoTranslate: c.AutoTranslate,
-		State: string(v.State), Result: v.Result.Text,
+		Provider: c.Provider, SourceChoice: c.Source, TargetChoice: c.Target,
+		SourceMode: sourceMode(c.Source), TargetMode: targetMode(c.Target), EffectiveTarget: v.EffectiveTarget,
+		AutoTranslate: c.AutoTranslate,
+		State:         string(v.State), Result: v.Result.Text,
 		ResultStale:  v.ResultStale,
-		ActualSource: v.Result.Source, ActualTarget: v.Result.Target, Reversed: v.Result.Reversed,
+		ActualSource: v.Result.Source, ActualTarget: v.Result.Target,
 		UnknownSource: v.Result.UnknownSource, UnchangedWarning: v.Result.UnchangedWarning, CanCopy: v.CanCopy,
-		CanSwap: v.CanSwap, DetectedSource: v.Result.Source, SwapReason: v.SwapReason,
+		CanSwap: v.CanSwap, DetectedSource: v.DetectedSource, SwapReason: v.SwapReason,
+		LanguageNames: languageNames(c.Source, c.Target, v.DetectedSource, v.EffectiveTarget,
+			v.Result.Source, v.Result.Target),
 		CanCompare: v.CanCompare, Comparison: comparisonSnapshot(v.Comparison),
 		SelectedRecipients: append([]string(nil), a.selectedRecipients...),
 		Actions:            a.actions(v), Effect: a.effect, EffectSequence: strconv.FormatUint(a.effectSequence, 10),
@@ -363,10 +377,6 @@ func (a *Adapter) actions(v translation.SessionView) []action {
 			ID: "default-provider", Label: "Set Current Provider as Default",
 			Enabled: ready && eligibleDefault && !a.savingDefaults, Busy: a.savingDefaults,
 		},
-		{
-			ID: "default-languages", Label: "Save Languages as Defaults",
-			Enabled: ready && !a.savingDefaults, Busy: a.savingDefaults,
-		},
 		{ID: "open-settings", Label: "Open Translation Settings", Enabled: ready},
 		{
 			ID: "compare", Label: "Compare Providers",
@@ -413,6 +423,8 @@ func status(v translation.SessionView) string {
 		return "Translation ready."
 	case translation.SameLanguage:
 		return "Source and target languages match."
+	case translation.NoSuitableTarget:
+		return "No suitable target is available. Choose a target language or another provider."
 	case translation.Invalid, translation.Failed:
 		if v.Failure != nil {
 			return v.Failure.Error()
@@ -488,8 +500,8 @@ func (a *Adapter) dispatch(c command) {
 	case "paste-source", "change-provider", "change-source", "change-target", "open-settings":
 		a.effect = c.Action
 		a.effectSequence++
-	case "default-provider", "default-languages":
-		a.saveDefaults(identity, c.Action == "default-provider")
+	case "default-provider":
+		a.saveProviderDefault(identity)
 	case "swap":
 		_ = a.session.Swap(identity)
 	case "clear":
@@ -584,14 +596,9 @@ func (a *Adapter) beginComparison(identity translation.SessionIdentity, recipien
 	}()
 }
 
-func (a *Adapter) saveDefaults(identity translation.SessionIdentity, provider bool) {
+func (a *Adapter) saveProviderDefault(identity translation.SessionIdentity) {
 	a.savingDefaults = true
-	var reply <-chan error
-	if provider {
-		reply = a.session.SaveProviderDefault(identity)
-	} else {
-		reply = a.session.SaveLanguageDefaults(identity)
-	}
+	reply := a.session.SaveProviderDefault(identity)
 	a.workers.Add(1)
 	go func() {
 		defer a.workers.Done()
@@ -631,14 +638,25 @@ func (a *Adapter) chooseLanguage(source bool, id string) {
 	if source {
 		c.Source = id
 	} else {
-		if c.AutoReverse && c.ReverseTarget == id {
-			c.ReverseTarget = c.Target
-		}
 		c.Target = id
 	}
 	a.session.Choose(c)
 	a.refreshChoices()
 	a.publish()
+}
+
+func sourceMode(choice string) string {
+	if choice == "auto" {
+		return "auto"
+	}
+	return "explicit"
+}
+
+func targetMode(choice string) string {
+	if choice == "automatic" {
+		return "automatic"
+	}
+	return "explicit"
 }
 
 func (a *Adapter) refreshChoices() {
@@ -651,8 +669,8 @@ func (a *Adapter) refreshChoices() {
 			break
 		}
 	}
-	a.sources.Replace(translation.LanguageChoices(provider, true, v.Choices.Target))
-	a.targets.Replace(translation.LanguageChoices(provider, false, v.Choices.Source))
+	a.sources.Replace(translation.SessionLanguageChoices(provider, true, v.PreferredLanguages, v.Choices.Source))
+	a.targets.Replace(translation.SessionLanguageChoices(provider, false, v.PreferredLanguages, v.Choices.Target))
 }
 
 func (a *Adapter) copy(identity translation.SessionIdentity) {

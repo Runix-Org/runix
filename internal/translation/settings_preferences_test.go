@@ -5,14 +5,39 @@ import (
 	"errors"
 )
 
-func (s *serviceSuite) TestStaleLanguageDraftCannotOverwriteExternalDefaults() {
+func (s *serviceSuite) TestStalePreferredLanguageDraftCannotOverwriteOtherSettings() {
 	service, _, _ := s.fixture(DefaultSettings())
 	opened := service.Snapshot()
 	s.Require().NoError(service.SaveProviderDefault(opened.Revision, "yandex"))
 	current := service.Snapshot()
-	staleDraft := LanguageDefaults{Source: "auto", Target: "en", ReverseTarget: "ru", AutoReverse: true}
-	s.ErrorIs(service.SaveLanguageDefaults(opened.Revision, staleDraft), ErrStaleIntent)
-	s.Equal(current.Settings.LanguageDefaults, service.Snapshot().Settings.LanguageDefaults)
+	staleDraft := []string{"ru", "en"}
+	s.ErrorIs(service.SavePreferredLanguages(opened.Revision, staleDraft), ErrStaleIntent)
+	s.Equal(current.Settings.PreferredLanguages, service.Snapshot().Settings.PreferredLanguages)
+}
+
+func (s *serviceSuite) TestPreferredLanguagesSaveIsAtomicAndIndependent() {
+	settings := DefaultSettings()
+	store := &memoryPreferenceStore{}
+	service := newService(store, testEngine(&recordingAdapter{}, newTestOperationClock()), settings)
+	s.T().Cleanup(service.Close)
+
+	before := service.Snapshot()
+	providerDefault := before.Settings.DefaultProvider
+	autoTranslate := before.Settings.AutoTranslate
+	s.Require().NoError(service.SavePreferredLanguages(before.Revision, []string{"ru", "en", "nl", "de"}))
+	saved := service.Snapshot()
+	s.Equal([]string{"ru", "en", "nl", "de"}, saved.Settings.PreferredLanguages)
+	s.Equal(providerDefault, saved.Settings.DefaultProvider)
+	s.Equal(autoTranslate, saved.Settings.AutoTranslate)
+	s.ErrorIs(service.SavePreferredLanguages(before.Revision, []string{"ja"}), ErrStaleIntent)
+	s.Equal(saved, service.Snapshot())
+
+	store.updateErr = errors.New("read-only storage")
+	s.ErrorIs(service.SavePreferredLanguages(saved.Revision, []string{"ja", "fr"}), ErrSave)
+	s.Equal(saved, service.Snapshot(), "failed full-list persistence retains committed state")
+	store.updateErr = nil
+	s.Error(service.SavePreferredLanguages(saved.Revision, []string{}))
+	s.Equal(saved, service.Snapshot())
 }
 
 func (s *serviceSuite) TestAutoTranslateAndProviderEnableCommitIndependently() {

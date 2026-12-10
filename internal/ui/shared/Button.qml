@@ -10,6 +10,7 @@ Button {
     property bool destructive: false
     property bool busy: false
     property bool showActiveFocus: false
+    property var editLifecycle: null
     implicitWidth: iconOnly ? 36 : Math.max(84, contentItem.implicitWidth + leftPadding + rightPadding)
     implicitHeight: 36
     padding: 9

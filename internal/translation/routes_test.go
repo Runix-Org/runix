@@ -18,7 +18,8 @@ import (
 
 func (s *PreferencesSuite) TestRouteDefaultsAndMalformedIntentSurviveUnrelatedSave() {
 	store := &memoryPreferenceStore{root: map[string]json.RawMessage{"translation": json.RawMessage(
-		`{"providerRoutes":{"google":"future","deepl":false,"yandex":"proxy","unknown":{"keep":true}}}`)}}
+		`{"preferredLanguages":["en"],` +
+			`"providerRoutes":{"google":"future","deepl":false,"yandex":"proxy","unknown":{"keep":true}}}`)}}
 	settings, err := loadSettings(store)
 	s.Require().NoError(err)
 	s.Equal(RouteDirect, settings.ProviderRoute("microsoft"))

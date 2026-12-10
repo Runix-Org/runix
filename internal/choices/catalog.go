@@ -11,13 +11,14 @@ import (
 
 // Item is one selectable catalog row. ID is stable across catalog generations.
 type Item struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Code      string   `json:"code"`
-	Group     string   `json:"group"`
-	Reason    string   `json:"reason"`
-	Terms     []string `json:"terms,omitempty"`
-	Available bool     `json:"available"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Code        string   `json:"code"`
+	Group       string   `json:"group"`
+	Reason      string   `json:"reason"`
+	Description string   `json:"description,omitempty"`
+	Terms       []string `json:"terms,omitempty"`
+	Available   bool     `json:"available"`
 }
 
 // Catalog owns a defensive copy of its source rows and immutable search index.
@@ -25,7 +26,6 @@ type Item struct {
 type Catalog struct {
 	items      []Item
 	index      *search.Index
-	positions  map[string]int
 	generation uint64
 }
 
@@ -41,10 +41,6 @@ func (c *Catalog) Replace(items []Item) {
 		return
 	}
 	c.items = cloneItems(items)
-	c.positions = make(map[string]int, len(c.items))
-	for n, item := range c.items {
-		c.positions[item.ID] = n
-	}
 	c.generation++
 	c.index = buildIndex(c.items)
 }
@@ -96,10 +92,13 @@ func (c *Catalog) Filter(query string) []Item {
 		return cloneItems(c.items)
 	}
 	matches := c.index.Search(context.Background(), query)
-	rows := make([]Item, 0, len(matches))
+	matched := make(map[string]struct{}, len(matches))
 	for _, match := range matches {
-		if n, ok := c.positions[match.ID]; ok {
-			item := c.items[n]
+		matched[match.ID] = struct{}{}
+	}
+	rows := make([]Item, 0, len(matches))
+	for _, item := range c.items {
+		if _, ok := matched[item.ID]; ok {
 			item.Terms = slices.Clone(item.Terms)
 			rows = append(rows, item)
 		}

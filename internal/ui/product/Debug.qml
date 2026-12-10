@@ -17,6 +17,7 @@ Item {
             return window.shortcutInfo.recorder_source_instance || window.onboarding ? window : settingsWindow
         if (name.indexOf("settings-") === 0 || name.indexOf("network-") === 0
                 || name.indexOf("appearance-") === 0 || name.indexOf("translator-") === 0
+                || name.indexOf("preferred-") === 0
                 || name === "shortcut-autostart"
                 || name.indexOf("third-party-") === 0 || name.indexOf("license-open-") === 0)
             return settingsWindow
@@ -266,11 +267,13 @@ Item {
     }
     function registerTranslatorControls() {
         const panel = control("settings-translator-panel")
+        for (const id of Object.keys(semanticDebug.controls)) {
+            if (id.startsWith("preferred-")) delete semanticDebug.controls[id]
+        }
         if (!panel) return
         const ids = panel.inspection && panel.inspection.controls ? panel.inspection.controls : [
-            "translator-default-provider", "translator-auto-translate",
-            "translator-providers", "translator-source-language", "translator-preferred-language",
-            "translator-reverse-language", "translator-auto-reverse"]
+            "translator-default-provider", "translator-auto-translate", "translator-preferred-languages",
+            "preferred-add", "translator-providers"]
         for (const id of ids)
             if (control(id)) register(id, "control", id, ["focus"])
         registerFooterControls()
@@ -309,13 +312,17 @@ Item {
         }
     }
     Connections {
+        target: translatorChanges.target ? translatorChanges.target.item : null
+        function onInspectionChanged() { Qt.callLater(debug.registerTranslatorControls) }
+    }
+    Connections {
         id: translatorChanges
         target: debug.find("settings-translator-panel", settingsWindow.contentItem)
         function onLoaded() { Qt.callLater(debug.registerTranslatorControls) }
         function onItemChanged() {
             if (!translatorChanges.target.item) {
                 for (const name of Object.keys(semanticDebug.controls))
-                    if (name.indexOf("translator-") === 0) delete semanticDebug.controls[name]
+                    if (name.startsWith("translator-") || name.startsWith("preferred-")) delete semanticDebug.controls[name]
             }
         }
     }
@@ -619,7 +626,9 @@ Item {
                         ? control("application-preview-panel").inspect() : null,
                     translation: {active: !!window.translateInfo.active, state: window.translateInfo.state,
                         contextKey: window.translateInfo.contextKey, provider: window.translateInfo.provider,
-                        sourceLanguage: window.translateInfo.sourceLanguage, targetLanguage: window.translateInfo.targetLanguage,
+                        sourceMode: window.translateInfo.sourceMode, targetMode: window.translateInfo.targetMode,
+                        detectedSource: window.translateInfo.detectedSource, effectiveTarget: window.translateInfo.effectiveTarget,
+                        sourceChoice: window.translateInfo.sourceChoice, targetChoice: window.translateInfo.targetChoice,
                         actualSource: window.translateInfo.actualSource, actualTarget: window.translateInfo.actualTarget,
                         canCopy: !!window.translateInfo.canCopy, canSwap: !!window.translateInfo.canSwap,
                         resultStale: !!window.translateInfo.resultStale,

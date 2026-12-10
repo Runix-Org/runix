@@ -29,14 +29,18 @@ type Provider struct {
 }
 
 type Request struct {
-	Provider, Text                string
-	Source, Target, ReverseTarget string
-	AutoReverse                   bool
+	Provider, Text     string
+	Source, Target     string
+	PreferredLanguages []string
 }
 
 type Result struct {
-	Provider, Text, Source, Target                          string
-	Reversed, SameLanguage, UnknownSource, UnchangedWarning bool
+	Provider, Text, Source, Target string
+	Identity                       SessionIdentity
+	SameLanguage                   bool
+	UnknownSource                  bool
+	UnchangedWarning               bool
+	NoSuitableTarget               bool
 }
 
 type Category string

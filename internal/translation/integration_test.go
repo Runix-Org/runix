@@ -105,7 +105,7 @@ func (s *integrationSuite) engineFor(fixture *yandexFixture) (*Engine, func()) {
 	}
 }
 
-func (s *integrationSuite) TestAutoCorrectionUsesTypedAdapterSameTextAndPacesHTTP() {
+func (s *integrationSuite) TestPreferredPolicyCorrectsToFirstActualSourceSuitableTarget() {
 	original := "  Привет 🌍\n"
 	fixture := &yandexFixture{reply: func(index int, form url.Values) (int, http.Header, string) {
 		if index == 0 {
@@ -116,13 +116,12 @@ func (s *integrationSuite) TestAutoCorrectionUsesTypedAdapterSameTextAndPacesHTT
 	engine, cleanup := s.engineFor(fixture)
 	defer cleanup()
 	result, err := engine.Translate(context.Background(), Request{
-		Provider: "yandex", Source: "auto", Target: "ru", ReverseTarget: "en", AutoReverse: true, Text: original,
+		Provider: "yandex", Source: "auto", Target: "ru", PreferredLanguages: []string{"ru", "en"}, Text: original,
 	})
 	s.Require().NoError(err)
 	s.Equal("  Hello 🌍\n", result.Text)
 	s.Equal("ru", result.Source)
 	s.Equal("en", result.Target)
-	s.True(result.Reversed)
 	requests := fixture.snapshot()
 	s.Require().Len(requests, 2)
 	s.Equal(original, requests[0].form.Get("text"))

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/suite"
+
+	"runix/internal/translationlanguage"
 )
 
 type operationSuite struct{ suite.Suite }
@@ -158,18 +160,8 @@ func (s *operationSuite) TestExplicitEqualityDoesNotSend() {
 	s.Empty(adapter.snapshot())
 }
 
-func (s *operationSuite) TestAutoDirectionAndSingleReversal() {
-	s.Run("English to Russian", func() {
-		adapter := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "привет", Source: "en"}}}}
-		engine := testEngine(adapter, newTestOperationClock())
-		defer engine.Close()
-		result, err := engine.Translate(context.Background(), request("auto", "ru", "hello"))
-		s.Require().NoError(err)
-		s.Equal("en", result.Source)
-		s.Equal("ru", result.Target)
-		s.False(result.Reversed)
-	})
-	s.Run("Russian detected for Russian target is reversed once", func() {
+func (s *operationSuite) TestAutomaticTargetCorrection() {
+	s.Run("corrects to preferred target based on detection", func() {
 		adapter := &recordingAdapter{replies: []adapterReply{
 			{result: exchange{Text: "привет", Source: "ru"}},
 			{result: exchange{Text: "hello", Source: "ru"}},
@@ -178,11 +170,10 @@ func (s *operationSuite) TestAutoDirectionAndSingleReversal() {
 		engine := testEngine(adapter, clock)
 		defer engine.Close()
 		req := request("auto", "ru", "привет")
-		req.AutoReverse = true
-		req.ReverseTarget = "en"
+		req.PreferredLanguages = []string{"ru", "en", "nl", "de"}
 		result, err := engine.Translate(context.Background(), req)
 		s.Require().NoError(err)
-		s.True(result.Reversed)
+		s.Equal("ru", result.Source)
 		s.Equal("en", result.Target)
 		s.Equal("hello", result.Text)
 		calls := adapter.snapshot()
@@ -191,16 +182,96 @@ func (s *operationSuite) TestAutoDirectionAndSingleReversal() {
 		s.Equal(adapterCall{"ru", "en", "привет"}, calls[1])
 		s.Equal([]time.Duration{0}, clock.snapshot())
 	})
-	s.Run("reversal disabled reports same language", func() {
-		adapter := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "same", Source: "ru"}}}}
+	s.Run("explicit source resolves before sending", func() {
+		adapter := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "hello", Source: "ru"}}}}
 		engine := testEngine(adapter, newTestOperationClock())
 		defer engine.Close()
-		result, err := engine.Translate(context.Background(), request("auto", "ru", "same"))
+		req := request("ru", "ru", "привет")
+		req.PreferredLanguages = []string{"ru", "en", "nl", "de"}
+		result, err := engine.Translate(context.Background(), req)
 		s.Require().NoError(err)
-		s.True(result.SameLanguage)
-		s.Empty(result.Text)
-		s.Len(adapter.snapshot(), 1)
+		s.Equal("en", result.Target)
+		s.Equal([]adapterCall{{"ru", "en", "привет"}}, adapter.snapshot())
 	})
+	s.Run("no suitable automatic target does not send", func() {
+		adapter := &recordingAdapter{}
+		engine := testEngine(adapter, newTestOperationClock())
+		defer engine.Close()
+		req := request("ru", "ru", "привет")
+		req.PreferredLanguages = []string{"ru"}
+		result, err := engine.Translate(context.Background(), req)
+		s.Require().NoError(err)
+		s.True(result.NoSuitableTarget)
+		s.Empty(adapter.snapshot())
+	})
+}
+
+func (s *operationSuite) TestPreferredLanguageDirectionMatrix() {
+	for _, tc := range []struct {
+		name, source, provisional, actual, target string
+		prefs                                     []string
+	}{
+		{
+			name: "Chinese auto to Russian", source: "auto", provisional: "ru", actual: "zh-hans",
+			target: "ru", prefs: []string{"ru", "en", "nl", "de"},
+		},
+		{
+			name: "English source to Russian", source: "en", provisional: "ru", actual: "en",
+			target: "ru", prefs: []string{"ru", "en", "nl", "de"},
+		},
+		{
+			name: "English auto to Russian", source: "auto", provisional: "ru", actual: "en",
+			target: "ru", prefs: []string{"ru", "en", "nl", "de"},
+		},
+		{
+			name: "skip unsupported Russian target for Russian source", source: "ru", provisional: "ru",
+			actual: "ru", target: "nl", prefs: []string{"zh-hant", "nl", "de"},
+		},
+	} {
+		s.Run(tc.name, func() {
+			adapter := &recordingAdapter{replies: []adapterReply{
+				{result: exchange{Text: "translated", Source: tc.actual}},
+			}}
+			engine := testEngine(adapter, newTestOperationClock())
+			defer engine.Close()
+			req := request(tc.source, tc.provisional, "original")
+			req.PreferredLanguages = tc.prefs
+			result, err := engine.Translate(context.Background(), req)
+			s.Require().NoError(err)
+			s.Equal(tc.target, result.Target)
+			s.Equal(tc.actual, result.Source)
+			s.Len(adapter.snapshot(), 1)
+		})
+	}
+	s.Run("explicit de to fr does not resolve preferences", func() {
+		adapter := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "bonjour", Source: "de"}}}}
+		engine := testEngine(adapter, newTestOperationClock())
+		defer engine.Close()
+		result, err := engine.Translate(context.Background(), request("de", "fr", "hello"))
+		s.Require().NoError(err)
+		s.Equal("fr", result.Target)
+		s.Equal([]adapterCall{{"de", "fr", "hello"}}, adapter.snapshot())
+	})
+}
+
+func (s *operationSuite) TestUnsupportedPreferredTargetsAreSkipped() {
+	capabilities, err := translationlanguage.NewCapabilities(translationlanguage.Definition{
+		SourceCodes:     map[string]string{"ru": "ru"},
+		TargetCodes:     map[string]string{"ru": "ru", "nl": "nl"},
+		NormalizeSource: map[string]string{}, NormalizeTarget: map[string]string{},
+		SourceMatches: map[string]string{}, AutoTargets: []string{"ru", "nl"},
+	})
+	s.Require().NoError(err)
+	adapter := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "result", Source: "ru"}}}}
+	engine := testEngine(adapter, newTestOperationClock())
+	defer engine.Close()
+	engine.providers["yandex"].metadata.Capabilities = capabilities
+	req := request("ru", "ru", "original")
+	req.PreferredLanguages = []string{"ru", "en", "nl", "de"}
+	result, err := engine.Translate(context.Background(), req)
+	s.Require().NoError(err)
+	s.Equal("nl", result.Target)
+	s.Equal([]adapterCall{{"ru", "nl", "original"}}, adapter.snapshot())
 }
 
 func (s *operationSuite) TestDetectedLanguageAndUnknownSourceResults() {
@@ -227,6 +298,43 @@ func (s *operationSuite) TestDetectedLanguageAndUnknownSourceResults() {
 	})
 }
 
+func (s *operationSuite) TestAsymmetricSourceDetectionCorrectsEvenWhenInitialTargetDiffers() {
+	adapter := &recordingAdapter{replies: []adapterReply{
+		{result: exchange{Text: "first", Source: "en"}},
+		{result: exchange{Text: "corrected", Source: "en"}},
+	}}
+	engine := testEngine(adapter, newTestOperationClock())
+	defer engine.Close()
+	caps, err := translationlanguage.NewCapabilities(translationlanguage.Definition{
+		SourceCodes: map[string]string{"en": "en"}, TargetCodes: map[string]string{"ru": "ru", "de": "de"},
+		AutoTargets: []string{"de"},
+	})
+	s.Require().NoError(err)
+	engine.providers["yandex"].metadata.Capabilities = caps
+	req := request("auto", "de", "original")
+	req.PreferredLanguages = []string{"ru", "en", "nl", "de"}
+	result, err := engine.Translate(context.Background(), req)
+	s.Require().NoError(err)
+	s.Equal("ru", result.Target)
+	s.Equal("corrected", result.Text)
+	s.Equal([]adapterCall{{"auto", "de", "original"}, {"en", "ru", "original"}}, adapter.snapshot())
+}
+
+func (s *operationSuite) TestTimedOutCorrectionDiscardsFirstAnswer() {
+	adapter := &recordingAdapter{replies: []adapterReply{
+		{result: exchange{Text: "first", Source: "ru"}}, {err: context.DeadlineExceeded},
+	}}
+	engine := testEngine(adapter, newTestOperationClock())
+	defer engine.Close()
+	req := request("auto", "ru", "original")
+	req.PreferredLanguages = []string{"ru", "en"}
+	result, err := engine.Translate(context.Background(), req)
+	s.Require().Error(err)
+	s.Equal(Timeout, operationError(err).Category)
+	s.Empty(result.Text)
+	s.Equal([]adapterCall{{"auto", "ru", "original"}, {"ru", "en", "original"}}, adapter.snapshot())
+}
+
 func (s *operationSuite) TestCorrectedSourceMismatchNeverPublishesIntermediateEcho() {
 	adapter := &recordingAdapter{replies: []adapterReply{
 		{result: exchange{Text: "same", Source: "ru"}},
@@ -235,8 +343,7 @@ func (s *operationSuite) TestCorrectedSourceMismatchNeverPublishesIntermediateEc
 	engine := testEngine(adapter, newTestOperationClock())
 	defer engine.Close()
 	req := request("auto", "ru", "same")
-	req.AutoReverse = true
-	req.ReverseTarget = "en"
+	req.PreferredLanguages = []string{"ru", "en"}
 	result, err := engine.Translate(context.Background(), req)
 	s.Equal(InvalidResponse, operationError(err).Category)
 	s.Empty(result.Text)
@@ -326,11 +433,9 @@ func (s *operationSuite) TestAdapterUsesOneTwelveSecondOperationDeadline() {
 	engine := testEngine(adapter, newTestOperationClock())
 	defer engine.Close()
 	req := request("auto", "ru", "привет")
-	req.AutoReverse = true
-	req.ReverseTarget = "en"
-	result, err := engine.Translate(context.Background(), req)
+	req.PreferredLanguages = []string{"ru", "en"}
+	_, err := engine.Translate(context.Background(), req)
 	s.Require().NoError(err)
-	s.True(result.Reversed)
 	first, second := <-deadlines, <-deadlines
 	s.Equal(first, second)
 	s.InDelta(12*time.Second, time.Until(first), float64(300*time.Millisecond))

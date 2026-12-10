@@ -52,24 +52,29 @@ type AdapterSuite struct{ suite.Suite }
 
 func TestAdapterSuite(t *testing.T) { suite.Run(t, new(AdapterSuite)) }
 
-func (s *AdapterSuite) TestLanguageChoicesFollowCurrentCounterpart() {
+func (s *AdapterSuite) TestSessionLanguageChoiceProjectionIncludesAutomaticAndPreferredChoices() {
 	provider := translation.Providers()[0]
-	source := translation.LanguageChoices(provider, true, "ja")
-	target := translation.LanguageChoices(provider, false, "auto")
+	source := translation.SessionLanguageChoices(provider, true, []string{"ru", "en"}, "auto")
+	target := translation.SessionLanguageChoices(provider, false, []string{"ru", "en"}, "automatic")
 	s.Require().NotEmpty(source)
 	s.Equal("auto", source[0].ID)
-	s.True(source[0].Available)
-	for _, projection := range [][]choices.Item{source, target} {
-		found := false
-		for _, item := range projection {
-			if item.ID == "fr" {
-				found = true
-				s.True(item.Available)
-				s.Equal("French", item.Name)
-			}
+	s.Equal("ru", source[1].ID)
+	s.Equal("en", source[2].ID)
+	s.Equal("automatic", target[0].ID)
+	s.Equal("ru", target[1].ID)
+	fr := findChoice(target, "fr")
+	s.True(fr.Available, "source pair restrictions must not hide a target choice")
+	unavailable := translation.SessionLanguageChoices(provider, false, nil, "zz")
+	s.False(findChoice(unavailable, "zz").Available)
+}
+
+func findChoice(items []choices.Item, id string) choices.Item {
+	for _, item := range items {
+		if item.ID == id {
+			return item
 		}
-		s.True(found, "French must be selectable for the requested direction")
 	}
+	return choices.Item{}
 }
 
 func (s *AdapterSuite) TestProviderChoicesReflectAvailability() {
@@ -139,7 +144,7 @@ func (s *AdapterSuite) TestDisabledAndStaleActionsNeverReachEditorOrDefaults() {
 	identity := identityKey(session.View().Identity)
 	committed := service.Snapshot()
 	for _, id := range []string{
-		"copy", "copy-source", "clear", "swap", "primary", "default-provider", "default-languages",
+		"copy", "copy-source", "clear", "swap", "primary", "default-provider",
 	} {
 		a.dispatch(command{Action: id, ContextKey: identity})
 	}

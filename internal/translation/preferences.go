@@ -3,6 +3,7 @@ package translation
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 
 	"runix/internal/translationlanguage"
@@ -10,22 +11,14 @@ import (
 
 const settingsKey = "translation"
 
-// LanguageDefaults stores the user's translation language choices.
-type LanguageDefaults struct {
-	Source        string `json:"sourceLanguage"`
-	Target        string `json:"targetLanguage"`
-	ReverseTarget string `json:"reverseTargetLanguage"`
-	AutoReverse   bool   `json:"autoReverse"`
-}
-
-// Settings stores translation preferences. Embedded language fields are flattened in JSON.
+// Settings stores translation preferences.
 type Settings struct {
-	LanguageDefaults
-	DefaultProvider  string                     `json:"defaultProvider"`
-	AutoTranslate    bool                       `json:"autoTranslate"`
-	EnabledProviders []string                   `json:"enabledProviders"`
-	ProviderRoutes   map[string]json.RawMessage `json:"-"`
-	invalidRoutes    json.RawMessage
+	PreferredLanguages []string                   `json:"preferredLanguages"`
+	DefaultProvider    string                     `json:"defaultProvider"`
+	AutoTranslate      bool                       `json:"autoTranslate"`
+	EnabledProviders   []string                   `json:"enabledProviders"`
+	ProviderRoutes     map[string]json.RawMessage `json:"-"`
+	invalidRoutes      json.RawMessage
 }
 
 type preferenceStore interface {
@@ -36,15 +29,14 @@ type preferenceStore interface {
 // DefaultSettings returns the initial translation preferences.
 func DefaultSettings() Settings {
 	return Settings{
-		LanguageDefaults: LanguageDefaults{
-			Source: "auto", Target: "ru", ReverseTarget: "en", AutoReverse: true,
-		},
-		DefaultProvider: "yandex", AutoTranslate: true,
+		PreferredLanguages: []string{"en"},
+		DefaultProvider:    "yandex", AutoTranslate: true,
 		EnabledProviders: []string{"yandex"},
 	}
 }
 
 func cloneSettings(settings Settings) Settings {
+	settings.PreferredLanguages = slices.Clone(settings.PreferredLanguages)
 	settings.EnabledProviders = slices.Clone(settings.EnabledProviders)
 	if settings.ProviderRoutes != nil {
 		routes := make(map[string]json.RawMessage, len(settings.ProviderRoutes))
@@ -65,10 +57,15 @@ func loadSettings(store preferenceStore) (Settings, error) {
 	}
 	raw, exists := root[settingsKey]
 	if !exists {
+		settings.PreferredLanguages, err = initializePreferredLanguages(store,
+			translationlanguage.ResolveEnvironment(os.Getenv))
+		if err != nil {
+			return settings, errors.New("could not initialize preferred languages")
+		}
 		return settings, nil
 	}
 	var saved map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &saved); err != nil || saved == nil {
+	if json.Unmarshal(raw, &saved) != nil || saved == nil {
 		return settings, errors.New("invalid translation preferences")
 	}
 	var decodeErr error
@@ -81,14 +78,11 @@ func loadSettings(store preferenceStore) (Settings, error) {
 			decodeErr = errors.New("invalid translation preferences")
 			return
 		}
-		if err := json.Unmarshal(field, target); err != nil {
+		if json.Unmarshal(field, target) != nil {
 			decodeErr = errors.New("invalid translation preferences")
 		}
 	}
-	decode("sourceLanguage", &settings.Source)
-	decode("targetLanguage", &settings.Target)
-	decode("reverseTargetLanguage", &settings.ReverseTarget)
-	decode("autoReverse", &settings.AutoReverse)
+	decode("preferredLanguages", &settings.PreferredLanguages)
 	decode("defaultProvider", &settings.DefaultProvider)
 	decode("autoTranslate", &settings.AutoTranslate)
 	decode("enabledProviders", &settings.EnabledProviders)
@@ -102,6 +96,16 @@ func loadSettings(store preferenceStore) (Settings, error) {
 	if decodeErr != nil {
 		return settings, decodeErr
 	}
+	if _, present := saved["preferredLanguages"]; !present {
+		settings.PreferredLanguages, err = initializePreferredLanguages(store,
+			translationlanguage.ResolveEnvironment(os.Getenv))
+		if err != nil {
+			return settings, errors.New("could not initialize preferred languages")
+		}
+	}
+	if err := translationlanguage.ValidatePreferences(settings.PreferredLanguages); err != nil {
+		return settings, errors.New("invalid preferred languages")
+	}
 	repaired := repairDefault(settings)
 	if repaired.DefaultProvider != settings.DefaultProvider {
 		if err := saveSettings(store, repaired); err != nil {
@@ -110,6 +114,38 @@ func loadSettings(store preferenceStore) (Settings, error) {
 		settings = repaired
 	}
 	return settings, nil
+}
+
+func initializePreferredLanguages(store preferenceStore, initial []string) ([]string, error) {
+	var result []string
+	err := store.Update(func(root map[string]json.RawMessage) error {
+		var nested map[string]json.RawMessage
+		if raw, ok := root[settingsKey]; ok {
+			if json.Unmarshal(raw, &nested) != nil || nested == nil {
+				return errors.New("invalid translation preferences")
+			}
+		} else {
+			nested = make(map[string]json.RawMessage)
+		}
+		if raw, ok := nested["preferredLanguages"]; ok {
+			if json.Unmarshal(raw, &result) != nil || result == nil {
+				return errors.New("invalid preferred languages")
+			}
+		} else {
+			result = slices.Clone(initial)
+			if err := translationlanguage.ValidatePreferences(result); err != nil {
+				return err
+			}
+			nested["preferredLanguages"], _ = json.Marshal(result)
+			merged, err := json.Marshal(nested)
+			if err != nil {
+				return err
+			}
+			root[settingsKey] = merged
+		}
+		return translationlanguage.ValidatePreferences(result)
+	})
+	return result, err
 }
 
 func saveSettings(store preferenceStore, settings Settings) error {
@@ -137,9 +173,6 @@ func saveSettingsUpdate(store preferenceStore, settings Settings, routeID string
 		for key, value := range typed {
 			nested[key] = value
 		}
-		delete(nested, "cloudEnabled")
-		delete(nested, "cloudConsentVersion")
-		delete(nested, "acceptedProviderNotices")
 		if routeID != "" {
 			var routes map[string]json.RawMessage
 			_ = json.Unmarshal(nested["providerRoutes"], &routes)
@@ -161,21 +194,6 @@ func saveSettingsUpdate(store preferenceStore, settings Settings, routeID string
 	})
 	if err != nil {
 		return errors.New("could not save translation preferences")
-	}
-	return nil
-}
-
-func validateLanguages(languages LanguageDefaults) error {
-	validSource := languages.Source == "auto" || translationlanguage.Canonical(languages.Source) == languages.Source &&
-		languages.Source != ""
-	validTarget := languages.Target != "" && translationlanguage.Canonical(languages.Target) == languages.Target
-	validReverse := languages.ReverseTarget != "" &&
-		translationlanguage.Canonical(languages.ReverseTarget) == languages.ReverseTarget
-	if !validSource || !validTarget || !validReverse {
-		return errors.New("unsupported language choice")
-	}
-	if languages.AutoReverse && languages.Target == languages.ReverseTarget {
-		return errors.New("translation targets must differ")
 	}
 	return nil
 }

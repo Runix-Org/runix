@@ -7,6 +7,7 @@ Item {
     anchors.fill: parent
     property var snapshot: ({generation: "", query: "", rows: []})
     property bool allowed: true
+    property bool preserveOpenOnCatalogChange: false
     property string contextKey: ""
     property Item fallbackFocus: null
     property real bottomInset: 0
@@ -137,7 +138,16 @@ Item {
     }
     onSnapshotChanged: {
         projection++
-        if (opened && String(snapshot.generation) !== capturedGeneration) close(true)
+        if (opened && String(snapshot.generation) !== capturedGeneration) {
+            if (!preserveOpenOnCatalogChange) {
+                close(true)
+            } else {
+                capturedGeneration = String(snapshot.generation)
+                if (!rows.some(row => row.id === selectedId))
+                    selectedId = rows.some(row => row.id === currentId) ? currentId : rows.length ? rows[0].id : ""
+                filterRequested(query)
+            }
+        }
     }
     onRowsChanged: {
         if (!rows.some(row => row.id === selectedId)) selectedId = rows.length ? rows[0].id : ""
@@ -242,10 +252,12 @@ Item {
                 property int pressedProjection: -1
                 width: list.width
                 height: headerHeight + Math.max(36, label.implicitHeight
+                    + (description.visible ? description.implicitHeight + 4 : 0)
                     + (reason.visible ? reason.implicitHeight + 4 : 0) + 16)
                 Accessible.role: Accessible.ListItem
                 Accessible.name: modelData.name + (modelData.code ? ", " + modelData.code : "")
-                Accessible.description: modelData.reason || ""
+                Accessible.description: [modelData.description || "", modelData.reason || ""]
+                    .filter(value => !!value).join(" ")
                 Accessible.selected: root.selectedId === modelData.id
                 enabled: modelData.available
                 Accessible.onPressAction: root.invoke(modelData.id, String(root.snapshot.generation))
@@ -295,9 +307,22 @@ Item {
                     Accessible.ignored: true
                 }
                 Text {
-                    id: reason
+                    id: description
                     x: label.x
                     y: label.y + label.implicitHeight + 4
+                    width: label.width
+                    visible: !!row.modelData.description
+                    text: row.modelData.description || ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: runixControlStyle.secondary
+                    Accessible.ignored: true
+                }
+                Text {
+                    id: reason
+                    x: label.x
+                    y: description.visible ? description.y + description.implicitHeight + 4
+                        : label.y + label.implicitHeight + 4
                     width: label.width
                     visible: !!row.modelData.reason
                     text: row.modelData.reason || ""

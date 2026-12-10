@@ -172,7 +172,8 @@ Item {
         const state = captureViewState()
         return {sourceCursor: state.sourceCursor, sourceSelectionStart: state.sourceSelectionStart,
             sourceSelectionEnd: state.sourceSelectionEnd, sourceScrollY: state.sourceScrollY,
-            resultScrollY: state.resultScrollY, pageScrollY: state.pageScrollY}
+            resultScrollY: state.resultScrollY, pageScrollY: state.pageScrollY,
+            activePicker: inspect()}
     }
     function applyEffect(effect) {
         if (effect === "paste-source" && sourceEditor.item) {
@@ -235,6 +236,14 @@ Item {
         if (owner.closeActions) owner.closeActions()
         return choice && choice.open ? choice.open() : false
     }
+    function inspect() {
+        const pickers = [providerPickerLoader.item, sourcePickerLoader.item,
+            targetPickerLoader.item, comparisonPickerLoader.item]
+        for (const picker of pickers) {
+            if (picker && picker.opened && picker.inspect) return picker.inspect()
+        }
+        return null
+    }
     function pickerAllowed() {
         return !!owner && owner.visible && !owner.modalActive && !owner.confirmationActive
             && !(owner.shortcutInfo && owner.shortcutInfo.recording) && !owner.notificationFocused
@@ -244,7 +253,7 @@ Item {
     function choiceName(snapshot, id, fallback) {
         const rows = snapshot && snapshot.rows ? snapshot.rows : []
         const row = rows.find(function(item) { return item.id === id })
-        return row ? row.name : id || fallback
+        return row ? row.name : (root.info.languageNames && root.info.languageNames[id]) || id || fallback
     }
     function choiceSnapshot(bridge) {
         const row = bridge ? bridge.itemAt(0) : null
@@ -279,6 +288,34 @@ Item {
             width: Math.max(0, page.availableWidth - page.effectiveScrollBarWidth - 8)
             spacing: runixControlStyle.spacing
 
+            ColumnLayout {
+                visible: !root.comparisonMode && (root.info.sourceMode === "auto" && !!root.info.detectedSource
+                    || root.info.targetMode === "automatic")
+                Layout.fillWidth: true
+                spacing: 0
+                Label {
+                    visible: root.info.sourceMode === "auto" && !!root.info.detectedSource
+                    Layout.fillWidth: true
+                    text: "Auto-detected source: " + root.choiceName(root.choiceSnapshot(choiceSourceBridge),
+                        root.info.detectedSource, root.info.detectedSource)
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: runixControlStyle.secondary
+                    Accessible.name: text
+                }
+                Label {
+                    visible: root.info.targetMode === "automatic"
+                    Layout.fillWidth: true
+                    text: root.info.effectiveTarget
+                        ? "Automatic target: " + root.choiceName(root.choiceSnapshot(choiceTargetBridge),
+                            root.info.effectiveTarget, root.info.effectiveTarget)
+                        : "No suitable target language. Open the picker and choose a target language."
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: runixControlStyle.secondary
+                    Accessible.name: text
+                }
+            }
             RowLayout {
                 visible: !root.comparisonMode
                 Layout.fillWidth: true
@@ -302,7 +339,9 @@ Item {
                     objectName: "translate-source-language"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    label: root.choiceName(root.choiceSnapshot(choiceSourceBridge), root.info.sourceLanguage, "Source")
+                    label: root.info.sourceMode === "auto"
+                        ? root.choiceName(root.choiceSnapshot(choiceSourceBridge), root.info.detectedSource, "Auto-detect")
+                        : root.choiceName(root.choiceSnapshot(choiceSourceBridge), root.info.sourceChoice, "Source")
                     accessibleLabel: "Source language"
                     onActivated: root.openChoice(sourcePickerLoader.item)
                 }
@@ -319,7 +358,9 @@ Item {
                     objectName: "translate-target-language"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    label: root.choiceName(root.choiceSnapshot(choiceTargetBridge), root.info.targetLanguage, "Target")
+                    label: root.info.targetMode === "automatic"
+                        ? root.choiceName(root.choiceSnapshot(choiceTargetBridge), root.info.effectiveTarget, "Automatic")
+                        : root.choiceName(root.choiceSnapshot(choiceTargetBridge), root.info.targetChoice, "Target")
                     accessibleLabel: "Target language"
                     onActivated: root.openChoice(targetPickerLoader.item)
                 }
@@ -418,7 +459,6 @@ Item {
                     visible: !!root.info.actualTarget
                     text: "Translation to "
                         + root.choiceName(root.choiceSnapshot(choiceTargetBridge), root.info.actualTarget, root.info.actualTarget)
-                        + (root.info.reversed ? " (automatic reverse)" : "")
                     color: runixControlStyle.secondary
                     textFormat: Text.PlainText
                 }
@@ -662,10 +702,11 @@ Item {
         sourceComponent: runixSearchableChoiceComponent
         onLoaded: {
             item.objectName = "translate-source-choice"
+            item.preserveOpenOnCatalogChange = true
             item.allowed = Qt.binding(() => root.pickerAllowed())
             item.visible = Qt.binding(() => root.info.active)
             item.snapshot = Qt.binding(() => root.choiceSnapshot(choiceSourceBridge))
-            item.currentId = Qt.binding(() => String(root.info.sourceLanguage || ""))
+            item.currentId = Qt.binding(() => String(root.info.sourceChoice || "auto"))
             item.contextKey = Qt.binding(() => root.contextKey)
             item.title = "Choose source language"
             item.fallbackFocus = sourceEditor.item
@@ -682,10 +723,11 @@ Item {
         sourceComponent: runixSearchableChoiceComponent
         onLoaded: {
             item.objectName = "translate-target-choice"
+            item.preserveOpenOnCatalogChange = true
             item.allowed = Qt.binding(() => root.pickerAllowed())
             item.visible = Qt.binding(() => root.info.active)
             item.snapshot = Qt.binding(() => root.choiceSnapshot(choiceTargetBridge))
-            item.currentId = Qt.binding(() => String(root.info.targetLanguage || ""))
+            item.currentId = Qt.binding(() => String(root.info.targetChoice || "automatic"))
             item.contextKey = Qt.binding(() => root.contextKey)
             item.title = "Choose target language"
             item.fallbackFocus = sourceEditor.item

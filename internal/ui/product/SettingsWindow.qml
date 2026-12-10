@@ -575,7 +575,7 @@ ApplicationWindow {
             "improve-contrast": "settings-improve-contrast", "theme-problems": "settings-theme-problems",
             "background-mode": "settings-background-mode", "background-transparency": "settings-background-transparency",
             "light-theme-export": "settings-light-theme-export", "dark-theme-export": "settings-dark-theme-export",
-            "translator-languages": "translator-source-language",
+            "translator-preferred-languages": "translator-preferred-languages",
             "translator-providers": "translator-provider-yandex"}
         const target = find(page === "translator" && anchor.indexOf("provider-route-") === 0
             ? "translator-" + anchor : names[anchor] || anchor, contentItem)

@@ -18,6 +18,7 @@ import (
 	"runix/internal/translation"
 	"runix/internal/translationlanguage"
 	"runix/internal/ui/choiceview"
+	"runix/internal/ui/orderedlanguageview"
 )
 
 const (
@@ -43,25 +44,17 @@ type providerRow struct {
 }
 
 type languageChoice struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Code      string `json:"code"`
-	Available bool   `json:"available"`
-	Reason    string `json:"reason"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	NativeName string `json:"nativeName"`
+	Code       string `json:"code"`
+	Available  bool   `json:"available"`
+	Reason     string `json:"reason"`
 }
 
 type languageCatalog struct {
-	Source      string                `json:"sourceLanguage"`
-	Preferred   string                `json:"targetLanguage"`
-	Reverse     string                `json:"reverseTargetLanguage"`
-	AutoReverse bool                  `json:"autoReverse"`
-	Choices     languageChoiceCatalog `json:"choices"`
-}
-
-type languageChoiceCatalog struct {
-	Source    []languageChoice `json:"source"`
-	Preferred []languageChoice `json:"preferred"`
-	Reverse   []languageChoice `json:"reverse"`
+	PreferredLanguages []string         `json:"preferredLanguages"`
+	Choices            []languageChoice `json:"choices"`
 }
 
 type snapshot struct {
@@ -75,16 +68,13 @@ type snapshot struct {
 }
 
 type command struct {
-	Action                string `json:"action"`
-	Revision              uint64 `json:"revision"`
-	Provider              string `json:"provider"`
-	Enabled               bool   `json:"enabled"`
-	AutoTranslate         bool   `json:"autoTranslate"`
-	Route                 string `json:"route"`
-	SourceLanguage        string `json:"sourceLanguage"`
-	TargetLanguage        string `json:"targetLanguage"`
-	ReverseTargetLanguage string `json:"reverseTargetLanguage"`
-	AutoReverse           bool   `json:"autoReverse"`
+	Action             string   `json:"action"`
+	Revision           uint64   `json:"revision"`
+	Provider           string   `json:"provider"`
+	Enabled            bool     `json:"enabled"`
+	AutoTranslate      bool     `json:"autoTranslate"`
+	Route              string   `json:"route"`
+	PreferredLanguages []string `json:"preferredLanguages"`
 }
 
 // Adapter owns settings models and provider/language choices. Stop before engine teardown.
@@ -93,9 +83,8 @@ type Adapter struct {
 	network                *networksettings.Manager
 	model                  *qt.QAbstractListModel
 	providers              *choiceview.Adapter
-	sources                *choiceview.Adapter
 	preferred              *choiceview.Adapter
-	reverse                *choiceview.Adapter
+	operations             *orderedlanguageview.Adapter
 	ctx                    context.Context
 	cancel                 context.CancelFunc
 	stopped                bool
@@ -108,9 +97,7 @@ type Adapter struct {
 	unsubscribeTranslation func()
 	unsubscribeNetwork     func()
 	providerItems          []choices.Item
-	sourceItems            []choices.Item
 	preferredItems         []choices.Item
-	reverseItems           []choices.Item
 }
 
 // Install exposes translationSettingsState and searchable, verified choice catalogs.
@@ -169,15 +156,11 @@ func Install(engine *qml.QQmlApplicationEngine, service *translation.Service,
 		a.Delete()
 		return nil, err
 	}
-	if a.sources, err = installChoice("translationSettingsSourceChoices", nil); err != nil {
-		a.Delete()
-		return nil, err
-	}
 	if a.preferred, err = installChoice("translationSettingsPreferredChoices", nil); err != nil {
 		a.Delete()
 		return nil, err
 	}
-	if a.reverse, err = installChoice("translationSettingsReverseChoices", nil); err != nil {
+	if a.operations, err = orderedlanguageview.Install(engine, "translationSettingsPreferredOperations"); err != nil {
 		a.Delete()
 		return nil, err
 	}
@@ -206,54 +189,28 @@ func (a *Adapter) providerChoices(settings translation.Settings) []choices.Item 
 }
 
 type languageItems struct {
-	source    []choices.Item
 	preferred []choices.Item
-	reverse   []choices.Item
 }
 
-func (a *Adapter) languageChoices(settings translation.Settings) languageItems {
-	var provider translation.Provider
-	for _, item := range a.service.Providers() {
-		if item.ID == settings.DefaultProvider {
-			provider = item
-			break
-		}
-	}
-	source := translation.LanguageDefaultChoices(provider, true)
-	preferred := translation.LanguageDefaultChoices(provider, false)
-	reverse := translation.LanguageDefaultChoices(provider, false)
-	retain := func(items []choices.Item, value string) []choices.Item {
-		if value == "" {
-			return items
-		}
-		for _, item := range items {
-			if item.ID == value {
-				return items
-			}
-		}
-		name := value
-		terms := []string{value}
-		if language, ok := translationlanguage.Lookup(value); ok {
-			name = language.Name
-			terms = append(terms, language.NativeName)
-			terms = append(terms, language.Aliases...)
-		}
-		return append(items, choices.Item{
-			ID: value, Name: name, Code: value, Terms: terms,
-			Reason: "Saved language is not available for this provider.", Available: false,
+func (a *Adapter) languageChoices(_ translation.Settings) languageItems {
+	catalog := translationlanguage.Catalog()
+	items := make([]choices.Item, 0, len(catalog))
+	for _, language := range catalog {
+		terms := append([]string{language.NativeName}, language.Aliases...)
+		items = append(items, choices.Item{
+			ID: language.ID, Name: language.Name, Code: language.ID,
+			Terms: terms, Group: "Languages", Available: true,
 		})
 	}
-	return languageItems{
-		source: retain(source, settings.Source), preferred: retain(preferred, settings.Target),
-		reverse: retain(reverse, settings.ReverseTarget),
-	}
+	return languageItems{preferred: items}
 }
 
 func projectLanguageChoices(items []choices.Item) []languageChoice {
 	rows := make([]languageChoice, 0, len(items))
 	for _, item := range items {
+		language, _ := translationlanguage.Lookup(item.ID)
 		rows = append(rows, languageChoice{
-			ID: item.ID, Name: item.Name, Code: item.Code,
+			ID: item.ID, Name: item.Name, NativeName: language.NativeName, Code: item.Code,
 			Available: item.Available, Reason: item.Reason,
 		})
 	}
@@ -291,12 +248,8 @@ func (a *Adapter) makeSnapshot(current translation.Snapshot, catalog languageIte
 		Revision: current.Revision, Busy: a.busy, DefaultProvider: settings.DefaultProvider,
 		AutoTranslate: settings.AutoTranslate, Error: a.errorText,
 		Languages: languageCatalog{
-			Source: settings.Source, Preferred: settings.Target,
-			Reverse: settings.ReverseTarget, AutoReverse: settings.AutoReverse,
-			Choices: languageChoiceCatalog{
-				Source: projectLanguageChoices(catalog.source), Preferred: projectLanguageChoices(catalog.preferred),
-				Reverse: projectLanguageChoices(catalog.reverse),
-			},
+			PreferredLanguages: slices.Clone(settings.PreferredLanguages),
+			Choices:            projectLanguageChoices(catalog.preferred),
 		},
 	}
 	for _, provider := range a.service.Providers() {
@@ -352,9 +305,7 @@ func (a *Adapter) refresh() {
 		*previous = next
 	}
 	replaceChoices(a.providers, &a.providerItems, a.providerChoices(settings))
-	replaceChoices(a.sources, &a.sourceItems, catalog.source)
 	replaceChoices(a.preferred, &a.preferredItems, catalog.preferred)
-	replaceChoices(a.reverse, &a.reverseItems, catalog.reverse)
 	parent := qt.NewQModelIndex()
 	runtime.SetFinalizer(parent, nil)
 	defer parent.Delete()
@@ -414,11 +365,8 @@ func (a *Adapter) dispatch(request command) {
 			err = a.service.SaveAutoTranslate(request.Revision, request.AutoTranslate)
 		case "set_provider_enabled":
 			err = a.service.SetProviderEnabled(request.Revision, request.Provider, request.Enabled)
-		case "set_languages":
-			err = a.service.SaveLanguageDefaults(request.Revision, translation.LanguageDefaults{
-				Source: request.SourceLanguage, Target: request.TargetLanguage,
-				ReverseTarget: request.ReverseTargetLanguage, AutoReverse: request.AutoReverse,
-			})
+		case "set_preferred_languages":
+			err = a.service.SavePreferredLanguages(request.Revision, request.PreferredLanguages)
 		case "set_provider_route":
 			route, routeErr := parseRoute(request.Route)
 			err = routeErr
@@ -469,28 +417,22 @@ func (a *Adapter) Stop() {
 	if a.providers != nil {
 		a.providers.Stop()
 	}
-	if a.sources != nil {
-		a.sources.Stop()
-	}
 	if a.preferred != nil {
 		a.preferred.Stop()
 	}
-	if a.reverse != nil {
-		a.reverse.Stop()
+	if a.operations != nil {
+		a.operations.Stop()
 	}
 }
 
 // Delete releases adapter models after QML consumers are destroyed.
 func (a *Adapter) Delete() {
 	a.Stop()
-	if a.reverse != nil {
-		a.reverse.Delete()
-	}
 	if a.preferred != nil {
 		a.preferred.Delete()
 	}
-	if a.sources != nil {
-		a.sources.Delete()
+	if a.operations != nil {
+		a.operations.Delete()
 	}
 	if a.providers != nil {
 		a.providers.Delete()

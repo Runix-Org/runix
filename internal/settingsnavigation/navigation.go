@@ -255,10 +255,10 @@ var settings = []Setting{
 		Route:       Route{Page: Translator, Anchor: "translator-auto-translate"},
 	},
 	{
-		ID: "translator-languages", Label: "Translation language defaults", Category: "Translator",
-		Description: "Choose source, primary and reverse language defaults",
-		Keywords:    []string{"language", "auto reverse", "языки перевода", "обратный перевод"},
-		Route:       Route{Page: Translator, Anchor: "translator-languages"},
+		ID: "translator-preferred-languages", Label: "Preferred languages", Category: "Translator",
+		Description: "Choose and order automatic translation targets and quick choices",
+		Keywords:    []string{"language", "preferred languages", "automatic target", "языки перевода"},
+		Route:       Route{Page: Translator, Anchor: "translator-preferred-languages"},
 	},
 	{
 		ID: "translator-providers", Label: "Translation providers", Category: "Translator",

@@ -35,6 +35,47 @@ func (s *catalogSuite) TestFilteringAndOwnership() {
 	s.Equal("Anglais", catalog.Filter("")[0].Terms[0])
 }
 
+func (s *catalogSuite) TestSearchPreservesSectionAndCatalogOrder() {
+	catalog := New([]Item{
+		{ID: "auto", Name: "Auto-detect", Group: "Priority", Available: true},
+		{
+			ID: "preferred-third", Name: "Japanese", Code: "ja", Group: "Preferred languages",
+			Terms: []string{"日本語", "Nihongo"}, Available: true,
+		},
+		{
+			ID: "rest-first", Name: "French", Code: "fr", Group: "Languages",
+			Terms: []string{"Français"}, Available: true,
+		},
+		{
+			ID: "rest-second", Name: "German", Code: "de", Group: "Languages",
+			Terms: []string{"Deutsch"}, Available: true,
+		},
+	})
+
+	for _, query := range []string{"nihongo", "日本語", "ja"} {
+		rows := catalog.Filter(query)
+		s.Require().Len(rows, 1, query)
+		s.Equal("preferred-third", rows[0].ID, query)
+	}
+	s.Equal("rest-second", catalog.Filter("deutsch")[0].ID)
+
+	rows := catalog.Filter("French")
+	s.Require().Len(rows, 1)
+	s.Equal("rest-first", rows[0].ID)
+}
+
+func (s *catalogSuite) TestMultiMatchSearchPreservesCatalogOrder() {
+	catalog := New([]Item{
+		{ID: "zh-hant", Name: "Chinese (Traditional)", Group: "Preferred languages", Available: true},
+		{ID: "zh", Name: "Chinese", Group: "All languages", Available: true},
+		{ID: "zh-hans", Name: "Chinese (Simplified)", Group: "All languages", Available: true},
+	})
+
+	rows := catalog.Filter("CHINESE")
+	s.Require().Len(rows, 3)
+	s.Equal([]string{"zh-hant", "zh", "zh-hans"}, []string{rows[0].ID, rows[1].ID, rows[2].ID})
+}
+
 func (s *catalogSuite) TestReplaceRejectsStaleAndUnavailableChoices() {
 	catalog := New([]Item{{ID: "one", Name: "One", Available: true}})
 	generation := catalog.Generation()

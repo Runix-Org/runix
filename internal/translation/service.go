@@ -10,6 +10,7 @@ import (
 
 	"runix/internal/networksettings"
 	"runix/internal/preferences"
+	"runix/internal/translationlanguage"
 )
 
 var (
@@ -209,7 +210,7 @@ func (s *Service) NewComparison(i *Intent, recipients []string, request Request)
 		return nil, ErrStaleIntent
 	}
 	if len(recipients) == 0 || len(recipients) > 2 || request.Text == "" || request.Source == "" ||
-		request.Source == "auto" || request.Target == "" || request.AutoReverse {
+		request.Source == "auto" || request.Target == "" {
 		return nil, &Error{Category: InvalidInput}
 	}
 	g := &ComparisonGrant{
@@ -317,18 +318,18 @@ func (s *Service) SetProviderEnabled(revision uint64, provider string, enabled b
 	return s.commit(next)
 }
 
-// SaveLanguageDefaults stores only preferred language choices, never actual result directions.
-func (s *Service) SaveLanguageDefaults(revision uint64, languages LanguageDefaults) error {
+// SavePreferredLanguages atomically replaces the ordered language policy.
+func (s *Service) SavePreferredLanguages(revision uint64, languages []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || revision != s.revision {
 		return ErrStaleIntent
 	}
-	if err := validateLanguages(languages); err != nil {
+	if err := translationlanguage.ValidatePreferences(languages); err != nil {
 		return err
 	}
 	next := cloneSettings(s.settings)
-	next.LanguageDefaults = languages
+	next.PreferredLanguages = slices.Clone(languages)
 	return s.commit(next)
 }
 
@@ -396,7 +397,7 @@ func (s *Service) translateWithRetry(i *Intent, request Request, grant *Comparis
 	if grant != nil {
 		want := grant.request
 		if want.Text != request.Text || want.Source != request.Source || want.Target != request.Target ||
-			want.AutoReverse != request.AutoReverse || want.ReverseTarget != request.ReverseTarget ||
+			!slices.Equal(want.PreferredLanguages, request.PreferredLanguages) ||
 			!slices.ContainsFunc(grant.providers, func(p Provider) bool { return p.ID == request.Provider }) {
 			s.mu.Unlock()
 			return Result{}, ErrStaleIntent

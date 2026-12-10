@@ -119,7 +119,6 @@ func (e *Engine) Translate(ctx context.Context, request Request) (Result, error)
 func (e *Engine) translate(ctx context.Context, request Request, dispatch func() error) (Result, error) {
 	request.Source = normalizeLanguage(request.Source)
 	request.Target = normalizeLanguage(request.Target)
-	request.ReverseTarget = normalizeLanguage(request.ReverseTarget)
 	e.mu.Lock()
 	state := e.providers[request.Provider]
 	if e.closed {
@@ -132,6 +131,23 @@ func (e *Engine) translate(ctx context.Context, request Request, dispatch func()
 	}
 	metadata := state.metadata
 	e.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Result{}, normalizeError(err)
+	}
+	if request.PreferredLanguages != nil {
+		source := request.Source
+		if source == "auto" {
+			source = ""
+		}
+		resolution := translationlanguage.ResolveTarget(request.PreferredLanguages, metadata.Capabilities, source, "")
+		if !resolution.Found {
+			if err := ctx.Err(); err != nil {
+				return Result{}, normalizeError(err)
+			}
+			return Result{Provider: request.Provider, NoSuitableTarget: true}, nil
+		}
+		request.Target = resolution.Target
+	}
 	if err := validateRequest(request, metadata); err != nil {
 		return Result{}, err
 	}
@@ -173,41 +189,46 @@ func (e *Engine) translate(ctx context.Context, request Request, dispatch func()
 	if err != nil {
 		return Result{}, err
 	}
-	if !result.Reversed {
+	if result.Source == "" || request.PreferredLanguages == nil {
 		return result, nil
 	}
-	// An Auto echo is never published. The sole correction keeps the original text,
-	// provider, admission slot and deadline, and uses the known source explicitly.
-	if !supports(metadata, result.Source, result.Target) {
-		return Result{}, &Error{Category: Unsupported}
+	resolution := translationlanguage.ResolveTarget(request.PreferredLanguages, capabilities, result.Source, "")
+	if !resolution.Found {
+		if err := ctx.Err(); err != nil {
+			return Result{}, normalizeError(err)
+		}
+		return Result{Provider: request.Provider, Source: result.Source, NoSuitableTarget: true}, nil
+	}
+	if resolution.Target == request.Target {
+		return result, nil
+	}
+	correction := request
+	correction.Source, correction.Target = result.Source, resolution.Target
+	if err := ctx.Err(); err != nil {
+		return Result{}, normalizeError(err)
+	}
+	capabilities, capabilityErr := e.currentCapabilities(correction)
+	if capabilityErr != nil {
+		return Result{}, capabilityErr
 	}
 	if dispatch != nil {
 		if dispatchErr := dispatch(); dispatchErr != nil {
 			return Result{}, dispatchErr
 		}
 	}
-	correction := request
-	correction.Source, correction.Target = result.Source, result.Target
-	correction.AutoReverse = false
-	capabilities, err = e.currentCapabilities(correction)
-	if err != nil {
-		return Result{}, err
+	if err := ctx.Err(); err != nil {
+		return Result{}, normalizeError(err)
 	}
 	metadata.Capabilities = capabilities
 	ctx = context.WithValue(ctx, capabilityContextKey{}, capabilities)
-	corrected, err := state.adapter.translate(ctx, result.Source, result.Target, request.Text)
-	if err != nil {
-		return Result{}, e.failure(ctx, state, err)
+	corrected, correctionErr := state.adapter.translate(ctx, correction.Source, correction.Target, request.Text)
+	if correctionErr != nil {
+		return Result{}, e.failure(ctx, state, correctionErr)
 	}
 	if ctx.Err() != nil {
 		return Result{}, normalizeError(ctx.Err())
 	}
-	validated, validationErr := resolve(correction, corrected, metadata)
-	if validationErr != nil {
-		return Result{}, validationErr
-	}
-	result.Text = validated.Text
-	return result, nil
+	return resolve(correction, corrected, metadata)
 }
 
 func (e *Engine) currentCapabilities(request Request) (translationlanguage.Capabilities, error) {
@@ -246,10 +267,6 @@ func validateRequest(request Request, provider Provider) error {
 	if len(request.Text) > provider.MaxBytes || utf8.RuneCountInString(request.Text) > provider.MaxCodePoints {
 		return &Error{Category: TooLong}
 	}
-	if request.Source == "auto" && request.AutoReverse &&
-		(request.Target == request.ReverseTarget || !supports(provider, "auto", request.ReverseTarget)) {
-		return &Error{Category: Unsupported}
-	}
 	if request.Source != "auto" && provider.Capabilities.SameLanguage(request.Source, request.Target) &&
 		provider.Capabilities.SupportsSource(request.Source) && provider.Capabilities.SupportsTarget(request.Target) {
 		return nil
@@ -285,12 +302,7 @@ func resolve(request Request, item exchange, provider Provider) (Result, error) 
 	}
 	if source != "" && capabilities.SameLanguage(source, request.Target) {
 		result.Text = ""
-		if request.Source != "auto" || !request.AutoReverse {
-			result.SameLanguage = true
-		} else {
-			result.Target = request.ReverseTarget
-			result.Reversed = true
-		}
+		result.SameLanguage = true
 	}
 	return result, nil
 }

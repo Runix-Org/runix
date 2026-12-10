@@ -164,15 +164,18 @@ const translateDriver = `
 					fail("disabled-provider state changed after opening the session"); return
 				}
 				if (!choose("translate-provider-choice", "yandex")
-						|| !choose("translate-source-choice", "en") || window.translateInfo.sourceLanguage !== "en"
+						|| !choose("translate-source-choice", "en")
+						|| window.translateInfo.sourceChoice !== "en"
+						|| window.translateInfo.sourceMode !== "explicit"
 						|| !choose("translate-source-choice", "auto")) {
 					fail("provider/source choices did not reach the session"); return
 				}
-				if (!choose("translate-target-choice", "en") || window.translateInfo.targetLanguage !== "en"
-						|| window.translateInfo.reverseTargetLanguage !== "ru"
-						|| !choose("translate-target-choice", "ru")
-						|| window.translateInfo.reverseTargetLanguage !== "en") {
-					fail("target selection broke the distinct Auto reverse destination"); return
+				if (!choose("translate-target-choice", "en")
+						|| window.translateInfo.targetChoice !== "en"
+						|| window.translateInfo.targetMode !== "explicit"
+						|| !choose("translate-target-choice", "automatic")
+						|| window.translateInfo.targetMode !== "automatic") {
+					fail("target selection did not switch between explicit and automatic modes"); return
 				}
 				const beforeBrowse = window.translateInfo.source
                 window.toggleActions()
@@ -180,8 +183,8 @@ const translateDriver = `
                     fail("opening Actions changed the translation session"); return
                 }
                 const required = ["primary", "copy-source", "paste-source", "change-provider",
-                    "change-source", "change-target", "swap", "clear", "compare", "default-provider",
-                    "default-languages", "open-settings"]
+					"change-source", "change-target", "swap", "clear", "compare", "default-provider",
+					"open-settings"]
                 for (const id of required) {
                     if (!window.contextActions.some(action => action.id === id)) {
                         fail("missing Translate action " + id); return

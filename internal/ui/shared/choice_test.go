@@ -45,6 +45,7 @@ ApplicationWindow {
     property string chosenId: ""
     property int oldProjection: 0
     property real savedY: 0
+    property bool replacementChecked: false
     property var catalog: [
         {id: "en", name: "English", code: "en", group: "Priority", available: true, reason: "", icon: "folder"},
         {id: "ru", name: "Russian", code: "ru", group: "Priority", available: true, reason: "", icon: "globe"},
@@ -153,6 +154,28 @@ ApplicationWindow {
                 const state = p.inspect()
                 if (!window.check(state.y >= 8 && state.y + state.height <= window.height - 48,
                         "Picker overlaps footer or window edge")) return
+                p.close()
+                p.preserveOpenOnCatalogChange = true
+                p.open()
+                p.searchFieldItem.text = "ru"
+                stage = 6
+                return
+            } else if (stage === 6) {
+                if (p.filterPending) return
+                if (!window.check(p.rows.length === 1 && p.selectedId === "ru",
+                        "Language query did not select its matching row")) return
+                window.oldProjection = p.projection
+                p.snapshot = {generation: "3", query: "", rows: window.catalog}
+                if (!window.check(p.opened && p.capturedGeneration === "3"
+                        && !p.invoke("ru", "2", window.oldProjection),
+                        "Open language picker closed or accepted an obsolete delegate on replacement")) return
+                stage = 7
+                return
+            } else if (stage === 7) {
+                if (p.filterPending) return
+                if (!window.check(p.opened && p.query === "ru" && p.rows.length === 1
+                        && p.selectedId === "ru", "Catalog replacement lost query or selection")) return
+                p.close()
                 window.hide()
             } else {
                 if (!window.check(!p.opened && window.commits === 1, "Hidden host retained its picker")) return
