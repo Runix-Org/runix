@@ -41,8 +41,10 @@ func (s *choicesSuite) TestRegistryProjectionUsesAdmissionCatalog() {
 	items := ProviderChoices(Providers())
 	s.Equal([]string{"yandex", "google", "deepl", "microsoft"}, choiceIDs(items))
 	s.True(items[0].Available)
-	s.False(items[1].Available)
-	s.NotEmpty(items[1].Reason)
+	s.True(items[1].Available)
+	s.Empty(items[1].Reason)
+	s.True(items[2].Available)
+	s.Empty(items[2].Reason)
 	s.True(items[3].Available)
 	s.Empty(items[3].Reason)
 	provider := Providers()[0]

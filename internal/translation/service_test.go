@@ -27,7 +27,6 @@ func (s *serviceSuite) fixture(settings Settings, replies ...adapterReply) (
 
 func enabledSettings() Settings {
 	settings := DefaultSettings()
-	settings.CloudEnabled = true
 	return settings
 }
 
@@ -51,44 +50,30 @@ func (s *serviceSuite) TestEnabledProviderSendsWithoutSavedNoticeOrPersistingCon
 	}
 }
 
-func (s *serviceSuite) TestCloudAndProviderOffRejectBeforeProviderDispatch() {
-	service, a, _ := s.fixture(DefaultSettings())
+func (s *serviceSuite) TestDisabledProviderRejectsBeforeDispatch() {
+	settings := DefaultSettings()
+	settings.EnabledProviders = nil
+	service, a, _ := s.fixture(settings)
 	intent := service.NewIntent(context.Background())
 	defer intent.Cancel()
 	_, err := service.Translate(intent, request("en", "ru", "deferred"))
 	s.ErrorIs(err, ErrDisabled)
 	s.Empty(a.snapshot())
-	settings := enabledSettings()
-	settings.EnabledProviders = nil
-	service2, a2, _ := s.fixture(settings)
-	intent2 := service2.NewIntent(context.Background())
-	defer intent2.Cancel()
-	_, err = service2.Translate(intent2, request("en", "ru", "corrective"))
-	s.ErrorIs(err, ErrDisabled)
-	s.Empty(a2.snapshot())
 }
 
-func (s *serviceSuite) TestDirectPreferenceWritesAndFailedWriteRetention() {
+func (s *serviceSuite) TestProviderPreferenceWritesAndFailedWriteRetention() {
 	service, a, store := s.fixture(DefaultSettings())
 	before := service.Snapshot()
 	store.updateErr = errors.New("synthetic save failure")
-	s.ErrorIs(service.SetCloudEnabled(before.Revision, true), ErrSave)
+	s.ErrorIs(service.SetProviderEnabled(before.Revision, "microsoft", true), ErrSave)
 	s.Equal(before, service.Snapshot())
 	store.updateErr = nil
-	s.Require().NoError(service.SetCloudEnabled(before.Revision, true))
-	afterCloud := service.Snapshot()
-	s.True(afterCloud.Settings.CloudEnabled)
-	s.Equal(before.Settings.EnabledProviders, afterCloud.Settings.EnabledProviders)
-	store.updateErr = errors.New("synthetic save failure")
-	s.ErrorIs(service.SetProviderEnabled(afterCloud.Revision, "microsoft", true, ""), ErrSave)
-	s.Equal(afterCloud, service.Snapshot())
-	store.updateErr = nil
-	s.Require().NoError(service.SetProviderEnabled(afterCloud.Revision, "microsoft", true, ""))
+	s.Require().NoError(service.SetProviderEnabled(before.Revision, "microsoft", true))
 	afterProvider := service.Snapshot()
 	s.Contains(afterProvider.Settings.EnabledProviders, "microsoft")
 	s.Equal(before.Settings.DefaultProvider, afterProvider.Settings.DefaultProvider)
 	store.updateErr = errors.New("synthetic-private-disk-path")
-	s.ErrorIs(service.SetCloudEnabled(afterProvider.Revision, false), ErrSave)
+	s.ErrorIs(service.SetProviderEnabled(afterProvider.Revision, "microsoft", false), ErrSave)
 	s.Equal(afterProvider, service.Snapshot())
 	s.NotContains(ErrSave.Error(), "synthetic-private")
 	s.Empty(a.snapshot())
@@ -131,83 +116,71 @@ func (s *serviceSuite) TestComparisonRejectsInvalidRecipientsAndAutoSourceBefore
 	s.Empty(a.snapshot())
 }
 
-func (s *serviceSuite) disable(service *Service, providerOnly bool) {
+func (s *serviceSuite) disableProvider(service *Service) {
 	s.T().Helper()
-	if providerOnly {
-		s.Require().NoError(service.SetProviderEnabled(service.Snapshot().Revision, "yandex", false, "microsoft"))
-	} else {
-		s.Require().NoError(service.DisableCloud())
-	}
+	s.Require().NoError(service.SetProviderEnabled(service.Snapshot().Revision, "yandex", false))
 }
 
-func (s *serviceSuite) TestDisablingCloudOrProviderCancelsAdmissionWaitAndPreventsDeferredSend() {
-	for _, providerOnly := range []bool{false, true} {
-		s.Run(map[bool]string{false: "cloud", true: "provider"}[providerOnly], func() {
-			settings := enabledSettings()
-			settings.EnabledProviders = []string{"yandex", "microsoft"}
-			service, a, _ := s.fixture(settings, adapterReply{result: exchange{Text: "first result", Source: "en"}})
-			intent := service.NewIntent(context.Background())
-			defer intent.Cancel()
-			_, err := service.Translate(intent, request("en", "ru", "first"))
-			s.Require().NoError(err)
-			clock, ok := service.engine.clock.(*testOperationClock)
-			s.Require().True(ok)
-			waiting := make(chan struct{})
-			clock.mu.Lock()
-			clock.wait = func(ctx context.Context, _ time.Duration) error {
-				close(waiting)
-				<-ctx.Done()
-				return ctx.Err()
-			}
-			clock.mu.Unlock()
-			done := make(chan error, 1)
-			go func() {
-				_, translateErr := service.Translate(intent, request("en", "ru", "deferred"))
-				done <- translateErr
-			}()
-			<-waiting
-			s.disable(service, providerOnly)
-			select {
-			case err = <-done:
-				s.Error(err)
-			case <-time.After(time.Second):
-				s.FailNow("disabled operation did not stop")
-			}
-			s.Equal([]adapterCall{{"en", "ru", "first"}}, a.snapshot())
-		})
+func (s *serviceSuite) TestDisablingProviderCancelsAdmissionWaitAndPreventsDeferredSend() {
+	settings := enabledSettings()
+	settings.EnabledProviders = []string{"yandex", "microsoft"}
+	service, a, _ := s.fixture(settings, adapterReply{result: exchange{Text: "first result", Source: "en"}})
+	intent := service.NewIntent(context.Background())
+	defer intent.Cancel()
+	_, err := service.Translate(intent, request("en", "ru", "first"))
+	s.Require().NoError(err)
+	clock, ok := service.engine.clock.(*testOperationClock)
+	s.Require().True(ok)
+	waiting := make(chan struct{})
+	clock.mu.Lock()
+	clock.wait = func(ctx context.Context, _ time.Duration) error {
+		close(waiting)
+		<-ctx.Done()
+		return ctx.Err()
 	}
+	clock.mu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		_, translateErr := service.Translate(intent, request("en", "ru", "deferred"))
+		done <- translateErr
+	}()
+	<-waiting
+	s.disableProvider(service)
+	select {
+	case err = <-done:
+		s.Error(err)
+	case <-time.After(time.Second):
+		s.FailNow("disabled operation did not stop")
+	}
+	s.Equal([]adapterCall{{"en", "ru", "first"}}, a.snapshot())
 }
 
-func (s *serviceSuite) TestDisablingCloudOrProviderCancelsActiveAutoBeforeCorrection() {
-	for _, providerOnly := range []bool{false, true} {
-		s.Run(map[bool]string{false: "cloud", true: "provider"}[providerOnly], func() {
-			settings := enabledSettings()
-			settings.EnabledProviders = []string{"yandex", "microsoft"}
-			started := make(chan struct{})
-			service, a, _ := s.fixture(settings, adapterReply{
-				result: exchange{Text: "same", Source: "ru"}, started: started, release: make(chan struct{}),
-			})
-			intent := service.NewIntent(context.Background())
-			defer intent.Cancel()
-			done := make(chan error, 1)
-			go func() {
-				_, err := service.Translate(intent, Request{
-					Provider: "yandex", Source: "auto", Target: "ru", ReverseTarget: "en",
-					AutoReverse: true, Text: "same",
-				})
-				done <- err
-			}()
-			<-started
-			s.disable(service, providerOnly)
-			select {
-			case err := <-done:
-				s.Error(err)
-			case <-time.After(time.Second):
-				s.FailNow("active operation did not stop")
-			}
-			s.Equal([]adapterCall{{"auto", "ru", "same"}}, a.snapshot())
+func (s *serviceSuite) TestDisablingProviderCancelsActiveAutoBeforeCorrection() {
+	settings := enabledSettings()
+	settings.EnabledProviders = []string{"yandex", "microsoft"}
+	started := make(chan struct{})
+	service, a, _ := s.fixture(settings, adapterReply{
+		result: exchange{Text: "same", Source: "ru"}, started: started, release: make(chan struct{}),
+	})
+	intent := service.NewIntent(context.Background())
+	defer intent.Cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := service.Translate(intent, Request{
+			Provider: "yandex", Source: "auto", Target: "ru", ReverseTarget: "en",
+			AutoReverse: true, Text: "same",
 		})
+		done <- err
+	}()
+	<-started
+	s.disableProvider(service)
+	select {
+	case err := <-done:
+		s.Error(err)
+	case <-time.After(time.Second):
+		s.FailNow("active operation did not stop")
 	}
+	s.Equal([]adapterCall{{"auto", "ru", "same"}}, a.snapshot())
 }
 
 func (s *serviceSuite) TestComparisonRejectsReplacedIntentSettingsAndExcessRecipients() {

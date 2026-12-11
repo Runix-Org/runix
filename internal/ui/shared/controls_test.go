@@ -564,9 +564,19 @@ ApplicationWindow {
             case 3:
                 if (!next.item.activeFocus) { fail("Footer entered Shift+Tab order"); return }
                 click(footer.item.backControl, false)
+                const backColor = String(footer.item.backControl.contentItem.item.color)
+                footer.item.backPending = true
+                click(footer.item.backControl, false)
+                footer.item.backControl.clicked()
+                if (window.exits.join() !== "17" || footer.item.backControl.enabled
+                        || String(footer.item.backControl.contentItem.item.color) !== backColor) {
+                    fail("Pending Back changed its icon color or admitted navigation"); return
+                }
+                footer.item.backPending = false
+                click(footer.item.backControl, false)
                 footer.item.backAllowed = false
                 click(footer.item.backControl, false)
-                if (window.exits.join() !== "17") { fail("Back lost screen identity or bypassed guard"); return }
+                if (window.exits.join() !== "17,17") { fail("Back lost screen identity or bypassed guard"); return }
                 window.idleGeometry = [footer.y, footer.height, footer.item.footerHeight,
                     footer.item.statusHeight, footer.item.backControl.y, footer.item.primaryControl.y]
                 footer.item.notificationEntry = {id: 1, action_revision: 1, severity: "info",

@@ -21,9 +21,7 @@ func (s *bingAdapterSuite) TestLiveAuthorizedService() {
 	intent := service.NewIntent(s.T().Context())
 	defer intent.Cancel()
 	snapshot := service.Snapshot()
-	s.Require().NoError(service.SetCloudEnabled(snapshot.Revision, true))
-	snapshot = service.Snapshot()
-	s.Require().NoError(service.SetProviderEnabled(snapshot.Revision, "microsoft", true, ""))
+	s.Require().NoError(service.SetProviderEnabled(snapshot.Revision, "microsoft", true))
 	for _, sample := range []struct {
 		source, target, detected, text, word string
 	}{
@@ -61,9 +59,7 @@ func (s *bingAdapterSuite) TestLiveSessionComparison() {
 		service.Close()
 	})
 	snapshot := service.Snapshot()
-	s.Require().NoError(service.SetCloudEnabled(snapshot.Revision, true))
-	snapshot = service.Snapshot()
-	s.Require().NoError(service.SetProviderEnabled(snapshot.Revision, "microsoft", true, ""))
+	s.Require().NoError(service.SetProviderEnabled(snapshot.Revision, "microsoft", true))
 	session.Open("Please save this document.")
 	choices := session.View().Choices
 	choices.Source, choices.Target, choices.AutoTranslate = "en", "ru", false

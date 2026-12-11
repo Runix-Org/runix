@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"runix/internal/networksettings"
+	"runix/internal/preferences"
 )
 
 func (s *bingAdapterSuite) TestCommittedProxyChangesApplyWithoutDirectFallback() {
@@ -26,13 +27,17 @@ func (s *bingAdapterSuite) TestCommittedProxyChangesApplyWithoutDirectFallback()
 	manager := testNetworkManager(s.T(), networkPreferences(s.T()))
 	s.Require().NoError(manager.Save(s.T().Context(),
 		networksettings.Config{Mode: "custom", URL: first.URL}, "", false))
-	engine, err := NewEngine(manager.Client())
+	service, err := NewService(preferences.New(s.T().TempDir()), manager)
 	s.Require().NoError(err)
-	defer engine.Close()
+	defer service.Close()
+	s.Require().NoError(service.SetProviderEnabled(service.Snapshot().Revision, "microsoft", true))
+	s.Require().NoError(service.SaveProviderRoute(service.Snapshot().Revision, "microsoft", RouteProxy))
 	translate := func() {
 		ctx, cancel := context.WithTimeout(s.T().Context(), 2*time.Second)
 		defer cancel()
-		_, translateErr := engine.Translate(ctx, Request{
+		intent := service.NewIntent(ctx)
+		defer intent.Cancel()
+		_, translateErr := service.Translate(intent, Request{
 			Provider: "microsoft", Source: "en", Target: "ru", Text: "Synthetic text",
 		})
 		var safe *Error
@@ -53,7 +58,6 @@ func (s *bingAdapterSuite) TestBingEnabledProviderSendsDirectlyAndKeepsYandexDef
 	provider := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "Привет", Source: "en"}}}}
 	engine := newEngine(map[string]adapter{"microsoft": provider}, newTestOperationClock())
 	settings := DefaultSettings()
-	settings.CloudEnabled = true
 	settings.EnabledProviders = append(settings.EnabledProviders, "microsoft")
 	service := newService(&memoryPreferenceStore{}, engine, settings)
 	defer service.Close()

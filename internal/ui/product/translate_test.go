@@ -19,7 +19,7 @@ type translateSuite struct{ suite.Suite }
 
 func TestTranslateSuite(t *testing.T) { suite.Run(t, new(translateSuite)) }
 
-func (s *translateSuite) TestCommandEditorDisabledTranslationAndSessionLifetime() {
+func (s *translateSuite) TestCommandEditorDisabledProviderTranslationAndSessionLifetime() {
 	if runQtTestSubprocess(s.T()) {
 		return
 	}
@@ -41,6 +41,14 @@ func (s *translateSuite) TestCommandEditorDisabledTranslationAndSessionLifetime(
 		return nil
 	}))
 	s.NoError(data.Close(context.Background()))
+	s.Require().NoError(preferences.New(filepath.Join(root, "CONFIG")).Update(
+		func(settings map[string]json.RawMessage) error {
+			settings["translation"] = json.RawMessage(
+				`{"defaultProvider":"google","autoTranslate":false,"enabledProviders":["yandex"]}`,
+			)
+			return nil
+		},
+	))
 	original := document
 	defer func() { document = original }()
 	body := bytes.TrimSpace(original)
@@ -146,14 +154,14 @@ const translateDriver = `
 			case 4:
 				if (window.confirmationActive) { fail("manual translation opened a dialog"); return }
 				if (window.translateInfo.state !== "disabled" || !source().text || window.translateInfo.canCopy) {
-					fail("cloud-off translation changed source or exposed a result"); return
+					fail("disabled-provider translation changed source or exposed a result"); return
 				}
 				stage++
 				break
 			case 5:
 				if (window.confirmationActive || window.nativePopupActive) return
 				if (window.translateInfo.state !== "disabled" || !source().text) {
-					fail("cloud-off state changed after opening the session"); return
+					fail("disabled-provider state changed after opening the session"); return
 				}
 				if (!choose("translate-provider-choice", "yandex")
 						|| !choose("translate-source-choice", "en") || window.translateInfo.sourceLanguage !== "en"

@@ -3,11 +3,12 @@ package translation
 import (
 	"context"
 	"errors"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"runix/internal/networksettings"
 )
 
 const (
@@ -59,13 +60,22 @@ type Engine struct {
 	closed    bool
 }
 
-func NewEngine(applicationClient *http.Client) (*Engine, error) {
-	adapters, cleanup, err := makeAdapters(applicationClient)
-	if err != nil {
-		return nil, err
+func NewEngine(network *networksettings.Manager) (*Engine, error) {
+	if network == nil {
+		return nil, &Error{Category: Unavailable}
+	}
+	adapters := make(map[string]adapter)
+	for _, provider := range Providers() {
+		adapters[provider.ID] = &routedAdapter{provider: provider, network: network}
 	}
 	engine := newEngine(adapters, wallClock{})
-	engine.cleanup = cleanup
+	engine.cleanup = func() {
+		for _, a := range adapters {
+			if routed, ok := a.(*routedAdapter); ok {
+				routed.invalidate()
+			}
+		}
+	}
 	return engine, nil
 }
 
@@ -190,6 +200,18 @@ func normalizeLanguage(language string) string { return strings.ToLower(strings.
 func validateRequest(request Request, provider Provider) error {
 	if !utf8.ValidString(request.Text) || strings.TrimSpace(request.Text) == "" {
 		return &Error{Category: InvalidInput}
+	}
+	if provider.MaxUTF16Units > 0 {
+		units := 0
+		for _, r := range request.Text {
+			units++
+			if r > 0xffff {
+				units++
+			}
+		}
+		if units > provider.MaxUTF16Units {
+			return &Error{Category: TooLong}
+		}
 	}
 	if len(request.Text) > provider.MaxBytes || utf8.RuneCountInString(request.Text) > provider.MaxCodePoints {
 		return &Error{Category: TooLong}

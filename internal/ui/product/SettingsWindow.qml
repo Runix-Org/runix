@@ -31,7 +31,6 @@ ApplicationWindow {
 	readonly property string screenTitle: currentScreen.type === "appearance-problems" ? "Theme problems"
 	    : currentScreen.type === "appearance-themes" ? "Choose theme"
 	    : currentScreen.type === "network-profile" ? "Proxy profile"
-	    : currentScreen.type === "translator-languages" ? "Default languages"
 	    : currentScreen.type === "calculator-sources" ? "Exchange rate sources"
         : currentScreen.type === "storage-details" ? "Storage details"
         : currentScreen.type === "storage-diagnostics" ? "Storage diagnostics"
@@ -332,7 +331,7 @@ ApplicationWindow {
         }
         if (command.action === "route" && navigation.current
                 && sameRoute(navigation.current.route, command.route)
-                && !((currentScreen.type === "network-profile" || page === "translator") && currentPanel && currentPanel.editorOpen)) {
+                && !(currentScreen.type === "network-profile" && currentPanel && currentPanel.editorOpen)) {
             if (searching) clearSearch(false)
             revealRoute()
             return true
@@ -392,7 +391,7 @@ ApplicationWindow {
     function applyNavigation(command) {
         applyingNavigation = true
         if (!searching && screenStack.length === 1) saveView()
-        if ((currentScreen.type === "network-profile" || page === "translator") && currentPanel && currentPanel.editorOpen && currentPanel.closeEditor)
+        if (currentScreen.type === "network-profile" && currentPanel && currentPanel.editorOpen && currentPanel.closeEditor)
             currentPanel.closeEditor()
         if (command.action === "pop") {
             const accepted = popScreen(command.instance)
@@ -576,8 +575,10 @@ ApplicationWindow {
             "improve-contrast": "settings-improve-contrast", "theme-problems": "settings-theme-problems",
             "background-mode": "settings-background-mode", "background-transparency": "settings-background-transparency",
             "light-theme-export": "settings-light-theme-export", "dark-theme-export": "settings-dark-theme-export",
+            "translator-languages": "translator-source-language",
             "translator-providers": "translator-provider-yandex"}
-        const target = find(names[anchor] || anchor, contentItem)
+        const target = find(page === "translator" && anchor.indexOf("provider-route-") === 0
+            ? "translator-" + anchor : names[anchor] || anchor, contentItem)
         if (!target || !target.visible) return
         if (currentPanel && currentPanel.reveal) currentPanel.reveal(target)
         else if (currentPanel && currentPanel.contentItem) {
@@ -1363,8 +1364,6 @@ ApplicationWindow {
                         item.interactionActive = Qt.binding(function() {
                             return settings.visible && settings.page === "translator" && !settings.searching
                         })
-                        item.editorOpening.connect(function() { settings.pushScreen("translator-languages") })
-                        item.editorOpenChanged.connect(function() { settings.syncEditorScreen("translator-languages", item) })
                         Qt.callLater(settings.restoreView)
                     }
                 }
@@ -1518,9 +1517,9 @@ ApplicationWindow {
                         && settings.currentScreen.type.indexOf("third-party-") !== 0
                         && settings.currentScreen.type.indexOf("calculator-") !== 0
                 })
-                item.backAllowed = Qt.binding(function() {
-                    return settings.actionInputAllowed && !(settings.currentPanel && settings.currentPanel.info
-                        && settings.currentPanel.info.busy)
+                item.backAllowed = Qt.binding(function() { return settings.actionInputAllowed })
+                item.backPending = Qt.binding(function() {
+                    return !!settings.currentPanel && !!settings.currentPanel.info && !!settings.currentPanel.info.busy
                 })
                 item.backRequested.connect(function(instance) { settings.requestScreenExit(instance) })
                 item.actions = Qt.binding(function() { return settings.contextActions })

@@ -12,24 +12,15 @@ type AdapterSuite struct{ suite.Suite }
 
 func TestAdapterSuite(t *testing.T) { suite.Run(t, new(AdapterSuite)) }
 
-func (s *AdapterSuite) TestEffectiveRoutesRespectProviderProxyPolicy() {
-	providers := translation.Providers()
-	var direct, google, application translation.Provider
-	for _, provider := range providers {
-		switch provider.ID {
-		case "yandex":
-			direct = provider
-		case "google":
-			google = provider
-		case "microsoft":
-			application = provider
-		}
-	}
-	s.Equal("Direct (ignores proxy)", effectiveRoute(direct, "custom"))
-	s.Equal("Direct (ignores proxy)", effectiveRoute(google, "custom"))
-	s.Equal("Application network setting (No proxy)", effectiveRoute(application, "direct"))
-	s.Equal("Application network setting (From environment)", effectiveRoute(application, "system"))
-	s.Equal("Application network setting (Custom proxy)", effectiveRoute(application, "custom"))
+func (s *AdapterSuite) TestProviderRoutesAreClosedChoices() {
+	direct, err := parseRoute("direct")
+	s.Require().NoError(err)
+	s.Equal(translation.RouteDirect, direct)
+	proxy, err := parseRoute("proxy")
+	s.Require().NoError(err)
+	s.Equal(translation.RouteProxy, proxy)
+	_, err = parseRoute("auto")
+	s.Error(err)
 }
 
 func (s *AdapterSuite) TestLanguageProjectionUsesVerifiedPairsAndRetainsUnavailableIntent() {

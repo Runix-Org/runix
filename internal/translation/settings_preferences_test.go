@@ -24,18 +24,16 @@ func (s *serviceSuite) TestAutoTranslateAndProviderEnableCommitIndependently() {
 	s.T().Cleanup(service.Close)
 
 	before := service.Snapshot()
-	s.ErrorIs(service.SetProviderEnabled(before.Revision, "yandex", false, ""), ErrDisabled)
-	s.Equal(before, service.Snapshot(), "disabling the current default requires a replacement")
-	s.Require().NoError(service.SetProviderEnabled(before.Revision, "yandex", true, ""))
+	s.Require().NoError(service.SetProviderEnabled(before.Revision, "yandex", false))
+	s.Equal(before, service.Snapshot(), "disabling an already disabled default is a no-op")
+	s.Require().NoError(service.SetProviderEnabled(before.Revision, "yandex", true))
 	providerEnabled := service.Snapshot()
 	s.Equal([]string{"yandex"}, providerEnabled.Settings.EnabledProviders)
 	s.Equal("yandex", providerEnabled.Settings.DefaultProvider)
-	s.False(providerEnabled.Settings.CloudEnabled)
 
 	s.Require().NoError(service.SaveAutoTranslate(providerEnabled.Revision, true))
 	autoEnabled := service.Snapshot()
 	s.True(autoEnabled.Settings.AutoTranslate)
-	s.False(autoEnabled.Settings.CloudEnabled)
 	s.Equal(providerEnabled.Settings.EnabledProviders, autoEnabled.Settings.EnabledProviders)
 	s.ErrorIs(service.SaveAutoTranslate(providerEnabled.Revision, false), ErrStaleIntent)
 
@@ -45,11 +43,12 @@ func (s *serviceSuite) TestAutoTranslateAndProviderEnableCommitIndependently() {
 	s.Equal(failed, service.Snapshot(), "failed persistence must retain committed preferences")
 }
 
-func (s *serviceSuite) TestCloudAndProviderControlsCommitDirectlyWithoutSending() {
+func (s *serviceSuite) TestProviderEnablementCommitsDirectlyWithoutSending() {
 	settings := DefaultSettings()
 	settings.EnabledProviders = nil
 	adapter := &recordingAdapter{}
-	service := newService(&memoryPreferenceStore{}, testEngine(adapter, newTestOperationClock()), settings)
+	store := &memoryPreferenceStore{}
+	service := newService(store, testEngine(adapter, newTestOperationClock()), settings)
 	s.T().Cleanup(service.Close)
 	before := service.Snapshot()
 	intent := service.NewIntent(context.Background())
@@ -57,15 +56,27 @@ func (s *serviceSuite) TestCloudAndProviderControlsCommitDirectlyWithoutSending(
 	_, err := service.Translate(intent, Request{Provider: "yandex", Source: "en", Target: "ru", Text: "synthetic"})
 	s.ErrorIs(err, ErrDisabled)
 	s.Empty(adapter.snapshot())
-	s.Require().NoError(service.SetCloudEnabled(before.Revision, true))
-	afterCloud := service.Snapshot()
-	s.True(afterCloud.Settings.CloudEnabled)
-	s.Equal(before.Settings.EnabledProviders, afterCloud.Settings.EnabledProviders)
-	s.Equal(before.Settings.DefaultProvider, afterCloud.Settings.DefaultProvider)
-	s.Empty(adapter.snapshot())
-	s.Require().NoError(service.SetProviderEnabled(afterCloud.Revision, "yandex", true, ""))
+	s.Require().NoError(service.SetProviderEnabled(before.Revision, "yandex", true))
 	afterProvider := service.Snapshot()
 	s.Contains(afterProvider.Settings.EnabledProviders, "yandex")
-	s.True(afterProvider.Settings.CloudEnabled)
+	s.Empty(adapter.snapshot())
+
+	store.updateErr = errors.New("read-only storage")
+	s.ErrorIs(service.SetProviderEnabled(afterProvider.Revision, "yandex", false), ErrSave)
+	s.Equal(afterProvider, service.Snapshot())
+	store.updateErr = nil
+	s.Require().NoError(service.SetProviderEnabled(afterProvider.Revision, "yandex", false))
+	afterDisable := service.Snapshot()
+	s.Empty(afterDisable.Settings.EnabledProviders)
+	s.Equal("yandex", afterDisable.Settings.DefaultProvider)
+	saved, loadErr := loadSettings(store)
+	s.Require().NoError(loadErr)
+	s.Equal(afterDisable.Settings, saved)
+	_, err = service.Translate(intent, request("en", "ru", "synthetic"))
+	s.ErrorIs(err, ErrDisabled)
+	s.Empty(adapter.snapshot())
+	s.Require().NoError(service.SetProviderEnabled(afterDisable.Revision, "yandex", true))
+	s.Equal("yandex", service.Snapshot().Settings.DefaultProvider)
+	s.Contains(service.Snapshot().Settings.EnabledProviders, "yandex")
 	s.Empty(adapter.snapshot())
 }

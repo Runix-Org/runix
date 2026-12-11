@@ -268,10 +268,9 @@ Item {
         const panel = control("settings-translator-panel")
         if (!panel) return
         const ids = panel.inspection && panel.inspection.controls ? panel.inspection.controls : [
-            "translator-default-provider", "translator-auto-translate", "translator-languages",
-            "translator-providers", "translator-cloud", "translator-integration",
-            "translator-source-language", "translator-preferred-language", "translator-reverse-language",
-            "translator-auto-reverse"]
+            "translator-default-provider", "translator-auto-translate",
+            "translator-providers", "translator-source-language", "translator-preferred-language",
+            "translator-reverse-language", "translator-auto-reverse"]
         for (const id of ids)
             if (control(id)) register(id, "control", id, ["focus"])
         registerFooterControls()

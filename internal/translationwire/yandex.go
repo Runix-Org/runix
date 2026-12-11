@@ -38,7 +38,7 @@ type yandexTransport struct{ next http.RoundTripper }
 
 func (t yandexTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Scheme != "https" || !strings.EqualFold(req.URL.Host, "translate.yandex.net") ||
-		req.URL.Path != "/api/v1/tr.json/translate" {
+		req.URL.Path != "/api/v1/tr.json/translate" || req.Method != http.MethodPost {
 		return nil, errors.New("blocked provider recipient")
 	}
 	resp, err := t.next.RoundTrip(req)

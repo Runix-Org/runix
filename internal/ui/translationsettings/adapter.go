@@ -34,10 +34,11 @@ type providerRow struct {
 	Admission      string `json:"admission"`
 	LastCheck      string `json:"last_check"`
 	TermsURL       string `json:"terms_url"`
-	PrivacyURL     string `json:"privacy_url"`
 	EffectiveRoute string `json:"effective_route"`
+	SavedRoute     string `json:"saved_route"`
+	RouteReason    string `json:"route_reason"`
+	RouteAnchor    string `json:"route_anchor"`
 	Experimental   bool   `json:"experimental"`
-	Cloud          bool   `json:"cloud"`
 }
 
 type languageChoice struct {
@@ -69,13 +70,7 @@ type snapshot struct {
 	DefaultProvider string          `json:"default_provider"`
 	AutoTranslate   bool            `json:"auto_translate"`
 	Languages       languageCatalog `json:"languages"`
-	CloudEnabled    bool            `json:"cloud_enabled"`
-	Integration     struct {
-		Available bool   `json:"available"`
-		Reason    string `json:"reason"`
-	} `json:"integration"`
-	Error         string `json:"error"`
-	LanguageSaved uint64 `json:"language_saved"`
+	Error           string          `json:"error"`
 }
 
 type command struct {
@@ -83,16 +78,13 @@ type command struct {
 	Revision              uint64 `json:"revision"`
 	Provider              string `json:"provider"`
 	Enabled               bool   `json:"enabled"`
-	Replacement           string `json:"replacement"`
 	AutoTranslate         bool   `json:"autoTranslate"`
-	CloudEnabled          bool   `json:"cloudEnabled"`
+	Route                 string `json:"route"`
 	SourceLanguage        string `json:"sourceLanguage"`
 	TargetLanguage        string `json:"targetLanguage"`
 	ReverseTargetLanguage string `json:"reverseTargetLanguage"`
 	AutoReverse           bool   `json:"autoReverse"`
 }
-
-var errDefaultProviderReplacement = errors.New("default provider requires an enabled replacement")
 
 // Adapter owns settings models and provider/language choices. Stop before engine teardown.
 type Adapter struct {
@@ -109,7 +101,6 @@ type Adapter struct {
 	busy                   bool
 	errorText              string
 	encoded                string
-	languageSaved          uint64
 	workers                sync.WaitGroup
 	stopOnce               sync.Once
 	stop                   chan struct{}
@@ -275,22 +266,15 @@ func projectLanguageChoices(items []choices.Item) []languageChoice {
 	return rows
 }
 
-func effectiveRoute(provider translation.Provider, mode string) string {
-	if provider.Route == translation.RouteDirect {
-		return "Direct (ignores proxy)"
-	}
-	var label string
-	switch mode {
-	case "system":
-		label = "From environment"
+func parseRoute(value string) (translation.Route, error) {
+	switch value {
 	case "direct":
-		label = "No proxy"
-	case "custom":
-		label = "Custom proxy"
+		return translation.RouteDirect, nil
+	case "proxy":
+		return translation.RouteProxy, nil
 	default:
-		label = "Unknown"
+		return "", errors.New("unsupported provider route")
 	}
-	return "Application network setting (" + label + ")"
 }
 
 func choicesEqual(a, b []choices.Item) bool {
@@ -307,37 +291,46 @@ func choicesEqual(a, b []choices.Item) bool {
 	return true
 }
 
-func (a *Adapter) makeSnapshot(current translation.Snapshot, mode string, catalog languageItems) snapshot {
+func (a *Adapter) makeSnapshot(current translation.Snapshot, catalog languageItems) snapshot {
 	settings := current.Settings
 	result := snapshot{
 		Revision: current.Revision, Busy: a.busy, DefaultProvider: settings.DefaultProvider,
-		AutoTranslate: settings.AutoTranslate, CloudEnabled: settings.CloudEnabled, Error: a.errorText,
-		LanguageSaved: a.languageSaved, Languages: languageCatalog{
+		AutoTranslate: settings.AutoTranslate, Error: a.errorText,
+		Languages: languageCatalog{
 			Source: settings.Source, Preferred: settings.Target,
 			Reverse: settings.ReverseTarget, AutoReverse: settings.AutoReverse,
 			Choices: languageChoiceCatalog{
-				Source:    projectLanguageChoices(catalog.source),
-				Preferred: projectLanguageChoices(catalog.preferred),
-				Reverse:   projectLanguageChoices(catalog.reverse),
+				Source: projectLanguageChoices(catalog.source), Preferred: projectLanguageChoices(catalog.preferred),
+				Reverse: projectLanguageChoices(catalog.reverse),
 			},
 		},
 	}
-	result.Integration.Available = false
-	result.Integration.Reason = "Selection and paste-back are not available. Copy text and paste it into Translation."
-	for _, provider := range translation.Providers() {
+	for _, provider := range a.service.Providers() {
 		enabled := slices.Contains(settings.EnabledProviders, provider.ID)
 		available := provider.Admitted && provider.UnavailableReason == ""
 		admission := "Not admitted. Settings did not run a live check."
 		if provider.Admitted {
 			admission = "Admitted for verified language pairs. Settings did not run a live check."
 		}
+		status := a.service.RouteStatus(provider.ID)
+		savedRoute := string(settings.ProviderRoute(provider.ID))
+		if savedRoute != "direct" && savedRoute != "proxy" {
+			savedRoute = "unsupported"
+		}
+		if raw, ok := settings.ProviderRoutes[provider.ID]; ok {
+			var value string
+			if json.Unmarshal(raw, &value) != nil || (value != "direct" && value != "proxy") {
+				savedRoute = "unsupported"
+			} else {
+				savedRoute = value
+			}
+		}
 		result.Providers = append(result.Providers, providerRow{
-			ID: provider.ID, Name: provider.Name,
-			Enabled: enabled, Admitted: provider.Admitted, Available: available,
-			Reason: provider.UnavailableReason, Admission: admission, LastCheck: "No saved live check",
-			TermsURL: provider.TermsURL, PrivacyURL: provider.PrivacyURL,
-			EffectiveRoute: effectiveRoute(provider, mode),
-			Experimental:   provider.Experimental, Cloud: provider.Cloud,
+			ID: provider.ID, Name: provider.Name, Enabled: enabled, Admitted: provider.Admitted,
+			Available: available, Reason: provider.UnavailableReason, Admission: admission,
+			LastCheck: "No saved live check", TermsURL: provider.TermsURL,
+			EffectiveRoute: status.Label, SavedRoute: savedRoute, RouteReason: status.Reason,
+			RouteAnchor: status.SettingsAnchor,
 		})
 	}
 	return result
@@ -349,9 +342,8 @@ func (a *Adapter) refresh() {
 	}
 	current := a.service.Snapshot()
 	settings := current.Settings
-	mode := a.network.ModeSnapshot()
 	catalog := a.languageChoices(settings)
-	state := a.makeSnapshot(current, mode, catalog)
+	state := a.makeSnapshot(current, catalog)
 	encoded, err := json.Marshal(state)
 	if err != nil {
 		a.errorText = "Could not display translation settings."
@@ -421,28 +413,24 @@ func (a *Adapter) dispatch(request command) {
 	go func() {
 		defer a.workers.Done()
 		var err error
-		languageSaved := false
 		switch request.Action {
 		case "set_default":
 			err = a.service.SaveProviderDefault(request.Revision, request.Provider)
 		case "set_auto_translate":
 			err = a.service.SaveAutoTranslate(request.Revision, request.AutoTranslate)
 		case "set_provider_enabled":
-			err = a.service.SetProviderEnabled(request.Revision, request.Provider, request.Enabled, request.Replacement)
-			if errors.Is(err, translation.ErrDisabled) && !request.Enabled {
-				current := a.service.Snapshot()
-				if current.Revision == request.Revision && current.Settings.DefaultProvider == request.Provider {
-					err = errDefaultProviderReplacement
-				}
-			}
-		case "set_cloud_enabled":
-			err = a.service.SetCloudEnabled(request.Revision, request.CloudEnabled)
-		case "submit_languages":
+			err = a.service.SetProviderEnabled(request.Revision, request.Provider, request.Enabled)
+		case "set_languages":
 			err = a.service.SaveLanguageDefaults(request.Revision, translation.LanguageDefaults{
 				Source: request.SourceLanguage, Target: request.TargetLanguage,
 				ReverseTarget: request.ReverseTargetLanguage, AutoReverse: request.AutoReverse,
 			})
-			languageSaved = err == nil
+		case "set_provider_route":
+			route, routeErr := parseRoute(request.Route)
+			err = routeErr
+			if err == nil {
+				err = a.service.SaveProviderRoute(request.Revision, request.Provider, route)
+			}
 		default:
 			err = errors.New("unknown translation settings action")
 		}
@@ -453,9 +441,6 @@ func (a *Adapter) dispatch(request command) {
 			a.busy = false
 			if err != nil {
 				a.errorText = safeError(err)
-			}
-			if languageSaved && err == nil {
-				a.languageSaved++
 			}
 			a.refresh()
 		})
@@ -468,8 +453,6 @@ func safeError(err error) string {
 		return "Could not save translation settings. Check storage access and try again."
 	case errors.Is(err, translation.ErrStaleIntent):
 		return "Translation settings changed elsewhere. Review the current values and try again."
-	case errors.Is(err, errDefaultProviderReplacement):
-		return "Choose an enabled replacement before disabling the default provider."
 	default:
 		return err.Error()
 	}

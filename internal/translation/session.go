@@ -170,8 +170,14 @@ func (s *Session) refreshLocked() {
 		return
 	}
 	policy := s.service.Snapshot()
+	affected := policy.ProviderRevisions[s.view.Choices.Provider] != s.policy.ProviderRevisions[s.view.Choices.Provider]
+	for _, item := range s.view.Comparison.Items {
+		if policy.ProviderRevisions[item.Provider] != s.policy.ProviderRevisions[item.Provider] {
+			affected = true
+		}
+	}
 	s.policy = policy
-	if s.view.Active {
+	if s.view.Active && affected {
 		s.invalidateLocked()
 		s.prepareLocked(false)
 		s.publishLocked()
@@ -292,7 +298,7 @@ func (s *Session) prepareLocked(automatic bool) {
 	s.view.SwapReason = "Choose two different explicit languages to swap."
 	c := s.view.Choices
 	var provider Provider
-	for _, p := range Providers() {
+	for _, p := range s.service.Providers() {
 		if p.ID == c.Provider {
 			provider = p
 			break
@@ -324,7 +330,7 @@ func (s *Session) prepareLocked(automatic bool) {
 		return
 	}
 	settings := s.policy.Settings
-	if !settings.CloudEnabled || !slices.Contains(settings.EnabledProviders, c.Provider) {
+	if !slices.Contains(settings.EnabledProviders, c.Provider) {
 		s.view.State = Disabled
 		return
 	}
@@ -561,7 +567,7 @@ func (s *Session) ComparisonChoices(identity SessionIdentity) []Provider {
 	}
 	source, target := s.view.Result.Source, s.view.Result.Target
 	choices := make([]Provider, 0, 2)
-	for _, provider := range Providers() {
+	for _, provider := range s.service.Providers() {
 		if !provider.Admitted || provider.ID == s.view.Choices.Provider ||
 			!slices.Contains(s.policy.Settings.EnabledProviders, provider.ID) || !supports(provider, source, target) {
 			continue
@@ -659,7 +665,7 @@ func (s *Session) comparisonChoicesLocked() []Provider {
 	}
 	source, target := s.view.Result.Source, s.view.Result.Target
 	choices := make([]Provider, 0, 2)
-	for _, provider := range Providers() {
+	for _, provider := range s.service.Providers() {
 		if provider.Admitted && provider.ID != s.view.Choices.Provider &&
 			slices.Contains(s.policy.Settings.EnabledProviders, provider.ID) && supports(provider, source, target) {
 			choices = append(choices, provider)

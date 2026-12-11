@@ -9,8 +9,8 @@ import (
 type Route string
 
 const (
-	RouteDirect      Route = "direct"
-	RouteApplication Route = "application"
+	RouteDirect Route = "direct"
+	RouteProxy  Route = "proxy"
 )
 
 type Pair struct{ Source, Target string }
@@ -19,6 +19,7 @@ type Provider struct {
 	ID, Name                string
 	Pairs                   []Pair
 	MaxCodePoints, MaxBytes int
+	MaxUTF16Units           int
 	Admitted                bool
 	UnavailableReason       string
 	Recipients              []string
@@ -41,17 +42,18 @@ type Result struct {
 type Category string
 
 const (
-	Cancelled       Category = "cancelled"
-	Network         Category = "network"
-	Timeout         Category = "timeout"
-	RateLimited     Category = "rate_limited"
-	AccessDenied    Category = "access_denied"
-	Unsupported     Category = "unsupported"
-	TooLong         Category = "too_long"
-	Unavailable     Category = "unavailable"
-	InvalidInput    Category = "invalid_input"
-	InvalidResponse Category = "invalid_response"
-	Busy            Category = "busy"
+	Cancelled        Category = "cancelled"
+	Network          Category = "network"
+	Timeout          Category = "timeout"
+	RateLimited      Category = "rate_limited"
+	AccessDenied     Category = "access_denied"
+	Unsupported      Category = "unsupported"
+	TooLong          Category = "too_long"
+	Unavailable      Category = "unavailable"
+	InvalidInput     Category = "invalid_input"
+	InvalidResponse  Category = "invalid_response"
+	Busy             Category = "busy"
+	RouteUnavailable Category = "route_unavailable"
 )
 
 // Error contains only safe category and remaining admission delay, never provider errors or text.
@@ -78,6 +80,8 @@ func (e *Error) Error() string {
 		return "Text exceeds the translation limit."
 	case Unavailable:
 		return "This translation provider is unavailable."
+	case RouteUnavailable:
+		return "Translation route is unavailable. Choose Direct or configure a proxy in General Settings."
 	case InvalidInput:
 		return "Enter valid text and language choices."
 	case Busy:

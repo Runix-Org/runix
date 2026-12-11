@@ -114,7 +114,7 @@ func (m *Manager) makeTransport(c Config, password string) http.RoundTripper {
 				if e == nil && bypass(h) {
 					return (&net.Dialer{}).DialContext(ctx, n, a)
 				}
-				return dialSOCKS(ctx, u.Host, a, c.Username, password, u.Scheme == "socks5h")
+				return dialSOCKS(ctx, u.Host, a, c.Username, password, u.Scheme == "socks5h", false)
 			}
 		} else {
 			if c.Username != "" {
@@ -164,7 +164,7 @@ func isLocalInterface(ip net.IP) bool {
 	return false
 }
 
-func dialSOCKS(ctx context.Context, proxyAddr, target, user, pass string, remoteDNS bool) (net.Conn, error) {
+func dialSOCKS(ctx context.Context, proxyAddr, target, user, pass string, remoteDNS, strict bool) (net.Conn, error) {
 	host, portText, err := net.SplitHostPort(target)
 	if err != nil {
 		return nil, err
@@ -175,6 +175,9 @@ func dialSOCKS(ctx context.Context, proxyAddr, target, user, pass string, remote
 	}
 	ip := net.ParseIP(host)
 	if ip != nil && bypass(ip.String()) {
+		if strict {
+			return nil, errors.New("proxy destination is excluded by the local bypass policy")
+		}
 		return (&net.Dialer{}).DialContext(ctx, "tcp", target)
 	}
 	if ip == nil && !remoteDNS {
@@ -184,6 +187,9 @@ func dialSOCKS(ctx context.Context, proxyAddr, target, user, pass string, remote
 		}
 		ip = ips[0].IP
 		if bypass(ip.String()) {
+			if strict {
+				return nil, errors.New("proxy destination is excluded by the local bypass policy")
+			}
 			return (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), portText))
 		}
 	}

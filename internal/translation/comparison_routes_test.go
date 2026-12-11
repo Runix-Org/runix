@@ -2,6 +2,7 @@ package translation
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -45,7 +46,7 @@ func (s *integrationSuite) TestComparisonKeepsIndependentDirectAndProxyRoutes() 
 	engine := newEngine(map[string]adapter{"yandex": yandex, "microsoft": bing}, newTestOperationClock())
 	settings := DefaultSettings()
 	settings.EnabledProviders = []string{"yandex", "microsoft"}
-	settings.CloudEnabled = true
+	settings.ProviderRoutes = map[string]json.RawMessage{"microsoft": json.RawMessage(`"proxy"`)}
 	service := newService(&memoryPreferenceStore{}, engine, settings)
 	defer service.Close()
 	intent := service.NewIntent(context.Background())

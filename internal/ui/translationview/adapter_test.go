@@ -70,11 +70,9 @@ func (s *AdapterSuite) TestProviderChoicesReflectAvailability() {
 	s.Equal("yandex", items[0].ID)
 	s.True(items[0].Available)
 	s.Equal("google", items[1].ID)
-	s.False(items[1].Available)
-	s.NotEmpty(items[1].Reason)
+	s.True(items[1].Available)
 	s.Equal("deepl", items[2].ID)
-	s.False(items[2].Available)
-	s.NotEmpty(items[2].Reason)
+	s.True(items[2].Available)
 	s.Equal("microsoft", items[3].ID)
 	s.True(items[3].Available)
 }
@@ -113,8 +111,10 @@ func (s *AdapterSuite) TestPrimaryActionTracksTranslationEligibility() {
 		s.True(primaryAction(translation.SessionView{Active: true, State: state}).Enabled)
 		s.False(primaryAction(translation.SessionView{Active: true, Preedit: true, State: state}).Enabled)
 	}
-	disabled := primaryAction(translation.SessionView{Active: true, State: translation.Disabled})
+	disabledView := translation.SessionView{Active: true, State: translation.Disabled}
+	disabled := primaryAction(disabledView)
 	s.False(disabled.Enabled)
+	s.Equal("This provider is off. Enable it in Settings to send text.", status(disabledView))
 }
 
 func (s *AdapterSuite) TestDisabledAndStaleActionsNeverReachEditorOrDefaults() {

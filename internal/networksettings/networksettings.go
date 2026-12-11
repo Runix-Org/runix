@@ -56,6 +56,150 @@ type Manager struct {
 	ready       chan struct{}
 	wake        chan struct{}
 	subscribers map[chan struct{}]struct{}
+	revision    uint64
+}
+
+type ProxyPolicy struct {
+	Revision uint64
+	Mode     string
+	Reason   string
+}
+
+// PolicyRevision returns the revision of the committed network configuration.
+func (m *Manager) PolicyRevision() uint64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.revision
+}
+
+// ProxyStatus resolves whether every HTTPS recipient has an applicable proxy.
+// It does not access credentials or perform network requests.
+func (m *Manager) ProxyStatus(recipients []string) ProxyPolicy {
+	m.mu.RLock()
+	cfg, revision := m.config, m.revision
+	m.mu.RUnlock()
+	policy := ProxyPolicy{Revision: revision, Mode: cfg.Mode}
+	if cfg.Mode == "direct" || (cfg.Mode != "system" && cfg.Mode != "custom") {
+		policy.Reason = "No proxy is configured"
+		return policy
+	}
+	for _, recipient := range recipients {
+		u, err := url.Parse("https://" + recipient)
+		if err != nil || u.Hostname() == "" {
+			policy.Reason = "A required HTTPS proxy recipient is invalid"
+			return policy
+		}
+		if bypass(u.Hostname()) {
+			policy.Reason = "The required recipient is excluded by the existing local bypass policy"
+			return policy
+		}
+		if cfg.Mode == "system" {
+			proxy, err := http.ProxyFromEnvironment(&http.Request{URL: u})
+			if err != nil {
+				policy.Reason = "The environment proxy configuration is invalid"
+				return policy
+			}
+			if proxy == nil {
+				policy.Reason = "The environment has no applicable proxy for a required recipient"
+				return policy
+			}
+		}
+	}
+	if cfg.Mode == "custom" {
+		if _, _, err := endpointParts(cfg); err != nil {
+			policy.Reason = "The saved proxy configuration is invalid"
+			return policy
+		}
+	}
+	return policy
+}
+
+// CaptureProxy returns a caller-owned transport that never falls back to direct connections.
+func (m *Manager) CaptureProxy(ctx context.Context, recipients []string) (*http.Transport, uint64, error) {
+	status := m.ProxyStatus(recipients)
+	if status.Reason != "" {
+		return nil, status.Revision, errors.New(status.Reason)
+	}
+	if err := m.WaitReady(ctx); err != nil {
+		return nil, status.Revision, err
+	}
+	m.mu.RLock()
+	cfg, password, revision, closed := m.config, m.password, m.revision, m.closed
+	m.mu.RUnlock()
+	if closed {
+		return nil, revision, errors.New("network settings manager is closed")
+	}
+	if revision != status.Revision {
+		return nil, revision, errors.New("network policy changed; retry the operation")
+	}
+	configured, ok := m.makeTransport(cfg, password).(*http.Transport)
+	if !ok {
+		return nil, revision, errors.New("proxy credentials are unavailable")
+	}
+	t := configured
+	allowed := make(map[string]*url.URL, len(recipients))
+	for _, recipient := range recipients {
+		u, _ := url.Parse("https://" + recipient)
+		host := strings.ToLower(u.Hostname())
+		if cfg.Mode == "system" {
+			proxy, err := http.ProxyFromEnvironment(&http.Request{URL: u})
+			if err != nil || proxy == nil {
+				t.CloseIdleConnections()
+				return nil, revision, errors.New("no applicable environment proxy")
+			}
+			allowed[host] = proxy
+		} else if cfg.Mode == "custom" && !strings.HasPrefix(strings.ToLower(cfg.URL), "socks5") {
+			proxy, err := url.Parse(cfg.URL)
+			if err != nil {
+				t.CloseIdleConnections()
+				return nil, revision, errors.New("saved proxy configuration is invalid")
+			}
+			if cfg.Username != "" {
+				proxy.User = url.UserPassword(cfg.Username, password)
+			}
+			allowed[host] = proxy
+		} else {
+			allowed[host] = nil
+		}
+	}
+	t.Proxy = func(r *http.Request) (*url.URL, error) {
+		if r.URL.Scheme != "https" {
+			return nil, errors.New("captured proxy route only allows HTTPS requests")
+		}
+		host := strings.ToLower(r.URL.Hostname())
+		proxy, ok := allowed[host]
+		if !ok || bypass(host) {
+			return nil, errors.New("recipient is not allowed by the captured proxy route")
+		}
+		if proxy == nil {
+			return nil, errors.New("proxy route is unavailable")
+		}
+		return proxy, nil
+	}
+	if cfg.Mode == "custom" && strings.HasPrefix(strings.ToLower(cfg.URL), "socks5") {
+		t.Proxy = nil
+		proxyURL, _ := url.Parse(cfg.URL)
+		if proxyURL.Port() == "" {
+			proxyURL.Host = net.JoinHostPort(proxyURL.Hostname(), "1080")
+		}
+		t.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, _, err := net.SplitHostPort(address)
+			_, allowedRecipient := allowed[strings.ToLower(host)]
+			if err != nil || !allowedRecipient || bypass(host) {
+				return nil, errors.New("recipient is not allowed by the captured proxy route")
+			}
+			return dialSOCKS(ctx, proxyURL.Host, address, cfg.Username, password,
+				strings.EqualFold(proxyURL.Scheme, "socks5h"), true)
+		}
+	}
+	m.mu.RLock()
+	unchanged := !m.closed && m.revision == revision
+	m.mu.RUnlock()
+	if !unchanged {
+		t.CloseIdleConnections()
+		return nil, revision, errors.New("network policy changed; retry the operation")
+	}
+	return t, revision, nil
 }
 
 func New(store preferences.Values, secrets *secretstorage.Manager) (*Manager, error) {
@@ -605,6 +749,9 @@ func (m *Manager) Save(ctx context.Context, c Config, password string, clear boo
 		savedPassword = ""
 	}
 	m.mu.Lock()
+	if oldC != c || oldPass != savedPassword {
+		m.revision++
+	}
 	m.config = c
 	close(m.wake)
 	m.wake = make(chan struct{})

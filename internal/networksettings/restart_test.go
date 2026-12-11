@@ -54,7 +54,7 @@ func (s *settingsSuite) TestSOCKS5ResolvesLocallyAndBypassesPrivateDestination()
 	require.NoError(t, e)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	c, e := dialSOCKS(ctx, "127.0.0.1:1", net.JoinHostPort("localhost", port), "", "", false)
+	c, e := dialSOCKS(ctx, "127.0.0.1:1", net.JoinHostPort("localhost", port), "", "", false, false)
 	require.NoError(t, e)
 	defer c.Close()
 	select {

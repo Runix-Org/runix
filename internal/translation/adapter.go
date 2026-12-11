@@ -11,8 +11,8 @@ import (
 
 	"github.com/woozymasta/transitext"
 	"github.com/woozymasta/transitext/providers/bingfree"
+	"github.com/woozymasta/transitext/providers/googlefree"
 	"github.com/woozymasta/transitext/providers/yandexfree"
-	"runix/internal/networksettings"
 	"runix/internal/translationwire"
 )
 
@@ -26,30 +26,24 @@ type bingAdapter struct {
 	translator transitext.Translator
 }
 
-// makeAdapters constructs admitted providers with independently guarded clients.
-func makeAdapters(applicationClient *http.Client) (map[string]adapter, func(), error) {
-	if applicationClient == nil || applicationClient.Transport == nil {
-		return nil, nil, errors.New("translation transport is unavailable")
+// makeAdapter constructs a provider around an independently owned, captured client.
+func makeAdapter(id string, base *http.Client) (adapter, error) {
+	switch id {
+	case "yandex":
+		return &yandexAdapter{translator: yandexfree.New(yandexfree.Options{
+			HTTPClient: guardedYandexClient(base), MaxItems: 1, MaxChars: 10000, MaxTextChars: 10000,
+		})}, nil
+	case "microsoft":
+		return &bingAdapter{translator: bingfree.New(bingfree.Options{
+			HTTPClient: guardedBingClient(base), MaxItems: 1, MaxChars: 1000, MaxTextChars: 1000,
+		})}, nil
+	case "google":
+		return &googleAdapter{translator: googlefree.New(googlefree.Options{
+			HTTPClient: guardedGoogleClient(base), MaxItems: 1, MaxChars: 5000, MaxTextChars: 5000, Concurrency: 1,
+		})}, nil
+	default:
+		return nil, &Error{Category: Unavailable}
 	}
-	yandexBase := networksettings.NewDirectClient()
-	if yandexBase == nil || yandexBase.Transport == nil {
-		return nil, nil, errors.New("translation transport is unavailable")
-	}
-	yandexClient := guardedYandexClient(yandexBase)
-	yandexTranslator := yandexfree.New(yandexfree.Options{
-		HTTPClient: yandexClient, MaxItems: 1, MaxChars: 10000, MaxTextChars: 10000,
-	})
-	bingClient := guardedBingClient(applicationClient)
-	bingTranslator := bingfree.New(bingfree.Options{
-		HTTPClient: bingClient, MaxItems: 1, MaxChars: 1000, MaxTextChars: 1000,
-	})
-	return map[string]adapter{
-		"yandex":    &yandexAdapter{translator: yandexTranslator},
-		"microsoft": &bingAdapter{translator: bingTranslator},
-	}, func() {
-		yandexClient.CloseIdleConnections()
-		yandexBase.CloseIdleConnections()
-	}, nil
 }
 
 func (a *yandexAdapter) translate(ctx context.Context, source, target, text string) (exchange, error) {
@@ -149,7 +143,7 @@ func sanitizeAdapterError(ctx context.Context, err error) error {
 		switch status.StatusCode {
 		case http.StatusTooManyRequests:
 			return &Error{Category: RateLimited, RetryAfter: parseRetryAfter(status.RetryAfter)}
-		case http.StatusForbidden, http.StatusUnauthorized:
+		case http.StatusForbidden, http.StatusUnauthorized, http.StatusUnavailableForLegalReasons:
 			return &Error{Category: AccessDenied}
 		case http.StatusBadRequest:
 			return &Error{Category: Unsupported}

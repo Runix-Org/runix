@@ -21,6 +21,7 @@ Item {
     property string contextIcon: ""
     property bool backAvailable: false
     property bool backAllowed: true
+    property bool backPending: false
     property bool cancelExit: false
     property var screenIdentity: null
     readonly property alias backControl: backButton
@@ -323,6 +324,7 @@ Item {
             text: root.cancelExit ? "Cancel" : "Back"
             implicitWidth: Math.max(28, implicitHeight)
             available: root.backAllowed
+            pending: root.backPending
             Accessible.description: text + " (Esc)"
             Loader {
                 active: backButton.hovered
@@ -339,7 +341,7 @@ Item {
                 }
             }
             captureTarget: function() { return root.screenIdentity }
-            onInvoked: function(screen) { if (root.backAllowed) root.backRequested(screen) }
+            onInvoked: function(screen) { if (root.backAllowed && !root.backPending) root.backRequested(screen) }
         }
         Rectangle {
             visible: backButton.visible

@@ -41,6 +41,8 @@ type snapshot struct {
 	Source                string          `json:"source"`
 	Preedit               bool            `json:"preedit"`
 	Provider              string          `json:"provider"`
+	RouteLabel            string          `json:"routeLabel"`
+	RouteReason           string          `json:"routeReason"`
 	SourceLanguage        string          `json:"sourceLanguage"`
 	TargetLanguage        string          `json:"targetLanguage"`
 	ReverseTargetLanguage string          `json:"reverseTargetLanguage"`
@@ -74,12 +76,14 @@ type comparisonState struct {
 }
 
 type comparisonResult struct {
-	Provider string `json:"provider"`
-	State    string `json:"state"`
-	Text     string `json:"text"`
-	Source   string `json:"source"`
-	Target   string `json:"target"`
-	Error    string `json:"error"`
+	Provider    string `json:"provider"`
+	State       string `json:"state"`
+	Text        string `json:"text"`
+	Source      string `json:"source"`
+	Target      string `json:"target"`
+	Error       string `json:"error"`
+	RouteLabel  string `json:"routeLabel"`
+	RouteReason string `json:"routeReason"`
 }
 
 type command struct {
@@ -96,6 +100,7 @@ type command struct {
 // Adapter owns one private Session and GUI-thread models. Stop before engine teardown.
 type Adapter struct {
 	session             *translation.Session
+	service             *translation.Service
 	publisher           notifications.Publisher
 	model               *qt.QAbstractListModel
 	encoded             string
@@ -124,7 +129,7 @@ func Install(engine *qml.QQmlApplicationEngine, service *translation.Service,
 		return nil, fmt.Errorf("translation view requires an engine and service")
 	}
 	a := &Adapter{
-		session: translation.NewSession(service), publisher: publisher,
+		service: service, session: translation.NewSession(service), publisher: publisher,
 		model: qt.NewQAbstractListModel(), stopSignal: make(chan struct{}),
 	}
 	runtime.SetFinalizer(a.model, nil)
@@ -270,10 +275,17 @@ func (a *Adapter) publish() {
 		ActualSource: v.Result.Source, ActualTarget: v.Result.Target, Reversed: v.Result.Reversed,
 		UnknownSource: v.Result.UnknownSource, UnchangedWarning: v.Result.UnchangedWarning, CanCopy: v.CanCopy,
 		CanSwap: v.CanSwap, DetectedSource: v.Result.Source, SwapReason: v.SwapReason,
-		CanCompare:         v.CanCompare,
-		Comparison:         comparisonSnapshot(v.Comparison),
+		CanCompare: v.CanCompare, Comparison: comparisonSnapshot(v.Comparison),
 		SelectedRecipients: append([]string(nil), a.selectedRecipients...),
 		Actions:            a.actions(v), Effect: a.effect, EffectSequence: strconv.FormatUint(a.effectSequence, 10),
+	}
+	if c.Provider != "" {
+		status := a.service.RouteStatus(c.Provider)
+		s.RouteLabel, s.RouteReason = status.Label, status.Reason
+	}
+	for i := range s.Comparison.Items {
+		status := a.service.RouteStatus(s.Comparison.Items[i].Provider)
+		s.Comparison.Items[i].RouteLabel, s.Comparison.Items[i].RouteReason = status.Label, status.Reason
 	}
 	if a.comparisonChoices != nil {
 		items := a.comparisonChoiceItems(v.Identity)
@@ -366,7 +378,7 @@ func status(v translation.SessionView) string {
 	case translation.Idle:
 		return ""
 	case translation.Disabled:
-		return "Cloud translation or this provider is off. Enable it in Settings to send text."
+		return "This provider is off. Enable it in Settings to send text."
 	case translation.AwaitingInput:
 		return "Ready to translate."
 	case translation.Pending:

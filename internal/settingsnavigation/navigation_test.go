@@ -78,12 +78,29 @@ func (s *NavigationSuite) TestShortcutSearchAndRoutesExposeOnlyMainToggle() {
 	}
 }
 
+func (s *NavigationSuite) TestProviderRouteAnchorsResolveAndSearch() {
+	for _, id := range []string{"google", "microsoft", "yandex", "deepl"} {
+		anchor := "provider-route-" + id
+		route, err := Resolve(Route{Page: Translator, Anchor: anchor})
+		s.Require().NoError(err)
+		s.Equal(anchor, route.Anchor)
+	}
+	results := Search("DeepL direct proxy маршрут прокси")
+	s.Require().NotEmpty(results)
+	s.Equal("provider-route-deepl", results[0].Route.Anchor)
+}
+
 func (s *NavigationSuite) TestTranslatorSearchResolvesUnloadedPageWithoutValues() {
 	results := Search("translator providers")
 	s.Require().NotEmpty(results)
 	resolved, err := Resolve(results[0].Route)
 	s.Require().NoError(err)
 	s.Equal(Translator, resolved.Page)
+	for _, query := range []string{"cloud translation", "privacy integration", "desktop text integration"} {
+		for _, result := range Search(query) {
+			s.NotEqual(Translator, result.Route.Page, query)
+		}
+	}
 }
 
 func (s *NavigationSuite) TestSearchFindsResetRankingOperationInEnglishAndRussian() {

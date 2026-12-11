@@ -3,6 +3,7 @@ package translation
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -19,8 +20,9 @@ var (
 
 // Snapshot contains only committed settings and a content-free change revision.
 type Snapshot struct {
-	Revision uint64
-	Settings Settings
+	Revision          uint64
+	Settings          Settings
+	ProviderRevisions map[string]uint64
 }
 
 // Intent belongs to one session revision or settings action. Cancel it before replacing that intent.
@@ -35,12 +37,12 @@ func (i *Intent) Cancel() { i.cancel() }
 
 // ComparisonGrant permits each captured recipient once for this exact run, never ordinary requests.
 type ComparisonGrant struct {
-	intent    *Intent
-	request   Request
-	providers []Provider
-	revision  uint64
-	used      map[string]bool
-	failures  map[string]bool
+	intent            *Intent
+	request           Request
+	providers         []Provider
+	providerRevisions map[string]uint64
+	used              map[string]bool
+	failures          map[string]bool
 }
 
 // Service is the sole product dispatch and translation preference owner. Engine is a lower-level component.
@@ -51,12 +53,14 @@ type Service struct {
 	store              preferenceStore
 	engine             *Engine
 	network            *networksettings.Manager
+	networkRevision    uint64
 	settings           Settings
 	revision           uint64
 	closed             bool
 	lifetime           context.Context
 	cancel             context.CancelFunc
-	operations         map[uint64]context.CancelFunc
+	operations         map[uint64]serviceOperation
+	providerRevisions  map[string]uint64
 	nextOperation      uint64
 	subscribers        map[chan struct{}]struct{}
 	workers            sync.WaitGroup
@@ -74,12 +78,13 @@ func NewService(store *preferences.Store, network *networksettings.Manager) (*Se
 	if err != nil {
 		return nil, err
 	}
-	engine, err := NewEngine(network.Client())
+	engine, err := NewEngine(network)
 	if err != nil {
 		return nil, err
 	}
 	service := newService(store, engine, settings)
 	service.network = network
+	service.networkRevision = network.PolicyRevision()
 	changes, unsubscribe := network.SubscribeConfig()
 	service.networkUnsubscribe = unsubscribe
 	service.networkStop = make(chan struct{})
@@ -92,10 +97,14 @@ func newService(store preferenceStore, engine *Engine, settings Settings) *Servi
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{
 		store: store, engine: engine, settings: cloneSettings(settings), revision: 1,
-		lifetime: ctx, cancel: cancel, operations: make(map[uint64]context.CancelFunc),
-		subscribers: make(map[chan struct{}]struct{}),
+		lifetime: ctx, cancel: cancel, operations: make(map[uint64]serviceOperation),
+		providerRevisions: make(map[string]uint64),
+		subscribers:       make(map[chan struct{}]struct{}),
 	}
-	s.committed.Store(&Snapshot{Revision: s.revision, Settings: s.settings})
+	for _, provider := range Providers() {
+		s.providerRevisions[provider.ID] = 1
+	}
+	s.publishPolicyLocked()
 	return s
 }
 
@@ -108,19 +117,7 @@ func (s *Service) watchNetwork(changes <-chan struct{}) {
 				return
 			}
 			s.mu.Lock()
-			if !s.closed {
-				s.revision++
-				s.committed.Store(&Snapshot{Revision: s.revision, Settings: cloneSettings(s.settings)})
-				for _, cancel := range s.operations {
-					cancel()
-				}
-				for ch := range s.subscribers {
-					select {
-					case ch <- struct{}{}:
-					default:
-					}
-				}
-			}
+			s.refreshNetworkLocked()
 			s.mu.Unlock()
 		case <-s.networkStop:
 			return
@@ -128,9 +125,26 @@ func (s *Service) watchNetwork(changes <-chan struct{}) {
 	}
 }
 
+func (s *Service) refreshNetworkLocked() {
+	if s.closed || s.network == nil {
+		return
+	}
+	revision := s.network.PolicyRevision()
+	if revision == s.networkRevision {
+		return
+	}
+	s.networkRevision = revision
+	s.revision++
+	s.invalidateProvidersLocked(func(id string) bool { return s.settings.ProviderRoute(id) == RouteProxy })
+	s.publishPolicyLocked()
+}
+
 func (s *Service) Snapshot() Snapshot {
 	snapshot := s.committed.Load()
-	return Snapshot{Revision: snapshot.Revision, Settings: cloneSettings(snapshot.Settings)}
+	return Snapshot{
+		Revision: snapshot.Revision, Settings: cloneSettings(snapshot.Settings),
+		ProviderRevisions: maps.Clone(snapshot.ProviderRevisions),
+	}
 }
 
 func (s *Service) Subscribe() (<-chan struct{}, func()) {
@@ -170,7 +184,9 @@ func (s *Service) provider(id string) (Provider, bool) {
 	if state == nil || !state.metadata.Admitted || state.adapter == nil {
 		return Provider{}, false
 	}
-	return state.metadata, true
+	metadata := state.metadata
+	metadata.Route = s.settings.ProviderRoute(id)
+	return metadata, true
 }
 
 func sameProvider(a, b Provider) bool {
@@ -181,6 +197,7 @@ func sameProvider(a, b Provider) bool {
 func (s *Service) NewComparison(i *Intent, recipients []string, request Request) (*ComparisonGrant, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.refreshNetworkLocked()
 	if !s.validIntent(i) {
 		return nil, ErrStaleIntent
 	}
@@ -189,7 +206,7 @@ func (s *Service) NewComparison(i *Intent, recipients []string, request Request)
 		return nil, &Error{Category: InvalidInput}
 	}
 	g := &ComparisonGrant{
-		intent: i, request: request, revision: s.revision,
+		intent: i, request: request, providerRevisions: maps.Clone(s.providerRevisions),
 		used: make(map[string]bool), failures: make(map[string]bool),
 	}
 	for _, id := range recipients {
@@ -213,9 +230,6 @@ func (s *Service) NewComparison(i *Intent, recipients []string, request Request)
 		}
 		g.providers = append(g.providers, p)
 	}
-	if !s.settings.CloudEnabled {
-		return nil, ErrDisabled
-	}
 	return g, nil
 }
 
@@ -225,17 +239,8 @@ func (s *Service) commit(next Settings) error {
 	}
 	s.settings = cloneSettings(next)
 	s.revision++
-	s.committed.Store(&Snapshot{Revision: s.revision, Settings: s.settings})
-	// Every committed policy/default change invalidates pending/active work.
-	for _, cancel := range s.operations {
-		cancel()
-	}
-	for ch := range s.subscribers {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
+	s.invalidateProvidersLocked(func(string) bool { return true })
+	s.publishPolicyLocked()
 	return nil
 }
 
@@ -270,7 +275,7 @@ func (s *Service) SaveAutoTranslate(revision uint64, enabled bool) error {
 }
 
 // SetProviderEnabled commits provider choice immediately.
-func (s *Service) SetProviderEnabled(revision uint64, provider string, enabled bool, replacement string) error {
+func (s *Service) SetProviderEnabled(revision uint64, provider string, enabled bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || revision != s.revision {
@@ -290,15 +295,6 @@ func (s *Service) SetProviderEnabled(revision uint64, provider string, enabled b
 		return s.commit(next)
 	}
 	next := cloneSettings(s.settings)
-	if provider == next.DefaultProvider {
-		if replacement == provider || !slices.Contains(next.EnabledProviders, replacement) {
-			return ErrDisabled
-		}
-		if _, ok := s.provider(replacement); !ok {
-			return &Error{Category: Unavailable}
-		}
-		next.DefaultProvider = replacement
-	}
 	if !slices.Contains(next.EnabledProviders, provider) {
 		return nil
 	}
@@ -321,37 +317,6 @@ func (s *Service) SaveLanguageDefaults(revision uint64, languages LanguageDefaul
 	return s.commit(next)
 }
 
-// DisableCloud revokes both ordinary and comparison work after the durable commit point.
-func (s *Service) DisableCloud() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return ErrStaleIntent
-	}
-	next := cloneSettings(s.settings)
-	next.CloudEnabled = false
-	return s.commit(next)
-}
-
-// SetCloudEnabled commits the user's explicit cloud preference immediately.
-func (s *Service) SetCloudEnabled(revision uint64, enabled bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || revision != s.revision {
-		return ErrStaleIntent
-	}
-	if s.settings.CloudEnabled == enabled {
-		return nil
-	}
-	next := cloneSettings(s.settings)
-	next.CloudEnabled = enabled
-	return s.commit(next)
-}
-
-func (s *Service) DisableProvider(revision uint64, provider, replacement string) error {
-	return s.SetProviderEnabled(revision, provider, false, replacement)
-}
-
 func (s *Service) authorized(i *Intent, provider string, grant *ComparisonGrant) error {
 	if !s.validIntent(i) {
 		return ErrStaleIntent
@@ -360,16 +325,31 @@ func (s *Service) authorized(i *Intent, provider string, grant *ComparisonGrant)
 	if !ok {
 		return &Error{Category: Unavailable}
 	}
-	if !s.settings.CloudEnabled || !slices.Contains(s.settings.EnabledProviders, provider) {
+	if !slices.Contains(s.settings.EnabledProviders, provider) {
 		return ErrDisabled
 	}
-	if grant != nil && (grant.intent != i || grant.revision != s.revision ||
+	if s.settings.ProviderRoute(provider) == "" {
+		return &Error{Category: RouteUnavailable}
+	}
+	if grant != nil {
+		for _, recipient := range grant.providers {
+			if grant.providerRevisions[recipient.ID] != s.providerRevisions[recipient.ID] {
+				return ErrStaleIntent
+			}
+		}
+	}
+	if grant != nil && (grant.intent != i ||
 		!slices.ContainsFunc(grant.providers, func(old Provider) bool {
 			return old.ID == p.ID && sameProvider(old, p)
 		})) {
 		return ErrStaleIntent
 	}
 	return nil
+}
+
+type serviceOperation struct {
+	provider string
+	cancel   context.CancelFunc
 }
 
 func (s *Service) Translate(i *Intent, request Request) (Result, error) {
@@ -397,6 +377,7 @@ func (s *Service) translate(i *Intent, request Request, grant *ComparisonGrant) 
 
 func (s *Service) translateWithRetry(i *Intent, request Request, grant *ComparisonGrant, retry bool) (Result, error) {
 	s.mu.Lock()
+	s.refreshNetworkLocked()
 	if err := s.authorized(i, request.Provider, grant); err != nil {
 		s.mu.Unlock()
 		return Result{}, err
@@ -422,8 +403,14 @@ func (s *Service) translateWithRetry(i *Intent, request Request, grant *Comparis
 	}
 	ctx, cancel := context.WithCancel(i.ctx)
 	s.nextOperation++
-	id, revision := s.nextOperation, s.revision
-	s.operations[id] = cancel
+	id, revision := s.nextOperation, s.providerRevisions[request.Provider]
+	route := s.settings.ProviderRoute(request.Provider)
+	var networkRevision uint64
+	if s.network != nil && route == RouteProxy {
+		networkRevision = s.network.PolicyRevision()
+	}
+	ctx = context.WithValue(ctx, operationRouteKey{}, operationRoute{route: route, networkRevision: networkRevision})
+	s.operations[id] = serviceOperation{provider: request.Provider, cancel: cancel}
 	s.workers.Add(1)
 	s.mu.Unlock()
 	defer func() {
@@ -436,7 +423,8 @@ func (s *Service) translateWithRetry(i *Intent, request Request, grant *Comparis
 	dispatch := func() error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if ctx.Err() != nil || revision != s.revision {
+		if ctx.Err() != nil || revision != s.providerRevisions[request.Provider] ||
+			(route == RouteProxy && s.network != nil && networkRevision != s.network.PolicyRevision()) {
 			return ErrStaleIntent
 		}
 		return s.authorized(i, request.Provider, grant)
@@ -444,7 +432,8 @@ func (s *Service) translateWithRetry(i *Intent, request Request, grant *Comparis
 	result, err := s.engine.translate(ctx, request, dispatch)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ctx.Err() != nil || revision != s.revision {
+	if ctx.Err() != nil || revision != s.providerRevisions[request.Provider] ||
+		(route == RouteProxy && s.network != nil && networkRevision != s.network.PolicyRevision()) {
 		grantFailure(grant, request.Provider, true)
 		return Result{}, &Error{Category: Cancelled}
 	}
@@ -463,8 +452,8 @@ func (s *Service) Close() {
 		s.mu.Lock()
 		s.closed = true
 		s.cancel()
-		for _, cancel := range s.operations {
-			cancel()
+		for _, operation := range s.operations {
+			operation.cancel()
 		}
 		for ch := range s.subscribers {
 			close(ch)

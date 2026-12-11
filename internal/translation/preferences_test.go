@@ -136,19 +136,20 @@ func (s *PreferencesSuite) TestEnabledProvidersRoundTripWithoutStartupWrites() {
 	}
 }
 
-func (s *PreferencesSuite) TestObsoleteConsentFieldsAreIgnoredAndRemovedOnWrite() {
+func (s *PreferencesSuite) TestObsoletePreferenceFieldsAreIgnoredAndRemovedOnWrite() {
 	store := &memoryPreferenceStore{root: map[string]json.RawMessage{
 		"translation": json.RawMessage(`{"cloudEnabled":false,"cloudConsentVersion":false,` +
 			`"acceptedProviderNotices":{"obsolete":null},"futureOption":{"keep":true}}`),
 	}}
 	settings, err := loadSettings(store)
 	s.Require().NoError(err)
-	s.False(settings.CloudEnabled)
+	s.Equal(DefaultSettings(), settings)
 	s.Zero(store.writes)
 	settings.Target = "en"
 	s.Require().NoError(saveSettings(store, settings))
 	var saved map[string]json.RawMessage
 	s.Require().NoError(json.Unmarshal(store.root[settingsKey], &saved))
+	s.NotContains(saved, "cloudEnabled")
 	s.NotContains(saved, "cloudConsentVersion")
 	s.NotContains(saved, "acceptedProviderNotices")
 	s.Equal(json.RawMessage(`{"keep":true}`), saved["futureOption"])

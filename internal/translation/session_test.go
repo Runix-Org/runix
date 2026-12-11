@@ -53,7 +53,6 @@ func (s *sessionSuite) fixture(settings Settings, provider adapter) (*Session, *
 
 func authorizedSettings() Settings {
 	settings := DefaultSettings()
-	settings.CloudEnabled = true
 	return settings
 }
 
@@ -207,13 +206,13 @@ func (s *sessionSuite) TestManualPolicyChoicesValidationAndDefaultsStaySeparate(
 	s.Equal(AwaitingInput, controller.View().State)
 	s.Empty(provider.snapshot())
 	choices := controller.View().Choices
-	choices.Provider = "google"
+	choices.Provider = "unknown-provider"
 	controller.Choose(choices)
 	view := controller.View()
 	s.Equal(Invalid, view.State)
 	s.Equal(Unavailable, view.Failure.Category)
 	s.Equal("привет", view.Source)
-	s.Equal("google", view.Choices.Provider)
+	s.Equal("unknown-provider", view.Choices.Provider)
 	choices.Provider, choices.Source, choices.Target = "yandex", "en", "en"
 	controller.Choose(choices)
 	s.Equal(SameLanguage, controller.View().State)
@@ -311,10 +310,11 @@ func (s *sessionSuite) TestUnknownDirectionAndErrorsNeverEnableResultActions() {
 	}
 }
 
-func (s *sessionSuite) TestCloudControlsRetainSourceAndRequireExplicitManualDispatch() {
+func (s *sessionSuite) TestProviderControlsRetainSourceAndRequireExplicitManualDispatch() {
 	provider := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "result", Source: "en"}}}}
 	settings := DefaultSettings()
 	settings.AutoTranslate = false
+	settings.EnabledProviders = nil
 	controller, service, _ := s.fixture(settings, provider)
 	controller.Open("first")
 	s.Equal(Disabled, controller.View().State)
@@ -322,15 +322,15 @@ func (s *sessionSuite) TestCloudControlsRetainSourceAndRequireExplicitManualDisp
 	controller.Edit("second", false)
 	s.ErrorIs(controller.TranslateNow(old), ErrStaleIntent)
 	s.Empty(provider.snapshot())
-	s.NoError(service.SetCloudEnabled(service.Snapshot().Revision, true))
+	s.NoError(service.SetProviderEnabled(service.Snapshot().Revision, "yandex", true))
 	view := controller.View()
 	s.Equal(AwaitingInput, view.State)
 	s.Equal("second", view.Source)
-	s.Empty(provider.snapshot(), "enabling cloud must not dispatch the current editor")
+	s.Empty(provider.snapshot(), "enabling a provider must not dispatch the current editor")
 	s.NoError(controller.TranslateNow(view.Identity))
 	ready := s.state(controller, Ready)
 	s.Equal([]adapterCall{{"auto", "ru", "second"}}, provider.snapshot())
-	s.NoError(service.DisableCloud())
+	s.NoError(service.SetProviderEnabled(service.Snapshot().Revision, "yandex", false))
 	_, err := controller.CopyTranslation(ready.Identity)
 	s.ErrorIs(err, ErrStaleIntent)
 	s.Equal(Disabled, controller.View().State)
@@ -425,7 +425,7 @@ func (s *sessionSuite) TestPersistenceNeverBlocksEditsOrPublishesUncommittedPoli
 	s.Equal("new committed text", controller.View().Source)
 }
 
-func (s *sessionSuite) TestReplacementDuringProviderSpacingSendsOnlyLatestAndCloudOffCancels() {
+func (s *sessionSuite) TestReplacementDuringProviderSpacingSendsOnlyLatestAndProviderOffCancels() {
 	provider := &recordingAdapter{replies: []adapterReply{
 		{result: exchange{Text: "first result", Source: "en"}},
 		{result: exchange{Text: "latest result", Source: "en"}},
@@ -464,7 +464,7 @@ func (s *sessionSuite) TestReplacementDuringProviderSpacingSendsOnlyLatestAndClo
 	controller.Edit("revoked", false)
 	s.NoError(controller.TranslateNow(controller.View().Identity))
 	pending := <-waits
-	s.NoError(service.DisableCloud())
+	s.NoError(service.SetProviderEnabled(service.Snapshot().Revision, "yandex", false))
 	s.Equal(Disabled, s.state(controller, Disabled).State)
 	s.Error(pending.Err())
 	s.Len(provider.snapshot(), 2)
@@ -497,13 +497,12 @@ func (s *sessionSuite) TestComparisonAndClearRejectCapturedOldResults() {
 
 func (s *sessionSuite) TestEndingDisabledSessionCannotReviveCapturedWork() {
 	provider := &recordingAdapter{}
-	controller, service, _ := s.fixture(DefaultSettings(), provider)
+	controller, _, _ := s.fixture(DefaultSettings(), provider)
 	controller.Open("private")
 	identity := controller.View().Identity
 	controller.End()
 	controller.Open("replacement")
 	s.ErrorIs(controller.TranslateNow(identity), ErrStaleIntent)
-	s.False(service.Snapshot().Settings.CloudEnabled)
 	s.Equal("replacement", controller.View().Source)
 	s.Empty(provider.snapshot())
 }

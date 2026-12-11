@@ -18,6 +18,22 @@ import (
 
 type settingsSuite struct{ suite.Suite }
 
+func (s *settingsSuite) TestProxyStatusRejectsDirectAndCaptureDoesNotSend() {
+	t := s.T()
+	manager, err := newManager(testPreferences(t), &memorySecrets{})
+	s.Require().NoError(err)
+	defer manager.Close()
+
+	s.NoError(manager.Save(t.Context(), Config{Mode: "direct"}, "", false))
+	status := manager.ProxyStatus([]string{"translate.example"})
+	s.Equal("direct", status.Mode)
+	s.NotEmpty(status.Reason)
+	transport, revision, err := manager.CaptureProxy(t.Context(), []string{"translate.example"})
+	s.Nil(transport)
+	s.Equal(status.Revision, revision)
+	s.Error(err)
+}
+
 func (s *settingsSuite) TestNewDirectClientFailsClosedWithoutStandardTransport() {
 	previous := http.DefaultTransport
 	http.DefaultTransport = nil
@@ -35,6 +51,19 @@ func (s *settingsSuite) TestNewDirectClientFailsClosedWithoutStandardTransport()
 }
 
 func TestNetworkSettingsSuite(t *testing.T) { suite.Run(t, new(settingsSuite)) }
+
+func (s *settingsSuite) TestProxyPolicyRevisionTracksOnlyCommittedConfigChanges() {
+	t := s.T()
+	manager, err := newManager(testPreferences(t), &memorySecrets{})
+	s.Require().NoError(err)
+	defer manager.Close()
+
+	initial := manager.PolicyRevision()
+	s.NoError(manager.Save(t.Context(), Config{Mode: "direct"}, "", false))
+	s.Equal(initial+1, manager.PolicyRevision())
+	s.NoError(manager.Save(t.Context(), Config{Mode: "direct"}, "", false))
+	s.Equal(initial+1, manager.PolicyRevision())
+}
 
 func (s *settingsSuite) TestLocalSecretSaveReplaceFailureAndClearAreAtomic() {
 	base := testPreferences(s.T())

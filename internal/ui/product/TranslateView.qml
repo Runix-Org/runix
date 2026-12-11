@@ -257,7 +257,7 @@ Item {
     function statusCaption() {
         if (info.error) return info.error
         if (info.status) return info.status
-		return ({idle: "Enter text to translate.", disabled: "Cloud translation or this provider is off. Enable it in Settings to send text.",
+		return ({idle: "Enter text to translate.", disabled: "This provider is off. Enable it in Settings to send text.",
 			awaiting_input: "Enter text to translate.", pending: "Waiting to translate.", loading: "Translating…",
 			ready: "Translation ready.", same_language: "Source and target languages match.",
 			invalid: "Check the source text.", error: "Translation failed."})[info.state] || ""
@@ -323,6 +323,17 @@ Item {
                     accessibleLabel: "Target language"
                     onActivated: root.openChoice(targetPickerLoader.item)
                 }
+            }
+            Label {
+                objectName: "translate-provider-route-status"
+                Layout.fillWidth: true
+                visible: !root.comparisonMode && !!root.info.routeLabel
+                text: "Route: " + (root.info.routeLabel || "Unavailable")
+                    + (root.info.routeReason ? ". " + root.info.routeReason : "")
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: runixControlStyle.secondary
+                Accessible.name: text
             }
             RowLayout {
                 visible: !root.comparisonMode
@@ -530,6 +541,15 @@ Item {
                                 font.bold: true
                                 color: runixControlStyle.text
                                 textFormat: Text.PlainText
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: !!modelData.routeLabel
+                                text: "Route: " + (modelData.routeLabel || "Unavailable")
+                                    + (modelData.routeReason ? ". " + modelData.routeReason : "")
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: runixControlStyle.secondary
                             }
                             Label {
                                 Layout.fillWidth: true
