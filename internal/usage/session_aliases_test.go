@@ -110,3 +110,40 @@ func containsAliasAndHistoryWarnings(warning string) bool {
 	return strings.Contains(warning, "Aliases could not be loaded") &&
 		strings.Contains(warning, "Launch statistics could not be loaded")
 }
+
+func (s *AliasSessionSuite) TestRetirePreferencesSerializesAndRejectsRetiredCommandOnly() {
+	env := Environment{StateHome: s.T().TempDir()}
+	session := NewSession(env, openTestPreferenceOpener(s.T(), env), nil)
+	s.T().Cleanup(session.Close)
+	s.Require().Eventually(func() bool {
+		return session.Favorites().Known() && session.Aliases().Known()
+	}, time.Second, time.Millisecond)
+	command := launchable.Identity{ProviderID: "runix", ItemID: "shortcuts-group:gone"}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	result := make(chan retirementResult, 1)
+	go func() {
+		committed, err := session.RetirePreferences(context.Background(), command, func() (bool, error) {
+			close(started)
+			<-release
+			return true, nil
+		})
+		result <- retirementResult{committed: committed, err: err}
+	}()
+	awaitPreference(s.T(), started)
+	_, err := session.SetFavorite(command, true)
+	s.ErrorIs(err, ErrPreferencesBusy)
+	_, err = session.SetAlias(command, "blocked alias")
+	s.ErrorIs(err, ErrPreferencesBusy)
+	close(release)
+	retirement := awaitPreference(s.T(), result)
+	s.True(retirement.committed)
+	s.NoError(retirement.err)
+	_, err = session.SetFavorite(command, true)
+	s.ErrorIs(err, ErrPreferencesRetired)
+	_, err = session.SetAlias(command, "retired alias")
+	s.ErrorIs(err, ErrPreferencesRetired)
+	other := launchable.Identity{ProviderID: "desktop", ItemID: "unavailable.desktop"}
+	_, err = session.SetFavorite(other, true)
+	s.NoError(err, "other missing identities stay configurable")
+}

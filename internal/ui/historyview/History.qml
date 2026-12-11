@@ -122,11 +122,12 @@ FocusScope {
             return {x:point.x, y:point.y, width:item.width, height:item.height, visible:item.visible, focused:item.activeFocus}
         }
         const list = listLoader.item
+        const selected = list && list.selectedIndex >= 0 ? list.view.itemAtIndex(list.selectedIndex) : null
         const summary = Object.assign({}, info, {entry_count: entries.length})
         delete summary.entries
         return Object.assign(summary, {query_control:bounds(searchField), filter_control:bounds(severityFilter),
             list_control:bounds(list ? list.view : null),
-            selected_control:bounds(list && list.selectedIndex >= 0 ? list.view.itemAtIndex(list.selectedIndex) : null),
+            selected_control:bounds(selected ? selected.rowPresentation : null),
             collection:list ? list.inspect() : null,
             empty_state:emptyStateLoader.visible && emptyStateLoader.item ? emptyStateLoader.item.inspect() : null})
     }
@@ -187,7 +188,7 @@ FocusScope {
     ColumnLayout {
         anchors.fill: parent
         spacing: 8
-        RowLayout {
+        ColumnLayout {
             Layout.fillWidth: true
             Loader {
                 id: queryLoader
@@ -195,12 +196,13 @@ FocusScope {
                 sourceComponent: runixCollectionQueryComponent
                 onLoaded: {
                     item.editor.objectName = "notification-history-query"
+                    item.editor.Accessible.name = "Search history"
                     item.text = Qt.binding(() => root.query)
-                    item.search = true
                     item.placeholderText = "Search history"
                     item.inputAllowed = Qt.binding(() => root.interactionActive && root.inputAllowed && !root.busy)
                     item.queryEdited.connect(value => root.editQuery(value))
                     item.moveRequested.connect(delta => listLoader.item && listLoader.item.move(delta))
+                    item.pageRequested.connect(delta => listLoader.item && listLoader.item.move(delta * 6))
                     item.primaryRequested.connect(() => root.openSelected())
                     item.editor.activeFocusChanged.connect(function() {
                         if (item.editor.activeFocus) root.focusTarget = item.editor
@@ -209,6 +211,8 @@ FocusScope {
             }
             Loader {
                 id: filterLoader
+                Layout.leftMargin: runixControlStyle.contentInset
+                Layout.rightMargin: runixControlStyle.contentInset
                 sourceComponent: runixComboBoxComponent
                 onLoaded: {
                     item.objectName = "notification-history-filter"

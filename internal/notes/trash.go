@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"runix/internal/launchable"
+	"runix/internal/search"
 	"runix/internal/usage"
 )
 
@@ -281,8 +282,8 @@ func listTrashInTx(ctx context.Context, tx *sql.Tx, query string, offset, limit 
 		return nil, err
 	}
 	defer rows.Close()
-	result := make([]Note, 0, min(limit, 100))
-	matched := 0
+	var notes []Note
+	var records []search.Record
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -292,7 +293,21 @@ func listTrashInTx(ctx context.Context, tx *sql.Tx, query string, offset, limit 
 			&note.DeletedMS, &note.Revision); err != nil {
 			return nil, err
 		}
-		if !strings.Contains(searchNormalize(note.Title), query) {
+		notes = append(notes, note)
+		records = append(records, search.Record{ID: note.ID, Title: note.Title})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var layoutIDs map[string]struct{}
+	if query != "" && !hasTechnicalPunctuation(query) {
+		layoutIDs = layoutTitleMatches(ctx, query, records, "")
+	}
+	result := make([]Note, 0, min(limit, 100))
+	matched := 0
+	for _, note := range notes {
+		_, repaired := layoutIDs[note.ID]
+		if !strings.Contains(searchNormalize(note.Title), query) && !repaired {
 			continue
 		}
 		if matched < offset {
@@ -304,7 +319,7 @@ func listTrashInTx(ctx context.Context, tx *sql.Tx, query string, offset, limit 
 			break
 		}
 	}
-	return result, rows.Err()
+	return result, nil
 }
 
 // PurgeBatch atomically deletes captured trashed identities after revision validation.

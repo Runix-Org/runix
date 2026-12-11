@@ -629,7 +629,6 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         sourceComponent: runixCollectionQueryComponent
                         onLoaded: {
-                            item.search = true
                             item.placeholderText = "Search by title, workspace, category or ID"
                             item.editor.objectName = "lab-search-query-editor"
                             item.editor.focus = true

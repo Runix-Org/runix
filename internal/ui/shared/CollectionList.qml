@@ -65,7 +65,8 @@ FocusScope {
             selected = list.itemAtIndex(index)
         }
         if (!selected) return
-        let top = selected.y, bottom = selected.y + selected.height
+        let top = selected.y + (selected.height > list.height ? selected.sectionHeight : 0)
+        let bottom = selected.y + selected.height
         for (let margin = keyboardContextRows; margin > 0; --margin) {
             const first = list.itemAtIndex(Math.max(0, index - margin))
             const last = list.itemAtIndex(Math.min(list.count - 1, index + margin))

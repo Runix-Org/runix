@@ -3,7 +3,9 @@ package hotkeysettings
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -171,6 +173,47 @@ func marshalAssignments(assignments []Assignment) ([]byte, error) {
 		assignments = []Assignment{}
 	}
 	return json.Marshal(assignments)
+}
+
+// RetireAssignmentTx removes one structural command assignment from the DATA
+// settings row inside its caller's transaction. Unrelated assignment intent is
+// decoded and preserved; malformed data aborts the caller's transaction.
+func RetireAssignmentTx(ctx context.Context, tx *sql.Tx, identity launchable.Identity) error {
+	if tx == nil || !identity.Valid() {
+		return errors.New("retire shortcut assignment needs a transaction and valid identity")
+	}
+	var encoded string
+	err := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key=?", AssignmentsKey).Scan(&encoded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read DATA hotkey assignments: %w", err)
+	}
+	assignments, err := decodeAssignments([]byte(encoded))
+	if err != nil {
+		return fmt.Errorf("read DATA hotkey assignments: %w", err)
+	}
+	updated := make([]Assignment, 0, len(assignments))
+	for _, assignment := range assignments {
+		if assignment.Action == "command" && assignment.ProviderID == identity.ProviderID &&
+			assignment.ItemID == identity.ItemID {
+			continue
+		}
+		updated = append(updated, assignment)
+	}
+	if len(updated) == len(assignments) {
+		return nil
+	}
+	data, err := marshalAssignments(updated)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE settings SET value=? WHERE key=?", string(data), AssignmentsKey); err != nil {
+		return fmt.Errorf("update DATA hotkey assignments: %w", err)
+	}
+	return nil
 }
 
 func (s store) saveAll(assignments []Assignment, expected string) (bool, error) {

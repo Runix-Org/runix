@@ -55,7 +55,7 @@ func (s *StoreSuite) TestGroupDefaultsValidationAndUnicodeUniqueness() {
 	s.Equal(general.Revision+1, updated.Revision)
 	capture, err := store.CaptureGroup(ctx, GeneralGroupID)
 	s.Require().NoError(err)
-	s.ErrorIs(store.DeleteGroupAndMove(ctx, capture), ErrValidation)
+	s.ErrorIs(store.DeleteGroupAndMove(ctx, capture, nil), ErrValidation)
 }
 
 func (s *StoreSuite) TestRequiredMembershipMovesAndStaleDeletion() {
@@ -78,16 +78,16 @@ func (s *StoreSuite) TestRequiredMembershipMovesAndStaleDeletion() {
 	s.Require().NoError(err)
 	second, err := store.Create(ctx, Shortcut{GroupID: group.ID, Name: "Second", URL: first.URL})
 	s.Require().NoError(err)
-	s.ErrorIs(store.DeleteGroupAndMove(ctx, capture), ErrConflict)
+	s.ErrorIs(store.DeleteGroupAndMove(ctx, capture, nil), ErrConflict)
 	fresh, err := store.CaptureGroup(ctx, group.ID)
 	s.Require().NoError(err)
 	second.GroupID = GeneralGroupID
 	second, err = store.Update(ctx, second)
 	s.Require().NoError(err)
-	s.ErrorIs(store.DeleteGroupAndMove(ctx, fresh), ErrConflict)
+	s.ErrorIs(store.DeleteGroupAndMove(ctx, fresh, nil), ErrConflict)
 	fresh, err = store.CaptureGroup(ctx, group.ID)
 	s.Require().NoError(err)
-	s.Require().NoError(store.DeleteGroupAndMove(ctx, fresh))
+	s.Require().NoError(store.DeleteGroupAndMove(ctx, fresh, nil))
 	_, err = store.Update(ctx, first)
 	s.ErrorIs(err, ErrConflict, "a moved shortcut rejects its stale captured edit")
 	first.GroupID = GeneralGroupID
@@ -148,12 +148,12 @@ func (s *StoreSuite) TestGroupConcurrentUpdatesRollbackAndCancellation() {
 	s.Require().NoError(err)
 	_, err = store.CreateGroup(ctx, NewGroup("É"))
 	s.ErrorIs(err, ErrDuplicateName)
-	s.ErrorIs(store.DeleteGroupAndMove(ctx, GroupCapture{Group: group, Members: []GroupMember{}}), ErrConflict)
+	s.ErrorIs(store.DeleteGroupAndMove(ctx, GroupCapture{Group: group, Members: []GroupMember{}}, nil), ErrConflict)
 	capture, err := store.CaptureGroup(ctx, group.ID)
 	s.Require().NoError(err)
 	item, err := store.Create(ctx, Shortcut{GroupID: group.ID, Name: "Keep", URL: "https://keep.test/"})
 	s.Require().NoError(err)
-	s.ErrorIs(store.DeleteGroupAndMove(ctx, capture), ErrConflict)
+	s.ErrorIs(store.DeleteGroupAndMove(ctx, capture, nil), ErrConflict)
 	capture, err = store.CaptureGroup(ctx, group.ID)
 	s.Require().NoError(err)
 	s.Require().NoError(owner.Write(ctx, func(tx *sql.Tx) error {
@@ -163,7 +163,7 @@ func (s *StoreSuite) TestGroupConcurrentUpdatesRollbackAndCancellation() {
 	}))
 	before, err := store.LoadSnapshot(ctx)
 	s.Require().NoError(err)
-	s.ErrorIs(store.DeleteGroupAndMove(ctx, capture), ErrUnavailable)
+	s.ErrorIs(store.DeleteGroupAndMove(ctx, capture, nil), ErrUnavailable)
 	after, err := store.LoadSnapshot(ctx)
 	s.Require().NoError(err)
 	s.Equal(before, after, "failed delete rolls back member moves and revisions")
@@ -177,12 +177,12 @@ func (s *StoreSuite) TestGroupConcurrentUpdatesRollbackAndCancellation() {
 	s.ErrorIs(err, ErrClosed)
 }
 
-func (s *ProviderSuite) TestGroupCommitsPublishCoherentMembershipWithoutDeletionCleanup() {
+func (s *ProviderSuite) TestGroupCommitsPublishCoherentMembershipAndRetireOnlyGroupCommand() {
 	ctx := context.Background()
 	p, updates := s.start(datadb.Environment{DataHome: s.T().TempDir()})
 	s.initial(updates)
-	deleted := false
-	p.deleted = func(_ launchable.Identity) { deleted = true }
+	var deleted []launchable.Identity
+	p.deleted = func(id launchable.Identity) { deleted = append(deleted, id) }
 	group, err := p.CreateGroup(ctx, NewGroup("Work"))
 	s.Require().NoError(err)
 	s.initial(updates)
@@ -194,9 +194,9 @@ func (s *ProviderSuite) TestGroupCommitsPublishCoherentMembershipWithoutDeletion
 	owned, err := p.CaptureSnapshot()
 	s.Require().NoError(err)
 	owned.Groups[0].Name = "Do not publish"
-	s.Require().NoError(p.DeleteGroupAndMove(ctx, capture))
+	s.Require().NoError(p.DeleteGroupAndMove(ctx, capture, nil))
 	after := s.initial(updates)
-	s.False(deleted)
+	s.Equal([]launchable.Identity{{ProviderID: "runix", ItemID: GroupCommandID(group.ID)}}, deleted)
 	s.Equal(before.Generation()+1, after.Generation())
 	moved, err := p.Capture(item.ID, after.Generation())
 	s.Require().NoError(err)
@@ -207,7 +207,7 @@ func (s *ProviderSuite) TestGroupCommitsPublishCoherentMembershipWithoutDeletion
 	s.Require().Len(state.Groups, 1)
 	s.Equal("General", state.Groups[0].Name)
 	s.Equal([]Shortcut{moved}, state.Shortcuts)
-	s.ErrorIs(p.DeleteGroupAndMove(ctx, capture), ErrConflict)
+	s.ErrorIs(p.DeleteGroupAndMove(ctx, capture, nil), ErrConflict)
 	select {
 	case <-updates:
 		s.Fail("failed group deletion published a snapshot")

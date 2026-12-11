@@ -328,6 +328,8 @@ Item {
             id: query
             visible: !root.editorMode
             Layout.fillWidth: true
+            Layout.leftMargin: -runixControlStyle.contentInset
+            Layout.rightMargin: -runixControlStyle.contentInset
             sourceComponent: runixCollectionQueryComponent
             onLoaded: {
                 item.editor.objectName = Qt.binding(() => root.trashMode ? "notes-trash-query" : "notes-query")
@@ -340,6 +342,7 @@ Item {
                 item.queryEdited.connect(() => queryDelay.restart())
                 item.editor.textChanged.connect(() => root.queryIntentRevision++)
                 item.moveRequested.connect(delta => root.move(delta))
+                item.pageRequested.connect(delta => root.move(delta * 6))
                 item.primaryRequested.connect(() => root.primaryRequested())
             }
         }
@@ -422,6 +425,8 @@ Item {
         }
         GridLayout {
             visible: !root.editorMode
+            Layout.leftMargin: -runixControlStyle.contentInset
+            Layout.rightMargin: -runixControlStyle.contentInset
             Layout.fillWidth: true
             Layout.fillHeight: true
             columns: width >= 760 ? 2 : 1

@@ -166,6 +166,25 @@ func (s *persistenceSuite) TestSafeProjectionReadStateAndLiteralQuery() {
 	s.NoError(service.Shutdown(context.Background()))
 }
 
+func (s *persistenceSuite) TestHistorySearchRepairsKeyboardLayoutWithinEligibleRows() {
+	service := New()
+	_, accepted := service.Create(Message{
+		Persistence: Persistent, Severity: Warning, Title: "Привет", Message: "A greeting",
+	})
+	s.Require().True(accepted)
+	_, accepted = service.Create(Message{
+		Persistence: Persistent, Severity: Info, Title: "Unrelated",
+		Message: "This should not admit a correction",
+	})
+	s.Require().True(accepted)
+
+	matches := service.Query(Filter{Search: "ghbdtn", Severity: Warning})
+	s.Require().Len(matches, 1)
+	s.Equal("Привет", matches[0].Title)
+	s.Empty(service.Query(Filter{Search: "ghbdtn", Severity: Error}))
+	s.NoError(service.Shutdown(context.Background()))
+}
+
 func (s *persistenceSuite) TestFailureIsUnsavedAndShutdownIsBounded() {
 	repo := &memoryRepository{base: 300, entries: map[uint64]PersistentEntry{}, block: make(chan struct{})}
 	service := NewPersistent(repo, nil)

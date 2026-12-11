@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 
 	"runix/internal/confirmation"
 	"runix/internal/hotkeysettings"
+	"runix/internal/search"
 
 	"github.com/mappu/miqt/qt6/qml"
 )
@@ -41,6 +43,33 @@ func (a *shortcutAdapter) recoveryRows() []hotkeyRecoveryRow {
 	return rows
 }
 
+func (a *shortcutAdapter) matchRecoveryRows(rows []hotkeyRecoveryRow) []string {
+	if a.recoveryIndex == nil || !slices.EqualFunc(rows, a.recoveryIndexedRows,
+		func(left, right hotkeyRecoveryRow) bool {
+			return left.ID == right.ID && left.Title == right.Title &&
+				left.Reason == right.Reason && left.Label == right.Label
+		}) {
+		records := make([]search.Record, len(rows))
+		for i, row := range rows {
+			records[i] = search.Record{ID: row.ID, Title: row.Title, Fields: []search.Field{
+				{Kind: search.FieldName, Value: row.Title},
+				{Kind: search.FieldComment, Value: row.Reason},
+				{Kind: search.FieldKeyword, Value: row.Label},
+			}}
+		}
+		policy := search.DefaultPolicy()
+		policy.ResultLimit = max(1, len(records))
+		a.recoveryIndex = search.NewIndex(records, policy)
+		a.recoveryIndexedRows = slices.Clone(rows)
+	}
+	matches := a.recoveryIndex.Search(context.Background(), a.recoveryQuery)
+	ids := make([]string, len(matches))
+	for i, match := range matches {
+		ids[i] = match.ID
+	}
+	return ids
+}
+
 func (a *shortcutAdapter) installRecoveryGuard(engine *qml.QQmlApplicationEngine) {
 	a.recoveryInstanceCurrent = func(instance string) bool {
 		roots := engine.RootObjects()
@@ -63,6 +92,13 @@ func (a *shortcutAdapter) recoveryCommand(envelope shortcutUICommand) (bool, boo
 		return false, false
 	}
 	switch command.Action {
+	case "recovery-query":
+		if a.recoveryInstanceCurrent == nil || !a.recoveryInstanceCurrent(envelope.SourceInstance) {
+			return false, true
+		}
+		a.recoveryQuery = envelope.Query
+		a.publish()
+		return true, true
 	case "recovery-exit":
 		if envelope.SourceInstance == a.recoverySource {
 			if a.operationCancel != nil {

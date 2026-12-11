@@ -91,6 +91,12 @@ func (s *NavigationSuite) TestSearchFindsResetRankingOperationInEnglishAndRussia
 	s.Equal("reset-search-ranking", Search("сбросить ранжирование")[0].ID)
 }
 
+func (s *NavigationSuite) TestSearchRepairsWrongKeyboardLayout() {
+	results := Search("дщпшт")
+	s.Require().NotEmpty(results)
+	s.Equal(Route{Page: General, Anchor: "login"}, results[0].Route)
+}
+
 func (s *NavigationSuite) TestSearchRanksExactLabelBeforePrefixAndMetadata() {
 	results := Search("proxy")
 	s.Require().NotEmpty(results)

@@ -125,7 +125,7 @@ const shortcutGroupsDriver = `
                     fail("coherent groups/counts or General-first order lost"); return
                 }
                 managementInstance = String(currentScreen.id)
-                panel.query = "Work"
+                panel.query = "Цщкл"
                 stage++; break
             case 2:
                 if (panel.visibleRows.length !== 1 || panel.selectedId !== "GROUP_ID_FIXTURE") return
@@ -145,7 +145,7 @@ const shortcutGroupsDriver = `
                 stage++; break
             case 4:
                 if (currentScreen.type !== "shortcut-groups") return
-                if (String(currentScreen.id) !== managementInstance || panel.query !== "Work"
+                if (String(currentScreen.id) !== managementInstance || panel.query !== "Цщкл"
                         || panel.selectedId !== "GROUP_ID_FIXTURE") {
                     fail("group Back lost its actual management caller"); return
                 }
@@ -201,7 +201,7 @@ const shortcutGroupsDriver = `
             case 9:
                 if (currentScreen.type !== "shortcut-groups" || !panel.visibleRows.length
                         || panel.visibleRows[0].name !== "Work Renamed") return
-                if (String(currentScreen.id) !== managementInstance || panel.query !== "Work"
+                if (String(currentScreen.id) !== managementInstance || panel.query !== "Цщкл"
                         || panel.selectedId !== "GROUP_ID_FIXTURE" || panel.visibleRows[0].icon !== "globe"
                         || panel.visibleRows[0].member_count !== 1 || panel.activate(staleGroup)) {
                     fail("commit lost caller identity/count/icon or accepted an obsolete capture"); return

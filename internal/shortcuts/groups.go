@@ -84,6 +84,7 @@ type SnapshotUpdate struct {
 // A nil Members slice is not an approved empty group; use CaptureGroup.
 type GroupCapture struct {
 	Group   Group
+	General Group
 	Members []GroupMember
 }
 
@@ -98,6 +99,15 @@ func (s Snapshot) CaptureGroup(id string) (GroupCapture, error) {
 			continue
 		}
 		capture := GroupCapture{Group: group, Members: make([]GroupMember, 0)}
+		for _, general := range s.Groups {
+			if general.ID == GeneralGroupID {
+				capture.General = general
+				break
+			}
+		}
+		if capture.General.ID == "" {
+			return GroupCapture{}, ErrConflict
+		}
 		for _, item := range s.Shortcuts {
 			if item.GroupID == id {
 				capture.Members = append(capture.Members, GroupMember{ID: item.ID, Revision: item.Revision})
@@ -257,22 +267,25 @@ const (
 )
 
 func (s *Store) CreateGroup(ctx context.Context, group Group) (Group, error) {
-	result, _, err := s.mutateGroupSnapshot(ctx, createGroup, group, nil)
+	result, _, err := s.mutateGroupSnapshot(ctx, createGroup, group, nil, Group{}, nil)
 	return result, err
 }
 
 func (s *Store) UpdateGroup(ctx context.Context, group Group) (Group, error) {
-	result, _, err := s.mutateGroupSnapshot(ctx, updateGroup, group, nil)
+	result, _, err := s.mutateGroupSnapshot(ctx, updateGroup, group, nil, Group{}, nil)
 	return result, err
 }
 
-func (s *Store) DeleteGroupAndMove(ctx context.Context, capture GroupCapture) error {
-	_, _, err := s.mutateGroupSnapshot(ctx, deleteGroup, capture.Group, capture.Members)
+func (s *Store) DeleteGroupAndMove(
+	ctx context.Context, capture GroupCapture, hook func(context.Context, *sql.Tx) error,
+) error {
+	_, _, err := s.mutateGroupSnapshot(ctx, deleteGroup, capture.Group, capture.Members, capture.General, hook)
 	return err
 }
 
 func (s *Store) mutateGroupSnapshot(
 	ctx context.Context, operation groupMutation, group Group, members []GroupMember,
+	general Group, hook func(context.Context, *sql.Tx) error,
 ) (Group, Snapshot, error) {
 	var key string
 	var err error
@@ -315,7 +328,8 @@ func (s *Store) mutateGroupSnapshot(
 			if captureErr != nil {
 				return captureErr
 			}
-			if current.Group.Revision != group.Revision || !slices.Equal(current.Members, members) {
+			if current.Group.Revision != group.Revision || current.General.Revision != general.Revision ||
+				!slices.Equal(current.Members, members) {
 				return ErrConflict
 			}
 			for _, member := range current.Members {
@@ -331,6 +345,23 @@ func (s *Store) mutateGroupSnapshot(
 				`DELETE FROM shortcut_groups WHERE id=? AND revision=? AND system=0`,
 				group.ID, group.Revision)
 			err = changed(result, writeErr)
+			if err != nil {
+				return err
+			}
+			identity := GroupCommandID(group.ID)
+			for _, query := range []string{
+				"DELETE FROM favorite_preferences WHERE provider_id=? AND item_id=?",
+				"DELETE FROM alias_preferences WHERE provider_id=? AND item_id=?",
+			} {
+				if _, err = tx.ExecContext(ctx, query, "runix", identity); err != nil {
+					return err
+				}
+			}
+			if hook != nil {
+				if err = hook(ctx, tx); err != nil {
+					return err
+				}
+			}
 		default:
 			return ErrValidation
 		}

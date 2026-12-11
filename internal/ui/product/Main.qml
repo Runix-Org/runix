@@ -64,6 +64,7 @@ ApplicationWindow {
     readonly property bool dataEditorsBusy: !!favoriteInfo.pending || !!aliasInfo.pending
         || !!shortcutFormInfo.busy || !!shortcutDeletion.busy || !!aliasFormInfo.busy
         || !!shortcutGroupFormInfo.busy
+        || !!groupDeletion.busy
         || !!shortcutInfo.busy || !!shortcutInfo.recording
         || !!notesInfo.trashBusy || !!notesInfo.retentionBusy || !!notesInfo.imageBusy || inputComposing
         || activeAppearance.mutationBusy || !!(settingsWindow && (settingsWindow.dataEditorsBusy
@@ -155,12 +156,12 @@ ApplicationWindow {
         : currentScreen.type === "alias-editor" ? aliasFormLabel : onboarding ? "Shortcut setup" : "Search"
     readonly property string screenIcon: translateOpen ? translateScreenIcon : historyOpen ? historyScreenIcon
         : applicationPreviewOpen ? applicationPreviewInfo.preview ? applicationPreviewInfo.preview.icon : ""
-        : notesOpen ? notesScreenIcon : currentScreen.type === "hotkey-recovery" ? "keyboard"
+        : notesOpen ? notesScreenIcon : currentScreen.type === "hotkey-recovery" ? "runix-icon:keyboard"
         : currentScreen.type === "applications-search" ? applicationsScreenIcon
         : currentScreen.type === "commands-search" ? commandsScreenIcon
         : currentScreen.type === "shortcuts-search" ? shortcutGroupID ? shortcutGroupInfo.icon : shortcutFormIcon
-		: currentScreen.type === "shortcut-group-form" ? shortcutGroupFormInfo.icon
-		: currentScreen.type === "shortcut-groups" ? "folder"
+        : currentScreen.type === "shortcut-group-form" ? "runix-icon:" + shortcutGroupFormInfo.icon
+        : currentScreen.type === "shortcut-groups" ? "runix-icon:folder"
         : shortcutFormOpen ? shortcutFormIcon : searchScreenIcon
     readonly property bool historyOpen: currentScreen.type === "notifications-history"
     property int historyRequestEpoch: -1
@@ -401,6 +402,30 @@ ApplicationWindow {
         launchRepeater.itemAt(0).send({action: "runix-command", id: "shortcuts-group:" + id})
         return true
     }
+    function retireUnavailableGroups(ids) {
+        const removed = screenStack.filter(entry => entry.type === "shortcuts-search"
+            && entry.domainInstance && !ids.includes(String(entry.domainInstance)))
+        if (!removed.length) return false
+        closeActions()
+        pendingScreenRestore = null
+        const previous = currentScreen.id
+        for (const entry of removed) retireSearchSession(entry)
+        const survivors = screenStack.filter(entry => !removed.some(value => value.id === entry.id))
+        if (!survivors.length && window.visible) {
+            // Hide the unavailable root before constructing the next ordinary session.
+            retiringRoot = previous
+            requestVisibility("hide")
+            return true
+        }
+        screenStack = survivors
+        actionEpoch++
+        if (!survivors.length) resetEmptySession()
+        else if (currentScreen.id !== previous) {
+            activateSearchSession(survivors[survivors.length - 1])
+            scheduleScreenRestore(survivors[survivors.length - 1].state)
+        }
+        return true
+    }
     function pushScreen(type, domainInstance) {
         if (!["notifications-history", "shortcut-form", "alias-editor", "translate", "translate-comparison",
                 "shortcut-groups", "shortcut-group-form", "applications-search", "commands-search",
@@ -504,6 +529,11 @@ ApplicationWindow {
     function recoveryCommandCurrent(instance) {
         return window.visible && currentScreen.type === "hotkey-recovery"
             && String(currentScreen.id) === String(instance)
+    }
+    function queryRecovery(text) {
+        const bridge = shortcutPanel.itemAt(0)
+        if (!bridge || !recoveryCommandCurrent(String(currentScreen.id))) return
+        bridge.request("recovery-query", undefined, {source_instance: String(currentScreen.id), query: text})
     }
     function recoveryRequest(action, row, sourceInstance) {
         const instance = sourceInstance === undefined ? String(currentScreen.id) : String(sourceInstance)
@@ -812,6 +842,8 @@ ApplicationWindow {
 	readonly property var shortcutGroupFormInfo: shortcutGroupForm.item
 		? shortcutGroupForm.item.info : ({active: false, instance: 0, revision: 0, dirty: false, busy: false})
 	readonly property bool shortcutGroupsOpen: currentScreen.type === "shortcut-groups"
+    readonly property var groupDeletion: groupManagementPanel.item
+        ? groupManagementPanel.item.info.deletion || ({active: false, busy: false}) : ({active: false, busy: false})
 	readonly property bool shortcutGroupFormOpen: currentScreen.type === "shortcut-group-form"
 	readonly property string groupFormLabel: shortcutGroupFormInfo.editing ? "Edit Shortcut Group" : "Create Shortcut Group"
 	onShortcutGroupFormInfoChanged: {
@@ -959,7 +991,7 @@ ApplicationWindow {
         if (notesOpen) return ["copy-markdown", "copy-plain", "mode", "recently-deleted"].indexOf(id) < 0
         if (aliasFormOpen || shortcutFormOpen || shortcutGroupFormOpen)
             return id !== "cancel-alias" && id !== "cancel-group-form"
-        if (shortcutGroupsOpen) return id === "create-group" || id === "edit-group"
+        if (shortcutGroupsOpen) return ["create-group", "edit-group", "delete-group"].includes(id)
         return ["create-shortcut", "create-group", "edit-group", "pin", "unpin", "assign-alias", "edit-alias", "remove-alias", "edit-shortcut", "delete-shortcut",
             "assign-hotkey", "change-hotkey", "remove-hotkey", "recovery-check", "recovery-retry-all",
             "recovery-skip-session", "recovery-disable", "recovery-remove", "review-hotkey-recovery"].indexOf(id) >= 0
@@ -1100,6 +1132,12 @@ ApplicationWindow {
 				const edit = action("edit-group", "Edit Group", dataEditorsReady && panel.info.status === "ready", false)
                 edit.groupTarget = target
                 values.push(edit)
+                if (target.id !== "general") {
+                    const remove = action("delete-group", "Delete Group…", !dataEditingPaused && !dataEditorsBusy
+                        && panel.info.status === "ready" && !launchInfo.busy, groupDeletion.busy, true)
+                    remove.groupTarget = target
+                    values.push(remove)
+                }
             }
             return values
         }
@@ -1236,7 +1274,7 @@ ApplicationWindow {
             if (current.id === "create-group")
                 return groupManagementPanel.item && groupManagementPanel.item.info.status === "ready"
                     && dataEditorsReady && openGroupForm("")
-            if (!["open-group", "edit-group"].includes(current.id) || !groupManagementPanel.item
+            if (!["open-group", "edit-group", "delete-group"].includes(current.id) || !groupManagementPanel.item
                     || groupManagementPanel.item.info.status !== "ready") return false
             const target = captured.groupTarget
             const panel = groupManagementPanel.item
@@ -1244,6 +1282,11 @@ ApplicationWindow {
 				? panel.visibleRows.find(value => value.id === target.id && value.revision === target.revision) : null
 			if (!row) return false
             if (current.id === "open-group") return activateManagedGroup(target.id, target.generation)
+            if (current.id === "delete-group") {
+                if (dataEditingPaused || dataEditorsBusy || target.id === "general") return false
+                prepareConfirmation(window)
+                return panel.deleteGroup(target.id, target.revision, String(currentScreen.id))
+            }
 			return dataEditorsReady && openGroupForm(target.id, target.revision)
         }
         if (actionSurface === "shortcut-group-form" && shortcutGroupForm.item) {
@@ -1623,6 +1666,9 @@ ApplicationWindow {
         anchors.fill: parent
         anchors.margins: window.applicationPreviewOpen ? 0 : runixControlStyle.contentInset
         anchors.topMargin: window.actionSurface === "search" || window.applicationPreviewOpen
+            || window.shortcutGroupsOpen || window.historyOpen
+            || window.currentScreen.type === "hotkey-recovery"
+            || window.currentScreen.type === "notes-list" || window.currentScreen.type === "notes-trash"
             ? 0 : runixControlStyle.contentInset
         anchors.bottomMargin: 0
         spacing: 8
@@ -1664,6 +1710,8 @@ ApplicationWindow {
             id: historyPanel
             objectName: "notifications-history-panel"
             Layout.fillWidth: true
+            Layout.leftMargin: -runixControlStyle.contentInset
+            Layout.rightMargin: -runixControlStyle.contentInset
             Layout.fillHeight: true
             visible: window.historyOpen
             sourceComponent: runixHistoryComponent
@@ -1681,6 +1729,8 @@ ApplicationWindow {
             id: recoveryPanel
             objectName: "hotkey-recovery-panel"
             Layout.fillWidth: true
+            Layout.leftMargin: -runixControlStyle.contentInset
+            Layout.rightMargin: -runixControlStyle.contentInset
             Layout.fillHeight: true
             visible: window.currentScreen.type === "hotkey-recovery"
             sourceComponent: runixHotkeyRecoveryComponent
@@ -1712,6 +1762,8 @@ ApplicationWindow {
             id: groupManagementPanel
             objectName: "shortcut-groups-panel"
             Layout.fillWidth: true
+            Layout.leftMargin: -runixControlStyle.contentInset
+            Layout.rightMargin: -runixControlStyle.contentInset
             Layout.fillHeight: true
             visible: window.shortcutGroupsOpen
             sourceComponent: runixShortcutGroupsComponent
@@ -1723,6 +1775,7 @@ ApplicationWindow {
                 item.groupOpened.connect((id, generation) => window.activateManagedGroup(id, generation))
                 item.createRequested.connect(() => window.openGroupForm(""))
 				item.editRequested.connect((id, revision) => window.openGroupForm(id, revision))
+                item.groupsChanged.connect(ids => window.retireUnavailableGroups(ids))
             }
         }
         Loader {

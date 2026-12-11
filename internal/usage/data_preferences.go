@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"runix/internal/datadb"
 	"runix/internal/launchable"
@@ -53,6 +54,9 @@ func (p *PreferenceStore) SetFavorite(
 	}
 	var result []launchable.Identity
 	err := p.data.Write(ctx, func(tx *sql.Tx) error {
+		if err := requireGroupCommandTarget(ctx, tx, id); err != nil {
+			return err
+		}
 		var err error
 		if pinned {
 			_, err = tx.ExecContext(ctx, `INSERT INTO favorite_preferences(provider_id,item_id,position)
@@ -90,6 +94,9 @@ func (p *PreferenceStore) SetAlias(
 	}
 	var result map[launchable.Identity]Alias
 	err = p.data.Write(ctx, func(tx *sql.Tx) error {
+		if targetErr := requireGroupCommandTarget(ctx, tx, id); targetErr != nil {
+			return targetErr
+		}
 		var owner launchable.Identity
 		var existing Alias
 		e := tx.QueryRowContext(ctx,
@@ -168,4 +175,21 @@ func (p *PreferenceStore) SaveDefaultBrowser(ctx context.Context, id string) err
 		}
 		return nil
 	})
+}
+
+func requireGroupCommandTarget(ctx context.Context, tx *sql.Tx, id launchable.Identity) error {
+	const prefix = "shortcuts-group:"
+	if id.ProviderID != "runix" || !strings.HasPrefix(id.ItemID, prefix) {
+		return nil
+	}
+	groupID := strings.TrimPrefix(id.ItemID, prefix)
+	if groupID == "" {
+		return errors.New("shortcut group preference target is missing")
+	}
+	var exists int
+	err := tx.QueryRowContext(ctx, "SELECT 1 FROM shortcut_groups WHERE id=?", groupID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("shortcut group preference target is missing")
+	}
+	return err
 }

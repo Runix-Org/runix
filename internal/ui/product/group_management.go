@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"runix/internal/confirmation"
+	"runix/internal/search"
 	"runix/internal/shortcutgroupform"
 	"runix/internal/shortcuts"
 
@@ -68,10 +69,13 @@ func (a *groupFormAdapter) snapshot() groupFormSnapshot {
 }
 
 type groupCollectionSnapshot struct {
-	Status     string     `json:"status"`
-	Error      string     `json:"error"`
-	Generation uint64     `json:"generation"`
-	Rows       []groupRow `json:"rows"`
+	Status     string                `json:"status"`
+	Error      string                `json:"error"`
+	Generation uint64                `json:"generation"`
+	Rows       []groupRow            `json:"rows"`
+	Query      string                `json:"query"`
+	Matches    []string              `json:"matches"`
+	Deletion   groupDeletionSnapshot `json:"deletion"`
 }
 
 type groupManagementAdapter struct {
@@ -83,10 +87,16 @@ type groupManagementAdapter struct {
 	cancel            context.CancelFunc
 	workers           sync.WaitGroup
 	publishGeneration atomic.Uint64
+	deletion          *groupDeletionAdapter
+	index             *search.Index
 }
 
 type groupCollectionCommand struct {
-	Action string `json:"action"`
+	Action         string `json:"action"`
+	Query          string `json:"query"`
+	GroupID        string `json:"group_id"`
+	GroupRevision  int64  `json:"group_revision"`
+	SourceInstance string `json:"source_instance"`
 }
 
 func installGroupManagement(engine *qml.QQmlApplicationEngine, provider *shortcuts.Provider) *groupManagementAdapter {
@@ -129,6 +139,13 @@ func installGroupManagement(engine *qml.QQmlApplicationEngine, provider *shortcu
 		}
 		if command.Action == "refresh" {
 			a.refreshCurrent()
+		}
+		if command.Action == "query" {
+			a.snapshot.Query = command.Query
+			a.publish()
+		}
+		if command.Action == "delete" && a.deletion != nil {
+			a.deletion.request(command.GroupID, command.GroupRevision, command.SourceInstance)
 		}
 		return true
 	})
@@ -241,7 +258,19 @@ func (a *groupManagementAdapter) refresh(snapshot shortcuts.Snapshot) {
 		if a.stopped || a.publishGeneration.Load() != generation {
 			return
 		}
-		a.snapshot = groupCollectionSnapshot{Status: "ready", Generation: a.snapshot.Generation + 1, Rows: ordered}
+		query := a.snapshot.Query
+		records := make([]search.Record, len(ordered))
+		for i, row := range ordered {
+			records[i] = search.Record{ID: row.ID, Title: row.Name, Fields: []search.Field{
+				{Kind: search.FieldName, Value: row.Name},
+			}}
+		}
+		policy := search.DefaultPolicy()
+		policy.ResultLimit = max(1, len(records))
+		a.index = search.NewIndex(records, policy)
+		a.snapshot = groupCollectionSnapshot{
+			Status: "ready", Generation: a.snapshot.Generation + 1, Rows: ordered, Query: query,
+		}
 		a.publish()
 	})
 }
@@ -249,6 +278,15 @@ func (a *groupManagementAdapter) refresh(snapshot shortcuts.Snapshot) {
 func (a *groupManagementAdapter) publish() {
 	if a.stopped {
 		return
+	}
+	a.snapshot.Matches = []string{}
+	if a.index != nil {
+		for _, record := range a.index.Search(a.ctx, a.snapshot.Query) {
+			a.snapshot.Matches = append(a.snapshot.Matches, record.ID)
+		}
+	}
+	if a.deletion != nil {
+		a.snapshot.Deletion = a.deletion.snapshot
 	}
 	parent := qt.NewQModelIndex()
 	defer parent.Delete()
@@ -263,6 +301,9 @@ func (a *groupManagementAdapter) stop() {
 		return
 	}
 	a.stopped = true
+	if a.deletion != nil && a.deletion.cancel != nil {
+		a.deletion.cancel()
+	}
 	a.cancel()
 	a.workers.Wait()
 }

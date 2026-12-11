@@ -447,7 +447,8 @@ func (c *Controller) Complete(completion Completion) UISnapshot {
 		return c.completePreview(request, completion)
 	}
 	defer request.cancel()
-	stale := request.generation != c.generation || request.revision != c.state(request.a).revision ||
+	stale := c.isRetired(request.a) || request.generation != c.generation ||
+		request.revision != c.state(request.a).revision ||
 		request.system && request.collection != c.revision ||
 		request.action == "apply" && !sameTarget(request.a, c.selectedTarget)
 	if request.reconfigure {
@@ -872,7 +873,13 @@ func (c *Controller) activation(event Event) {
 		return
 	}
 	for _, a := range c.assignments {
-		if a.ID != event.BindingID || !a.Enabled {
+		if a.ID != event.BindingID {
+			continue
+		}
+		if c.isRetired(a) {
+			return
+		}
+		if !a.Enabled {
 			continue
 		}
 		runtime := c.state(a)

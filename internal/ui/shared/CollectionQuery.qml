@@ -5,10 +5,9 @@ FocusScope {
     id: root
     property string text: ""
     property string placeholderText: ""
-    property bool search: false
-    property bool launcherSearch: false
+    property bool launcherSearch: true
     property bool inputAllowed: true
-    property bool pageNavigation: false
+    property bool pageNavigation: true
     readonly property alias editor: field.item
     signal queryEdited(string text)
     signal moveRequested(int delta)
@@ -24,7 +23,7 @@ FocusScope {
         onLoaded: {
             item.text = root.text
             item.placeholderText = Qt.binding(() => root.placeholderText)
-            item.search = Qt.binding(() => root.search)
+            item.search = Qt.binding(() => !root.launcherSearch)
             item.launcherSearch = Qt.binding(() => root.launcherSearch)
             item.enabled = Qt.binding(() => root.inputAllowed)
             item.textEdited.connect(() => root.queryEdited(item.text))

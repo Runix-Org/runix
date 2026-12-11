@@ -124,10 +124,12 @@ ApplicationWindow {
                 if (window.screen.info.loading || window.screen.info.total_count !== 2) return
                 if (scrollTicks === 0) {
                     const clicked = window.screen.entries[1]
+                    window.screen.listControl.revealSelection(1)
                     const row = window.screen.listControl.view.itemAtIndex(1)
                     if (!row) { window.finish("unselected history row was not materialized"); return }
                     const pointer = Qt.createQmlObject('import QtTest; TestEvent {}', window.contentItem)
-                    pointer.mouseClick(row, 12, row.height / 2, Qt.LeftButton, Qt.NoModifier, 0)
+                    pointer.mouseClick(row, 12, row.sectionHeight + window.screen.listControl.rowHeight / 2,
+                        Qt.LeftButton, Qt.NoModifier, 0)
                     pointer.destroy()
                     if (window.detailClicks !== 1 || window.detailID !== clicked.id
                             || window.screen.selectedID !== clicked.id) {
@@ -138,7 +140,7 @@ ApplicationWindow {
                     if (window.screen.dispatchCaptured(captured)) {
                         window.finish("stale selection retargeted delete"); return
                     }
-                    Qt.callLater(function() { window.screen.moveSelection(0) })
+                    Qt.callLater(function() { window.screen.listControl.revealSelection() })
                 }
                 if (++scrollTicks < 35) return
                 const view = window.screen.inspect()

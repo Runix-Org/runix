@@ -33,6 +33,7 @@ type navigationAdapter struct {
 	shortcuts *shortcutFormAdapter
 	groupForm *groupFormAdapter
 	groups    *shortcuts.Provider
+	deletion  *groupDeletionAdapter
 	aliases   *aliasAdapter
 	decisions *confirmation.Service
 	ctx       context.Context
@@ -254,6 +255,9 @@ func (n *navigationAdapter) groupDestinationCurrent(destination string) bool {
 	id, group := shortcuts.GroupIDFromCommand(destination)
 	if !group {
 		return true
+	}
+	if n.deletion != nil && n.deletion.retiring(destination) {
+		return false
 	}
 	if n.groups == nil {
 		return false

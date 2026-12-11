@@ -52,3 +52,25 @@ func (s *PreferencesSuite) TestExternalPurgeRefreshReleasesOnlyDeletedMetadata()
 	_, reserved := session.Aliases().LookupKey("released")
 	s.False(reserved)
 }
+
+func (s *PreferencesSuite) TestGroupCommandWritesRequireExistingTargetOnlyForOwnedProvider() {
+	ctx := context.Background()
+	store := openTestPreferences(s.T(), Environment{StateHome: s.T().TempDir()})
+	missingGroup := launchable.Identity{ProviderID: "runix", ItemID: "shortcuts-group:missing"}
+	_, err := store.SetFavorite(ctx, missingGroup, true)
+	s.Error(err)
+	_, err = store.SetAlias(ctx, missingGroup, "group alias")
+	s.Error(err)
+
+	unavailable := launchable.Identity{ProviderID: "note", ItemID: "missing"}
+	_, err = store.SetFavorite(ctx, unavailable, true)
+	s.NoError(err, "unrelated missing provider identities remain retained")
+	_, err = store.SetAlias(ctx, unavailable, "retained alias")
+	s.NoError(err)
+	order, err := store.LoadFavorites(ctx)
+	s.Require().NoError(err)
+	s.Equal([]launchable.Identity{unavailable}, order)
+	aliases, err := store.LoadAliases(ctx)
+	s.Require().NoError(err)
+	s.Contains(aliases, unavailable)
+}

@@ -13,6 +13,7 @@ Item {
     property string query: ""
     onQueryChanged: {
         if (queryField.item && queryField.item.text !== query) queryField.item.text = query
+        if (bridge.itemAt(0)) bridge.itemAt(0).send("query", {query: root.query})
         if (list.item) list.item.captureViewport()
         filterRows()
         if (root.active && list.item) Qt.callLater(() => list.item.restoreViewport(root.visibleRows.map(row => row.id)))
@@ -24,6 +25,7 @@ Item {
     signal groupOpened(string id, double generation)
     signal createRequested()
     signal editRequested(string id, double revision)
+	signal groupsChanged(var ids)
 
     Repeater {
         id: bridge
@@ -31,14 +33,22 @@ Item {
         delegate: Item {
             readonly property var snapshot: JSON.parse(model.snapshot)
             onSnapshotChanged: root.updateSnapshot(snapshot)
-            function send(action) { model.command = JSON.stringify({action: action}) }
+            function send(action, values) {
+                model.command = JSON.stringify(Object.assign({action: action}, values || {}))
+            }
         }
     }
     function refresh() { if (bridge.itemAt(0)) bridge.itemAt(0).send("refresh") }
+    function deleteGroup(id, revision, source) {
+        if (!root.active || !root.inputAllowed || info.status !== "ready"
+                || id === "general" || !bridge.itemAt(0)) return false
+        bridge.itemAt(0).send("delete", {group_id: id, group_revision: revision, source_instance: source})
+        return true
+    }
     function filterRows() {
-        const query = root.query.trim().normalize("NFC").toLocaleLowerCase()
-        const rows = root.info.rows || []
-        root.visibleRows = query.length ? rows.filter(row => row.name.normalize("NFC").toLocaleLowerCase().includes(query)) : rows
+        const rows = new Map((root.info.rows || []).map(row => [row.id, row]))
+        root.visibleRows = root.info.query === root.query
+            ? (root.info.matches || []).map(id => rows.get(id)).filter(row => !!row) : []
         if (!root.visibleRows.some(row => row.id === root.selectedId)) {
             root.selectedPosition = Math.max(0, Math.min(root.selectedPosition, root.visibleRows.length - 1))
             root.selectedId = root.visibleRows.length ? root.visibleRows[root.selectedPosition].id : ""
@@ -70,6 +80,7 @@ Item {
         const oldIndex = Math.max(0, root.visibleRows.findIndex(row => row.id === root.selectedId))
         if (list.item) list.item.captureViewport()
         info = value
+        if (info.status === "ready") groupsChanged((info.rows || []).map(row => row.id))
         selectedPosition = oldIndex
         filterRows()
 		if (root.active && list.item) Qt.callLater(() => list.item.restoreViewport(root.visibleRows.map(row => row.id)))
@@ -119,11 +130,13 @@ Item {
 		    sourceComponent: runixCollectionQueryComponent
 		    onLoaded: {
 		        item.editor.objectName = "groups-query"
+                item.editor.Accessible.name = "Search shortcut groups"
 		        item.placeholderText = "Search shortcut groups"
 		        item.text = root.query
                 item.inputAllowed = Qt.binding(() => root.active && root.inputAllowed)
 		        item.queryEdited.connect(text => root.query = text)
 		        item.moveRequested.connect(delta => list.item && list.item.move(delta))
+                item.pageRequested.connect(delta => list.item && list.item.move(delta * 6))
 		        item.primaryRequested.connect(() => root.openSelected())
 		    }
 		}

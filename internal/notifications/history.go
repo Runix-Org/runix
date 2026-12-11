@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strconv"
 	"strings"
+
+	"runix/internal/search"
 )
 
 type Filter struct {
@@ -14,25 +17,51 @@ type Filter struct {
 	Search   string
 }
 
-// Query returns matching retained entries newest first. Search is literal and case-insensitive.
+// Query returns matching retained entries newest first.
 func (s *Service) Query(filter Filter) []Entry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	needle := strings.ToLower(filter.Search)
-	out := make([]Entry, 0, len(s.history))
+	eligible := make([]Entry, 0, len(s.history))
 	for _, id := range s.history {
 		r := s.records[id]
 		if r == nil || !r.retained || (filter.Severity != "" && r.entry.Severity != filter.Severity) ||
 			(filter.Unread && r.entry.Read) || (filter.Source != "" && r.entry.Source != filter.Source) {
 			continue
 		}
-		if needle != "" && !strings.Contains(strings.ToLower(r.entry.Title), needle) &&
-			!strings.Contains(strings.ToLower(r.entry.Message), needle) &&
-			!strings.Contains(strings.ToLower(r.entry.Source), needle) &&
-			!strings.Contains(strings.ToLower(r.entry.Code), needle) {
-			continue
+		eligible = append(eligible, cloneEntry(r.entry))
+	}
+	matched := make(map[string]struct{}, len(eligible))
+	if needle != "" && len(eligible) != 0 {
+		records := make([]search.Record, 0, len(eligible))
+		for _, entry := range eligible {
+			records = append(records, search.Record{
+				ID: strconv.FormatUint(entry.ID, 10), Title: entry.Title,
+				Fields: []search.Field{
+					{Kind: search.FieldName, Value: entry.Title},
+					{Kind: search.FieldComment, Value: entry.Message},
+					{Kind: search.FieldSubtitle, Value: entry.Source},
+					{Kind: search.FieldKeyword, Value: entry.Code},
+				},
+			})
 		}
-		out = append(out, cloneEntry(r.entry))
+		policy := search.DefaultPolicy()
+		policy.ResultLimit = len(records)
+		for _, record := range search.NewIndex(records, policy).Search(context.Background(), filter.Search) {
+			matched[record.ID] = struct{}{}
+		}
+	}
+	out := make([]Entry, 0, len(eligible))
+	for _, entry := range eligible {
+		_, indexedMatch := matched[strconv.FormatUint(entry.ID, 10)]
+		// Preserve literal substring queries (including punctuation-only codes) alongside token search.
+		literalMatch := needle != "" && (strings.Contains(strings.ToLower(entry.Title), needle) ||
+			strings.Contains(strings.ToLower(entry.Message), needle) ||
+			strings.Contains(strings.ToLower(entry.Source), needle) ||
+			strings.Contains(strings.ToLower(entry.Code), needle))
+		if needle == "" || indexedMatch || literalMatch {
+			out = append(out, entry)
+		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out

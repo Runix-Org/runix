@@ -261,6 +261,21 @@ func (s *Session) SetFavorite(id launchable.Identity, pinned bool) (uint64, erro
 	return preferences.Set(id, pinned)
 }
 
+// RetirePreferences commits command-owned deletion after prior preference writes have finished.
+// committed reports the DATA commit even when post-commit cleanup returns an error.
+func (s *Session) RetirePreferences(
+	ctx context.Context, id launchable.Identity, commit func() (bool, error),
+) (bool, error) {
+	s.mu.Lock()
+	if s.closed || s.preferences == nil {
+		s.mu.Unlock()
+		return false, ErrClosed
+	}
+	preferences := s.preferences
+	s.mu.Unlock()
+	return preferences.Retire(ctx, id, commit)
+}
+
 func (s *Session) publishLocked() {
 	warning := s.warning
 	for _, detail := range []string{s.preferenceWarning, s.learningWarning, s.learningAdmissionWarning} {

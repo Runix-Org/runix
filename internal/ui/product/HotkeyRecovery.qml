@@ -10,18 +10,20 @@ Item {
     property string instanceID: ""
     onInstanceIDChanged: {
         queryText = ""
+        if (owner) owner.queryRecovery(queryText)
         selectedKey = filteredRows.length ? String(filteredRows[0].id) : ""
         if (list.item) list.item.beginning()
     }
     property string selectedKey: ""
     property string queryText: ""
+    onQueryTextChanged: if (owner) owner.queryRecovery(queryText)
     readonly property var rows: (info.recovery_rows || []).filter(row => !!row && !!row.id)
-    readonly property var filteredRows: rows.filter(row => {
-        const query = queryText.trim().toLocaleLowerCase()
-        return !query || String(row.title || "").toLocaleLowerCase().includes(query)
-            || String(row.reason || "").toLocaleLowerCase().includes(query)
-            || String(row.label || "").toLocaleLowerCase().includes(query)
-    })
+    readonly property var filteredRows: {
+        if (!queryText.trim().length) return rows
+        if (info.recovery_query !== queryText) return []
+        const byID = new Map(rows.map(row => [String(row.id), row]))
+        return (info.recovery_matches || []).map(id => byID.get(id)).filter(row => !!row)
+    }
     readonly property var rowKeys: rows.map(row => String(row.id))
     readonly property var filteredKeys: filteredRows.map(row => String(row.id))
     readonly property int selectedIndex: filteredKeys.indexOf(selectedKey)
@@ -109,6 +111,7 @@ Item {
                 item.editor.Accessible.name = "Search shortcuts with registration problems"
                 item.placeholderText = "Search shortcuts with registration problems"
                 item.inputAllowed = Qt.binding(() => screen.inputAllowed)
+                item.pageRequested.connect(delta => screen.move(delta * 6))
                 item.text = Qt.binding(() => screen.queryText)
                 item.queryEdited.connect(text => { screen.queryText = text })
                 item.moveRequested.connect(screen.move)

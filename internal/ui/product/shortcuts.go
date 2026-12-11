@@ -10,7 +10,9 @@ import "C"
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"runtime"
 	"runtime/cgo"
@@ -22,6 +24,7 @@ import (
 	"runix/internal/launchable"
 	"runix/internal/notifications"
 	"runix/internal/preferences"
+	"runix/internal/search"
 	"runix/internal/waylandhotkey"
 
 	qt "github.com/mappu/miqt/qt6"
@@ -29,18 +32,31 @@ import (
 	"github.com/mappu/miqt/qt6/qml"
 )
 
+type shortcutRetirement struct {
+	identity launchable.Identity
+	commit   func(func(context.Context, *sql.Tx) error) error
+	result   chan shortcutRetirementResult
+}
+
+type shortcutRetirementResult struct {
+	committed bool
+	err       error
+}
+
 type shortcutCommand struct {
 	command          hotkeysettings.UICommand
 	ctx              context.Context
 	sourceGeneration uint64
 	title            string
 	recovery         bool
+	retirement       *shortcutRetirement
 }
 
 type shortcutUICommand struct {
 	hotkeysettings.UICommand
 	SourceInstance   string `json:"source_instance"`
 	SourceGeneration uint64 `json:"source_generation"`
+	Query            string `json:"query"`
 }
 type shortcutAdapter struct {
 	draft                    recorderDraft
@@ -97,6 +113,9 @@ type shortcutAdapter struct {
 	recoverySourceGeneration uint64
 	recoveryInstanceCurrent  func(string) bool
 	recoveryFeedback         hotkeyRecoveryNotifications
+	recoveryQuery            string
+	recoveryIndex            *search.Index
+	recoveryIndexedRows      []hotkeyRecoveryRow
 }
 
 func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQmlApplicationEngine,
@@ -313,6 +332,7 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 		var pendingPreviewToken uint64
 		var pendingSourceGeneration uint64
 		var pendingTarget hotkeysettings.Assignment
+		var pendingRetirement *shortcutRetirement
 		executable, startupErr := os.Executable()
 		var startup *autostart.Manager
 		if startupErr == nil {
@@ -427,6 +447,13 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 					controller.Run(ctx, hotkeysettings.UICommand{Action: "cancel", Target: pendingTarget})
 				}
 				snapshot = controller.Complete(completion)
+				if pendingRetirement != nil && !snapshot.Pending {
+					pendingRetirement.result <- shortcutRetirementResult{
+						committed: true,
+						err:       retirementCleanupError(snapshot),
+					}
+					pendingRetirement = nil
+				}
 				completionDone := !snapshot.Pending ||
 					pendingAction == "preview" && snapshot.CandidateStatus != "pending"
 				if pendingAction != "" && completionDone {
@@ -444,7 +471,25 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 				}
 			case request := <-a.commands:
 				command = request.command
+				if request.retirement != nil {
+					committed, retireErr := controller.Retire(request.ctx, request.retirement.identity,
+						request.retirement.commit)
+					snapshot = controller.Snapshot()
+					if committed && snapshot.Pending {
+						pendingRetirement = request.retirement
+					} else {
+						var cleanupErr error
+						if committed {
+							cleanupErr = retirementCleanupError(snapshot)
+						}
+						request.retirement.result <- shortcutRetirementResult{
+							committed: committed, err: errors.Join(retireErr, cleanupErr),
+						}
+					}
+					command.Action = ""
+				}
 				switch command.Action {
+				case "":
 				case "autostart-on", "autostart-off":
 					if startup != nil {
 						startupState, _ = startup.Set(command.Action == "autostart-on")
@@ -723,6 +768,39 @@ func (a *shortcutAdapter) submit(command hotkeysettings.UICommand) bool {
 	return true
 }
 
+func (a *shortcutAdapter) retireCommand(ctx context.Context, identity launchable.Identity,
+	commit func(func(context.Context, *sql.Tx) error) error,
+) (bool, error) {
+	if ctx == nil || !identity.Valid() || commit == nil {
+		return false, errors.New("retire shortcut command needs a context, identity, and DATA commit")
+	}
+	request := &shortcutRetirement{
+		identity: identity,
+		commit:   commit,
+		result:   make(chan shortcutRetirementResult, 1),
+	}
+	select {
+	case a.commands <- shortcutCommand{ctx: ctx, retirement: request}:
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-a.done:
+		return false, errors.New("shortcut controller is closed")
+	}
+	select {
+	case result := <-request.result:
+		return result.committed, result.err
+	case <-a.done:
+		return false, errors.New("shortcut controller stopped before command retirement completed")
+	}
+}
+
+func retirementCleanupError(snapshot hotkeysettings.UISnapshot) error {
+	if snapshot.Error == "" {
+		return nil
+	}
+	return errors.New(snapshot.Error)
+}
+
 func (a *shortcutAdapter) publish() {
 	message := a.value.Error
 	if a.autostart.Error != "" {
@@ -737,10 +815,14 @@ func (a *shortcutAdapter) publish() {
 		})
 	}
 	a.lastError = message
+	recoveryRows := a.recoveryRows()
+	recoveryMatches := a.matchRecoveryRows(recoveryRows)
 	value := struct {
 		hotkeysettings.UISnapshot
 		Choices             []hotkeyChoice      `json:"choices"`
 		RecoveryRows        []hotkeyRecoveryRow `json:"recovery_rows"`
+		RecoveryQuery       string              `json:"recovery_query"`
+		RecoveryMatches     []string            `json:"recovery_matches"`
 		Autostart           autostart.Snapshot  `json:"autostart"`
 		Busy                bool                `json:"busy"`
 		Recording           bool                `json:"recording"`
@@ -755,8 +837,8 @@ func (a *shortcutAdapter) publish() {
 		DialogParentMissing bool                `json:"dialog_parent_missing"`
 	}{
 		UISnapshot: a.value, Autostart: a.autostart, Busy: a.busy || a.draining, Choices: a.choices(),
-		RecoveryRows: a.recoveryRows(),
-		Recording:    a.recording, CaptureActive: a.captureActive, RecorderError: a.recorderError,
+		RecoveryRows: recoveryRows, RecoveryQuery: a.recoveryQuery, RecoveryMatches: recoveryMatches,
+		Recording: a.recording, CaptureActive: a.captureActive, RecorderError: a.recorderError,
 		ExternalDialog: a.externalDialog, DialogParentMissing: a.dialogParentMissing,
 		RecorderTitle: a.recorderTitle, RecorderItemTitle: a.recorderItemTitle,
 		RecorderSource: a.recorderSource,

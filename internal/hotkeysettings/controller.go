@@ -293,6 +293,7 @@ type Controller struct {
 	held            map[string]ActivationContext
 	preview         *provisionalBinding
 	previewToken    uint64
+	retired         map[assignmentTarget]bool
 	closed          bool
 	done            chan struct{}
 	tail            chan struct{}
@@ -308,10 +309,14 @@ func NewController(backend Backend, values preferences.Values) *Controller {
 		states:          make(map[assignmentTarget]*targetRuntime), selectedTarget: Assignment{Action: "toggle"},
 		revision: 1, generation: 1, targetRevision: 1,
 		completions: make(chan Completion), pending: make(map[uint64]pendingRequest),
-		done: make(chan struct{}), held: make(map[string]ActivationContext), tail: tail,
+		done: make(chan struct{}), held: make(map[string]ActivationContext),
+		retired: make(map[assignmentTarget]bool), tail: tail,
 	}
 	return c
 }
+
+// Snapshot returns the current immutable view from the controller's serial owner.
+func (c *Controller) Snapshot() UISnapshot { return c.view() }
 
 // SetBackendDiagnostics records the selected runtime owner without changing saved intent.
 func (c *Controller) SetBackendDiagnostics(name, status string, xxAvailable bool, portalVersion uint32) {
@@ -406,6 +411,10 @@ func (c *Controller) Run(ctx context.Context, command UICommand) UISnapshot {
 		}
 		if err := target.ValidateTarget(); err != nil {
 			c.fail(err.Error())
+			return c.view()
+		}
+		if c.isRetired(target) {
+			c.fail("This shortcut command was deleted and can no longer be changed.")
 			return c.view()
 		}
 		if !sameTarget(c.selectedTarget, target) {

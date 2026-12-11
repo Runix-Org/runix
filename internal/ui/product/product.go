@@ -477,6 +477,16 @@ func Run(args []string, options Options) error {
 	groupManagement := installGroupManagement(engine, shortcutProvider)
 	life.adapters.add(groupManagement.stop)
 	groupForm.management = groupManagement
+	groupDeletion := &groupDeletionAdapter{
+		management: groupManagement, decisions: confirmationService, history: history,
+		hotkeys: shortcutSetup, publisher: notificationService, paused: aliases.editingPaused,
+		changed: confirmationUI.refresh,
+		current: func(instance string) bool {
+			return navigation.evaluate(fmt.Sprintf("String(currentScreen.id) === %q", instance))
+		},
+	}
+	groupManagement.deletion = groupDeletion
+	navigation.deletion = groupDeletion
 	maintenanceHost.pending = func() bool {
 		return life.stopped || browserPreferences.saving ||
 			history.Aliases().Operation().Pending || history.Favorites().Operation().Pending

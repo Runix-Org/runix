@@ -2,12 +2,14 @@
 package settingsnavigation
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"runix/data/licenses"
+	"runix/internal/search"
 )
 
 // Page identifies a canonical settings category.
@@ -335,89 +337,45 @@ var settings = []Setting{
 	},
 }
 
-// Search matches every query word across safe metadata, prioritizing visible labels.
-// The launcher index is intentionally not rebuilt per snapshot; these fixed records
-// use deterministic token matching without its fuzzy/usage ranking policy.
+var settingsSearchIndex = buildSearchIndex()
+
+func buildSearchIndex() *search.Index {
+	records := make([]search.Record, 0, len(settings))
+	for _, setting := range settings {
+		fields := make([]search.Field, 0, 3+len(setting.Keywords))
+		fields = append(fields,
+			search.Field{Kind: search.FieldName, Value: setting.Label},
+			search.Field{Kind: search.FieldSubtitle, Value: setting.Description},
+			search.Field{Kind: search.FieldKeyword, Value: setting.Category},
+		)
+		for _, keyword := range setting.Keywords {
+			fields = append(fields, search.Field{Kind: search.FieldKeyword, Value: keyword})
+		}
+		records = append(records, search.Record{ID: setting.ID, Title: setting.Label, Fields: fields})
+	}
+	return search.NewIndex(records, search.DefaultPolicy())
+}
+
+// Search matches safe settings metadata through the shared token and layout policy.
 func Search(query string) []SearchResult {
-	query = strings.ToLower(strings.TrimSpace(query))
-	if query == "" {
+	if strings.TrimSpace(query) == "" {
 		return []SearchResult{}
 	}
-	words := strings.Fields(query)
-	type rankedResult struct {
-		result SearchResult
-		rank   int
-	}
-	ranked := make([]rankedResult, 0, len(settings))
-	for _, setting := range settings {
-		label := strings.ToLower(setting.Label)
-		allLabelWords, allLabelText, allMetadata := true, true, true
-		for _, word := range words {
-			labelWord, labelText := matchesWord(label, word), strings.Contains(label, word)
-			allLabelWords = allLabelWords && labelWord
-			allLabelText = allLabelText && labelText
-			allMetadata = allMetadata && (labelWord || labelText || matchesMetadata(setting, word))
-		}
-		rank := -1
-		switch {
-		case label == query:
-			rank = 0
-		case allLabelWords:
-			rank = 1
-		case allLabelText:
-			rank = 2
-		case allMetadata:
-			rank = 3
-		}
-		if rank >= 0 {
-			candidate := rankedResult{result: SearchResult{
+	records := settingsSearchIndex.Search(context.Background(), query)
+	results := make([]SearchResult, 0, len(records))
+	for _, record := range records {
+		for _, setting := range settings {
+			if setting.ID != record.ID {
+				continue
+			}
+			results = append(results, SearchResult{
 				ID: setting.ID, Label: setting.Label,
 				Description: setting.Description, Path: setting.Category, Route: setting.Route,
-			}, rank: rank}
-			duplicate := false
-			for i := range ranked {
-				if ranked[i].result.Route == candidate.result.Route {
-					duplicate = true
-					if rank < ranked[i].rank {
-						ranked[i] = candidate
-					}
-					break
-				}
-			}
-			if !duplicate {
-				ranked = append(ranked, candidate)
-			}
+			})
+			break
 		}
-	}
-	slices.SortStableFunc(ranked, func(a, b rankedResult) int { return a.rank - b.rank })
-	results := make([]SearchResult, len(ranked))
-	for i := range ranked {
-		results[i] = ranked[i].result
 	}
 	return results
-}
-
-func matchesMetadata(setting Setting, word string) bool {
-	return matchesWord(setting.Description, word) || matchesWord(setting.Category, word) ||
-		matchesAny(setting.Keywords, word)
-}
-
-func matchesAny(values []string, word string) bool {
-	for _, value := range values {
-		if matchesWord(value, word) {
-			return true
-		}
-	}
-	return false
-}
-
-func matchesWord(value, query string) bool {
-	for _, word := range strings.Fields(strings.ToLower(value)) {
-		if strings.HasPrefix(word, query) {
-			return true
-		}
-	}
-	return false
 }
 
 var (

@@ -79,6 +79,66 @@ func (s *searchSuite) TestRankingAliasesTechnicalQueriesAndDeletedFiltering() {
 	s.Empty(got)
 }
 
+func (s *searchSuite) TestWrongLayoutTitleFallbackPreservesBodyLiteralMatches() {
+	wrongLayout, err := s.store.Save(s.ctx, Note{Content: "# Привет\n\nIndependent body"})
+	s.Require().NoError(err)
+	literalBody, err := s.store.Save(s.ctx, Note{Content: "# Unrelated title\n\nThe literal query is ghbdtn."})
+	s.Require().NoError(err)
+
+	got, err := s.store.Search(s.ctx, SearchRequest{Query: "ghbdtn"}, nil)
+	s.Require().NoError(err)
+	s.Len(got, 2)
+	s.Equal(wrongLayout.ID, got[0].ID)
+	s.Equal(5, got[0].Rank)
+	s.Equal(literalBody.ID, got[1].ID)
+	s.Equal(6, got[1].Rank)
+}
+
+func (s *searchSuite) TestLiteralTitleSuppressesWrongLayoutRepair() {
+	wrongLayout, err := s.store.Save(s.ctx, Note{Content: "# Привет"})
+	s.Require().NoError(err)
+	literal, err := s.store.Save(s.ctx, Note{Content: "# Ghbdtn"})
+	s.Require().NoError(err)
+
+	got, err := s.store.Search(s.ctx, SearchRequest{Query: "ghbdtn"}, nil)
+	s.Require().NoError(err)
+	s.Require().Len(got, 1)
+	s.Equal(literal.ID, got[0].ID)
+	s.NotEqual(wrongLayout.ID, got[0].ID)
+}
+
+func (s *searchSuite) TestLiteralAliasSuppressesWrongLayoutTitleRepair() {
+	wrongLayout, err := s.store.Save(s.ctx, Note{Content: "# Привет"})
+	s.Require().NoError(err)
+	aliased, err := s.store.Save(s.ctx, Note{Content: "# Unrelated"})
+	s.Require().NoError(err)
+	s.Require().NoError(s.data.Write(s.ctx, func(tx *sql.Tx) error {
+		_, insertErr := tx.ExecContext(s.ctx,
+			`INSERT INTO alias_preferences(provider_id,item_id,alias_text,alias_key) `+
+				`VALUES('note',?,'ghbdtn','ghbdtn')`, aliased.ID)
+		return insertErr
+	}))
+
+	got, err := s.store.Search(s.ctx, SearchRequest{Query: "ghbdtn"}, nil)
+	s.Require().NoError(err)
+	s.Require().Len(got, 1)
+	s.Equal(aliased.ID, got[0].ID)
+	s.NotEqual(wrongLayout.ID, got[0].ID)
+}
+
+func (s *searchSuite) TestTrashTitleSearchUsesWrongLayoutRepair() {
+	note, err := s.store.Save(s.ctx, Note{Content: "# Привет"})
+	s.Require().NoError(err)
+	_, err = s.store.SoftDelete(s.ctx, note.ID, note.Revision)
+	s.Require().NoError(err)
+
+	got, err := s.store.ListTrash(s.ctx, "ghbdtn", 0, 10)
+	s.Require().NoError(err)
+	s.Require().Len(got, 1)
+	s.Equal(note.ID, got[0].ID)
+	s.Empty(got[0].Content)
+}
+
 func (s *searchSuite) TestSectionsPaginationCancellationAndRebuild() {
 	var notes []Note
 	for i := range 8 {

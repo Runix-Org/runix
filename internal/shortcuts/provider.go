@@ -2,6 +2,7 @@ package shortcuts
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"strings"
@@ -392,6 +393,7 @@ func (p *Provider) CaptureGroup(id string) (GroupCapture, error) {
 
 func (p *Provider) mutateGroup(
 	ctx context.Context, operation groupMutation, group Group, members []GroupMember,
+	general Group, hook func(context.Context, *sql.Tx) error,
 ) (Group, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -401,11 +403,14 @@ func (p *Provider) mutateGroup(
 	if p.store == nil {
 		return Group{}, ErrUnavailable
 	}
-	result, snapshot, err := p.store.mutateGroupSnapshot(ctx, operation, group, members)
+	result, snapshot, err := p.store.mutateGroupSnapshot(ctx, operation, group, members, general, hook)
 	if err != nil {
 		return Group{}, err
 	}
 	p.replaceLocked(snapshot)
+	if operation == deleteGroup && p.deleted != nil {
+		p.deleted(launchable.Identity{ProviderID: "runix", ItemID: GroupCommandID(group.ID)})
+	}
 	p.publishSnapshotsLocked(SnapshotUpdate{Snapshot: snapshot, Ready: true})
 	p.publishGroupCommandsLocked()
 	p.publishLocked(nil)
@@ -413,15 +418,17 @@ func (p *Provider) mutateGroup(
 }
 
 func (p *Provider) CreateGroup(ctx context.Context, group Group) (Group, error) {
-	return p.mutateGroup(ctx, createGroup, group, nil)
+	return p.mutateGroup(ctx, createGroup, group, nil, Group{}, nil)
 }
 
 func (p *Provider) UpdateGroup(ctx context.Context, group Group) (Group, error) {
-	return p.mutateGroup(ctx, updateGroup, group, nil)
+	return p.mutateGroup(ctx, updateGroup, group, nil, Group{}, nil)
 }
 
-func (p *Provider) DeleteGroupAndMove(ctx context.Context, capture GroupCapture) error {
-	_, err := p.mutateGroup(ctx, deleteGroup, capture.Group, capture.Members)
+func (p *Provider) DeleteGroupAndMove(
+	ctx context.Context, capture GroupCapture, hook func(context.Context, *sql.Tx) error,
+) error {
+	_, err := p.mutateGroup(ctx, deleteGroup, capture.Group, capture.Members, capture.General, hook)
 	return err
 }
 

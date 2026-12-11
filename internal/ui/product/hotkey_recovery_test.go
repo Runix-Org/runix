@@ -38,6 +38,21 @@ func (s *hotkeyRecoveryScreenSuite) TestCollectionKeepsCapturedRowsAndCompleteSe
 	s.Equal("ok", window.Property("outcome").ToString())
 }
 
+func (s *hotkeyRecoveryScreenSuite) TestWrongLayoutSearchKeepsLiteralPriorityAndRefreshesTitles() {
+	a := &shortcutAdapter{recoveryQuery: "цщкл"}
+	rows := []hotkeyRecoveryRow{
+		{ID: "work", Title: "Work browser", Label: "Ctrl+W", Reason: "Registration failed"},
+		{ID: "other", Title: "Second shortcut"},
+	}
+	s.Equal([]string{"work"}, a.matchRecoveryRows(rows))
+	rows = append(rows, hotkeyRecoveryRow{ID: "literal", Title: "Цщкл"})
+	s.Equal([]string{"literal"}, a.matchRecoveryRows(rows))
+	rows[2].Title = "Renamed shortcut"
+	s.Equal([]string{"work"}, a.matchRecoveryRows(rows))
+	a.recoveryQuery = "work failed"
+	s.Equal([]string{"work"}, a.matchRecoveryRows(rows))
+}
+
 const hotkeyRecoveryScreenDriver = `import QtQuick
 import QtQuick.Controls
 ApplicationWindow {
@@ -53,7 +68,11 @@ ApplicationWindow {
         const owner = {
             retryRecovery: function(row) { window.calls.push({action: "retry", id: row.id}); return true },
             changeRecovery: function(row) { window.calls.push({action: "change", id: row.id}); return true },
-            recoveryRequest: function(action, row) { window.calls.push({action: action, id: row.id}); return true }
+            recoveryRequest: function(action, row) { window.calls.push({action: action, id: row.id}); return true },
+            queryRecovery: function(text) {
+                panel.info = Object.assign({}, panel.info, {recovery_query: text,
+                    recovery_matches: text ? ["assignment-b"] : ["assignment-a", "assignment-b"]})
+            },
         }
         panel = runixHotkeyRecoveryComponent.createObject(contentItem, {
             owner: owner, inputAllowed: true, width: width, height: height,

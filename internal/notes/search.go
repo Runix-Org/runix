@@ -12,6 +12,7 @@ import (
 
 	"runix/internal/frecency"
 	"runix/internal/launchable"
+	"runix/internal/search"
 	"runix/internal/usage"
 )
 
@@ -78,40 +79,67 @@ func (s *Store) Search(
 	}
 	queryTokens := strings.Fields(query)
 	now := time.Now().UTC().UnixMilli()
+	type searchCandidate struct {
+		value        scoredNote
+		alias, title string
+		bodyMatch    bool
+	}
 	var all []scoredNote
 	err := s.data.Read(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT n.id,n.title,n.created_ms,n.updated_ms,n.revision,
-			COALESCE(f.position,-1),COALESCE(a.alias_key,''),COALESCE(t.title_norm,''),
-			COALESCE(t.snippet,''),
-			CASE WHEN ?='' THEN 0
-				WHEN n.id IN (SELECT id FROM notes_search WHERE notes_search MATCH ?) THEN 1
-				ELSE instr(t.body_norm,?)>0 END
-			FROM notes n
-			LEFT JOIN notes_search_text t ON t.id=n.id
-			LEFT JOIN favorite_preferences f ON f.provider_id='note' AND f.item_id=n.id
-			LEFT JOIN alias_preferences a ON a.provider_id='note' AND a.item_id=n.id
-			WHERE n.deleted_ms IS NULL`, query, "body : ("+match+")", query)
+            COALESCE(f.position,-1),COALESCE(a.alias_key,''),COALESCE(t.title_norm,''),
+            COALESCE(t.snippet,''),
+            CASE WHEN ?='' THEN 0
+                WHEN n.id IN (SELECT id FROM notes_search WHERE notes_search MATCH ?) THEN 1
+                ELSE instr(t.body_norm,?)>0 END
+            FROM notes n
+            LEFT JOIN notes_search_text t ON t.id=n.id
+            LEFT JOIN favorite_preferences f ON f.provider_id='note' AND f.item_id=n.id
+            LEFT JOIN alias_preferences a ON a.provider_id='note' AND a.item_id=n.id
+            WHERE n.deleted_ms IS NULL`, query, "body : ("+match+")", query)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = rows.Close() }()
+		candidates := make([]searchCandidate, 0)
+		records := make([]search.Record, 0)
 		for rows.Next() {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			var value scoredNote
-			var alias, title string
-			var bodyMatch bool
-			if err := rows.Scan(&value.result.ID, &value.result.Title, &value.result.CreatedMS,
-				&value.result.UpdatedMS, &value.result.Revision, &value.favoritePosition,
-				&alias, &title, &value.result.Snippet, &bodyMatch); err != nil {
+			var candidate searchCandidate
+			if err := rows.Scan(&candidate.value.result.ID, &candidate.value.result.Title,
+				&candidate.value.result.CreatedMS, &candidate.value.result.UpdatedMS,
+				&candidate.value.result.Revision, &candidate.value.favoritePosition,
+				&candidate.alias, &candidate.title, &candidate.value.result.Snippet,
+				&candidate.bodyMatch); err != nil {
 				return err
 			}
-			value.result.Favorite = value.favoritePosition >= 0
+			candidate.value.result.Favorite = candidate.value.favoritePosition >= 0
+			records = append(records, search.Record{
+				ID: candidate.value.result.ID, Title: candidate.value.result.Title, Alias: candidate.alias,
+			})
+			candidates = append(candidates, candidate)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		var layoutIDs map[string]struct{}
+		if query != "" && !technical {
+			layoutIDs = layoutTitleMatches(ctx, req.Query, records, aliasQuery)
+		}
+		for _, candidate := range candidates {
+			value := candidate.value
 			if query != "" {
 				value.result.Rank = noteRank(
-					query, queryTokens, queryRunes, technical, aliasQuery, alias, title, bodyMatch,
+					query, queryTokens, queryRunes, technical, aliasQuery,
+					candidate.alias, candidate.title, candidate.bodyMatch,
 				)
+				if value.result.Rank == 0 {
+					if _, repaired := layoutIDs[value.result.ID]; repaired {
+						value.result.Rank = 5
+					}
+				}
 				if value.result.Rank == 0 {
 					continue
 				}
@@ -121,7 +149,7 @@ func (s *Store) Search(
 			value.frecency = frecency.Effective(stats.Frecency, now)
 			all = append(all, value)
 		}
-		return rows.Err()
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -329,4 +357,30 @@ func safeSnippet(body string) string {
 		count++
 	}
 	return text
+}
+
+// layoutTitleMatches returns only shared-index wrong-layout repairs, never ordinary fuzzy matches.
+func layoutTitleMatches(
+	ctx context.Context, query string, records []search.Record, aliasQuery string,
+) map[string]struct{} {
+	if len(records) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	policy := search.DefaultPolicy()
+	policy.ResultLimit = len(records)
+	index := search.NewIndex(records, policy)
+	aliases := func(record search.Record) (search.Alias, bool) {
+		if record.Alias == "" {
+			return search.Alias{}, false
+		}
+		return search.Alias{Key: record.Alias, Length: utf8.RuneCountInString(record.Alias)}, true
+	}
+	matched := index.SearchWithAliases(ctx, query, aliasQuery, search.Personalization{}, aliases)
+	result := make(map[string]struct{}, len(matched))
+	for _, record := range matched {
+		if record.RepairKind == "layout" {
+			result[record.ID] = struct{}{}
+		}
+	}
+	return result
 }

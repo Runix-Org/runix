@@ -117,6 +117,10 @@ func (p *Preferences) changeAlias(id launchable.Identity, alias Alias, remove bo
 	switch {
 	case p.closed:
 		err = ErrClosed
+	case p.retiring:
+		err = ErrPreferencesBusy
+	case p.retiredIdentityLocked(id):
+		err = ErrPreferencesRetired
 	case !current.Aliases().Known():
 		err = ErrAliasesUnknown
 	case current.operation.Pending || current.Aliases().Operation().Pending:

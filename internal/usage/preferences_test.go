@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ type gatedPreferenceStore struct {
 	loadGate    chan struct{}
 	loadResult  []launchable.Identity
 	loadErr     error
+	loadOnce    sync.Once
 	writeStart  chan preferenceCall
 	writeGate   chan struct{}
 	writeResult []launchable.Identity
@@ -38,6 +40,11 @@ func newGatedPreferenceStore(t *testing.T) *gatedPreferenceStore {
 }
 
 func (s *gatedPreferenceStore) LoadFavorites(ctx context.Context) ([]launchable.Identity, error) {
+	firstLoad := false
+	s.loadOnce.Do(func() { firstLoad = true })
+	if !firstLoad {
+		return s.PreferenceStore.LoadFavorites(ctx)
+	}
 	close(s.loadStarted)
 	select {
 	case <-s.loadGate:
@@ -246,6 +253,56 @@ func (s *PreferencesSuite) TestShutdownCancelsAcceptedOperationAndRejectsLaterWr
 	s.Equal([]launchable.Identity{first}, snapshotOrder(terminal))
 	_, err = p.Set(first, false)
 	s.ErrorIs(err, ErrClosed)
+}
+
+func (s *PreferencesSuite) TestRetirementWaitsForFavoriteCompletionAndRejectsFutureWrites() {
+	first := launchable.Identity{ProviderID: "desktop", ItemID: "saved"}
+	second := launchable.Identity{ProviderID: "desktop", ItemID: "pending"}
+	command := launchable.Identity{ProviderID: "runix", ItemID: "shortcuts-group:retiring"}
+	store := newGatedPreferenceStore(s.T())
+	p, changed := s.startKnown(store, []launchable.Identity{first})
+	store.writeResult = []launchable.Identity{first, second}
+	_, err := p.Set(second, true)
+	s.Require().NoError(err)
+	awaitPreference(s.T(), changed)
+	awaitPreference(s.T(), store.writeStart)
+
+	commitCalled := make(chan struct{}, 1)
+	retired := make(chan retirementResult, 1)
+	go func() {
+		committed, retireErr := p.Retire(context.Background(), command, func() (bool, error) {
+			commitCalled <- struct{}{}
+			return true, nil
+		})
+		retired <- retirementResult{committed: committed, err: retireErr}
+	}()
+	s.Require().Eventually(func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.retiring
+	}, time.Second, time.Millisecond)
+	select {
+	case <-commitCalled:
+		s.FailNow("retirement ran before the captured favorite completed")
+	default:
+	}
+	_, err = p.Set(command, true)
+	s.ErrorIs(err, ErrPreferencesBusy)
+
+	close(store.writeGate)
+	result := awaitPreference(s.T(), retired)
+	s.True(result.committed)
+	s.NoError(result.err)
+	select {
+	case <-commitCalled:
+	default:
+		s.Fail("retirement commit did not run")
+	}
+	_, err = p.Set(command, true)
+	s.ErrorIs(err, ErrPreferencesRetired)
+	_, err = p.Set(launchable.Identity{ProviderID: "note", ItemID: "missing"}, true)
+	s.NoError(err, "unrelated missing identities stay configurable")
+	s.close(p)
 }
 
 func snapshotOrder(snapshot *PreferenceSnapshot) []launchable.Identity {
