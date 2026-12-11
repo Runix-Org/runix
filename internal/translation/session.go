@@ -166,10 +166,12 @@ func (s *Session) invalidateLocked() {
 }
 
 func (s *Session) refreshLocked() {
-	if s.service.committed.Load().Revision == s.policy.Revision {
+	committed := s.service.committed.Load()
+	if committed.Revision == s.policy.Revision && committed.CatalogRevision == s.policy.CatalogRevision {
 		return
 	}
 	policy := s.service.Snapshot()
+	catalogChanged := policy.CatalogRevision != s.policy.CatalogRevision
 	affected := policy.ProviderRevisions[s.view.Choices.Provider] != s.policy.ProviderRevisions[s.view.Choices.Provider]
 	for _, item := range s.view.Comparison.Items {
 		if policy.ProviderRevisions[item.Provider] != s.policy.ProviderRevisions[item.Provider] {
@@ -181,6 +183,30 @@ func (s *Session) refreshLocked() {
 		s.invalidateLocked()
 		s.prepareLocked(false)
 		s.publishLocked()
+	} else if s.view.Active && catalogChanged {
+		s.refreshCatalogActionsLocked()
+		s.publishLocked()
+	}
+}
+
+func (s *Session) refreshCatalogActionsLocked() {
+	var provider Provider
+	for _, candidate := range s.service.Providers() {
+		if candidate.ID == s.view.Choices.Provider {
+			provider = candidate
+			break
+		}
+	}
+	source, target := s.view.Choices.Source, s.view.Choices.Target
+	if s.view.State == Ready {
+		source, target = s.view.Result.Source, s.view.Result.Target
+	}
+	s.view.CanSwap = !s.view.Preedit && provider.Admitted && supports(provider, target, source) &&
+		(s.view.State == Ready || supports(provider, source, target))
+	if s.view.CanSwap {
+		s.view.SwapReason = ""
+	} else {
+		s.view.SwapReason = "Choose supported explicit languages to swap."
 	}
 }
 
@@ -304,7 +330,7 @@ func (s *Session) prepareLocked(automatic bool) {
 			break
 		}
 	}
-	s.view.CanSwap = !s.view.Preedit && provider.Admitted && c.Source != "auto" && c.Source != c.Target &&
+	s.view.CanSwap = !s.view.Preedit && provider.Admitted && c.Source != "auto" &&
 		supports(provider, c.Source, c.Target) && supports(provider, c.Target, c.Source)
 	if s.view.CanSwap {
 		s.view.SwapReason = ""
@@ -325,7 +351,7 @@ func (s *Session) prepareLocked(automatic bool) {
 		s.view.State, s.view.Failure = Invalid, normalizeError(err)
 		return
 	}
-	if c.Source != "auto" && c.Source == c.Target {
+	if c.Source != "auto" && provider.Capabilities.SameLanguage(c.Source, c.Target) {
 		s.view.State = SameLanguage
 		return
 	}
@@ -475,6 +501,16 @@ func (s *Session) Swap(identity SessionIdentity) error {
 	s.refreshLocked()
 	if !s.currentLocked(identity) || !s.view.CanSwap {
 		return ErrStaleIntent
+	}
+	var provider Provider
+	for _, candidate := range s.service.Providers() {
+		if candidate.ID == s.view.Choices.Provider {
+			provider = candidate
+			break
+		}
+	}
+	if s.view.State == Ready && !supports(provider, s.view.Result.Target, s.view.Result.Source) {
+		return &Error{Category: Unsupported}
 	}
 	c, text := s.view.Choices, s.view.Source
 	oldTarget := c.Target

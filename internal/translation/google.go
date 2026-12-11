@@ -28,8 +28,12 @@ func (a *googleAdapter) translate(ctx context.Context, source, target, text stri
 	if len(text) > 5000 || utf8.RuneCountInString(text) > 5000 {
 		return exchange{}, &Error{Category: TooLong}
 	}
+	requestSource, requestTarget, mapErr := adapterLanguages(ctx, "google", source, target)
+	if mapErr != nil {
+		return exchange{}, mapErr
+	}
 	result, err := a.translator.Translate(ctx, transitext.Request{
-		SourceLang: source, TargetLang: target,
+		SourceLang: requestSource, TargetLang: requestTarget,
 		Items: []transitext.Item{{ID: translationRequestID, Text: text}},
 		Batch: transitext.BatchOptions{
 			OnOverflow: transitext.OverflowError, MaxItems: 1, MaxChars: 5000, MaxTextChars: 5000,
@@ -38,13 +42,15 @@ func (a *googleAdapter) translate(ctx context.Context, source, target, text stri
 	if err != nil {
 		return exchange{}, sanitizeAdapterError(ctx, err)
 	}
-	if len(result.Items) != 1 || result.Items[0].ID != translationRequestID || result.Items[0].Error != nil ||
-		strings.TrimSpace(result.Items[0].Text) == "" || !validAdapterLanguage(result.Items[0].DetectedSource) {
+	if len(result.Items) != 1 || result.Items[0].ID != translationRequestID ||
+		result.Items[0].Error != nil || strings.TrimSpace(result.Items[0].Text) == "" {
 		return exchange{}, &Error{Category: InvalidResponse}
 	}
 	item := result.Items[0]
-	if source != "auto" && !strings.EqualFold(source, item.DetectedSource) {
+	capabilities := requestCapabilities(ctx, "google")
+	detected := capabilities.NormalizeSource(item.DetectedSource)
+	if source != "auto" && detected != "" && !capabilities.MatchesSource(source, detected) {
 		return exchange{}, &Error{Category: InvalidResponse}
 	}
-	return exchange{Text: item.Text, Source: normalizeLanguage(item.DetectedSource)}, nil
+	return exchange{Text: item.Text, Source: detected}, nil
 }

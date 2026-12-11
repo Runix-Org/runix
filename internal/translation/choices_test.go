@@ -11,44 +11,37 @@ type choicesSuite struct{ suite.Suite }
 
 func TestChoicesSuite(t *testing.T) { suite.Run(t, new(choicesSuite)) }
 
-func (s *choicesSuite) TestLanguageChoicesUseVerifiedPairsAndPriority() {
-	provider := Provider{ID: "test", Admitted: true, Pairs: []Pair{
-		{Source: "fr", Target: "en"},
-		{Source: "en", Target: "ru"},
-		{Source: "ru", Target: "en"},
-		{Source: "auto", Target: "ru"},
-	}}
+func (s *choicesSuite) TestLanguageChoicesUseAdapterCapabilities() {
+	provider := Providers()[2]
 	source := LanguageChoices(provider, true, "ru")
-	s.Equal([]string{"auto", "en", "ru", "fr"}, choiceIDs(source))
-	s.True(source[0].Available)
-	target := LanguageChoices(provider, false, "en")
-	s.Equal([]string{"en", "ru"}, choiceIDs(target))
-	s.False(target[0].Available)
-	s.True(target[1].Available)
+	target := LanguageChoices(provider, false, "auto")
+	s.Equal("auto", source[0].ID)
+	for _, id := range []string{"fr", "ja", "en"} {
+		item := s.choice(source, id)
+		s.True(item.Available, id)
+		s.NotEqual(id, item.Name)
+		s.NotEmpty(item.Terms)
+	}
+	for _, id := range []string{"en-us", "en-gb", "pt-br", "pt-pt"} {
+		s.True(s.choice(target, id).Available, id)
+	}
 	for _, item := range target {
 		s.NotEqual("auto", item.ID)
 	}
-	source = LanguageChoices(provider, true, "en")
-	s.Equal([]string{"auto", "en", "ru", "fr"}, choiceIDs(source))
-	s.False(source[0].Available)
-	s.NotEmpty(source[0].Reason)
-	s.False(source[1].Available)
-	s.True(source[2].Available)
-	s.True(source[3].Available)
+	for _, item := range LanguageChoices(provider, false, "not-a-language") {
+		s.False(item.Available)
+		s.NotEmpty(item.Reason)
+	}
 }
 
-func (s *choicesSuite) TestRegistryProjectionUsesAdmissionCatalog() {
-	items := ProviderChoices(Providers())
-	s.Equal([]string{"yandex", "google", "deepl", "microsoft"}, choiceIDs(items))
-	s.True(items[0].Available)
-	s.True(items[1].Available)
-	s.Empty(items[1].Reason)
-	s.True(items[2].Available)
-	s.Empty(items[2].Reason)
-	s.True(items[3].Available)
-	s.Empty(items[3].Reason)
-	provider := Providers()[0]
-	s.Equal([]string{"auto", "en", "ru"}, choiceIDs(LanguageChoices(provider, true, "ru")))
+func (s *choicesSuite) choice(items []choices.Item, id string) choices.Item {
+	for _, item := range items {
+		if item.ID == id {
+			return item
+		}
+	}
+	s.Require().FailNow("missing language", id)
+	return choices.Item{}
 }
 
 func (s *choicesSuite) TestProviderChoicesExplainUnavailableProviders() {
@@ -58,12 +51,4 @@ func (s *choicesSuite) TestProviderChoicesExplainUnavailableProviders() {
 	s.True(items[0].Available)
 	s.False(items[1].Available)
 	s.Equal("Not admitted yet.", items[1].Reason)
-}
-
-func choiceIDs(items []choices.Item) []string {
-	ids := make([]string, len(items))
-	for n, item := range items {
-		ids[n] = item.ID
-	}
-	return ids
 }

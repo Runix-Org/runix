@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"runix/internal/networksettings"
+	"runix/internal/translationlanguage"
 )
 
 const (
@@ -137,7 +138,7 @@ func (e *Engine) translate(ctx context.Context, request Request, dispatch func()
 	if ctx.Err() != nil {
 		return Result{}, normalizeError(ctx.Err())
 	}
-	if request.Source != "auto" && request.Source == request.Target {
+	if request.Source != "auto" && metadata.Capabilities.SameLanguage(request.Source, request.Target) {
 		return Result{
 			Provider: request.Provider, Source: request.Source, Target: request.Target, SameLanguage: true,
 		}, nil
@@ -155,6 +156,12 @@ func (e *Engine) translate(ctx context.Context, request Request, dispatch func()
 			return Result{}, err
 		}
 	}
+	capabilities, err := e.currentCapabilities(request)
+	if err != nil {
+		return Result{}, err
+	}
+	metadata.Capabilities = capabilities
+	ctx = context.WithValue(ctx, capabilityContextKey{}, capabilities)
 	item, err := state.adapter.translate(ctx, request.Source, request.Target, request.Text)
 	if err != nil {
 		return Result{}, e.failure(ctx, state, err)
@@ -162,7 +169,7 @@ func (e *Engine) translate(ctx context.Context, request Request, dispatch func()
 	if ctx.Err() != nil {
 		return Result{}, normalizeError(ctx.Err())
 	}
-	result, err := resolve(request, item)
+	result, err := resolve(request, item, metadata)
 	if err != nil {
 		return Result{}, err
 	}
@@ -179,6 +186,15 @@ func (e *Engine) translate(ctx context.Context, request Request, dispatch func()
 			return Result{}, dispatchErr
 		}
 	}
+	correction := request
+	correction.Source, correction.Target = result.Source, result.Target
+	correction.AutoReverse = false
+	capabilities, err = e.currentCapabilities(correction)
+	if err != nil {
+		return Result{}, err
+	}
+	metadata.Capabilities = capabilities
+	ctx = context.WithValue(ctx, capabilityContextKey{}, capabilities)
 	corrected, err := state.adapter.translate(ctx, result.Source, result.Target, request.Text)
 	if err != nil {
 		return Result{}, e.failure(ctx, state, err)
@@ -186,16 +202,30 @@ func (e *Engine) translate(ctx context.Context, request Request, dispatch func()
 	if ctx.Err() != nil {
 		return Result{}, normalizeError(ctx.Err())
 	}
-	corrected.Source = normalizeLanguage(corrected.Source)
-	if !utf8.ValidString(corrected.Text) || strings.TrimSpace(corrected.Text) == "" ||
-		(corrected.Source != "" && corrected.Source != result.Source) {
-		return Result{}, &Error{Category: InvalidResponse}
+	validated, validationErr := resolve(correction, corrected, metadata)
+	if validationErr != nil {
+		return Result{}, validationErr
 	}
-	result.Text = corrected.Text
+	result.Text = validated.Text
 	return result, nil
 }
 
-func normalizeLanguage(language string) string { return strings.ToLower(strings.TrimSpace(language)) }
+func (e *Engine) currentCapabilities(request Request) (translationlanguage.Capabilities, error) {
+	e.mu.Lock()
+	metadata := e.providers[request.Provider].metadata
+	e.mu.Unlock()
+	if err := validateRequest(request, metadata); err != nil {
+		return translationlanguage.Capabilities{}, err
+	}
+	return metadata.Capabilities, nil
+}
+
+func normalizeLanguage(code string) string {
+	if canonical := translationlanguage.Canonical(code); canonical != "" {
+		return canonical
+	}
+	return strings.ToLower(strings.TrimSpace(code))
+}
 
 func validateRequest(request Request, provider Provider) error {
 	if !utf8.ValidString(request.Text) || strings.TrimSpace(request.Text) == "" {
@@ -220,10 +250,9 @@ func validateRequest(request Request, provider Provider) error {
 		(request.Target == request.ReverseTarget || !supports(provider, "auto", request.ReverseTarget)) {
 		return &Error{Category: Unsupported}
 	}
-	if request.Source == request.Target && request.Source != "auto" {
-		if supports(provider, "auto", request.Target) {
-			return nil
-		}
+	if request.Source != "auto" && provider.Capabilities.SameLanguage(request.Source, request.Target) &&
+		provider.Capabilities.SupportsSource(request.Source) && provider.Capabilities.SupportsTarget(request.Target) {
+		return nil
 	}
 	if !supports(provider, request.Source, request.Target) {
 		return &Error{Category: Unsupported}
@@ -231,30 +260,32 @@ func validateRequest(request Request, provider Provider) error {
 	return nil
 }
 
-func resolve(request Request, item exchange) (Result, error) {
+func resolve(request Request, item exchange, provider Provider) (Result, error) {
 	if !utf8.ValidString(item.Text) || strings.TrimSpace(item.Text) == "" {
 		return Result{}, &Error{Category: InvalidResponse}
 	}
-	source := normalizeLanguage(item.Source)
-	if source == "auto" {
-		source = ""
-	}
-	if request.Source != "auto" {
-		if source != "" && source != request.Source {
+	capabilities := provider.Capabilities
+	if item.Target != "" {
+		target := capabilities.NormalizeTarget(item.Target)
+		if target == "" || capabilities.TargetCode(target) != capabilities.TargetCode(request.Target) {
 			return Result{}, &Error{Category: InvalidResponse}
 		}
-		source = request.Source
 	}
-	if source != "" && source != "en" && source != "ru" {
-		return Result{}, &Error{Category: Unsupported}
+	source := capabilities.NormalizeSource(item.Source)
+	if source == "" {
+		source = translationlanguage.Canonical(item.Source)
+	}
+	if request.Source != "auto" && source != "" &&
+		!capabilities.MatchesSource(request.Source, source) {
+		return Result{}, &Error{Category: InvalidResponse}
 	}
 	result := Result{
 		Provider: request.Provider, Text: item.Text, Source: source, Target: request.Target,
 		UnknownSource: source == "", UnchangedWarning: source == "" && item.Text == request.Text,
 	}
-	if source == request.Target {
+	if source != "" && capabilities.SameLanguage(source, request.Target) {
 		result.Text = ""
-		if !request.AutoReverse {
+		if request.Source != "auto" || !request.AutoReverse {
 			result.SameLanguage = true
 		} else {
 			result.Target = request.ReverseTarget

@@ -1,9 +1,11 @@
 package translation
 
 import (
+	"sort"
 	"strings"
 
 	"runix/internal/choices"
+	"runix/internal/translationlanguage"
 )
 
 // ProviderChoices projects admitted-domain provider metadata into choice rows.
@@ -23,47 +25,36 @@ func ProviderChoices(providers []Provider) []choices.Item {
 	return items
 }
 
-// LanguageChoices exposes only codes observed in the provider's verified pairs.
-// counterpart is the other side of the pair; incompatible observed codes remain visible but disabled.
+// LanguageChoices exposes the adapter's source or target catalog.
+// Incompatible languages remain visible with a disabled explanation.
 func LanguageChoices(provider Provider, source bool, counterpart string) []choices.Item {
 	return languageChoices(provider, source, counterpart, true)
 }
 
-// LanguageDefaultChoices exposes every verified code for a typed default tuple, without
-// filtering against the currently committed counterpart language.
+// LanguageDefaultChoices exposes the adapter catalog without filtering against
+// the currently committed counterpart language.
 func LanguageDefaultChoices(provider Provider, source bool) []choices.Item {
 	return languageChoices(provider, source, "", false)
 }
 
 func languageChoices(provider Provider, source bool, counterpart string, filterPairs bool) []choices.Item {
-	codes := make([]string, 0, len(provider.Pairs))
-	seen := make(map[string]struct{}, len(provider.Pairs))
+	codes := provider.Capabilities.Targets
+	if source {
+		codes = provider.Capabilities.Sources
+	}
+	ordered := append([]string(nil), codes...)
+	sort.Slice(ordered, func(i, j int) bool {
+		left, right := languageName(ordered[i]), languageName(ordered[j])
+		if left == right {
+			return ordered[i] < ordered[j]
+		}
+		return left < right
+	})
 	hasAuto := false
-	for _, pair := range provider.Pairs {
-		if pair.Source == "auto" {
+	for _, target := range provider.Capabilities.Targets {
+		if provider.Capabilities.SupportsAutoDetectTo(target) {
 			hasAuto = true
-		}
-		code := pair.Target
-		if source {
-			code = pair.Source
-		}
-		if code == "" || code == "auto" {
-			continue
-		}
-		if _, ok := seen[code]; !ok {
-			seen[code] = struct{}{}
-			codes = append(codes, code)
-		}
-	}
-	ordered := make([]string, 0, len(codes))
-	for _, priority := range []string{"en", "ru"} {
-		if _, ok := seen[priority]; ok {
-			ordered = append(ordered, priority)
-		}
-	}
-	for _, code := range codes {
-		if code != "en" && code != "ru" {
-			ordered = append(ordered, code)
+			break
 		}
 	}
 	items := make([]choices.Item, 0, len(ordered)+1)
@@ -91,13 +82,11 @@ func languageChoices(provider Provider, source bool, counterpart string, filterP
 				reason = "This language pair is not supported by this provider."
 			}
 		}
-		group := "Languages"
-		if code == "en" || code == "ru" {
-			group = "Priority"
-		}
+		language, _ := translationlanguage.Lookup(code)
+		terms := append([]string{code, language.NativeName}, language.Aliases...)
 		items = append(items, choices.Item{
-			ID: code, Name: languageName(code), Code: code, Group: group,
-			Reason: reason, Terms: []string{code}, Available: available,
+			ID: code, Name: languageName(code), Code: code, Group: "Languages",
+			Reason: reason, Terms: terms, Available: available,
 		})
 	}
 	return items
@@ -125,12 +114,8 @@ func providerUnavailableReason(provider Provider) string {
 }
 
 func languageName(code string) string {
-	switch code {
-	case "en":
-		return "English"
-	case "ru":
-		return "Russian"
-	default:
-		return code
+	if language, ok := translationlanguage.Lookup(code); ok {
+		return language.Name
 	}
+	return code
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/woozymasta/transitext/providers/bingfree"
 	"github.com/woozymasta/transitext/providers/googlefree"
 	"github.com/woozymasta/transitext/providers/yandexfree"
+	"runix/internal/translationlanguage"
 	"runix/internal/translationwire"
 )
 
@@ -53,14 +54,19 @@ func (a *yandexAdapter) translate(ctx context.Context, source, target, text stri
 	if len(text) > 10000 || utf8.RuneCountInString(text) > 5000 {
 		return exchange{}, &Error{Category: TooLong}
 	}
+	requestSource, requestTarget, err := adapterLanguages(ctx, "yandex", source, target)
+	if err != nil {
+		return exchange{}, err
+	}
 	request := transitext.Request{
-		SourceLang: source, TargetLang: target,
+		SourceLang: requestSource, TargetLang: requestTarget,
 		Items: []transitext.Item{{ID: translationRequestID, Text: text}},
 		Batch: transitext.BatchOptions{
 			OnOverflow: transitext.OverflowError, MaxItems: 1, MaxChars: 10000, MaxTextChars: 10000,
 		},
 	}
 	ctx = translationwire.WithTargetContext(ctx, target)
+	ctx, rawDetected := translationwire.WithDetectedSourceContext(ctx)
 	result, err := a.translator.Translate(ctx, request)
 	if err != nil {
 		return exchange{}, sanitizeAdapterError(ctx, err)
@@ -69,11 +75,13 @@ func (a *yandexAdapter) translate(ctx context.Context, source, target, text stri
 		result.Items[0].Error != nil || strings.TrimSpace(result.Items[0].Text) == "" {
 		return exchange{}, &Error{Category: InvalidResponse}
 	}
-	detected := result.Items[0].DetectedSource
-	if detected != "" && !validAdapterLanguage(detected) {
-		return exchange{}, &Error{Category: InvalidResponse}
+	detectedWire := result.Items[0].DetectedSource
+	if *rawDetected != "" {
+		detectedWire = *rawDetected
 	}
-	if !strings.EqualFold(source, "auto") && detected != "" && !strings.EqualFold(source, detected) {
+	capabilities := requestCapabilities(ctx, "yandex")
+	detected := capabilities.NormalizeSource(detectedWire)
+	if source != "auto" && detected != "" && !capabilities.MatchesSource(source, detected) {
 		return exchange{}, &Error{Category: InvalidResponse}
 	}
 	return exchange{Text: result.Items[0].Text, Source: detected}, nil
@@ -86,14 +94,18 @@ func (a *bingAdapter) translate(ctx context.Context, source, target, text string
 	if len(text) > 1000 {
 		return exchange{}, &Error{Category: TooLong}
 	}
+	requestSource, requestTarget, err := adapterLanguages(ctx, "microsoft", source, target)
+	if err != nil {
+		return exchange{}, err
+	}
 	request := transitext.Request{
-		SourceLang: source, TargetLang: target,
+		SourceLang: requestSource, TargetLang: requestTarget,
 		Items: []transitext.Item{{ID: translationRequestID, Text: text}},
 		Batch: transitext.BatchOptions{
 			OnOverflow: transitext.OverflowError, MaxItems: 1, MaxChars: 1000, MaxTextChars: 1000,
 		},
 	}
-	ctx = translationwire.WithTargetContext(ctx, target)
+	ctx = translationwire.WithTargetContext(ctx, requestTarget)
 	result, err := a.translator.Translate(ctx, request)
 	if err != nil {
 		return exchange{}, sanitizeAdapterError(ctx, err)
@@ -102,26 +114,37 @@ func (a *bingAdapter) translate(ctx context.Context, source, target, text string
 		result.Items[0].Error != nil || strings.TrimSpace(result.Items[0].Text) == "" {
 		return exchange{}, &Error{Category: InvalidResponse}
 	}
-	detected := result.Items[0].DetectedSource
-	if detected != "" && !validAdapterLanguage(detected) {
-		return exchange{}, &Error{Category: InvalidResponse}
-	}
-	if !strings.EqualFold(source, "auto") && detected != "" && !strings.EqualFold(source, detected) {
+	capabilities := requestCapabilities(ctx, "microsoft")
+	detected := capabilities.NormalizeSource(result.Items[0].DetectedSource)
+	if source != "auto" && detected != "" && !capabilities.MatchesSource(source, detected) {
 		return exchange{}, &Error{Category: InvalidResponse}
 	}
 	return exchange{Text: result.Items[0].Text, Source: detected}, nil
 }
 
-func validAdapterLanguage(language string) bool {
-	if language == "" || len(language) > 32 {
-		return false
+func adapterLanguages(ctx context.Context, provider, source, target string) (string, string, error) {
+	capabilities := requestCapabilities(ctx, provider)
+	wireTarget := capabilities.TargetCode(target)
+	if wireTarget == "" {
+		return "", "", &Error{Category: Unsupported}
 	}
-	for _, r := range language {
-		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && r != '-' {
-			return false
+	wireSource := "auto"
+	if source != "auto" {
+		wireSource = capabilities.SourceCode(source)
+		if wireSource == "" {
+			return "", "", &Error{Category: Unsupported}
 		}
 	}
-	return true
+	return wireSource, wireTarget, nil
+}
+
+type capabilityContextKey struct{}
+
+func requestCapabilities(ctx context.Context, provider string) translationlanguage.Capabilities {
+	if capabilities, ok := ctx.Value(capabilityContextKey{}).(translationlanguage.Capabilities); ok {
+		return capabilities
+	}
+	return builtinCapabilities[provider]
 }
 
 func sanitizeAdapterError(ctx context.Context, err error) error {

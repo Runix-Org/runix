@@ -23,6 +23,7 @@ type Snapshot struct {
 	Revision          uint64
 	Settings          Settings
 	ProviderRevisions map[string]uint64
+	CatalogRevision   uint64
 }
 
 // Intent belongs to one session revision or settings action. Cancel it before replacing that intent.
@@ -68,6 +69,10 @@ type Service struct {
 	networkUnsubscribe func()
 	networkStop        chan struct{}
 	networkDone        chan struct{}
+	catalogs           map[string]*catalogState
+	catalogCache       catalogCache
+	catalogClock       catalogClock
+	catalogRevision    uint64
 }
 
 func NewService(store *preferences.Store, network *networksettings.Manager) (*Service, error) {
@@ -89,6 +94,7 @@ func NewService(store *preferences.Store, network *networksettings.Manager) (*Se
 	service.networkUnsubscribe = unsubscribe
 	service.networkStop = make(chan struct{})
 	service.networkDone = make(chan struct{})
+	service.startCatalogs(defaultCatalogCache(), nil, wallClock{})
 	go service.watchNetwork(changes)
 	return service, nil
 }
@@ -144,6 +150,7 @@ func (s *Service) Snapshot() Snapshot {
 	return Snapshot{
 		Revision: snapshot.Revision, Settings: cloneSettings(snapshot.Settings),
 		ProviderRevisions: maps.Clone(snapshot.ProviderRevisions),
+		CatalogRevision:   snapshot.CatalogRevision,
 	}
 }
 
@@ -459,6 +466,7 @@ func (s *Service) Close() {
 			close(ch)
 			delete(s.subscribers, ch)
 		}
+		s.wakeCatalogsLocked()
 		s.mu.Unlock()
 		if s.networkUnsubscribe != nil {
 			s.networkUnsubscribe()

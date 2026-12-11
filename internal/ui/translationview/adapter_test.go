@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"runix/internal/networksettings"
+	"runix/internal/choices"
 	"runix/internal/notifications"
 	"runix/internal/preferences"
 	"runix/internal/secretstorage"
@@ -51,17 +52,24 @@ type AdapterSuite struct{ suite.Suite }
 
 func TestAdapterSuite(t *testing.T) { suite.Run(t, new(AdapterSuite)) }
 
-func (s *AdapterSuite) TestVerifiedLanguageChoicesFollowCurrentCounterpart() {
+func (s *AdapterSuite) TestLanguageChoicesFollowCurrentCounterpart() {
 	provider := translation.Providers()[0]
-	source := translation.LanguageChoices(provider, true, "ru")
+	source := translation.LanguageChoices(provider, true, "ja")
 	target := translation.LanguageChoices(provider, false, "auto")
-	s.Require().Len(source, 3)
+	s.Require().NotEmpty(source)
 	s.Equal("auto", source[0].ID)
 	s.True(source[0].Available)
-	s.Equal("en", source[1].ID)
-	s.True(source[1].Available)
-	s.Equal("ru", target[1].ID)
-	s.True(target[1].Available)
+	for _, projection := range [][]choices.Item{source, target} {
+		found := false
+		for _, item := range projection {
+			if item.ID == "fr" {
+				found = true
+				s.True(item.Available)
+				s.Equal("French", item.Name)
+			}
+		}
+		s.True(found, "French must be selectable for the requested direction")
+	}
 }
 
 func (s *AdapterSuite) TestProviderChoicesReflectAvailability() {

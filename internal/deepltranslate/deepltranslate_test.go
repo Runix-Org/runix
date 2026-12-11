@@ -84,6 +84,32 @@ func (s *fixtureSuite) TestLookupCacheAndWireProjection() {
 	s.Equal("POST", s.requests[2].Method)
 }
 
+func (s *fixtureSuite) TestEnglishTargetMappingAndDetectedVariant() {
+	s.translationPayload = `{"translations":[{"text":"translated","detected_source_language":"EN-US"}]}`
+	result, err := s.client.Translate(context.Background(), "auto", "en", "hello")
+	s.Require().NoError(err)
+	s.Equal(Result{Text: "translated", Source: "en-us"}, result)
+	body, readErr := io.ReadAll(s.requests[1].Body)
+	s.Require().NoError(readErr)
+	s.Contains(string(body), `"target_lang":"en-US"`)
+}
+
+func (s *fixtureSuite) TestContradictoryDetectedSourceFails() {
+	s.translationPayload = `{"translations":[{"text":"translated","detected_source_language":"fr"}]}`
+	_, err := s.client.Translate(context.Background(), "en", "ru", "hello")
+	s.Equal(&Error{Kind: "invalid_response"}, err)
+}
+
+func (s *fixtureSuite) TestInvalidUTF8InputAndResponseFail() {
+	_, err := s.client.Translate(context.Background(), "auto", "ru", string([]byte{0xff}))
+	s.Equal(&Error{Kind: "invalid_input"}, err)
+	s.Zero(s.calls)
+
+	s.translationPayload = `{"translations":[{"text":"` + string([]byte{0xff}) + `"}]}`
+	_, err = s.client.Translate(context.Background(), "auto", "ru", "hello")
+	s.Equal(&Error{Kind: "invalid_response"}, err)
+}
+
 func (s *fixtureSuite) TestDeniedTranslationSendsOnce() {
 	s.statuses = []int{200, 403}
 	_, err := s.client.Translate(context.Background(), "en", "ru", "hello")

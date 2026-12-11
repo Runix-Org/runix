@@ -4,6 +4,8 @@ package translation
 import (
 	"context"
 	"time"
+
+	"runix/internal/translationlanguage"
 )
 
 type Route string
@@ -13,11 +15,9 @@ const (
 	RouteProxy  Route = "proxy"
 )
 
-type Pair struct{ Source, Target string }
-
 type Provider struct {
 	ID, Name                string
-	Pairs                   []Pair
+	Capabilities            translationlanguage.Capabilities
 	MaxCodePoints, MaxBytes int
 	MaxUTF16Units           int
 	Admitted                bool
@@ -93,7 +93,7 @@ func (e *Error) Error() string {
 
 // exchange is one bounded HTTP translation, not a complete language operation.
 type (
-	exchange struct{ Text, Source string }
+	exchange struct{ Text, Source, Target string }
 	adapter  interface {
 		translate(context.Context, string, string, string) (exchange, error)
 	}

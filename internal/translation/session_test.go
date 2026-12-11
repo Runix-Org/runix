@@ -216,7 +216,7 @@ func (s *sessionSuite) TestManualPolicyChoicesValidationAndDefaultsStaySeparate(
 	choices.Provider, choices.Source, choices.Target = "yandex", "en", "en"
 	controller.Choose(choices)
 	s.Equal(SameLanguage, controller.View().State)
-	choices.Source = "fr"
+	choices.Source = "not-a-language"
 	controller.Choose(choices)
 	s.Equal(Invalid, controller.View().State)
 	choices.Source, choices.Target = "auto", "ru"

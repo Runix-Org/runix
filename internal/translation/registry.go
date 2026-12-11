@@ -1,12 +1,29 @@
 package translation
 
-// Providers returns admission metadata, not a live health check. Only observed language pairs
-// are selectable; upstream static language catalogs are not evidence of endpoint support.
+import "runix/internal/translationlanguage"
+
+var builtinCapabilities = map[string]translationlanguage.Capabilities{
+	"yandex":    translationlanguage.ForProvider("yandex"),
+	"google":    translationlanguage.ForProvider("google"),
+	"microsoft": translationlanguage.ForProvider("microsoft"),
+	"deepl":     translationlanguage.ForProvider("deepl"),
+}
+
+// Providers returns admission metadata and adapter-specific static language capabilities,
+// not a live health check or service permission.
 func Providers() []Provider {
+	providers := builtinProviders()
+	for i := range providers {
+		providers[i].Capabilities = providers[i].Capabilities.Clone()
+	}
+	return providers
+}
+
+func builtinProviders() []Provider {
 	providers := []Provider{
 		{
 			ID: "yandex", Name: "Yandex", Admitted: true,
-			Pairs:         []Pair{{"en", "ru"}, {"ru", "en"}, {"auto", "ru"}, {"auto", "en"}},
+			Capabilities:  builtinCapabilities["yandex"],
 			MaxCodePoints: 5000, MaxBytes: 10000,
 			Recipients: []string{"translate.yandex.net"}, Route: RouteDirect,
 			Experimental: true, Cloud: true,
@@ -15,7 +32,7 @@ func Providers() []Provider {
 		},
 		{
 			ID: "google", Name: "Google", Admitted: true,
-			Pairs:         []Pair{{"en", "ru"}, {"ru", "en"}, {"auto", "ru"}, {"auto", "en"}},
+			Capabilities:  builtinCapabilities["google"],
 			MaxCodePoints: 5000, MaxBytes: 5000,
 			Recipients: []string{"translate.googleapis.com"}, Route: RouteDirect,
 			Experimental: true, Cloud: true,
@@ -23,7 +40,7 @@ func Providers() []Provider {
 		},
 		{
 			ID: "deepl", Name: "DeepL", Admitted: true,
-			Pairs:         []Pair{{"en", "ru"}, {"ru", "en"}, {"auto", "ru"}, {"auto", "en"}},
+			Capabilities:  builtinCapabilities["deepl"],
 			MaxCodePoints: 5000, MaxBytes: 20000, MaxUTF16Units: 1500,
 			Recipients: []string{"oneshot-free.www.deepl.com", "itunes.apple.com"}, Route: RouteProxy,
 			Experimental: true, Cloud: true,
@@ -31,7 +48,7 @@ func Providers() []Provider {
 		},
 		{
 			ID: "microsoft", Name: "Bing / Microsoft", Admitted: true,
-			Pairs:         []Pair{{"en", "ru"}, {"ru", "en"}, {"auto", "ru"}, {"auto", "en"}},
+			Capabilities:  builtinCapabilities["microsoft"],
 			MaxCodePoints: 1000, MaxBytes: 1000,
 			Recipients: []string{"www.bing.com"}, Route: RouteDirect,
 			Experimental: true, Cloud: true,
@@ -43,10 +60,8 @@ func Providers() []Provider {
 }
 
 func supports(provider Provider, source, target string) bool {
-	for _, pair := range provider.Pairs {
-		if pair.Source == source && pair.Target == target {
-			return true
-		}
+	if source == "auto" {
+		return provider.Capabilities.SupportsAutoDetectTo(target)
 	}
-	return false
+	return provider.Capabilities.SupportsPair(source, target)
 }

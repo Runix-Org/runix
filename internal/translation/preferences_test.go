@@ -154,3 +154,9 @@ func (s *PreferencesSuite) TestObsoletePreferenceFieldsAreIgnoredAndRemovedOnWri
 	s.NotContains(saved, "acceptedProviderNotices")
 	s.Equal(json.RawMessage(`{"keep":true}`), saved["futureOption"])
 }
+
+func (s *PreferencesSuite) TestLanguageDefaultsAcceptRegistryLanguagesWithoutProviderSupport() {
+	s.NoError(validateLanguages(LanguageDefaults{Source: "ja", Target: "fr", ReverseTarget: "pt-br"}))
+	s.Error(validateLanguages(LanguageDefaults{Source: "not-a-language", Target: "fr", ReverseTarget: "en"}))
+	s.Error(validateLanguages(LanguageDefaults{Source: "auto", Target: "auto", ReverseTarget: "en"}))
+}

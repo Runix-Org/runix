@@ -4,12 +4,15 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/suite"
 	"github.com/woozymasta/transitext"
+	"github.com/woozymasta/transitext/providers/yandexfree"
+
 	"runix/internal/translationwire"
 )
 
@@ -48,6 +51,13 @@ func (s *adapterSuite) TestGuardValidatesBoundedResponseAndTarget() {
 		name, body, target string
 		wantErr            bool
 	}{
+		{name: "regional brazilian target", body: `{"code":200,"text":["ответ"],"lang":"en-pt-BR"}`, target: "pt-BR"},
+		{name: "regional portuguese target", body: `{"code":200,"text":["ответ"],"lang":"en-pt"}`, target: "pt-PT"},
+		{
+			name: "unrecognized destination", body: `{"code":200,"text":["answer"],"lang":"en-xx"}`,
+			target: "ru", wantErr: true,
+		},
+		{name: "missing detection", body: `{"code":200,"text":["ответ"]}`, target: "ru"},
 		{name: "complete", body: `{"code":200,"text":["ответ"],"lang":"zz-ru"}`, target: "ru"},
 		{name: "partial", body: `{"code":200,"text":["one","two"],"lang":"en-ru"}`, target: "ru", wantErr: true},
 		{name: "wrong target", body: `{"code":200,"text":["ok"],"lang":"en-de"}`, target: "ru", wantErr: true},
@@ -82,6 +92,39 @@ func (s *adapterSuite) TestGuardValidatesBoundedResponseAndTarget() {
 			s.NoError(readErr)
 			s.NoError(resp.Body.Close())
 			s.Contains(string(body), "ответ")
+		})
+	}
+}
+
+func (s *adapterSuite) TestYandexRegionalTargetsBeforeAndAfterDetection() {
+	for _, tc := range []struct {
+		source, target, requestLang, responseLang, detected string
+	}{
+		{source: "en", target: "pt-BR", requestLang: "en-pt-BR", responseLang: "en-pt-BR", detected: "en"},
+		{source: "pt-br", target: "en", requestLang: "pt-BR-en", responseLang: "pt-BR-en", detected: "pt-br"},
+		{source: "en", target: "pt-PT", requestLang: "en-pt", responseLang: "en-pt", detected: "en"},
+		{source: "auto", target: "pt-BR", requestLang: "pt-BR", responseLang: "ja-pt-BR", detected: "ja"},
+		{source: "auto", target: "pt-PT", requestLang: "pt", responseLang: "ja-pt", detected: "ja"},
+	} {
+		s.Run(tc.source+" to "+tc.target, func() {
+			client := guardedYandexClient(&http.Client{
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					body, err := io.ReadAll(req.Body)
+					s.Require().NoError(err)
+					form, err := url.ParseQuery(string(body))
+					s.Require().NoError(err)
+					s.Equal(tc.requestLang, form.Get("lang"))
+					return response(http.StatusOK,
+						`{"code":200,"text":["translation"],"lang":"`+tc.responseLang+`"}`), nil
+				}),
+			})
+			adapter := &yandexAdapter{translator: yandexfree.New(yandexfree.Options{
+				HTTPClient: client, MaxItems: 1, MaxChars: 10000, MaxTextChars: 10000,
+			})}
+			result, err := adapter.translate(context.Background(), tc.source, tc.target, "text")
+			s.Require().NoError(err)
+			s.Equal(tc.detected, result.Source)
+			s.Equal("translation", result.Text)
 		})
 	}
 }
@@ -121,13 +164,48 @@ func (s *adapterSuite) TestRecipientAndStatusFailuresAreSafe() {
 	s.Equal(&Error{Category: RateLimited}, sanitizeAdapterError(context.Background(), err))
 }
 
-func (s *adapterSuite) TestAutoCanReturnUnrecognizedLanguageCode() {
+func (s *adapterSuite) TestYandexMapsChineseScriptRequestCode() {
+	translator := &recordingTranslator{result: transitext.Result{Items: []transitext.TranslatedItem{{
+		ID: translationRequestID, Text: "translation",
+	}}}}
+	adapter := &yandexAdapter{translator: translator}
+	result, err := adapter.translate(context.Background(), "zh-Hans", "en", "text")
+	s.Require().NoError(err)
+	s.Empty(result.Source)
+	s.Equal("zh-CN", translator.request.SourceLang)
+	s.Equal("en", translator.request.TargetLang)
+}
+
+type recordingTranslator struct {
+	request transitext.Request
+	result  transitext.Result
+}
+
+func (f *recordingTranslator) Translate(_ context.Context, request transitext.Request) (transitext.Result, error) {
+	f.request = request
+	return f.result, nil
+}
+
+func (f *recordingTranslator) Capabilities() transitext.Capabilities {
+	return transitext.Capabilities{}
+}
+
+func (s *adapterSuite) TestUnrecognizedDetectionRemainsUnknown() {
 	adapter := &yandexAdapter{translator: fixedTranslator{result: transitext.Result{Items: []transitext.TranslatedItem{{
 		ID: translationRequestID, Text: "translation", DetectedSource: "zz",
 	}}}}}
 	result, err := adapter.translate(context.Background(), "auto", "ru", "text")
 	s.Require().NoError(err)
-	s.Equal(exchange{Text: "translation", Source: "zz"}, result)
+	s.Equal(exchange{Text: "translation"}, result)
+}
+
+func (s *adapterSuite) TestExplicitDirectionContradictionFails() {
+	translator := &recordingTranslator{result: transitext.Result{Items: []transitext.TranslatedItem{{
+		ID: translationRequestID, Text: "translation", DetectedSource: "ru",
+	}}}}
+	adapter := &yandexAdapter{translator: translator}
+	_, err := adapter.translate(context.Background(), "en", "ru", "text")
+	s.Equal(&Error{Category: InvalidResponse}, err)
 }
 
 func (s *adapterSuite) TestRetryAfterHonorsSecondsAndHTTPDates() {

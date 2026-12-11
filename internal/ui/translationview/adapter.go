@@ -118,6 +118,7 @@ type Adapter struct {
 	stopSignal          chan struct{}
 	savingDefaults      bool
 	effect              string
+	catalogRevision     uint64
 	effectSequence      uint64
 }
 
@@ -167,7 +168,7 @@ func Install(engine *qml.QQmlApplicationEngine, service *translation.Service,
 	engine.RootContext().SetContextProperty("translationState", a.model.QObject)
 	var err error
 	a.providers, err = choiceview.Install(
-		engine, "translateProviderChoices", translation.ProviderChoices(translation.Providers()),
+		engine, "translateProviderChoices", translation.ProviderChoices(service.Providers()),
 		func(item choices.Item) { a.chooseProvider(item.ID) },
 	)
 	if err != nil {
@@ -249,6 +250,10 @@ func (a *Adapter) watch() {
 				mainthread.Start(func() {
 					a.deliveryPending.Store(false)
 					if !a.stopped {
+						if revision := a.service.Snapshot().CatalogRevision; revision != a.catalogRevision {
+							a.catalogRevision = revision
+							a.refreshChoices()
+						}
 						a.publish()
 					}
 				})
@@ -620,7 +625,7 @@ func (a *Adapter) chooseLanguage(source bool, id string) {
 func (a *Adapter) refreshChoices() {
 	v := a.session.View()
 	var provider translation.Provider
-	for _, p := range translation.Providers() {
+	for _, p := range a.service.Providers() {
 		if p.ID == v.Choices.Provider {
 			provider = p
 			break

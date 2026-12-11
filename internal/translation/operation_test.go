@@ -204,12 +204,15 @@ func (s *operationSuite) TestAutoDirectionAndSingleReversal() {
 }
 
 func (s *operationSuite) TestDetectedLanguageAndUnknownSourceResults() {
-	s.Run("unsupported third language has no correction", func() {
-		adapter := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "bonjour", Source: "fr"}}}}
+	s.Run("third language detection retains canonical direction", func() {
+		adapter := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "こんにちは", Source: "fr"}}}}
 		engine := testEngine(adapter, newTestOperationClock())
 		defer engine.Close()
-		_, err := engine.Translate(context.Background(), request("auto", "ru", "bonjour"))
-		s.Equal(Unsupported, operationError(err).Category)
+		result, err := engine.Translate(context.Background(), request("auto", "ja", "bonjour"))
+		s.Require().NoError(err)
+		s.Equal("fr", result.Source)
+		s.Equal("ja", result.Target)
+		s.Equal("こんにちは", result.Text)
 		s.Len(adapter.snapshot(), 1)
 	})
 	s.Run("unknown source succeeds and warns only when unchanged", func() {
@@ -357,6 +360,41 @@ func (s *operationSuite) TestRateLimitSharesRetryAfterAndDefaultCooldown() {
 			}
 			s.Equal(want, rateErr.RetryAfter)
 			s.Len(adapter.snapshot(), 1)
+		})
+	}
+}
+
+func (s *operationSuite) TestUniversalResponseValidation() {
+	for _, test := range []struct {
+		name    string
+		source  string
+		item    exchange
+		invalid bool
+		actual  string
+	}{
+		{name: "Japanese detection", source: "auto", item: exchange{Text: "bonjour", Source: "ja"}, actual: "ja"},
+		{name: "missing explicit detection", source: "ja", item: exchange{Text: "bonjour"}},
+		{name: "uninterpretable detection", source: "auto", item: exchange{Text: "bonjour", Source: "not-a-language"}},
+		{name: "contradictory source", source: "ja", item: exchange{Text: "bonjour", Source: "ru"}, invalid: true},
+		{name: "contradictory target", source: "auto", item: exchange{Text: "bonjour", Target: "ru"}, invalid: true},
+		{name: "invalid target", source: "auto", item: exchange{Text: "bonjour", Target: "unknown"}, invalid: true},
+		{name: "invalid text", source: "auto", item: exchange{Text: "\xff"}, invalid: true},
+	} {
+		s.Run(test.name, func() {
+			adapter := &recordingAdapter{replies: []adapterReply{{result: test.item}}}
+			engine := testEngine(adapter, newTestOperationClock())
+			defer engine.Close()
+			result, err := engine.Translate(context.Background(), request(test.source, "fr", "こんにちは"))
+			if test.invalid {
+				s.Require().Error(err)
+				s.Equal(InvalidResponse, operationError(err).Category)
+				s.Empty(result.Text)
+				return
+			}
+			s.Require().NoError(err)
+			s.Equal(test.actual, result.Source)
+			s.Equal("fr", result.Target)
+			s.Equal(test.actual == "", result.UnknownSource)
 		})
 	}
 }

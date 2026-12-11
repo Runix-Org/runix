@@ -3,8 +3,9 @@ package translation
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
+
+	"runix/internal/translationlanguage"
 )
 
 const settingsKey = "translation"
@@ -155,11 +156,13 @@ func saveSettingsUpdate(store preferenceStore, settings Settings, routeID string
 }
 
 func validateLanguages(languages LanguageDefaults) error {
-	validSource := languages.Source == "auto" || languages.Source == "en" || languages.Source == "ru"
-	validTarget := languages.Target == "en" || languages.Target == "ru"
-	validReverse := languages.ReverseTarget == "en" || languages.ReverseTarget == "ru"
+	validSource := languages.Source == "auto" || translationlanguage.Canonical(languages.Source) == languages.Source &&
+		languages.Source != ""
+	validTarget := languages.Target != "" && translationlanguage.Canonical(languages.Target) == languages.Target
+	validReverse := languages.ReverseTarget != "" &&
+		translationlanguage.Canonical(languages.ReverseTarget) == languages.ReverseTarget
 	if !validSource || !validTarget || !validReverse {
-		return fmt.Errorf("unsupported language choice")
+		return errors.New("unsupported language choice")
 	}
 	if languages.AutoReverse && languages.Target == languages.ReverseTarget {
 		return errors.New("translation targets must differ")

@@ -59,9 +59,15 @@ func (s *Service) RouteStatus(id string) RouteStatus {
 // Providers projects committed routes onto independent admission metadata.
 func (s *Service) Providers() []Provider {
 	settings := s.Snapshot().Settings
-	providers := Providers()
+	providers := builtinProviders()
+	s.engine.mu.Lock()
+	defer s.engine.mu.Unlock()
 	for i := range providers {
 		providers[i].Route = settings.ProviderRoute(providers[i].ID)
+		if state := s.engine.providers[providers[i].ID]; state != nil {
+			providers[i].Capabilities = state.metadata.Capabilities
+		}
+		providers[i].Capabilities = providers[i].Capabilities.Clone()
 	}
 	return providers
 }
@@ -106,6 +112,9 @@ func (s *Service) invalidateProvidersLocked(affected func(string) bool) {
 	for id := range s.providerRevisions {
 		if affected(id) {
 			s.providerRevisions[id]++
+			if catalog := s.catalogs[id]; catalog != nil && catalog.cancel != nil {
+				catalog.cancel()
+			}
 			if state := s.engine.providers[id]; state != nil {
 				if routed, ok := state.adapter.(*routedAdapter); ok {
 					routed.invalidate()
@@ -124,7 +133,9 @@ func (s *Service) publishPolicyLocked() {
 	s.committed.Store(&Snapshot{
 		Revision: s.revision, Settings: cloneSettings(s.settings),
 		ProviderRevisions: maps.Clone(s.providerRevisions),
+		CatalogRevision:   s.catalogRevision,
 	})
+	s.wakeCatalogsLocked()
 	for ch := range s.subscribers {
 		select {
 		case ch <- struct{}{}:

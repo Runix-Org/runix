@@ -60,8 +60,9 @@ func validateBingBody(body []byte, target string) error {
 			Text string `json:"text"`
 			To   string `json:"to"`
 		} `json:"translations"`
-		InputTransliteration *string `json:"inputTransliteration"`
-		Script               *string `json:"script"`
+		InputTransliteration *string         `json:"inputTransliteration"`
+		Script               *string         `json:"script"`
+		DetectedLanguage     json.RawMessage `json:"detectedLanguage"`
 	}
 	if json.Unmarshal(body, &results) != nil || len(results) < 1 || len(results) > 2 ||
 		len(results[0].Translations) != 1 {
@@ -72,8 +73,16 @@ func validateBingBody(body []byte, target string) error {
 		results[1].InputTransliteration == nil || results[1].Script == nil) {
 		return InvalidResponseError{}
 	}
+	if len(results[0].DetectedLanguage) > 0 && string(results[0].DetectedLanguage) != "null" {
+		var detected struct {
+			Language string `json:"language"`
+		}
+		if json.Unmarshal(results[0].DetectedLanguage, &detected) != nil || !validLanguage(detected.Language) {
+			return InvalidResponseError{}
+		}
+	}
 	result := results[0].Translations[0]
-	if strings.TrimSpace(result.Text) == "" || !strings.EqualFold(result.To, target) {
+	if strings.TrimSpace(result.Text) == "" || result.To != "" && !strings.EqualFold(result.To, target) {
 		return InvalidResponseError{}
 	}
 	return nil

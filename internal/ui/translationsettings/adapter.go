@@ -16,6 +16,7 @@ import (
 	"runix/internal/choices"
 	"runix/internal/networksettings"
 	"runix/internal/translation"
+	"runix/internal/translationlanguage"
 	"runix/internal/ui/choiceview"
 )
 
@@ -192,7 +193,7 @@ func Install(engine *qml.QQmlApplicationEngine, service *translation.Service,
 func (a *Adapter) providerChoices(settings translation.Settings) []choices.Item {
 	items := make([]choices.Item, 0)
 	foundDefault := false
-	for _, provider := range translation.Providers() {
+	for _, provider := range a.service.Providers() {
 		available := provider.Admitted && provider.UnavailableReason == ""
 		reason := provider.UnavailableReason
 		if !available && reason == "" {
@@ -226,7 +227,7 @@ type languageItems struct {
 
 func (a *Adapter) languageChoices(settings translation.Settings) languageItems {
 	var provider translation.Provider
-	for _, item := range translation.Providers() {
+	for _, item := range a.service.Providers() {
 		if item.ID == settings.DefaultProvider {
 			provider = item
 			break
@@ -244,8 +245,15 @@ func (a *Adapter) languageChoices(settings translation.Settings) languageItems {
 				return items
 			}
 		}
+		name := value
+		terms := []string{value}
+		if language, ok := translationlanguage.Lookup(value); ok {
+			name = language.Name
+			terms = append(terms, language.NativeName)
+			terms = append(terms, language.Aliases...)
+		}
 		return append(items, choices.Item{
-			ID: value, Name: value, Code: value,
+			ID: value, Name: name, Code: value, Terms: terms,
 			Reason: "Saved language is not available for this provider.", Available: false,
 		})
 	}
@@ -310,7 +318,7 @@ func (a *Adapter) makeSnapshot(current translation.Snapshot, catalog languageIte
 		available := provider.Admitted && provider.UnavailableReason == ""
 		admission := "Not admitted. Settings did not run a live check."
 		if provider.Admitted {
-			admission = "Admitted for verified language pairs. Settings did not run a live check."
+			admission = "Admitted with adapter language capabilities. Settings did not run a live check."
 		}
 		status := a.service.RouteStatus(provider.ID)
 		savedRoute := string(settings.ProviderRoute(provider.ID))

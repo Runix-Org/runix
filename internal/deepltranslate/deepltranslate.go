@@ -15,8 +15,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/imroc/req/v3"
+	"runix/internal/translationlanguage"
 )
 
 const (
@@ -24,6 +26,8 @@ const (
 	lookupURL    = "https://itunes.apple.com/lookup?id=1552407475&country=us"
 	maxResponse  = 1 << 20
 )
+
+var adapterCapabilities = translationlanguage.ForProvider("deepl")
 
 type Error struct {
 	Status     int
@@ -135,7 +139,10 @@ func (c *Client) Translate(ctx context.Context, source, target, text string) (Re
 	if ctx.Err() != nil {
 		return Result{}, classify(ctx, ctx.Err())
 	}
-	if source != "" && source != "auto" && !validLanguage(source) || !validLanguage(target) || text == "" {
+	capabilities := adapterCapabilities
+	wireTarget := capabilities.TargetCode(target)
+	if source != "" && source != "auto" && capabilities.SourceCode(source) == "" ||
+		wireTarget == "" || text == "" || !utf8.ValidString(text) {
 		return Result{}, &Error{Kind: "invalid_input"}
 	}
 	units := 0
@@ -158,9 +165,7 @@ func (c *Client) Translate(ctx context.Context, source, target, text string) (Re
 	if err != nil {
 		return Result{}, err
 	}
-	if target == "en" {
-		target = "en-US"
-	}
+	target = wireTarget
 	body := translateRequest{
 		Text: []string{text}, UsageType: "translate", TargetLang: target,
 		AppInformation: appInformation{
@@ -169,7 +174,7 @@ func (c *Client) Translate(ctx context.Context, source, target, text string) (Re
 		},
 	}
 	if source != "" && source != "auto" {
-		body.SourceLang = strings.ToLower(source)
+		body.SourceLang = capabilities.SourceCode(source)
 	}
 	encoded, _ := json.Marshal(body)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, translateURL, bytes.NewReader(encoded))
@@ -186,6 +191,9 @@ func (c *Client) Translate(ctx context.Context, source, target, text string) (Re
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return Result{}, statusError(resp)
 	}
+	if !utf8.Valid(data) {
+		return Result{}, &Error{Kind: "invalid_response"}
+	}
 	var payload struct {
 		Translations []struct {
 			Text     string `json:"text"`
@@ -197,11 +205,8 @@ func (c *Client) Translate(ctx context.Context, source, target, text string) (Re
 		strings.TrimSpace(payload.Translations[0].Text) == "" || strings.TrimSpace(payload.Message) != "" {
 		return Result{}, &Error{Kind: "invalid_response"}
 	}
-	actual := strings.ToLower(payload.Translations[0].Detected)
-	if actual == "en-us" {
-		actual = "en"
-	}
-	if !validLanguage(actual) {
+	actual := capabilities.NormalizeSource(payload.Translations[0].Detected)
+	if source != "" && source != "auto" && actual != "" && !capabilities.MatchesSource(source, actual) {
 		return Result{}, &Error{Kind: "invalid_response"}
 	}
 	return Result{Text: payload.Translations[0].Text, Source: actual}, nil
@@ -320,21 +325,6 @@ func classify(ctx context.Context, err error) error {
 		return &Error{Kind: "cancelled"}
 	}
 	return &Error{Kind: "network"}
-}
-
-func validLanguage(s string) bool {
-	if s == "en-US" {
-		return true
-	}
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r < 'a' || r > 'z' {
-			return false
-		}
-	}
-	return true
 }
 
 func randomID() string {

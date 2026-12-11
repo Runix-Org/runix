@@ -74,9 +74,11 @@ func (t googleTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, InvalidResponseError{}
 		}
 	}
-	var detected string
-	if json.Unmarshal(rows[2], &detected) != nil || !validLanguage(detected) {
-		return nil, InvalidResponseError{}
+	if string(rows[2]) != "null" {
+		var detected string
+		if json.Unmarshal(rows[2], &detected) != nil {
+			return nil, InvalidResponseError{}
+		}
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	resp.ContentLength = int64(len(body))
