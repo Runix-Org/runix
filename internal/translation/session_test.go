@@ -147,7 +147,7 @@ func (s *sessionSuite) TestTranslateNowSkipsDebounceButNeverDuplicatesLoading() 
 	started, release := make(chan struct{}), make(chan struct{})
 	provider := &recordingAdapter{replies: []adapterReply{{
 		result: exchange{Text: "result", Source: "en"}, started: started, release: release,
-	}}}
+	}, {result: exchange{Text: "new result", Source: "en"}}}}
 	controller, _, clock := s.fixture(authorizedSettings(), provider)
 	controller.Open("hello")
 	wait := s.wait(clock)
@@ -157,8 +157,12 @@ func (s *sessionSuite) TestTranslateNowSkipsDebounceButNeverDuplicatesLoading() 
 	view := s.state(controller, Loading)
 	s.Equal(Busy, operationError(controller.TranslateNow(view.Identity)).Category)
 	close(release)
-	s.state(controller, Ready)
+	first := s.state(controller, Ready)
 	s.Len(provider.snapshot(), 1)
+	s.Require().NoError(controller.TranslateNow(first.Identity))
+	_, err := controller.CopyTranslation(first.Identity)
+	s.Error(err)
+	s.Equal("new result", s.state(controller, Ready).Result.Text)
 }
 
 // stubbornAdapter deliberately ignores context cancellation to exercise teardown and stale delivery.
@@ -475,7 +479,7 @@ func (s *sessionSuite) TestProviderControlsRetainSourceAndRequireExplicitManualD
 	s.Equal("result", view.Result.Text)
 	s.True(view.ResultStale)
 	s.False(view.CanCopy)
-	s.Contains(view.Feedback, "Open Translation Settings")
+	s.Contains(view.Feedback, "Open Translator Settings")
 }
 
 func (s *sessionSuite) TestEndJoinsClearsAndReopenUsesCommittedDefaults() {
@@ -678,7 +682,7 @@ func (s *sessionSuite) TestDisablingCurrentProviderRetainsStaleResultWithoutAuto
 	s.True(view.ResultStale)
 	s.False(view.CanCopy)
 	s.False(view.CanSwap)
-	s.Contains(view.Feedback, "Open Translation Settings")
+	s.Contains(view.Feedback, "Open Translator Settings")
 	s.Len(provider.snapshot(), 1)
 
 	controller.Edit("new source", false)

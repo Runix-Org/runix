@@ -6,14 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"runix/internal/networksettings"
-	"runix/internal/preferences"
 )
 
 func (s *PreferencesSuite) TestRouteDefaultsAndMalformedIntentSurviveUnrelatedSave() {
@@ -74,17 +71,13 @@ func (s *serviceSuite) TestOneRouteCommitPreservesUnknownValuesAndRollsBackOnFai
 	s.ErrorIs(service.SaveProviderRoute(before.Revision, "google", RouteDirect), ErrStaleIntent)
 }
 
-func (s *serviceSuite) TestRoutePersistsInConfigAcrossServiceRestart() {
-	root := s.T().TempDir()
-	store := preferences.New(root)
+func (s *serviceSuite) TestRoutePersistsInDataAcrossServiceRestart() {
+	store := networkPreferences(s.T())
 	manager := testNetworkManager(s.T(), store)
 	service, err := NewService(store, manager)
 	s.Require().NoError(err)
 	s.Require().NoError(service.SaveProviderRoute(service.Snapshot().Revision, "deepl", RouteDirect))
 	service.Close()
-	data, err := os.ReadFile(filepath.Join(root, "runix", "config.json"))
-	s.Require().NoError(err)
-	s.Contains(string(data), `"providerRoutes"`)
 	restarted, err := NewService(store, manager)
 	s.Require().NoError(err)
 	defer restarted.Close()
@@ -143,7 +136,7 @@ func (s *serviceSuite) TestProxyUnavailableAndInvalidRouteSendNothing() {
 		w.WriteHeader(403)
 	}))
 	defer proxy.Close()
-	store := preferences.New(s.T().TempDir())
+	store := networkPreferences(s.T())
 	s.Require().NoError(store.Update(func(values map[string]json.RawMessage) error {
 		values[settingsKey] = json.RawMessage(`{"providerRoutes":{"yandex":"proxy"}}`)
 		return nil
@@ -239,7 +232,7 @@ func (s *operationSuite) TestDeepLUTF16BoundRejectsBeforeAdapter() {
 }
 
 func (s *serviceSuite) TestNetworkChangeCancelsProxyButJoinsWithoutTouchingDirectWork() {
-	store := preferences.New(s.T().TempDir())
+	store := networkPreferences(s.T())
 	manager := testNetworkManager(s.T(), store)
 	service, err := NewService(store, manager)
 	s.Require().NoError(err)

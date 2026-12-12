@@ -76,7 +76,7 @@ type Service struct {
 	catalogRevision    uint64
 }
 
-func NewService(store *preferences.Store, network *networksettings.Manager) (*Service, error) {
+func NewService(store *preferences.Database, network *networksettings.Manager) (*Service, error) {
 	if store == nil || network == nil {
 		return nil, ErrSave
 	}

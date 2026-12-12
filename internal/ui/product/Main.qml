@@ -1385,6 +1385,7 @@ ApplicationWindow {
     }
     Instantiator {
         model: [
+            {sequence: "Ctrl+Shift+C", action: "copy"},
             {sequence: "Ctrl+Shift+P", action: "change-source"},
             {sequence: "Ctrl+P", action: "change-target"},
             {sequence: "Ctrl+S", action: "swap"}
@@ -1393,7 +1394,7 @@ ApplicationWindow {
             required property var modelData
             sequence: modelData.sequence
             parent: window.contentItem
-            enabled: window.translateOpen && window.actionInputAllowed
+            enabled: window.currentScreen.type === "translate" && window.actionInputAllowed
                 && !(actionPanel.item && actionPanel.item.opened)
             onActivated: {
                 const action = window.contextActions.find(value => value.id === modelData.action)

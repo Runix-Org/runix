@@ -78,6 +78,7 @@ func Install(engine *qml.QQmlApplicationEngine) error {
 		{"ActionHost", "runixActionHostComponent"},
 		{"ActionPanel", "runixActionPanelComponent"},
 		{"SearchableChoice", "runixSearchableChoiceComponent"},
+		{"SearchableComboBox", "runixSearchableComboBoxComponent"},
 		{"OrderedList", "runixOrderedListComponent"},
 		{"OrderedLanguageEditor", "runixOrderedLanguageEditorComponent"},
 		{"ActionFooter", "runixActionFooterComponent"},

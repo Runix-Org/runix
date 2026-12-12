@@ -49,6 +49,7 @@ func (s *choicesSuite) TestSessionChoicesKeepAutomaticModesAndPreferredOrder() {
 	items := SessionLanguageChoices(provider, false, []string{"ru", "en"}, "automatic")
 	s.Require().NotEmpty(items)
 	s.Equal("automatic", items[0].ID)
+	s.Empty(items[0].Group)
 	s.Equal("ru", items[1].ID)
 	s.Equal("en", items[2].ID)
 	for _, item := range items {
@@ -57,6 +58,7 @@ func (s *choicesSuite) TestSessionChoicesKeepAutomaticModesAndPreferredOrder() {
 	source := SessionLanguageChoices(provider, true, []string{"ru", "en"}, "auto")
 	s.Require().NotEmpty(source)
 	s.Equal("auto", source[0].ID)
+	s.Empty(source[0].Group)
 	s.Equal("ru", source[1].ID)
 }
 

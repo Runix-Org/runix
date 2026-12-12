@@ -11,8 +11,12 @@ Item {
     property string contextKey: ""
     property Item fallbackFocus: null
     property real bottomInset: 0
+    property bool embedded: false
+    readonly property real preferredHeight: 12 + heading.implicitHeight + 8 + filterField.height + 16
+        + Math.max(36, list.contentHeight)
     property string title: "Choose an option"
     property string filterPlaceholder: "Search names or codes"
+    property string emptyText: "No choices found"
     property bool showCodes: true
     property string currentId: ""
     property bool opened: false
@@ -55,6 +59,9 @@ Item {
         opened = true
         if (filterField.item) filterField.item.forceActiveFocus(Qt.OtherFocusReason)
         list.positionViewAtBeginning()
+        if (selectedId) Qt.callLater(function() {
+            if (root.opened) list.positionViewAtIndex(root.rows.findIndex(row => row.id === root.selectedId), ListView.Contain)
+        })
         return true
     }
     function close(restore) {
@@ -174,12 +181,10 @@ Item {
         id: panel
         objectName: "searchable-choice-panel"
         visible: root.opened
-        width: Math.max(0, Math.min(440, root.width - 16))
-        height: Math.max(0, Math.min(360, root.height - root.bottomInset - 16,
-            12 + heading.implicitHeight + 8 + filterField.height + 16 + Math.max(36, list.contentHeight)))
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: root.bottomInset + 8
+        width: root.embedded ? root.width : Math.max(0, Math.min(440, root.width - 16))
+        height: root.embedded ? root.height : Math.max(0, Math.min(360, root.height - root.bottomInset - 16, root.preferredHeight))
+        x: (root.width - width) / 2
+        y: root.embedded ? 0 : root.height - height - root.bottomInset - 8
         color: runixControlStyle.popup
         border.width: 1
         border.color: runixControlStyle.popupBorder
@@ -193,7 +198,8 @@ Item {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: 12
-            text: root.title
+            text: root.embedded ? "" : root.title
+            visible: !root.embedded
             textFormat: Text.PlainText
             color: runixControlStyle.text
             font.bold: true
@@ -202,7 +208,7 @@ Item {
         Loader {
             id: filterField
             anchors.top: heading.bottom
-            anchors.topMargin: 8
+            anchors.topMargin: root.embedded ? 0 : 8
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.margins: 12
@@ -312,7 +318,7 @@ Item {
                     x: label.x
                     y: label.y + label.implicitHeight + 4
                     width: label.width
-                    visible: !!row.modelData.description
+                    visible: !root.embedded && !!row.modelData.description
                     text: row.modelData.description || ""
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
@@ -365,7 +371,7 @@ Item {
                 anchors.centerIn: parent
                 width: Math.max(0, parent.width - 16)
                 visible: !root.rows.length
-                text: "No choices found"
+                text: root.emptyText
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 horizontalAlignment: Text.AlignHCenter

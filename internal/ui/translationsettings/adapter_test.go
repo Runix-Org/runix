@@ -1,10 +1,12 @@
 package translationsettings
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
 	"runix/internal/choices"
+	"runix/internal/datadb"
 	"runix/internal/networksettings"
 	"runix/internal/preferences"
 	"runix/internal/secretstorage"
@@ -29,7 +31,10 @@ func (s *AdapterSuite) TestProviderRoutesAreClosedChoices() {
 }
 
 func (s *AdapterSuite) TestPreferredLanguageProjectionUsesFullRegistry() {
-	store := preferences.New(s.T().TempDir())
+	data, err := datadb.Open(s.T().Context(), datadb.Environment{DataHome: s.T().TempDir()})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.Require().NoError(data.Close(context.Background())) })
+	store := preferences.NewDatabase(data)
 	secrets, err := secretstorage.New(store)
 	s.Require().NoError(err)
 	s.T().Cleanup(secrets.Close)

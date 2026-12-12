@@ -42,6 +42,7 @@ type snapshot struct {
 	Source             string            `json:"source"`
 	Preedit            bool              `json:"preedit"`
 	Provider           string            `json:"provider"`
+	ProviderName       string            `json:"providerName"`
 	RouteLabel         string            `json:"routeLabel"`
 	RouteReason        string            `json:"routeReason"`
 	SourceChoice       string            `json:"sourceChoice"`
@@ -71,6 +72,7 @@ type snapshot struct {
 	Comparison         comparisonState   `json:"comparison"`
 	SelectedRecipients []string          `json:"selectedRecipients"`
 	CodePoints         int               `json:"codePoints"`
+	CodePointLimit     int               `json:"codePointLimit"`
 	Effect             string            `json:"effect"`
 	EffectSequence     string            `json:"effectSequence"`
 	EffectContextKey   string            `json:"effectContextKey"`
@@ -127,7 +129,11 @@ type Adapter struct {
 	effectContextKey    string
 	catalogRevision     uint64
 	choiceProvider      string
+	providerName        string
+	codePointLimit      int
 	effectSequence      uint64
+	notifiedFailure     translation.SessionIdentity
+	enabledProviders    []string
 }
 
 // Install exposes translationState and the three searchable choice catalogs.
@@ -176,7 +182,7 @@ func Install(engine *qml.QQmlApplicationEngine, service *translation.Service,
 	engine.RootContext().SetContextProperty("translationState", a.model.QObject)
 	var err error
 	a.providers, err = choiceview.Install(
-		engine, "translateProviderChoices", translation.ProviderChoices(service.Providers()),
+		engine, "translateProviderChoices", nil,
 		func(item choices.Item) { a.chooseProvider(item.ID) },
 	)
 	if err != nil {
@@ -262,6 +268,8 @@ func (a *Adapter) watch() {
 							a.session.View().Choices.Provider != a.choiceProvider {
 							a.catalogRevision = revision
 							a.refreshChoices()
+						} else if !slices.Equal(a.enabledProviders, a.service.Snapshot().Settings.EnabledProviders) {
+							a.refreshProviderChoices()
 						}
 						a.publish()
 					}
@@ -288,11 +296,21 @@ func (a *Adapter) publish() {
 		return
 	}
 	v := a.session.View()
+	if a.publisher != nil && v.Active && v.State == translation.Failed && v.Failure != nil &&
+		a.notifiedFailure != v.Identity {
+		a.notifiedFailure = v.Identity
+		a.publisher.Create(notifications.Message{
+			Source: "translation", Group: "result", Severity: notifications.Error,
+			Title: "Could not translate text", SessionDetails: v.Failure.Error(),
+			Persistence: notifications.Ephemeral,
+		})
+	}
 	c := v.Choices
 	s := snapshot{
 		ContextKey: identityKey(v.Identity), Active: v.Active, Source: v.Source,
-		CodePoints: utf8.RuneCountInString(v.Source), Preedit: v.Preedit,
-		Provider: c.Provider, SourceChoice: c.Source, TargetChoice: c.Target,
+		CodePoints: utf8.RuneCountInString(v.Source), CodePointLimit: a.codePointLimit, Preedit: v.Preedit,
+		ProviderName: a.providerName,
+		Provider:     c.Provider, SourceChoice: c.Source, TargetChoice: c.Target,
 		SourceMode: sourceMode(c.Source), TargetMode: targetMode(c.Target), EffectiveTarget: v.EffectiveTarget,
 		AutoTranslate: c.AutoTranslate,
 		State:         string(v.State), Result: v.Result.Text,
@@ -372,39 +390,30 @@ func (a *Adapter) actions(v translation.SessionView) []action {
 	}
 	return []action{
 		primary,
-		{ID: "copy-source", Label: "Copy Original Text", Enabled: v.CanCopySource()},
-		{ID: "paste-source", Label: "Paste Source", Enabled: ready},
-		{ID: "change-provider", Label: "Change Provider", Enabled: ready},
+		{ID: "copy", Label: "Copy Translation", Enabled: ready && v.CanCopy, Shortcut: "Ctrl+Shift+C"},
+		{ID: "copy-source", Label: "Copy Source Text", Enabled: v.CanCopySource()},
+		{ID: "paste-source", Label: "Paste Source Text", Enabled: ready},
+		{ID: "clear", Label: "Clear Source Text", Enabled: ready && v.Source != ""},
 		{ID: "change-source", Label: "Change Source Language", Enabled: ready, Shortcut: "Ctrl+Shift+P"},
 		{ID: "change-target", Label: "Change Target Language", Enabled: ready, Shortcut: "Ctrl+P"},
-		{ID: "swap", Label: "Swap", Enabled: ready && v.CanSwap, Shortcut: "Ctrl+S"},
-		{ID: "clear", Label: "Clear Source", Enabled: ready && v.Source != ""},
-		{
-			ID: "default-provider", Label: "Set Current Provider as Default",
-			Enabled: ready && eligibleDefault && !a.savingDefaults, Busy: a.savingDefaults,
-		},
-		{ID: "open-settings", Label: "Open Translation Settings", Enabled: ready},
+		{ID: "swap", Label: "Swap Languages", Enabled: ready && v.CanSwap, Shortcut: "Ctrl+S"},
+		{ID: "change-provider", Label: "Change Provider", Enabled: ready},
 		{
 			ID: "compare", Label: "Compare Providers",
 			Enabled: ready && v.CanCompare && len(a.session.ComparisonChoices(v.Identity)) > 0,
 		},
+		{
+			ID: "default-provider", Label: "Set Current Provider as Default",
+			Enabled: ready && eligibleDefault && !a.savingDefaults, Busy: a.savingDefaults,
+		},
+		{ID: "open-settings", Label: "Open Translator Settings", Enabled: ready},
 	}
 }
 
 func primaryAction(v translation.SessionView) action {
-	ready := v.Active && !v.Preedit
-	switch v.State {
-	case translation.Ready:
-		return action{ID: "copy", Label: "Copy Translation", Enabled: ready && v.CanCopy}
-	case translation.Disabled:
-		return action{ID: "primary", Label: "Translate Now", Enabled: false}
-	case translation.AwaitingInput, translation.Pending:
-		return action{ID: "primary", Label: "Translate Now", Enabled: ready}
-	case translation.Failed:
-		return action{ID: "primary", Label: "Retry", Enabled: ready}
-	default:
-		return action{ID: "primary", Label: "Translate Now"}
-	}
+	ready := v.Active && !v.Preedit && (v.State == translation.AwaitingInput || v.State == translation.Pending ||
+		v.State == translation.Failed || v.State == translation.Ready)
+	return action{ID: "primary", Label: "Translate Now", Enabled: ready}
 }
 
 func status(v translation.SessionView) string {
@@ -416,25 +425,14 @@ func status(v translation.SessionView) string {
 		return ""
 	case translation.Disabled:
 		if v.Choices.Provider == "" {
-			return "No provider is enabled. Open Translation Settings to enable one."
+			return "No provider is enabled. Open Translator Settings to enable one."
 		}
 		return "This provider is off. Enable it in Settings to send text."
-	case translation.AwaitingInput:
-		if v.ResultStale {
-			return "Out of date. Translate to update."
-		}
-		return "Ready to translate."
-	case translation.Pending:
-		return "Translation will start shortly."
-	case translation.Loading:
-		return "Translating…"
-	case translation.Ready:
-		return "Translation ready."
 	case translation.SameLanguage:
 		return "Source and target languages match."
 	case translation.NoSuitableTarget:
 		return "No suitable target is available. Choose a target language or another provider."
-	case translation.Invalid, translation.Failed:
+	case translation.Invalid:
 		if v.Failure != nil {
 			return v.Failure.Error()
 		}
@@ -488,11 +486,7 @@ func (a *Adapter) dispatch(c command) {
 	case "edit":
 		a.session.Edit(c.Text, c.Preedit)
 	case "primary":
-		if v.CanCopy {
-			a.copy(identity)
-		} else {
-			_ = a.session.TranslateNow(identity)
-		}
+		_ = a.session.TranslateNow(identity)
 	case "copy":
 		a.copy(identity)
 	case "copy-source":
@@ -610,7 +604,7 @@ func (a *Adapter) saveProviderDefault(identity translation.SessionIdentity) {
 			a.savingDefaults = false
 			if a.session.View().Identity.Session == identity.Session {
 				if err != nil {
-					a.uiError = "Could not save translation defaults. Try again."
+					a.reportError("Could not save translation defaults. Try again.")
 				} else if a.publisher != nil {
 					a.publisher.Create(notifications.Message{
 						Source: "translation", Group: "defaults", Severity: notifications.Success,
@@ -659,7 +653,21 @@ func targetMode(choice string) string {
 	return "explicit"
 }
 
+func (a *Adapter) refreshProviderChoices() {
+	if a.providers == nil {
+		return
+	}
+	items := translation.ProviderChoices(a.service.Providers())
+	enabled := a.service.Snapshot().Settings.EnabledProviders
+	a.enabledProviders = enabled
+	items = slices.DeleteFunc(items, func(item choices.Item) bool {
+		return !slices.Contains(enabled, item.ID)
+	})
+	a.providers.Replace(items)
+}
+
 func (a *Adapter) refreshChoices() {
+	a.refreshProviderChoices()
 	v := a.session.View()
 	a.choiceProvider = v.Choices.Provider
 	var provider translation.Provider
@@ -669,6 +677,7 @@ func (a *Adapter) refreshChoices() {
 			break
 		}
 	}
+	a.providerName, a.codePointLimit = provider.Name, provider.MaxCodePoints
 	a.sources.Replace(translation.SessionLanguageChoices(provider, true, v.PreferredLanguages, v.Choices.Source))
 	a.targets.Replace(translation.SessionLanguageChoices(provider, false, v.PreferredLanguages, v.Choices.Target))
 }
@@ -707,13 +716,13 @@ func (a *Adapter) finishCopy(identity translation.SessionIdentity, field string,
 		a.effectSequence++
 	}
 	if !confirmed {
-		a.uiError = "Could not copy the text. Try again."
+		a.reportError("Could not copy the text. Try again.")
 		return
 	}
 	if a.publisher != nil {
 		notice := copiedTranslationNotice()
 		if field == "copy-source" {
-			notice.Title = "Copied original text"
+			notice.Title = "Source text copied"
 		}
 		a.publisher.Create(notice)
 	}
@@ -722,13 +731,23 @@ func (a *Adapter) finishCopy(identity translation.SessionIdentity, field string,
 func copiedTranslationNotice() notifications.Message {
 	return notifications.Message{
 		Source: "translation", Group: "copy", Severity: notifications.Success,
-		Title: "Copied translation", Persistence: notifications.Ephemeral,
+		Title: "Translation copied", Persistence: notifications.Ephemeral,
 	}
 }
 
 func (a *Adapter) inlineError(_ error) {
-	a.uiError = "Could not translate the text. Try again."
+	a.reportError("Could not translate the text. Try again.")
 	a.publish()
+}
+
+func (a *Adapter) reportError(message string) {
+	a.uiError = message
+	if a.publisher != nil {
+		a.publisher.Create(notifications.Message{
+			Source: "translation", Group: "action", Severity: notifications.Error,
+			Title: message, Persistence: notifications.Ephemeral,
+		})
+	}
 }
 
 // Stop cancels and joins the session and all asynchronous UI-owned work before engine teardown.

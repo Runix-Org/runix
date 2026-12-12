@@ -4,8 +4,6 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	"runix/internal/preferences"
 )
 
 // Explicit opt-in; all state is private and all submitted text is synthetic.
@@ -21,7 +19,7 @@ func (s *serviceSuite) TestLiveProviderSmoke() {
 		}
 	}
 	s.Require().True(valid, "choose a known provider ID")
-	store := preferences.New(s.T().TempDir())
+	store := networkPreferences(s.T())
 	manager := testNetworkManager(s.T(), store)
 	service, err := NewService(store, manager)
 	s.Require().NoError(err)

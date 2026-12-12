@@ -58,7 +58,8 @@ func SessionLanguageChoices(provider Provider, source bool, preferred []string, 
 	ordered := make([]choices.Item, 0, len(items)+1)
 	if modeAvailable {
 		ordered = append(ordered, choices.Item{
-			ID: mode, Name: name, Description: description, Available: providerAvailable(provider),
+			ID: mode, Name: name, Description: description,
+			Terms: []string{mode, name}, Available: providerAvailable(provider),
 		})
 	}
 	seen := map[string]bool{mode: true}

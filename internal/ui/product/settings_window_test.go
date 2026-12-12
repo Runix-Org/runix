@@ -67,14 +67,6 @@ func (s *settingsWindowSuite) runSettingsWindow(driver string) string {
 	entry := "[Desktop Entry]\nType=Application\nName=Aaa Settings Window Fixture\nExec=/bin/true\n"
 	s.Require().NoError(os.WriteFile(filepath.Join(applications, "settings-window-fixture.desktop"),
 		[]byte(entry), 0o600))
-	if driver == translatorToggleDriver {
-		config := preferences.New(filepath.Join(root, "CONFIG"))
-		s.Require().NoError(config.Update(func(values map[string]json.RawMessage) error {
-			values["translation"] = json.RawMessage(`{"enabledProviders":["yandex"],` +
-				`"providerRoutes":{"google":"proxy"}}`)
-			return nil
-		}))
-	}
 	if driver == contrastWarningDriver {
 		themes := filepath.Join(root, "DATA", "runix", "themes", "nested")
 		s.Require().NoError(os.MkdirAll(themes, 0o700))
@@ -91,6 +83,10 @@ func (s *settingsWindowSuite) runSettingsWindow(driver string) string {
 	s.Require().NoError(openErr)
 	values := preferences.NewDatabase(data)
 	seed := map[string]json.RawMessage{"shortcut_onboarding_dismissed": json.RawMessage("true")}
+	if driver == translatorToggleDriver {
+		seed["translation"] = json.RawMessage(`{"enabledProviders":["yandex"],` +
+			`"providerRoutes":{"google":"proxy"}}`)
+	}
 	const assignments = `{"version":4,"assignments":[{"id":"runix:toggle","action":"toggle",` +
 		`"preferred":{"kind":"keyboard","keyboard":{"keysym":106,"modifiers":14}},` +
 		`"enabled":true,"activation":"press"},{"id":"runix:command:5:runix:9:translate",` +

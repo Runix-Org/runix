@@ -366,14 +366,15 @@ Item {
 		for (const name of Object.keys(semanticDebug.controls))
 			if (name.indexOf("translate-comparison-") === 0) delete semanticDebug.controls[name]
         for (const id of ["translate-source", "translate-result"])
-            semanticDebug.registerControl(id, control(id), "textbox", id === "translate-source" ? "Source" : "Result",
+            semanticDebug.registerControl(id, control(id), "textbox", id === "translate-source" ? "Source text" : "Translation",
                 ["focus"], null, true, window)
         for (const [id, label] of [["translate-provider", "Provider"], ["translate-source-language", "Source language"],
-                ["translate-target-language", "Target language"], ["translate-swap", "Swap Languages and Texts"],
-                ["translate-copy-source", "Copy Original Text"], ["translate-copy", "Copy Translation"],
-                ["translate-clear", "Clear Source"], ["translate-compare-recipients", "Comparison providers"],
+                ["translate-target-language", "Target language"], ["translate-swap", "Swap Languages"],
+                ["translate-copy-source", "Copy Source Text"], ["translate-copy", "Copy Translation"],
+                ["translate-clear", "Clear Source Text"], ["translate-compare-recipients", "Comparison providers"],
                 ["translate-compare", "Compare"]])
-            if (control(id)) register(id, id === "translate-compare-recipients" ? "combobox" : "button", label, ["focus"])
+            if (control(id)) register(id, id.endsWith("-language") || id === "translate-provider" || id === "translate-compare-recipients"
+                ? "combobox" : "button", label, ["focus"])
 		for (const provider of window.translateInfo.selectedRecipients || []) {
 			const id = "translate-comparison-remove-" + provider
 			if (control(id)) register(id, "button", "Remove comparison provider", ["focus"])

@@ -5,15 +5,13 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"runix/internal/preferences"
 )
 
 func (s *bingAdapterSuite) TestLiveAuthorizedService() {
 	if os.Getenv("RUNIX_TRANSLATION_LIVE") != "microsoft" {
 		s.T().Skip("set RUNIX_TRANSLATION_LIVE=microsoft to send synthetic Bing translations")
 	}
-	store := preferences.New(s.T().TempDir())
+	store := networkPreferences(s.T())
 	manager := testNetworkManager(s.T(), store)
 	service, err := NewService(store, manager)
 	s.Require().NoError(err)
@@ -49,7 +47,7 @@ func (s *bingAdapterSuite) TestLiveSessionComparison() {
 	if os.Getenv("RUNIX_TRANSLATION_COMPARISON_LIVE") != "yandex-microsoft" {
 		s.T().Skip("set RUNIX_TRANSLATION_COMPARISON_LIVE=yandex-microsoft to send one synthetic comparison")
 	}
-	store := preferences.New(s.T().TempDir())
+	store := networkPreferences(s.T())
 	manager := testNetworkManager(s.T(), store)
 	service, err := NewService(store, manager)
 	s.Require().NoError(err)

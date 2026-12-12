@@ -277,7 +277,7 @@ func (a *Adapter) makeSnapshot(current translation.Snapshot, catalog languageIte
 			Available: available, Reason: provider.UnavailableReason, Admission: admission,
 			LastCheck: "No saved live check", TermsURL: provider.TermsURL,
 			EffectiveRoute: status.Label, SavedRoute: savedRoute, RouteReason: status.Reason,
-			RouteAnchor:  status.SettingsAnchor,
+			RouteAnchor: status.SettingsAnchor,
 		})
 	}
 	return result

@@ -28,7 +28,6 @@ import (
 	"runix/internal/notes"
 	"runix/internal/notificationdesktop"
 	"runix/internal/notifications"
-	"runix/internal/preferences"
 	"runix/internal/runixcommands"
 	"runix/internal/secretstorage"
 	"runix/internal/shortcuts"
@@ -99,10 +98,6 @@ func Run(args []string, options Options) error {
 		return rulesErr
 	}
 	life.services.add(stopWindowRules)
-	configRoot, configErr := os.UserConfigDir()
-	if configErr != nil {
-		return fmt.Errorf("find translation settings: %w", configErr)
-	}
 	storage := options.Storage
 	if storage == nil {
 		var err error
@@ -139,7 +134,7 @@ func Run(args []string, options Options) error {
 		})
 	}
 	life.services.add(networkManager.Close)
-	translationService, translationErr := translation.NewService(preferences.New(configRoot), networkManager)
+	translationService, translationErr := translation.NewService(storage.Durable, networkManager)
 	if translationErr != nil {
 		return fmt.Errorf("load translation settings: %w", translationErr)
 	}

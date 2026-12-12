@@ -184,6 +184,7 @@ func (s *Session) refreshLocked() {
 	previous := s.policy
 	policy := s.service.Snapshot()
 	catalogChanged := policy.CatalogRevision != previous.CatalogRevision
+	providersChanged := !slices.Equal(policy.Settings.EnabledProviders, previous.Settings.EnabledProviders)
 	providerChanged := func(id string) bool {
 		return policy.ProviderRevisions[id] != previous.ProviderRevisions[id]
 	}
@@ -200,7 +201,7 @@ func (s *Session) refreshLocked() {
 		s.view.Failure = nil
 		s.view.Feedback = "The selected provider is off. Choose another provider or translate again."
 		if policy.Settings.DefaultProvider == "" {
-			s.view.Feedback = "No provider is available. Open Translation Settings to enable one."
+			s.view.Feedback = "No provider is available. Open Translator Settings to enable one."
 		}
 		s.autoSendBlocked = true
 		s.prepareLocked(false)
@@ -227,7 +228,7 @@ func (s *Session) refreshLocked() {
 			s.refreshCatalogActionsLocked()
 		}
 	}
-	if s.view.Active && (disabledCurrent || mainChanged || comparisonChanged || catalogChanged) {
+	if s.view.Active && (providersChanged || mainChanged || comparisonChanged || catalogChanged) {
 		s.publishLocked()
 	}
 }
@@ -544,7 +545,7 @@ func (s *Session) TranslateNow(identity SessionIdentity) error {
 	if s.view.State == Loading {
 		return &Error{Category: Busy}
 	}
-	if s.view.State != Pending && s.view.State != AwaitingInput && s.view.State != Failed {
+	if s.view.State != Pending && s.view.State != AwaitingInput && s.view.State != Failed && s.view.State != Ready {
 		return &Error{Category: InvalidInput}
 	}
 	if s.view.Preedit {

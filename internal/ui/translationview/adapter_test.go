@@ -1,12 +1,15 @@
 package translationview
 
 import (
+	"context"
 	"net/http"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	"runix/internal/choices"
+	"runix/internal/datadb"
 	"runix/internal/networksettings"
 	"runix/internal/notifications"
 	"runix/internal/preferences"
@@ -28,7 +31,10 @@ func isolatedClient() *http.Client {
 
 func offlineService(t *testing.T) (*translation.Service, func()) {
 	t.Helper()
-	store := preferences.New(t.TempDir())
+	data, err := datadb.Open(t.Context(), datadb.Environment{DataHome: t.TempDir()})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, data.Close(context.Background())) })
+	store := preferences.NewDatabase(data)
 	secrets, err := secretstorage.New(store)
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +117,8 @@ func (s *AdapterSuite) TestCapturedIdentityRejectsStaleCommands() {
 
 func (s *AdapterSuite) TestPrimaryActionTracksTranslationEligibility() {
 	ready := primaryAction(translation.SessionView{Active: true, State: translation.Ready, CanCopy: true})
-	s.Equal("copy", ready.ID)
+	s.Equal("primary", ready.ID)
+	s.Equal("Translate Now", ready.Label)
 	s.True(ready.Enabled)
 	for _, state := range []translation.SessionState{
 		translation.Loading, translation.SameLanguage, translation.Idle, translation.Invalid,
@@ -131,7 +138,7 @@ func (s *AdapterSuite) TestPrimaryActionTracksTranslationEligibility() {
 	s.False(disabled.Enabled)
 	s.Equal("This provider is off. Enable it in Settings to send text.", status(disabledView))
 	disabledView.Choices.Provider = ""
-	s.Equal("No provider is enabled. Open Translation Settings to enable one.", status(disabledView))
+	s.Equal("No provider is enabled. Open Translator Settings to enable one.", status(disabledView))
 }
 
 func (s *AdapterSuite) TestDisabledAndStaleActionsNeverReachEditorOrDefaults() {

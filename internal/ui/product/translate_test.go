@@ -38,17 +38,12 @@ func (s *translateSuite) TestCommandEditorDisabledProviderTranslationAndSessionL
 	values := preferences.NewDatabase(data)
 	s.Require().NoError(values.Update(func(settings map[string]json.RawMessage) error {
 		settings["shortcut_onboarding_dismissed"] = json.RawMessage("true")
+		settings["translation"] = json.RawMessage(
+			`{"defaultProvider":"","autoTranslate":false,"enabledProviders":[]}`,
+		)
 		return nil
 	}))
 	s.NoError(data.Close(context.Background()))
-	s.Require().NoError(preferences.New(filepath.Join(root, "CONFIG")).Update(
-		func(settings map[string]json.RawMessage) error {
-			settings["translation"] = json.RawMessage(
-				`{"defaultProvider":"","autoTranslate":false,"enabledProviders":[]}`,
-			)
-			return nil
-		},
-	))
 	original := document
 	defer func() { document = original }()
 	body := bytes.TrimSpace(original)
@@ -103,10 +98,6 @@ const translateDriver = `
             }
             return null
         }
-        function choose(name, id) {
-            const picker = findChoice(translatePanel.item, name)
-            return picker && picker.open() && picker.invoke(id, String(picker.snapshot.generation))
-        }
         onTriggered: {
             if (dispatching) return
             dispatching = true
@@ -146,6 +137,12 @@ const translateDriver = `
                     fail("stale primary action accepted changed text"); return
                 }
                 source().select(0, 7)
+                events.keyClick(Qt.Key_Tab, Qt.NoModifier, 0)
+                if (source().activeFocus) { fail("Tab did not leave the multiline editor"); return }
+                events.keyClick(Qt.Key_Backtab, Qt.ShiftModifier, 0)
+                if (!source().activeFocus || source().selectedText !== "private") {
+                    fail("Tab navigation edited the selection or lost editor focus"); return
+                }
                 events.keyClick(Qt.Key_C, Qt.ControlModifier, 0)
                 if (source().selectedText !== "private") { fail("native Copy lost selection"); return }
                 events.keyClick(Qt.Key_Return, Qt.ControlModifier, 0)
@@ -163,26 +160,25 @@ const translateDriver = `
 				if (window.translateInfo.state !== "disabled" || !source().text) {
 					fail("disabled-provider state changed after opening the session"); return
 				}
-				if (!choose("translate-provider-choice", "yandex")
-						|| !choose("translate-source-choice", "en")
-						|| window.translateInfo.sourceChoice !== "en"
-						|| window.translateInfo.sourceMode !== "explicit"
-						|| !choose("translate-source-choice", "auto")) {
-					fail("provider/source choices did not reach the session"); return
-				}
-				if (!choose("translate-target-choice", "en")
-						|| window.translateInfo.targetChoice !== "en"
-						|| window.translateInfo.targetMode !== "explicit"
-						|| !choose("translate-target-choice", "automatic")
-						|| window.translateInfo.targetMode !== "automatic") {
-					fail("target selection did not switch between explicit and automatic modes"); return
-				}
-				const beforeBrowse = window.translateInfo.source
+                const provider = findChoice(translatePanel.item, "translate-provider").item
+                if ((provider.snapshot.rows || []).length || !provider.open()) {
+                    fail("disabled providers were offered for selection or empty list was inaccessible"); return
+                }
+                stage = 31
+                break
+            case 31:
+                if (!window.translationPopupActive || !translatePanel.item.inspect().focused) return
+                events.keyClick(Qt.Key_Escape, Qt.NoModifier, 0)
+                stage = 32
+                break
+            case 32:
+                if (window.translationPopupActive || !source().activeFocus) return
+                const beforeBrowse = window.translateInfo.source
                 window.toggleActions()
                 if (!actionPanel.item.opened || window.translateInfo.source !== beforeBrowse) {
                     fail("opening Actions changed the translation session"); return
                 }
-                const required = ["primary", "copy-source", "paste-source", "change-provider",
+                const required = ["primary", "copy", "copy-source", "paste-source", "change-provider",
 					"change-source", "change-target", "swap", "clear", "compare", "default-provider",
 					"open-settings"]
                 for (const id of required) {
@@ -198,11 +194,11 @@ const translateDriver = `
                 if (!sourceCopyButton || !resultCopyButton || !sourceCopyButton.visible || !resultCopyButton.visible
                         || !sourceCopyButton.iconOnly || !resultCopyButton.iconOnly
                         || !sourceCopyButton.available || resultCopyButton.available
-                        || sourceCopyButton.item.Accessible.name !== "Copy Original Text"
+                        || sourceCopyButton.item.Accessible.name !== "Copy Source Text"
                         || resultCopyButton.item.Accessible.name !== "Copy Translation") {
                     fail("copy controls did not expose accessible names and shared eligibility"); return
                 }
-                stage++
+                stage = 6
                 break
             case 6:
                 if (!actionPanel.item.opened) return
@@ -234,10 +230,8 @@ const translateDriver = `
                 break
             case 30:
                 const copyFeedbackButton = findChoice(translatePanel.item, "translate-copy-source")
-                const copyStatus = findChoice(translatePanel.item, "translate-status")
                 // Qt's offscreen clipboard stores the text but does not confirm ownership.
                 if (!window.translateInfo.error.includes("Could not copy")
-                        || !copyStatus || copyStatus.text !== window.translateInfo.error
                         || !copyFeedbackButton || copyFeedbackButton.iconName === "check") {
                     fail("clipboard failure showed a success check or missing error feedback"); return
                 }
@@ -251,7 +245,7 @@ const translateDriver = `
                 const swapButton = findChoice(translatePanel.item, "translate-swap")
                 if (!swapButton || swapButton.iconName !== "arrow-left-right" || !swapButton.iconOnly
                         || swapButton.available || !swapButton.item
-                        || swapButton.item.Accessible.name !== "Swap Languages and Texts"
+                        || swapButton.item.Accessible.name !== "Swap Languages"
                         || !swapButton.item.Accessible.description) {
                     fail("Swap control is not a permanently visible, accessible icon button"); return
                 }
@@ -315,32 +309,21 @@ const translateDriver = `
                 staleFixture.actualTarget = "fr"
                 staleFixture.autoTranslate = false
                 staleFixture.state = "awaiting_input"
-                staleFixture.status = "Out of date. Translate to update."
                 staleFixture.languageNames = {en: "English", fr: "French"}
                 translatePanel.item.updateSnapshot(staleFixture)
                 const staleCaption = findChoice(translatePanel.item, "translate-result")
                 const staleStatus = findChoice(translatePanel.item, "translate-status")
-                const staleOrigin = findChoice(translatePanel.item, "translate-result-origin")
-                const idleSpinner = findChoice(translatePanel.item, "translate-result-busy")
                 if (!staleCaption || staleCaption.text !== "previous translation"
-                        || !staleStatus || staleStatus.text !== "Out of date. Translate to update."
-                        || !staleOrigin || !staleOrigin.text.includes("yandex")
-                        || !staleOrigin.text.includes("English") || !staleOrigin.text.includes("French")
-                        || idleSpinner.visible) {
-                    fail("manual stale result did not show update guidance without a spinner"); return
+                        || !staleStatus || !staleStatus.visible || !staleStatus.text.includes("out of date")) {
+                    fail("manual stale result did not show update guidance"); return
                 }
                 const pendingFixture = JSON.parse(JSON.stringify(staleFixture))
                 pendingFixture.autoTranslate = true
                 pendingFixture.state = "pending"
                 pendingFixture.resultPreliminary = true
                 translatePanel.item.updateSnapshot(pendingFixture)
-                const preliminaryTitle = findChoice(translatePanel.item, "translate-result-origin")
-                if (!findChoice(translatePanel.item, "translate-result").Accessible.name.includes("not yet verified")
-                        || !preliminaryTitle.text.includes("Unverified reverse text")) {
-                    fail("preliminary reverse text was presented as a verified response"); return
-                }
-                if (!findChoice(translatePanel.item, "translate-result-busy").visible) {
-                    fail("scheduled stale result did not show its busy indicator"); return
+                if (!staleStatus.text.includes("out of date") || !staleStatus.text.includes("Translating")) {
+                    fail("scheduled reverse text did not show outdated and pending states"); return
                 }
                 const comparisonFixture = JSON.parse(JSON.stringify(comparisonOriginal))
                 comparisonFixture.comparison = {run: 1, items: [
