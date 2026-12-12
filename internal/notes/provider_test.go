@@ -50,7 +50,7 @@ func (s *providerSuite) TestEmptyInitialSnapshotCompletesLoading() {
 
 func (s *providerSuite) TestTitleOnlySnapshotAndValidatedNavigation() {
 	ctx := context.Background()
-	note, err := s.store.Save(ctx, Note{Content: "# Private title\n\nsecret body"})
+	note, err := s.store.Save(ctx, Note{Title: "Private title", Content: "# Private title\n\nsecret body"})
 	s.Require().NoError(err)
 	s.Require().NoError(s.provider.Refresh())
 	var update launchable.ProviderUpdate
@@ -84,7 +84,7 @@ func (s *providerSuite) TestTitleOnlySnapshotAndValidatedNavigation() {
 
 func (s *providerSuite) TestBodyOnlyRefreshKeepsGeneration() {
 	ctx := context.Background()
-	note, err := s.store.Save(ctx, Note{Content: "# Same title\n\nfirst body"})
+	note, err := s.store.Save(ctx, Note{Title: "Same title", Content: "# Same title\n\nfirst body"})
 	s.Require().NoError(err)
 	s.Require().NoError(s.provider.Refresh())
 	generation := s.provider.generation
@@ -97,7 +97,7 @@ func (s *providerSuite) TestBodyOnlyRefreshKeepsGeneration() {
 
 func (s *providerSuite) TestRefreshFailureRetainsLastGoodItems() {
 	ctx := context.Background()
-	_, err := s.store.Save(ctx, Note{Content: "Committed title"})
+	_, err := s.store.Save(ctx, Note{Title: "Committed title", Content: "Committed title"})
 	s.Require().NoError(err)
 	s.Require().NoError(s.provider.Refresh())
 	before := s.provider.publishedItems
@@ -109,7 +109,7 @@ func (s *providerSuite) TestRefreshFailureRetainsLastGoodItems() {
 }
 
 func (s *providerSuite) TestConcurrentRefreshesPublishNoRedundantGenerations() {
-	_, err := s.store.Save(context.Background(), Note{Content: "Stable title"})
+	_, err := s.store.Save(context.Background(), Note{Title: "Stable title", Content: "Stable title"})
 	s.Require().NoError(err)
 	s.Require().NoError(s.provider.Refresh())
 	generation := s.provider.generation

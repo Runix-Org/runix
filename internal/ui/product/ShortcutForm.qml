@@ -188,7 +188,8 @@ ScrollView {
                 onLoaded: {
                     item.errorText = root.info.errors.name || ""
                     item.Accessible.name = "Name"
-                    item.enabled = Qt.binding(function() { return root.info.active && !root.info.busy })
+                    item.available = Qt.binding(() => !!root.info.active)
+                    item.inputPending = Qt.binding(() => !!root.info.busy)
                     item.text = root.info.name
                     item.textChanged.connect(function() { root.editDraft() })
                 }
@@ -216,7 +217,8 @@ ScrollView {
                 onLoaded: {
                     item.Accessible.name = "URL"
                     item.errorText = root.info.errors.url || ""
-                    item.enabled = Qt.binding(function() { return root.info.active && !root.info.busy })
+                    item.available = Qt.binding(() => !!root.info.active)
+                    item.inputPending = Qt.binding(() => !!root.info.busy)
                     root.syncText(item, root.info.url)
                     item.textChanged.connect(function() { root.editDraft() })
                 }
@@ -244,7 +246,8 @@ ScrollView {
                 onLoaded: {
                     item.Accessible.name = "Description"
                     item.errorText = root.info.errors.description || ""
-                    item.enabled = Qt.binding(function() { return root.info.active && !root.info.busy })
+                    item.available = Qt.binding(() => !!root.info.active)
+                    item.inputPending = Qt.binding(() => !!root.info.busy)
                     root.syncText(item, root.info.description)
                     item.textChanged.connect(function() { root.editDraft() })
                 }
@@ -274,8 +277,8 @@ ScrollView {
                     item.Accessible.name = "Group"
                     item.textRole = "label"
                     item.valueRole = "id"
-                    item.enabled = Qt.binding(function() { return root.info.active && !root.info.busy
-                        && root.info.groups_ready })
+                    item.available = Qt.binding(() => !!root.info.active && !!root.info.groups_ready)
+                    item.inputPending = Qt.binding(() => !!root.info.busy)
                     item.activated.connect(function(index) {
                         if (index >= 0 && index < item.model.length) root.editDraft(item.model[index].id)
                     })
@@ -306,7 +309,8 @@ ScrollView {
                 Layout.fillWidth: true; sourceComponent: runixComboBoxComponent
                 onLoaded: {
                     item.Accessible.name = "Open with"
-                    item.enabled = Qt.binding(function() { return root.info.active && !root.info.busy })
+                    item.available = Qt.binding(() => !!root.info.active)
+                    item.inputPending = Qt.binding(() => !!root.info.busy)
                     item.activated.connect(function(index) { root.editDraft() })
                     refresh()
                 }
@@ -339,10 +343,8 @@ ScrollView {
                     item.text = "Open in a private window"
                     item.Accessible.name = "Private"
                     item.Accessible.description = root.info.private_hint || ""
-                    item.enabled = Qt.binding(function() {
-                        return root.info.active && !root.info.busy
-                            && (root.info.private_supported || item.checked)
-                    })
+                    item.available = Qt.binding(() => !!root.info.active && (root.info.private_supported || item.checked))
+                    item.inputPending = Qt.binding(() => !!root.info.busy)
                     item.checked = root.info.private
                     item.checkedChanged.connect(function() { root.editDraft() })
                 }
@@ -371,9 +373,15 @@ ScrollView {
                 onLoaded: item.text = Qt.binding(function() { return root.info.errors.private || "" })
             }
         }
+        Loader {
+            id: saveProgressDelay
+            visible: false
+            active: !!root.info.busy
+            sourceComponent: runixControlStyle.progressDelay
+        }
         Label {
             Layout.fillWidth: true
-            visible: root.info.busy
+            visible: !!saveProgressDelay.item && saveProgressDelay.item.elapsed
             text: "Saving…"
             textFormat: Text.PlainText
             color: runixControlStyle.secondary

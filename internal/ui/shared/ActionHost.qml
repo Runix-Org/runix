@@ -13,7 +13,7 @@ Item {
     readonly property var actions: compose(rawContextActions)
 
     readonly property var icons: ({
-        open: "external-link", details: "info", edit: "pencil", copy: "copy", create: "plus",
+        open: "external-link", details: "info", preview: "eye", edit: "pencil", copy: "copy", create: "plus",
         favorite: "star", unfavorite: "star-off", alias: "tag", removeAlias: "minus",
         hotkey: "keyboard", removeHotkey: "keyboard-off", reset: "rotate-ccw", configure: "settings",
         refresh: "refresh-cw", delete: "trash-2", move: "folder", read: "check", dismiss: "x",
@@ -37,7 +37,7 @@ Item {
             const descriptor = Object.assign({visible: true, role: "", group: ""}, value, {context: actionContextKey})
             if (descriptor.role === "primary") descriptor.group = ""
             if (!descriptor.icon) descriptor.icon = "runix-icon:" + (icons[descriptor.semantic] || "arrow-right")
-            if (descriptor.role) descriptor.shortcut = binding(descriptor.role).hint
+            if (descriptor.role) descriptor.shortcut = descriptor.shortcut || binding(descriptor.role).hint
             else if (descriptor.chord) descriptor.shortcut = chords[descriptor.chord]
             if (descriptor.role === "primary") {
                 result.push(descriptor)

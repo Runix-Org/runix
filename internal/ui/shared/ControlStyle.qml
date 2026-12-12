@@ -11,6 +11,50 @@ QtObject {
     function percent(ratio, precision) {
         return number(ratio * 100, precision) + numberLocale.percent
     }
+    readonly property int progressDelayMs: 1000
+    // Load only while pending. Unloading cancels the timer and clears the elapsed state.
+    readonly property Component progressDelay: Component {
+        Timer {
+            property bool elapsed: false
+            property string operationKey: ""
+            interval: runixControlStyle.progressDelayMs
+            running: true
+            onTriggered: elapsed = true
+            onOperationKeyChanged: {
+                elapsed = false
+                restart()
+            }
+        }
+    }
+    readonly property Component busyIndicator: Component {
+        Loader {
+            id: indicator
+            property string operationKey: ""
+            property bool reducedMotion: false
+            property color tint: runixControlStyle.loader
+            active: false
+            sourceComponent: runixIconComponent
+            onLoaded: {
+                item.name = "loader-circle"
+                item.size = Qt.binding(() => indicator.height)
+                item.color = Qt.binding(() => indicator.tint)
+            }
+            onOperationKeyChanged: {
+                active = false
+                delay.restart()
+            }
+            Timer {
+                id: delay
+                interval: runixControlStyle.progressDelayMs
+                running: true
+                onTriggered: indicator.active = true
+            }
+            RotationAnimator on rotation {
+                from: 0; to: 360; duration: 900; loops: Animation.Infinite
+                running: indicator.active && indicator.visible && !indicator.reducedMotion
+            }
+        }
+    }
     readonly property color text: foregrounds.primary
     readonly property color secondary: foregrounds.secondary
     readonly property color placeholder: foregrounds.placeholder

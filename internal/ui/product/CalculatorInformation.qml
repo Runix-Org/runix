@@ -6,6 +6,12 @@ Item {
     id: root
     property var calculatorInfo: ({sources: [], diagnostics: ""})
     property string mode: "sources"
+    Loader {
+        id: progressDelay
+        active: !!root.calculatorInfo.refresh_busy
+        sourceComponent: runixControlStyle.progressDelay
+    }
+    readonly property bool progressVisible: !!progressDelay.item && progressDelay.item.elapsed
     signal request(string action, var interval)
     readonly property var contextActions: mode === "diagnostics" ? [
         ({id: "probe", label: "Check Again", semantic: "check", enabled: !calculatorInfo.busy && !calculatorInfo.refresh_busy,
@@ -106,7 +112,7 @@ Item {
                     + "\nAvailable data timestamp: " + (details.source.available || "Unknown")
                     + "\nLast update attempt (all sources): " + (details.source.attempted || "Unknown")
                     + "\nStatus: " + (details.source.status || "No data")
-                    + (details.source.pending ? "\nUpdating exchange rates…" : "")
+                    + (root.progressVisible && details.source.pending ? "\nUpdating exchange rates…" : "")
                     + (details.source.error ? "\nUpdate error: " + details.source.error : ""))
                 item.technical = true
             }
@@ -130,7 +136,8 @@ Item {
                 sourceComponent: runixButtonComponent
                 onLoaded: {
                     item.text = "Check again"
-                    item.enabled = Qt.binding(() => root.contextActions.length > 0 && root.contextActions[0].enabled)
+                    item.available = Qt.binding(() => root.contextActions.length > 0)
+                    item.inputPending = Qt.binding(() => !!root.calculatorInfo.busy || !!root.calculatorInfo.refresh_busy)
                     item.busy = Qt.binding(() => !!root.calculatorInfo.probing)
                     item.clicked.connect(() => root.dispatchAction("probe"))
                 }

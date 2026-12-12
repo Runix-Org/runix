@@ -27,6 +27,9 @@ func (s *Store) Save(ctx context.Context, n Note) (Note, error) {
 // SaveWithAttachments commits source, index, BLOBs and owned relations in one DATA transaction.
 // Failed saves retain staging for retry; callers release staging after commit acknowledgement.
 func (s *Store) SaveWithAttachments(ctx context.Context, n Note, pending []PendingAttachment) (Note, error) {
+	if strings.TrimSpace(n.Title) == "" {
+		return Note{}, ErrInvalidTitle
+	}
 	if n.ID == "" {
 		var err error
 		n.ID, err = NewID()
@@ -47,8 +50,6 @@ func (s *Store) SaveWithAttachments(ctx context.Context, n Note, pending []Pendi
 	if doc.Error != nil {
 		return Note{}, fmt.Errorf("analyze note content: %w", doc.Error)
 	}
-	n.Title = doc.Title
-	blank := strings.TrimSpace(n.Content) == ""
 	ids := imageAttachmentIDs(doc)
 	if err := validatePendingAttachments(ids, pending); err != nil {
 		return Note{}, err
@@ -65,10 +66,10 @@ func (s *Store) SaveWithAttachments(ctx context.Context, n Note, pending []Pendi
 			if n.Revision != 0 {
 				return &ConflictError{ID: n.ID, Expected: n.Revision, Actual: 0}
 			}
-			if blank {
-				return nil
+			stamp, stampErr := nextUpdatedMS(ctx, tx)
+			if stampErr != nil {
+				return stampErr
 			}
-			stamp := nowMS()
 			n.CreatedMS, n.UpdatedMS, n.Revision, n.DeletedMS = stamp, stamp, 1, sql.NullInt64{}
 			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO notes(id,content,title,created_ms,updated_ms,deleted_ms,revision)
@@ -90,15 +91,16 @@ func (s *Store) SaveWithAttachments(ctx context.Context, n Note, pending []Pendi
 		if current.Revision != n.Revision {
 			return &ConflictError{ID: n.ID, Expected: n.Revision, Actual: current.Revision}
 		}
-		if current.Content == n.Content && len(pending) == 0 {
+		if current.Content == n.Content && current.Title == n.Title && len(pending) == 0 {
 			n = current
 			return s.saveAttachments(ctx, tx, n.ID, ids, pending)
 		}
-		n.CreatedMS, n.UpdatedMS, n.Revision, n.DeletedMS =
-			current.CreatedMS, nowMS(), current.Revision+1, sql.NullInt64{}
-		if n.UpdatedMS <= current.UpdatedMS {
-			n.UpdatedMS = current.UpdatedMS + 1
+		stamp, stampErr := nextUpdatedMS(ctx, tx)
+		if stampErr != nil {
+			return stampErr
 		}
+		n.CreatedMS, n.UpdatedMS, n.Revision, n.DeletedMS =
+			current.CreatedMS, stamp, current.Revision+1, sql.NullInt64{}
 		if err := s.saveAttachments(ctx, tx, n.ID, ids, pending); err != nil {
 			return err
 		}

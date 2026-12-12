@@ -79,6 +79,7 @@ func (s *imageWorkflowSuite) TestPartialInsertionOriginalBytesAndStaleSession() 
 	a.current = session
 	a.sessions[session] = struct{}{}
 	a.state.ID = session.Snapshot().Note.ID
+	s.Require().NoError(session.EditTitle("Images"))
 	s.Require().NoError(session.Edit("before 😀 after"))
 	a.state.Source = session.Snapshot().Content
 	target, err := a.imageTarget(command{ID: a.state.ID, Start: 7, End: 9})
@@ -174,6 +175,7 @@ func (s *imageWorkflowSuite) TestPartialInsertionOriginalBytesAndStaleSession() 
 	a.cancelImagePreparation()
 	replacement, err := store.Editors().Open(ctx, "")
 	s.Require().NoError(err)
+	defer func() { s.NoError(replacement.Close(ctx, true)) }()
 	s.Require().NoError(replacement.Edit("replacement stays untouched"))
 	a.current = replacement
 	a.sessions[replacement] = struct{}{}

@@ -12,16 +12,12 @@ Control {
     property string anchorId: ""
     property Component editorComponent: null
     property bool pending: false
-    property bool pendingVisible: false
-    onPendingChanged: {
-        pendingVisible = false
-        if (pending) pendingDelay.restart()
-        else pendingDelay.stop()
-    }
-    Timer {
+    readonly property bool pendingVisible: !!pendingDelay.item && pendingDelay.item.elapsed
+    Loader {
         id: pendingDelay
-        interval: 200
-        onTriggered: row.pendingVisible = row.pending
+        visible: false
+        active: row.pending
+        sourceComponent: runixControlStyle.progressDelay
     }
     property bool separator: false
     default property alias contentData: editors.data

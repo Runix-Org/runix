@@ -66,7 +66,7 @@ ApplicationWindow {
         || !!shortcutGroupFormInfo.busy
         || !!groupDeletion.busy
         || !!shortcutInfo.busy || !!shortcutInfo.recording
-        || !!notesInfo.trashBusy || !!notesInfo.retentionBusy || !!notesInfo.imageBusy || inputComposing
+        || !!notesInfo.busy || !!notesInfo.trashBusy || !!notesInfo.retentionBusy || !!notesInfo.imageBusy || inputComposing
         || activeAppearance.mutationBusy || !!(settingsWindow && (settingsWindow.dataEditorsBusy
             || settingsWindow.contentLanguageInfo.pending || settingsWindow.formattingLocaleInfo.pending))
     readonly property bool dataEditorsReady: !dataEditingPaused && !dataEditorsBusy
@@ -483,7 +483,7 @@ ApplicationWindow {
         if (currentScreen.type === "alias-editor") return leaveAliasForm()
         if (currentScreen.type === "shortcut-form") return leaveShortcutForm()
         if (currentScreen.type === "shortcut-group-form") return leaveShortcutGroupForm()
-        if (currentScreen.type === "notes-editor") return notesPanel.item && notesPanel.item.leave()
+        if (currentScreen.type === "notes-editor") return notesPanel.item && (notesPanel.item.closeFind() || notesPanel.item.leave())
         if (currentScreen.type === "notes-trash") return popScreen(currentScreen.id)
         if (currentScreen.type === "search") { requestVisibility("hide"); return true }
         return popScreen(currentScreen.id)
@@ -1712,10 +1712,10 @@ ApplicationWindow {
         anchors.topMargin: window.actionSurface === "search" || window.applicationPreviewOpen
             || window.shortcutGroupsOpen || window.historyOpen
             || window.currentScreen.type === "hotkey-recovery"
-            || window.currentScreen.type === "notes-list" || window.currentScreen.type === "notes-trash"
+            || window.notesOpen
             ? 0 : runixControlStyle.contentInset
         anchors.bottomMargin: 0
-        spacing: 8
+        spacing: window.currentScreen.type === "notes-editor" ? 0 : 8
         Loader {
             id: applicationPreviewPanel
             objectName: "application-preview-panel"
@@ -2199,13 +2199,18 @@ ApplicationWindow {
         Loader {
             id: contextFooter
             objectName: "context-footer"
+            readonly property bool documentOverlay: window.currentScreen.type === "notes-editor"
+            Layout.topMargin: documentOverlay && item ? -item.statusHeight : 0
             Layout.fillWidth: true
             sourceComponent: runixActionFooterComponent
             onLoaded: {
                 item.actionHost = window.actionHost
                 item.toggleRequested.connect(window.toggleActions)
                 window.bindNotificationFooter(item, window)
+                item.overlayStatus = Qt.binding(() => contextFooter.documentOverlay)
                 item.contextLabel = Qt.binding(function() { return window.screenTitle })
+                item.contextStatus = Qt.binding(() => window.currentScreen.type === "notes-editor" && window.notesInfo.dirty
+                    ? "Unsaved Changes" : "")
                 item.contextIcon = Qt.binding(function() { return window.screenIcon })
                 item.screenIdentity = Qt.binding(function() { return window.currentScreen.id })
                 item.backAvailable = Qt.binding(function() { return window.screenStack.length > 1 })

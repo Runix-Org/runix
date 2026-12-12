@@ -102,7 +102,7 @@ Window {
         const selectionStart = editor.sourceEditor.selectionStart
         const selectionEnd = editor.sourceEditor.selectionEnd
         editor.sourceEditor.undo()
-		const undone = editor.text
+        const undone = editor.text
 		editor.text = "left🙂right"
 		editor.sourceEditor.select(4, 6)
 		const replacementIndex = runixMarkdownBridge.index(0, 0)
@@ -111,6 +111,11 @@ Window {
 		const replacedSelection = editor.text
 		editor.sourceEditor.undo()
 		const replacementUndo = editor.text
+        editor.text = "link label"
+        editor.sourceEditor.select(0, 4)
+        editor.insertLink()
+        const linkedText = editor.text
+        const linkTargetSelected = editor.sourceEditor.selectedText
 
         function continuation(text) {
             editor.text = text
@@ -122,6 +127,9 @@ Window {
         const ordered = continuation("2. item")
         const task = continuation("- [x] done")
         const empty = continuation("- ")
+        const fencedList = continuation(String.fromCharCode(96).repeat(3) + "\n- code item")
+        const nestedList = continuation("  - nested item")
+        const orderedTask = continuation("3. [x] done")
 
         editor.text = "- item"
         editor.sourceEditor.cursorPosition = editor.text.length
@@ -148,6 +156,21 @@ Window {
         const codeView = runixMarkdownViewComponent.createObject(host, {
             text: "    " + "long_code_word ".repeat(20) + "line-end", width: 160, height: 200
         })
+        const richView = runixMarkdownViewComponent.createObject(host, {
+            text: "> quote\n\n- [x] done\n- [ ] next\n\n"
+                + "| Name | Right |\n| :--- | ---: |\n| item | 42 |\n\n"
+                + "~~~Go\nfunc main() {}\n~~~",
+            width: 320, height: 200
+        })
+        const richHTML = richView.renderedHTML
+        const richMarkup = richHTML.indexOf("<blockquote>") >= 0
+            && richHTML.indexOf("list-style-type:none") >= 0
+            && richHTML.indexOf('align="right"') >= 0
+            && richHTML.indexOf('<span style="color:') >= 0
+            && richHTML.indexOf('<p class="code-language">Go</p>') >= 0
+        const longURLView = runixMarkdownViewComponent.createObject(host, {
+            text: "https://example.test/" + "a".repeat(160), width: 140, height: 160
+        })
         root.asyncView = runixMarkdownViewComponent.createObject(host, {
             text: "![async](attachment://44444444-4444-4444-8444-444444444444)",
             ownerID: "owner-async", width: 320, height: 120
@@ -169,6 +192,9 @@ Window {
                 const tail = codeView.document.positionToRectangle(codeView.document.length - 1)
                 const codeWrapWithinWidth = tail.x + tail.width <= codeView.width
                     && tail.y > codeView.document.font.pixelSize
+                const urlTail = longURLView.document.positionToRectangle(longURLView.document.length - 1)
+                const urlWrapWithinWidth = urlTail.x + urlTail.width <= longURLView.width
+                    && urlTail.y > longURLView.document.font.pixelSize
                 root.outcome = JSON.stringify({
                     replacedSelection: replacedSelection,
                     replacementUndo: replacementUndo,
@@ -180,9 +206,16 @@ Window {
                     ordered: ordered,
                     task: task,
                     empty: empty,
+                    fencedList: fencedList,
+                    nestedList: nestedList,
+                    orderedTask: orderedTask,
+                    linkedText: linkedText,
+                    linkTargetSelected: linkTargetSelected,
                     readOnlyList: readOnlyList,
                     previewsIndependent: previewsIndependent,
                     codeWrapWithinWidth: codeWrapWithinWidth,
+                    richMarkup: richMarkup,
+                    urlWrapWithinWidth: urlWrapWithinWidth,
                     previewSourceRetained: previewSourceRetained,
                     previewList: previewList,
                     modeStateRetained: modeStateRetained,
@@ -213,9 +246,16 @@ Window {
 	require.Contains(t, outcome, `"ordered":{"handled":true,"text":"2. item\n3. "}`)
 	require.Contains(t, outcome, `"task":{"handled":true,"text":"- [x] done\n- [ ] "}`)
 	require.Contains(t, outcome, `"empty":{"handled":true,"text":""}`)
+	require.Contains(t, outcome, "\"fencedList\":{\"handled\":false,\"text\":\"```\\n- code item\"}")
+	require.Contains(t, outcome, `"nestedList":{"handled":true,"text":"  - nested item\n  - "}`)
+	require.Contains(t, outcome, `"orderedTask":{"handled":true,"text":"3. [x] done\n4. [ ] "}`)
+	require.Contains(t, outcome, `"linkedText":"[link](url) label"`)
+	require.Contains(t, outcome, `"linkTargetSelected":"url"`)
 	require.Contains(t, outcome, `"readOnlyList":false`)
 	require.Contains(t, outcome, `"previewsIndependent":true`)
 	require.Contains(t, outcome, `"codeWrapWithinWidth":true`)
+	require.Contains(t, outcome, `"richMarkup":true`)
+	require.Contains(t, outcome, `"urlWrapWithinWidth":true`)
 	require.Contains(t, outcome, `"previewSourceRetained":true`)
 	require.Contains(t, outcome, `"previewList":false`)
 	require.Contains(t, outcome, `"modeStateRetained":true`)

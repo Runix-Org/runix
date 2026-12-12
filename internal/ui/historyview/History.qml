@@ -276,7 +276,12 @@ FocusScope {
             Loader {
                 id: emptyStateLoader
                 anchors.fill: parent
-                visible: !root.entries.length
+                visible: !root.entries.length && (!root.loading || !!historyDelay.item && historyDelay.item.elapsed)
+                Loader {
+                    id: historyDelay
+                    active: root.loading && !root.entries.length
+                    sourceComponent: runixControlStyle.progressDelay
+                }
                 sourceComponent: runixEmptyStateComponent
                 onLoaded: {
                     item.kind = Qt.binding(function() {

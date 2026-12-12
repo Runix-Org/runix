@@ -56,7 +56,8 @@ func (s *lifecycleSuite) detached(id string) bool {
 func (s *lifecycleSuite) TestDuplicateMediaRewritesOnlyRealOwnedImageURIs() {
 	own, foreign := s.newAttachment(), s.newAttachment()
 	staged := s.stageImage()
-	foreignNote, err := s.store.SaveWithAttachments(s.ctx, Note{Content: "![foreign](attachment://" + foreign + ")"},
+	foreignNote, err := s.store.SaveWithAttachments(s.ctx,
+		Note{Title: "Foreign", Content: "![foreign](attachment://" + foreign + ")"},
 		[]PendingAttachment{{ID: foreign, Staged: staged}})
 	s.Require().NoError(err)
 	uri := "attachment://" + own
@@ -65,7 +66,7 @@ func (s *lifecycleSuite) TestDuplicateMediaRewritesOnlyRealOwnedImageURIs() {
 		"`![code](" + uri + ")`\n\n```md\n![fenced](" + uri + ")\n```\n" +
 		"\\![escaped](" + uri + ")\n[ordinary](" + uri + ")\n" +
 		"![foreign](attachment://" + foreign + ")\n![invalid](attachment://bad)\n"
-	source, err := s.store.SaveWithAttachments(s.ctx, Note{Content: content},
+	source, err := s.store.SaveWithAttachments(s.ctx, Note{Title: "Exact bytes", Content: content},
 		[]PendingAttachment{{ID: own, Filename: "original.png", Staged: staged}})
 	s.Require().NoError(err)
 	copy, err := s.store.Duplicate(s.ctx, source.ID, source.Revision)
@@ -104,7 +105,8 @@ func (s *lifecycleSuite) TestDuplicateMediaRewritesOnlyRealOwnedImageURIs() {
 func (s *lifecycleSuite) TestSaveDetachesOnlyOwnASTReferencesAndReactivatesUndo() {
 	id := s.newAttachment()
 	uri := "attachment://" + id
-	note, err := s.store.SaveWithAttachments(s.ctx, Note{Content: "![image](" + uri + ")\n![repeat](" + uri + ")"},
+	note, err := s.store.SaveWithAttachments(s.ctx,
+		Note{Title: "Image", Content: "![image](" + uri + ")\n![repeat](" + uri + ")"},
 		[]PendingAttachment{{ID: id, Staged: s.stageImage()}})
 	s.Require().NoError(err)
 	s.False(s.detached(id))
@@ -113,7 +115,7 @@ func (s *lifecycleSuite) TestSaveDetachesOnlyOwnASTReferencesAndReactivatesUndo(
 	note, err = s.store.Save(s.ctx, note)
 	s.Require().NoError(err)
 	s.True(s.detached(id))
-	foreign, err := s.store.Save(s.ctx, Note{Content: original})
+	foreign, err := s.store.Save(s.ctx, Note{Title: "Foreign image", Content: original})
 	s.Require().NoError(err)
 	s.True(s.detached(id), "typing a foreign ID must not reactivate its relation")
 	copy, err := s.store.Duplicate(s.ctx, foreign.ID, foreign.Revision)
@@ -133,7 +135,7 @@ func (s *lifecycleSuite) TestSaveDetachesOnlyOwnASTReferencesAndReactivatesUndo(
 }
 
 func (s *lifecycleSuite) TestFailedMediaSaveRollsBackSourceIndexBlobsAndRelations() {
-	note, err := s.store.Save(s.ctx, Note{Content: "before"})
+	note, err := s.store.Save(s.ctx, Note{Title: "Before", Content: "before"})
 	s.Require().NoError(err)
 	id := s.newAttachment()
 	staged := s.stageImage()
@@ -170,15 +172,16 @@ func (s *lifecycleSuite) TestFailedMediaSaveRollsBackSourceIndexBlobsAndRelation
 func (s *lifecycleSuite) TestInvalidPendingAndForeignAttachmentCollisionAreAtomic() {
 	id := s.newAttachment()
 	staged := s.stageImage()
-	source, err := s.store.SaveWithAttachments(s.ctx, Note{Content: "![image](attachment://" + id + ")"},
+	source, err := s.store.SaveWithAttachments(s.ctx,
+		Note{Title: "Image", Content: "![image](attachment://" + id + ")"},
 		[]PendingAttachment{{ID: id, Staged: staged}})
 	s.Require().NoError(err)
 	for _, content := range []string{"no image", "`![code](attachment://" + id + ")`", source.Content} {
-		_, saveErr := s.store.SaveWithAttachments(s.ctx, Note{Content: content},
+		_, saveErr := s.store.SaveWithAttachments(s.ctx, Note{Title: "Invalid pending", Content: content},
 			[]PendingAttachment{{ID: id, Staged: staged}})
 		s.Error(saveErr)
 	}
-	_, err = s.store.SaveWithAttachments(s.ctx, Note{Content: source.Content},
+	_, err = s.store.SaveWithAttachments(s.ctx, Note{Title: source.Title, Content: source.Content},
 		[]PendingAttachment{{ID: id, Staged: staged}, {ID: id, Staged: staged}})
 	s.Error(err)
 	objects, blobs, links := s.mediaCounts()
@@ -192,7 +195,7 @@ func (s *lifecycleSuite) TestInvalidPendingAndForeignAttachmentCollisionAreAtomi
 
 func (s *lifecycleSuite) TestPurgeOneOfTwoNotesRetainsSharedMediaAndOtherOwnership() {
 	id := s.newAttachment()
-	note, err := s.store.SaveWithAttachments(s.ctx, Note{Content: "![image](attachment://" + id + ")"},
+	note, err := s.store.SaveWithAttachments(s.ctx, Note{Title: "Image", Content: "![image](attachment://" + id + ")"},
 		[]PendingAttachment{{ID: id, Staged: s.stageImage()}})
 	s.Require().NoError(err)
 	copy, err := s.store.Duplicate(s.ctx, note.ID, note.Revision)
@@ -232,7 +235,7 @@ func (s *lifecycleSuite) TestPublishSeesCommittedMediaAndCancellationDoesNotUndo
 		s.Equal(1, links)
 		cancel()
 	}
-	note, err := s.store.SaveWithAttachments(ctx, Note{Content: "![image](attachment://" + id + ")"},
+	note, err := s.store.SaveWithAttachments(ctx, Note{Title: "Image", Content: "![image](attachment://" + id + ")"},
 		[]PendingAttachment{{ID: id, Staged: s.stageImage()}})
 	s.Require().NoError(err)
 	s.Require().Len(changes, 1)
@@ -241,7 +244,8 @@ func (s *lifecycleSuite) TestPublishSeesCommittedMediaAndCancellationDoesNotUndo
 	loaded, err := s.store.Get(s.ctx, note.ID)
 	s.Require().NoError(err)
 	s.Equal(note, loaded)
-	_, err = s.store.SaveWithAttachments(ctx, Note{Content: "![image](attachment://" + s.newAttachment() + ")"}, nil)
+	_, err = s.store.SaveWithAttachments(ctx,
+		Note{Title: "Cancelled", Content: "![image](attachment://" + s.newAttachment() + ")"}, nil)
 	s.True(errors.Is(err, context.Canceled))
 }
 
@@ -254,7 +258,7 @@ func (s *lifecycleSuite) TestAttachmentIDsUseSemanticReferencesAndNormalizeUUIDC
 
 func (s *lifecycleSuite) TestDuplicateIndexFailureRollsBackClonedRelations() {
 	id := s.newAttachment()
-	note, err := s.store.SaveWithAttachments(s.ctx, Note{Content: "![image](attachment://" + id + ")"},
+	note, err := s.store.SaveWithAttachments(s.ctx, Note{Title: "Image", Content: "![image](attachment://" + id + ")"},
 		[]PendingAttachment{{ID: id, Staged: s.stageImage()}})
 	s.Require().NoError(err)
 	s.Require().NoError(s.data.Write(s.ctx, func(tx *sql.Tx) error {

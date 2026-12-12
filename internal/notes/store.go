@@ -76,6 +76,19 @@ func Open(ctx context.Context, data *datadb.Store, changed func(Change)) (*Store
 	}); err != nil {
 		return nil, fmt.Errorf("open notes storage: %w", err)
 	}
+	if err := data.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE notes SET title='Untitled Note' WHERE trim(title)=''`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE notes_search SET title='Untitled Note' WHERE trim(title)=''`); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE notes_search_text SET title_norm='untitled note' WHERE title_norm=''`)
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("migrate note titles: %w", err)
+	}
 	resources, err := media.Open(data)
 	if err != nil {
 		return nil, fmt.Errorf("open note media: %w", err)
@@ -116,6 +129,9 @@ func (s *Store) get(ctx context.Context, id string, deleted bool) (note Note, er
 // ErrNotFound identifies an absent or unavailable note.
 var ErrNotFound = errors.New("note not found")
 
+// ErrInvalidTitle identifies a missing or whitespace-only note title.
+var ErrInvalidTitle = errors.New("note title must not be empty")
+
 type ConflictError struct {
 	ID               string
 	Expected, Actual int64
@@ -137,3 +153,15 @@ func (s *Store) publish(n Note, kind string) {
 	}
 }
 func nowMS() int64 { return time.Now().UTC().UnixMilli() }
+
+func nextUpdatedMS(ctx context.Context, tx *sql.Tx) (int64, error) {
+	var latest int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(max(updated_ms),0) FROM notes`).Scan(&latest); err != nil {
+		return 0, err
+	}
+	stamp := nowMS()
+	if stamp <= latest {
+		stamp = latest + 1
+	}
+	return stamp, nil
+}

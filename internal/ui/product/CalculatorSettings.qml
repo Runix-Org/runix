@@ -6,7 +6,25 @@ ScrollView {
     id: root
     property var calculatorInfo: ({revision: 0, busy: false, probing: false, saving: false, available: false,
         policy_ready: false, interval: 0, refresh_busy: false, error: "", rates_status: "", engine_guidance: ""})
-    property Item intervalControl: null
+    Loader {
+        id: probeDelay
+        visible: false
+        active: !!root.calculatorInfo.probing
+        sourceComponent: runixControlStyle.progressDelay
+    }
+    readonly property bool showProbe: !!probeDelay.item && probeDelay.item.elapsed
+    Loader {
+        id: ratesDelay
+        visible: false
+        active: !!root.calculatorInfo.refresh_busy
+        sourceComponent: runixControlStyle.progressDelay
+    }
+    property string ratesStatus: ""
+    Binding on ratesStatus {
+        when: !root.calculatorInfo.refresh_busy || (!!ratesDelay.item && ratesDelay.item.elapsed)
+        value: root.calculatorInfo.rates_status || ""
+        restoreMode: Binding.RestoreNone
+    }
     signal request(string action, var interval)
     signal navigate(string object)
     readonly property var intervals: [0, 3600000000000, 7200000000000, 21600000000000,
@@ -22,6 +40,7 @@ ScrollView {
     ]
     readonly property string actionRevision: JSON.stringify([calculatorInfo.revision, calculatorInfo.busy,
         calculatorInfo.refresh_busy])
+    property Item intervalControl: null
     readonly property Item actionFocusControl: intervalControl
     function dispatchAction(id) {
         const action = contextActions.find(value => value.id === id)
@@ -106,7 +125,7 @@ ScrollView {
                 label: "Exchange rates"
                 anchorId: "refresh-rates"
                 separator: true
-                status: root.calculatorInfo.rates_status || "Exchange rates have not been updated yet."
+                status: root.ratesStatus || (root.calculatorInfo.refresh_busy ? "" : "Exchange rates have not been updated yet.")
                 editor: refreshEditor
             }
         }
@@ -128,8 +147,8 @@ ScrollView {
                         const index = root.intervals.indexOf(root.calculatorInfo.interval)
                         return index < 0 ? "Unavailable" : root.intervalLabels[index]
                     })
-                    item.available = Qt.binding(() => root.calculatorInfo.policy_ready)
-                    item.inputPending = Qt.binding(() => root.calculatorInfo.busy)
+                    item.available = Qt.binding(() => !!root.calculatorInfo.policy_ready)
+                    item.inputPending = Qt.binding(() => !!root.calculatorInfo.busy)
                     item.activated.connect(index => {
                         if (index >= 0 && index < root.intervals.length && root.calculatorInfo.policy_ready
                                 && !root.calculatorInfo.busy) root.request("interval", root.intervals[index])
@@ -153,9 +172,9 @@ ScrollView {
             sourceComponent: runixButtonComponent
             onLoaded: {
                 item.text = "Update now"
-                item.available = Qt.binding(() => root.calculatorInfo.available && root.calculatorInfo.policy_ready)
-                item.inputPending = Qt.binding(() => root.calculatorInfo.busy || root.calculatorInfo.refresh_busy)
-                item.busy = Qt.binding(() => root.contextActions[0].busy)
+                item.available = Qt.binding(() => !!root.calculatorInfo.available && !!root.calculatorInfo.policy_ready)
+                item.inputPending = Qt.binding(() => !!root.calculatorInfo.busy || !!root.calculatorInfo.refresh_busy)
+                item.busy = Qt.binding(() => !!root.calculatorInfo.refresh_busy)
                 item.clicked.connect(() => root.dispatchAction("refresh-rates"))
             }
         }
@@ -180,22 +199,22 @@ ScrollView {
                     Layout.preferredHeight: runixControlStyle.spacing * 2
                     sourceComponent: runixIconComponent
                     onLoaded: {
-                        item.source = Qt.binding(() => root.calculatorInfo.probing ? "runix-icon:loader-circle"
+                        item.source = Qt.binding(() => root.showProbe ? "runix-icon:loader-circle"
                             : root.calculatorInfo.available ? "runix-icon:circle-check" : "runix-icon:triangle-alert")
-                        item.color = Qt.binding(() => root.calculatorInfo.probing ? runixControlStyle.loader
+                        item.color = Qt.binding(() => root.showProbe ? runixControlStyle.loader
                             : runixControlStyle.hueIcon(root.calculatorInfo.available ? "green" : "yellow"))
                     }
                 }
                 Label {
                     Layout.fillWidth: true
-                    text: root.calculatorInfo.probing ? "Checking…" : root.calculatorInfo.available ? "Ready" : "Unavailable"
+                    text: root.showProbe ? "Checking…" : root.calculatorInfo.available ? "Ready" : "Unavailable"
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                 }
             }
             Label {
                 Layout.fillWidth: true
-                text: root.calculatorInfo.probing ? "Checking the calculator engine."
+                text: root.showProbe ? "Checking the calculator engine."
                     : root.calculatorInfo.available ? "Powered by libqalculate."
                     : "Could not load the calculator engine."
                         + (root.calculatorInfo.engine_guidance ? "\n" + root.calculatorInfo.engine_guidance : "")
@@ -205,14 +224,14 @@ ScrollView {
             }
             Flow {
                 Layout.fillWidth: true
-                visible: !root.calculatorInfo.available && !root.calculatorInfo.probing
+                visible: !root.calculatorInfo.available && !root.showProbe
                 spacing: runixControlStyle.spacing
                 Loader {
                     objectName: "settings-calculator-probe"
                     sourceComponent: runixButtonComponent
                     onLoaded: {
                         item.text = "Try again"
-                        item.inputPending = Qt.binding(() => root.calculatorInfo.busy || root.calculatorInfo.refresh_busy)
+                        item.inputPending = Qt.binding(() => !!root.calculatorInfo.busy || !!root.calculatorInfo.refresh_busy)
                         item.clicked.connect(() => root.request("probe", root.calculatorInfo.interval))
                     }
                 }

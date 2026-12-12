@@ -74,6 +74,7 @@ type shortcutAdapter struct {
 	previewQueued            bool
 	value                    hotkeysettings.UISnapshot
 	autostart                autostart.Snapshot
+	autostartPending         *bool
 	snapshot                 string
 	busy                     bool
 	refreshPending           bool
@@ -597,6 +598,7 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 				// Preview results do not acknowledge an unrelated command.
 				if command.Action != "" && command.Action != "preview" && command.Action != "discard-preview" {
 					a.busy = false
+					a.autostartPending = nil
 				}
 				if a.recording && a.previewToken != 0 && (snapshot.PreviewToken == a.previewToken ||
 					command.Action == "preview" && command.PreviewToken == a.previewToken) {
@@ -757,6 +759,9 @@ func (a *shortcutAdapter) submit(command hotkeysettings.UICommand) bool {
 		commandContext = a.operationContext
 	}
 	a.busy = true
+	if command.Action == "autostart-on" || command.Action == "autostart-off" {
+		a.autostartPending = new(command.Action == "autostart-on")
+	}
 	a.recorderError = ""
 	a.value.Completed = false
 	generation, _ := a.sourceGeneration(command.Target)
@@ -824,6 +829,7 @@ func (a *shortcutAdapter) publish() {
 		RecoveryQuery       string              `json:"recovery_query"`
 		RecoveryMatches     []string            `json:"recovery_matches"`
 		Autostart           autostart.Snapshot  `json:"autostart"`
+		AutostartPending    *bool               `json:"autostart_pending,omitempty"`
 		Busy                bool                `json:"busy"`
 		Recording           bool                `json:"recording"`
 		CaptureActive       bool                `json:"capture_active"`
@@ -836,7 +842,8 @@ func (a *shortcutAdapter) publish() {
 		ExternalDialog      bool                `json:"external_dialog"`
 		DialogParentMissing bool                `json:"dialog_parent_missing"`
 	}{
-		UISnapshot: a.value, Autostart: a.autostart, Busy: a.busy || a.draining, Choices: a.choices(),
+		UISnapshot: a.value, Autostart: a.autostart, AutostartPending: a.autostartPending,
+		Busy: a.busy || a.draining, Choices: a.choices(),
 		RecoveryRows: recoveryRows, RecoveryQuery: a.recoveryQuery, RecoveryMatches: recoveryMatches,
 		Recording: a.recording, CaptureActive: a.captureActive, RecorderError: a.recorderError,
 		ExternalDialog: a.externalDialog, DialogParentMissing: a.dialogParentMissing,

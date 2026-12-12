@@ -30,15 +30,12 @@ func (s *Session) cancelPreparationsLocked() []<-chan struct{} {
 
 func (s *Session) resumeLocked() {
 	s.exiting = false
-	if s.sequence != s.acknowledged && s.err == nil {
-		s.scheduleLocked()
-	}
 	s.notifyLocked()
 }
 
-// Close flushes before releasing the session. confirmedDiscard must come from an
-// explicit user decision; false retains all input on failure. In-flight commits
-// always finish before discard, which cannot undo committed data.
+// Close releases the session. confirmedDiscard must come from an explicit user
+// decision; false refuses dirty state without saving. In-flight commits always
+// finish before discard, which cannot undo committed data.
 func (s *Session) Close(ctx context.Context, confirmedDiscard bool) error {
 	e := s.owner
 	e.lifecycle.Lock()
@@ -53,17 +50,17 @@ func (s *Session) Close(ctx context.Context, confirmedDiscard bool) error {
 		return ErrEditorPaused
 	}
 	s.exiting = true
-	s.stopTimersLocked()
 	pending := s.cancelPreparationsLocked()
 	if s.running != nil {
 		pending = append(pending, s.running)
 	}
 	e.mu.Unlock()
 	err := waitEditorWork(ctx, pending)
-	if err == nil && !confirmedDiscard {
-		err = s.flush(ctx, true)
-	}
 	e.mu.Lock()
+	if err == nil && !confirmedDiscard &&
+		(s.sequence != s.acknowledged || s.state == Dirty || s.state == SaveError) {
+		err = errors.New("note has unsaved changes; save or discard them before closing")
+	}
 	defer e.mu.Unlock()
 	if err == nil {
 		err = s.release.Release()
@@ -77,7 +74,6 @@ func (s *Session) Close(ctx context.Context, confirmedDiscard bool) error {
 }
 
 func (s *Session) closeLocked() {
-	s.stopTimersLocked()
 	for _, item := range s.pending {
 		item.Staged.Release()
 	}
@@ -114,9 +110,11 @@ func (e *Editors) quiesce(ctx context.Context) (func(), error) {
 	sessions := make([]*Session, 0, len(e.sessions))
 	var pending []<-chan struct{}
 	for _, s := range e.sessions {
-		s.stopTimersLocked()
-		pending = append(pending, s.cancelPreparationsLocked()...)
 		sessions = append(sessions, s)
+		pending = append(pending, s.cancelPreparationsLocked()...)
+		if s.running != nil {
+			pending = append(pending, s.running)
+		}
 	}
 	e.mu.Unlock()
 	var resumed sync.Once
@@ -136,12 +134,6 @@ func (e *Editors) quiesce(ctx context.Context) (func(), error) {
 	if err := waitEditorWork(ctx, pending); err != nil {
 		resume()
 		return nil, err
-	}
-	for _, s := range sessions {
-		if err := s.flush(ctx, true); err != nil {
-			resume()
-			return nil, err
-		}
 	}
 	return resume, nil
 }
@@ -163,6 +155,13 @@ func (e *Editors) Shutdown(ctx context.Context) error {
 		return err
 	}
 	e.mu.Lock()
+	for _, session := range e.sessions {
+		if session.sequence != session.acknowledged || session.state == Dirty || session.state == SaveError {
+			e.mu.Unlock()
+			resume()
+			return errors.New("notes have unsaved changes; save or discard them before shutdown")
+		}
+	}
 	holds := make([]*media.NoteHold, 0, len(e.sessions))
 	for _, s := range e.sessions {
 		holds = append(holds, s.release)
@@ -194,7 +193,6 @@ func (s *Session) RecoverDuplicate(ctx context.Context) (Note, error) {
 		return Note{}, err
 	}
 	s.exiting = true
-	s.stopTimersLocked()
 	pendingWork := s.cancelPreparationsLocked()
 	if s.running != nil {
 		pendingWork = append(pendingWork, s.running)
@@ -209,6 +207,7 @@ func (s *Session) RecoverDuplicate(ctx context.Context) (Note, error) {
 	e.mu.Lock()
 	local := s.note
 	local.Content = s.content
+	local.Title = s.title
 	pending := s.pendingLocked()
 	e.mu.Unlock()
 	saved, err := e.store.recoverDraft(ctx, local, pending)
@@ -220,10 +219,7 @@ func (s *Session) RecoverDuplicate(ctx context.Context) (Note, error) {
 
 // SavedNote is for operations that require committed current content. Hosts must
 // hold Quiesce admission (or close the editor) across a later destructive mutation.
-func (s *Session) SavedNote(ctx context.Context) (Note, error) {
-	if err := s.Flush(ctx); err != nil {
-		return Note{}, err
-	}
+func (s *Session) SavedNote(context.Context) (Note, error) {
 	snapshot := s.Snapshot()
 	if snapshot.State != Clean {
 		return Note{}, errors.New("note has unsaved changes")

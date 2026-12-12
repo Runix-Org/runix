@@ -27,9 +27,17 @@ ScrollView {
         : !selecting ? info.state || "unassigned" : "unassigned"
     readonly property string chosenLabel: !selecting ? info.saved_label || "" : ""
     readonly property string operationError: !selecting ? info.error || "" : ""
-    readonly property string feedback: info.pending ? "Waiting for the system…"
-        : operationError || (selectedStatus ? selectedStatus.error || "" : "")
-            || (info.busy ? "Checking or saving shortcut…" : savedStatus(registrationState))
+    Loader {
+        id: shortcutDelay
+        visible: false
+        active: !!root.info.pending || root.registrationState === "pending"
+            || (!!root.info.busy && root.info.autostart_pending === undefined)
+        sourceComponent: runixControlStyle.progressDelay
+    }
+    readonly property string feedback: operationError || (selectedStatus ? selectedStatus.error || "" : "")
+        || (shortcutDelay.item && shortcutDelay.item.elapsed
+            ? info.pending || registrationState === "pending" ? "Waiting for the system…" : "Checking or saving shortcut…"
+            : savedStatus(registrationState))
     readonly property bool feedbackError: !!operationError || !!(selectedStatus && selectedStatus.error)
         || ["conflict", "denied", "revoked", "mismatch", "unconfirmed",
             "unsupported", "unavailable", "error"].includes(registrationState)
@@ -89,7 +97,7 @@ ScrollView {
     }
     function savedStatus(value) {
         return ({active: "", registered: "The system did not confirm the chosen shortcut.",
-            pending: "Waiting for the system", unassigned: "", disabled: "Disabled",
+            unassigned: "", disabled: "Disabled",
             conflict: "Shortcut conflict", denied: "Permission denied", revoked: "Permission removed",
             mismatch: "The system selected a different shortcut",
             unconfirmed: "The system did not confirm the chosen shortcut",
@@ -252,11 +260,15 @@ ScrollView {
         id: shortcutButtonContent
         Loader {
             sourceComponent: root.chosenLabel ? runixKeycapsComponent : shortcutButtonLabel
-            onLoaded: item.text = Qt.binding(function() { return root.chosenLabel || "Assign shortcut" })
+            onLoaded: {
+                item.text = Qt.binding(() => root.chosenLabel || "Assign shortcut")
+                if (sourceComponent === runixKeycapsComponent)
+                    item.presentationEnabled = Qt.binding(() => runixControlStyle.inputAvailable(root.recordControl))
+            }
         }
     }
     Component {
         id: shortcutButtonLabel
-        Label {}
+        Label { color: runixControlStyle.foreground(root.recordControl) }
     }
 }

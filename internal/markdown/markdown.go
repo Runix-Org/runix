@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
@@ -23,7 +22,6 @@ import (
 const MaxInputBytes = 1 << 20
 
 type Document struct {
-	Title     string
 	PlainText string
 	HTML      string
 	Images    []Image
@@ -40,14 +38,23 @@ var parser = goldmark.New(goldmark.WithExtensions(extension.GFM))
 
 // Analyze parses CommonMark and GFM into readable text, a safe HTML view, and source image spans.
 func Analyze(source string) Document {
-	return analyze(source, nil)
+	return analyze(source, nil, nil)
 }
 
-func analyze(source string, imageHTML func(destination, alt string) string) Document {
+// CodeRenderer returns trusted, escaped rich-text HTML for a code block.
+// The source is always plain text; callers must not treat it as HTML.
+type CodeRenderer func(language, source string) string
+
+// AnalyzeWithCodeRenderer renders code blocks with a shared syntax highlighter.
+func AnalyzeWithCodeRenderer(source string, renderCode CodeRenderer) Document {
+	return analyze(source, nil, renderCode)
+}
+
+func analyze(source string, imageHTML func(destination, alt string) string, renderCode CodeRenderer) Document {
 	if len(source) > MaxInputBytes {
 		const message = "Markdown is too large to preview."
 		return Document{
-			Title: "Untitled Note", PlainText: message, HTML: "<p>" + message + "</p>",
+			PlainText: message, HTML: "<p>" + message + "</p>",
 			Error: fmt.Errorf("input for Markdown exceeds %d bytes", MaxInputBytes),
 		}
 	}
@@ -70,7 +77,6 @@ func analyze(source string, imageHTML func(destination, alt string) string) Docu
 	})
 	var plain, rendered bytes.Buffer
 	var images []Image
-	firstLineTask := false
 	var walk func(ast.Node)
 	children := func(n ast.Node) {
 		for c := n.FirstChild(); c != nil; c = c.NextSibling() {
@@ -144,12 +150,25 @@ func analyze(source string, imageHTML func(destination, alt string) string) Docu
 			children(n)
 			rendered.WriteString("</code>")
 		case *ast.FencedCodeBlock, *ast.CodeBlock:
-			rendered.WriteString(`<pre style="white-space:pre-wrap"><code>`)
+			var code strings.Builder
 			for i := range n.Lines().Len() {
 				seg := n.Lines().At(i)
 				v := seg.Value(data)
-				rendered.WriteString(html.EscapeString(string(v)))
+				code.Write(v)
 				plain.Write(v)
+			}
+			language := ""
+			if fenced, ok := n.(*ast.FencedCodeBlock); ok {
+				language = string(fenced.Language(data))
+			}
+			if language != "" {
+				rendered.WriteString(`<p class="code-language">` + html.EscapeString(language) + "</p>")
+			}
+			rendered.WriteString(`<pre style="white-space:pre-wrap"><code>`)
+			if renderCode != nil && language != "" {
+				rendered.WriteString(renderCode(language, code.String()))
+			} else {
+				rendered.WriteString(html.EscapeString(code.String()))
 			}
 			rendered.WriteString("</code></pre>")
 			plain.WriteByte('\n')
@@ -173,6 +192,7 @@ func analyze(source string, imageHTML func(destination, alt string) string) Docu
 			}
 		case *ast.List:
 			tag := "ul"
+			taskList := !node.IsOrdered() && isTaskList(node)
 			if node.IsOrdered() {
 				tag = "ol"
 				if node.Start > 1 {
@@ -180,6 +200,8 @@ func analyze(source string, imageHTML func(destination, alt string) string) Docu
 				} else {
 					rendered.WriteString("<ol>")
 				}
+			} else if taskList {
+				rendered.WriteString(`<ul style="list-style-type:none">`)
 			} else {
 				rendered.WriteString("<ul>")
 			}
@@ -197,14 +219,11 @@ func analyze(source string, imageHTML func(destination, alt string) string) Docu
 			rendered.WriteString("</blockquote>")
 			plain.WriteByte('\n')
 		case *extast.TaskCheckBox:
-			if strings.TrimSpace(plain.String()) == "" {
-				firstLineTask = true
-			}
 			if node.IsChecked {
-				rendered.WriteString("☑ ")
+				rendered.WriteString(`<span class="task-checked">☑ </span>`)
 				plain.WriteString("[x] ")
 			} else {
-				rendered.WriteString("☐ ")
+				rendered.WriteString(`<span class="task-open">☐ </span>`)
 				plain.WriteString("[ ] ")
 			}
 		case *ast.RawHTML:
@@ -227,7 +246,7 @@ func analyze(source string, imageHTML func(destination, alt string) string) Docu
 				plain.WriteString(v)
 			}
 		case *extast.Table:
-			rendered.WriteString("<table>")
+			rendered.WriteString(`<table width="100%" border="1" cellspacing="0" cellpadding="4">`)
 			children(n)
 			rendered.WriteString("</table>")
 		case *extast.TableHeader:
@@ -245,7 +264,14 @@ func analyze(source string, imageHTML func(destination, alt string) string) Docu
 			if _, ok := n.Parent().(*extast.TableHeader); ok {
 				tag = "th"
 			}
-			rendered.WriteString("<" + tag + ">")
+			alignment := "left"
+			switch node.Alignment {
+			case extast.AlignCenter:
+				alignment = "center"
+			case extast.AlignRight:
+				alignment = "right"
+			}
+			rendered.WriteString(`<` + tag + ` align="` + alignment + `">`)
 			children(n)
 			rendered.WriteString("</" + tag + ">")
 			plain.WriteByte('\t')
@@ -266,9 +292,40 @@ func analyze(source string, imageHTML func(destination, alt string) string) Docu
 	}
 	body := strings.TrimSpace(plain.String())
 	return Document{
-		Title: deriveTitle(body, firstLineTask), PlainText: body, HTML: rendered.String(),
+		PlainText: body, HTML: rendered.String(),
 		Images: unique, Error: parseError,
 	}
+}
+
+func isTaskList(node *ast.List) bool {
+	items := 0
+	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
+		item, ok := child.(*ast.ListItem)
+		if !ok {
+			continue
+		}
+		items++
+		found := false
+		_ = ast.Walk(item, func(current ast.Node, entering bool) (ast.WalkStatus, error) {
+			if !entering {
+				return ast.WalkContinue, nil
+			}
+			if current != item {
+				if _, nested := current.(*ast.List); nested {
+					return ast.WalkSkipChildren, nil
+				}
+			}
+			if _, ok := current.(*extast.TaskCheckBox); ok {
+				found = true
+				return ast.WalkStop, nil
+			}
+			return ast.WalkContinue, nil
+		})
+		if !found {
+			return false
+		}
+	}
+	return items > 0
 }
 
 func visibleText(s string, decode bool) string {
@@ -313,32 +370,6 @@ func inlineText(n ast.Node, data []byte) string {
 		visit(c)
 	}
 	return b.String()
-}
-
-func deriveTitle(body string, firstLineTask bool) string {
-	for _, line := range strings.Split(body, "\n") {
-		line = strings.TrimSpace(line)
-		if firstLineTask {
-			line = strings.TrimPrefix(line, "[ ] ")
-			line = strings.TrimPrefix(line, "[x] ")
-			line = strings.TrimPrefix(line, "[X] ")
-		}
-		if line == "" || strings.Trim(line, "—–-_*= ") == "" {
-			continue
-		}
-		if utf8.RuneCountInString(line) > 120 {
-			count := 0
-			for offset := range line {
-				if count == 120 {
-					line = line[:offset]
-					break
-				}
-				count++
-			}
-		}
-		return line
-	}
-	return "Untitled Note"
 }
 
 // ValidateLink accepts only absolute HTTP(S) URLs without credentials or control characters.

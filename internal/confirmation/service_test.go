@@ -51,6 +51,20 @@ func (s *serviceSuite) result(ticket Ticket, expected Outcome) {
 	}
 }
 
+func (s *serviceSuite) TestDiscardRequiresExplicitChoice() {
+	service, presenter := s.ready()
+	ticket := s.submit(service, context.Background())
+	s.False(presenter.Resolve(ticket.ID, Discarded))
+	s.True(presenter.Resolve(ticket.ID, Cancelled))
+	s.result(ticket, Cancelled)
+	r := request()
+	r.DiscardLabel = "Discard"
+	ticket, err := service.Submit(context.Background(), r)
+	s.Require().NoError(err)
+	s.True(presenter.Resolve(ticket.ID, Discarded))
+	s.result(ticket, Discarded)
+}
+
 func (s *serviceSuite) TestTerminalDecisionsAndSafeInitialAction() {
 	for _, kind := range []Kind{Default, Warning, Destructive} {
 		for _, initial := range []Action{CancelAction, ConfirmAction} {

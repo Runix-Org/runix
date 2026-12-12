@@ -41,8 +41,15 @@ func AttachmentURI(raw string) bool {
 // Missing, foreign, invalid or unavailable images remain escaped alt text.
 // Dimensions fit the available width without enlarging small images.
 func AnalyzeWithResources(source, ownerID string, width int, resolve ResourceResolver) Document {
+	return AnalyzeWithResourcesAndCode(source, ownerID, width, resolve, nil)
+}
+
+// AnalyzeWithResourcesAndCode combines owner-scoped image lookup with shared code highlighting.
+func AnalyzeWithResourcesAndCode(source, ownerID string, width int, resolve ResourceResolver,
+	renderCode CodeRenderer,
+) Document {
 	if ownerID == "" || resolve == nil || width <= 0 {
-		return Analyze(source)
+		return AnalyzeWithCodeRenderer(source, renderCode)
 	}
 	return analyze(source, func(destination, alt string) string {
 		fallback := html.EscapeString(alt)
@@ -57,7 +64,7 @@ func AnalyzeWithResources(source, ownerID string, width int, resolve ResourceRes
 		h := max(1, int(int64(resource.Height)*int64(w)/int64(resource.Width)))
 		return fmt.Sprintf(`<img src="image://runix-markdown/%s" width="%d" height="%d" alt="%s">`,
 			resource.Token, w, h, fallback)
-	})
+	}, renderCode)
 }
 
 func validResource(resource Resource) bool {

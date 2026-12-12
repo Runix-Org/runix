@@ -627,6 +627,33 @@ ApplicationWindow {
                         || footer.height !== window.idleGeometry[1] || !next.item.activeFocus) {
                     fail("Notification dismissal changed geometry or focus"); return
                 }
+                footer.item.actions = [{id: "save", role: "primary", label: "Save", enabled: true, busy: true}]
+                break
+            case 8:
+                const primary = footer.item.primaryControl
+                if (primary.enabled || !primary.presentationEnabled || primary.showBusy || primary.text !== "Save") {
+                    fail("Short operation flashed progress or allowed input"); return
+                }
+                footer.item.actions = []
+                footer.item.actions = [{id: "sync", role: "primary", label: "Sync", enabled: true,
+                    busy: true, busyLabel: "Syncing…"}]
+                interval = 1150
+                break
+            case 9:
+                if (!footer.item.primaryControl.showBusy || footer.item.primaryControl.text !== "Syncing…") {
+                    fail("Long operation did not show progress"); return
+                }
+                footer.item.screenIdentity = 18
+                if (footer.item.primaryControl.showBusy || footer.item.primaryControl.text !== "Sync") {
+                    fail("New screen inherited progress"); return
+                }
+                footer.item.actions = [{id: "sync", role: "primary", label: "Sync", enabled: true}]
+                interval = 60
+                break
+            case 10:
+                if (!footer.item.primaryControl.enabled || footer.item.primaryControl.showBusy) {
+                    fail("Finished operation retained busy state"); return
+                }
                 window.outcome = "ok"
                 Qt.quit()
             }

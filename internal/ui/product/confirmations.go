@@ -45,6 +45,7 @@ type confirmationSnapshot struct {
 	Icon           confirmation.Icon   `json:"icon"`
 	CancelLabel    string              `json:"cancel_label"`
 	ConfirmLabel   string              `json:"confirm_label"`
+	DiscardLabel   string              `json:"discard_label,omitempty"`
 	InitialAction  confirmation.Action `json:"initial_action"`
 	OpeningKeys    []int               `json:"opening_keys"`
 	LeaveToken     uint64              `json:"leave_token"`
@@ -131,6 +132,8 @@ func installConfirmations(app *qt.QApplication, engine *qml.QQmlApplicationEngin
 			switch command.Outcome {
 			case "confirmed":
 				outcome = confirmation.Confirmed
+			case "discarded":
+				outcome = confirmation.Discarded
 			case "cancelled":
 				outcome = confirmation.Cancelled
 			case "dismissed":
@@ -229,6 +232,7 @@ func (a *confirmationAdapter) refresh() {
 		Active: active, ID: presentation.ID, Kind: presentation.Kind,
 		Title: presentation.Title, Message: presentation.Message, Information: presentation.Information,
 		Icon: presentation.Icon, CancelLabel: presentation.CancelLabel, ConfirmLabel: presentation.ConfirmLabel,
+		DiscardLabel:  presentation.DiscardLabel,
 		InitialAction: presentation.InitialAction, OpeningKeys: a.opening,
 		LeaveToken: leaveToken, LeaveConfirmed: a.leaveConfirmed,
 	}

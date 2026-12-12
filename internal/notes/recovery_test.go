@@ -11,7 +11,8 @@ import (
 func (s *lifecycleSuite) TestRecoverDraftPreservesLocalOwnedDetachedAndPendingImages() {
 	owned := s.newAttachment()
 	stagedInitial := s.stageImage()
-	original, err := s.store.SaveWithAttachments(s.ctx, Note{Content: "![owned](attachment://" + owned + ")"},
+	original, err := s.store.SaveWithAttachments(s.ctx,
+		Note{Title: "Owned image", Content: "![owned](attachment://" + owned + ")"},
 		[]PendingAttachment{{ID: owned, Staged: stagedInitial}})
 	s.Require().NoError(err)
 	stagedInitial.Release()
@@ -53,7 +54,7 @@ func (s *lifecycleSuite) TestRecoverDraftPreservesLocalOwnedDetachedAndPendingIm
 }
 
 func (s *lifecycleSuite) TestRecoverBlankUnsavedDraftRemainsUnpersisted() {
-	local := Note{Content: " \n\t"}
+	local := Note{Title: "Unsaved draft", Content: " \n\t"}
 	objects, blobs, links := s.mediaCounts()
 	recovered, err := s.store.recoverDraft(s.ctx, local, nil)
 	s.Require().NoError(err)
@@ -71,7 +72,8 @@ func (s *lifecycleSuite) TestRecoverBlankUnsavedDraftRemainsUnpersisted() {
 func (s *lifecycleSuite) TestRecoverDraftFailureRollsBackClonedRelations() {
 	owned := s.newAttachment()
 	stagedInitial := s.stageImage()
-	original, err := s.store.SaveWithAttachments(s.ctx, Note{Content: "![owned](attachment://" + owned + ")"},
+	original, err := s.store.SaveWithAttachments(s.ctx,
+		Note{Title: "Owned image", Content: "![owned](attachment://" + owned + ")"},
 		[]PendingAttachment{{ID: owned, Staged: stagedInitial}})
 	s.Require().NoError(err)
 	stagedInitial.Release()

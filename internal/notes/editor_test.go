@@ -15,86 +15,12 @@ import (
 	"runix/internal/media"
 )
 
-type editorTestTimer struct {
-	mu       sync.Mutex
-	stopped  bool
-	duration time.Duration
-	fn       func()
-}
-
-func (t *editorTestTimer) Stop() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	wasActive := !t.stopped
-	t.stopped = true
-	return wasActive
-}
-
-func (t *editorTestTimer) fire() bool {
-	t.mu.Lock()
-	if t.stopped {
-		t.mu.Unlock()
-		return false
-	}
-	t.stopped = true
-	fn := t.fn
-	t.mu.Unlock()
-	fn()
-	return true
-}
-
-type editorTestClock struct {
-	mu     sync.Mutex
-	timers []*editorTestTimer
-}
-
-func (c *editorTestClock) after(duration time.Duration, fn func()) editorTimer {
-	t := &editorTestTimer{duration: duration, fn: fn}
-	c.mu.Lock()
-	c.timers = append(c.timers, t)
-	c.mu.Unlock()
-	return t
-}
-
-func (c *editorTestClock) fire(duration time.Duration) bool {
-	c.mu.Lock()
-	var selected *editorTestTimer
-	for _, timer := range c.timers {
-		timer.mu.Lock()
-		active := !timer.stopped && timer.duration == duration
-		timer.mu.Unlock()
-		if active {
-			selected = timer
-			break
-		}
-	}
-	c.mu.Unlock()
-	return selected != nil && selected.fire()
-}
-
-func (c *editorTestClock) fireNext() bool {
-	c.mu.Lock()
-	var selected *editorTestTimer
-	for _, timer := range c.timers {
-		timer.mu.Lock()
-		active := !timer.stopped
-		timer.mu.Unlock()
-		if active {
-			selected = timer
-			break
-		}
-	}
-	c.mu.Unlock()
-	return selected != nil && selected.fire()
-}
-
 type editorSuite struct {
 	suite.Suite
 	ctx   context.Context
 	data  *datadb.Store
 	store *Store
 	owner *Editors
-	clock *editorTestClock
 }
 
 func TestEditorSuite(t *testing.T) { suite.Run(t, new(editorSuite)) }
@@ -108,34 +34,53 @@ func (s *editorSuite) SetupTest() {
 	s.store, err = Open(s.ctx, s.data, nil)
 	s.Require().NoError(err)
 	s.owner = s.store.Editors()
-	s.clock = &editorTestClock{}
-	s.owner.after = s.clock.after
 }
 
 func (s *editorSuite) TearDownTest() {
+	s.owner.mu.Lock()
+	sessions := make([]*Session, 0, len(s.owner.sessions))
+	for _, session := range s.owner.sessions {
+		sessions = append(sessions, session)
+	}
+	s.owner.mu.Unlock()
+	for _, session := range sessions {
+		s.Require().NoError(session.Close(s.ctx, true))
+	}
 	s.Require().NoError(s.owner.Shutdown(s.ctx))
 	s.Require().NoError(s.data.Close(s.ctx))
 }
 
-func (s *editorSuite) waitState(session *Session, state EditorState) EditorSnapshot {
-	s.T().Helper()
-	deadline := time.NewTimer(2 * time.Second)
-	defer deadline.Stop()
-	for {
-		snapshot := session.Snapshot()
-		if snapshot.State == state {
-			return snapshot
-		}
-		select {
-		case <-session.Changes():
-		case <-deadline.C:
-			s.FailNow("editor did not reach requested state", "state=%s snapshot=%+v", state, session.Snapshot())
-			return EditorSnapshot{}
-		}
-	}
+func (s *editorSuite) TestExplicitSavePersistsWorkingTitleAndDirtyReversion() {
+	session, err := s.owner.Open(s.ctx, "")
+	s.Require().NoError(err)
+	s.Require().NoError(session.EditTitle("Draft title"))
+	s.Require().NoError(session.Edit("draft body"))
+	s.Equal("Draft title", session.Snapshot().Title)
+	s.Equal("", session.Snapshot().Note.Title)
+	s.Equal(Dirty, session.Snapshot().State)
+	s.Require().NoError(session.Flush(s.ctx))
+	snapshot := session.Snapshot()
+	s.Equal("Draft title", snapshot.Title)
+	s.Equal("Draft title", snapshot.Note.Title)
+	s.Equal("draft body", snapshot.Note.Content)
+
+	s.Require().NoError(session.Edit("temporary"))
+	s.Require().NoError(session.Edit("draft body"))
+	s.Equal(Clean, session.Snapshot().State)
+	s.Equal(snapshot.Note.Revision, session.Snapshot().Note.Revision)
 }
 
-func (s *editorSuite) TestDebounceCommitsLatestLocalTextAndReusesDraft() {
+func (s *editorSuite) TestCloseWithoutDiscardRefusesDirtySession() {
+	session, err := s.owner.Open(s.ctx, "")
+	s.Require().NoError(err)
+	s.Require().NoError(session.EditTitle("Untitled"))
+	s.Require().NoError(session.Edit("unsaved"))
+	s.Error(session.Close(s.ctx, false))
+	s.Equal(Dirty, session.Snapshot().State)
+	s.Equal("", session.Snapshot().Note.Title)
+}
+
+func (s *editorSuite) TestExplicitSaveCommitsLatestLocalTextAndReusesDraft() {
 	first, err := s.owner.Open(s.ctx, "")
 	s.Require().NoError(err)
 	id := first.Snapshot().Note.ID
@@ -144,13 +89,14 @@ func (s *editorSuite) TestDebounceCommitsLatestLocalTextAndReusesDraft() {
 	s.Require().NoError(err)
 	s.Same(first, second)
 
+	s.Require().NoError(first.EditTitle("Latest"))
 	s.Require().NoError(first.Edit("first"))
 	s.Require().NoError(first.Edit("latest"))
-	s.True(s.clock.fire(500 * time.Millisecond))
-	snapshot := s.waitState(first, Clean)
+	s.NoError(first.Flush(s.ctx))
+	snapshot := first.Snapshot()
 	s.Equal("latest", snapshot.Content)
 	s.Equal("latest", snapshot.Note.Content)
-	s.Equal(uint64(2), snapshot.Sequence)
+	s.Equal(uint64(3), snapshot.Sequence)
 	s.Equal(int64(1), snapshot.Note.Revision)
 
 	reopened, err := s.owner.Open(s.ctx, id)
@@ -161,6 +107,7 @@ func (s *editorSuite) TestDebounceCommitsLatestLocalTextAndReusesDraft() {
 func (s *editorSuite) TestFlushWaitsForSaveAndCancellationDoesNotLoseLocalText() {
 	session, err := s.owner.Open(s.ctx, "")
 	s.Require().NoError(err)
+	s.Require().NoError(session.EditTitle("Pending"))
 	s.Require().NoError(session.Edit("pending text"))
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -199,6 +146,7 @@ func (s *editorSuite) TestFlushWaitsForSaveAndCancellationDoesNotLoseLocalText()
 func (s *editorSuite) TestFailedSaveRetainsSourceUntilExplicitRetry() {
 	session, err := s.owner.Open(s.ctx, "")
 	s.Require().NoError(err)
+	s.Require().NoError(session.EditTitle("Retained"))
 	s.Require().NoError(session.Edit("retained source"))
 	calls := 0
 	originalSave := s.owner.save
@@ -209,8 +157,8 @@ func (s *editorSuite) TestFailedSaveRetainsSourceUntilExplicitRetry() {
 		}
 		return originalSave(ctx, note, pending)
 	}
-	s.True(s.clock.fireNext())
-	failure := s.waitState(session, SaveError)
+	s.ErrorIs(session.Flush(s.ctx), context.DeadlineExceeded)
+	failure := session.Snapshot()
 	s.Equal("retained source", failure.Content)
 	s.Equal("", failure.Note.Content)
 	s.Equal(context.DeadlineExceeded, failure.Err)
@@ -227,6 +175,7 @@ func (s *editorSuite) TestFailedSaveRetainsSourceUntilExplicitRetry() {
 func (s *editorSuite) TestDelayedCompletionCannotAcknowledgeNewerEdit() {
 	session, err := s.owner.Open(s.ctx, "")
 	s.Require().NoError(err)
+	s.Require().NoError(session.EditTitle("Snapshot"))
 	s.Require().NoError(session.Edit("saving snapshot"))
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -244,10 +193,12 @@ func (s *editorSuite) TestDelayedCompletionCannotAcknowledgeNewerEdit() {
 		return originalSave(ctx, note, pending)
 	}
 
-	s.True(s.clock.fire(500 * time.Millisecond))
+	flushDone := make(chan error, 1)
+	go func() { flushDone <- session.Flush(s.ctx) }()
 	<-started
 	s.Require().NoError(session.Edit("newer local text"))
 	unblock()
+	s.NoError(<-flushDone)
 	deadline := time.NewTimer(2 * time.Second)
 	defer deadline.Stop()
 	for session.Snapshot().Note.Revision != 1 {
@@ -261,9 +212,8 @@ func (s *editorSuite) TestDelayedCompletionCannotAcknowledgeNewerEdit() {
 	s.Equal(int64(1), snapshot.Note.Revision)
 	s.Equal("newer local text", snapshot.Content)
 	s.Equal("saving snapshot", snapshot.Note.Content)
-	s.Equal(uint64(2), snapshot.Sequence)
+	s.Equal(uint64(3), snapshot.Sequence)
 	s.Equal(Dirty, snapshot.State)
-
 	s.NoError(session.Flush(s.ctx))
 	snapshot = session.Snapshot()
 	s.Equal("newer local text", snapshot.Note.Content)
@@ -310,24 +260,24 @@ func (s *editorSuite) TestPreparationCapacityIsSharedAcrossSessions() {
 	secondPreparation.Finish()
 }
 
-func (s *editorSuite) TestContinuousTypingUsesMaximumDelayAndBlankDraftIsNotPersisted() {
+func (s *editorSuite) TestExplicitSaveAndBlankDraftIsNotPersisted() {
 	session, err := s.owner.Open(s.ctx, "")
 	s.Require().NoError(err)
 	for i := 0; i < 8; i++ {
 		s.Require().NoError(session.Edit(fmt.Sprintf("typing %d", i)))
 	}
-	s.True(s.clock.fire(5 * time.Second))
-	snapshot := s.waitState(session, Clean)
+	s.Require().NoError(session.EditTitle("Typing"))
+	s.NoError(session.Flush(s.ctx))
+	snapshot := session.Snapshot()
 	s.Equal("typing 7", snapshot.Note.Content)
 	s.Equal(int64(1), snapshot.Note.Revision)
 
 	blank, err := s.owner.Open(s.ctx, "")
 	s.Require().NoError(err)
-	s.Require().NoError(blank.Edit(" \n\t　"))
-	s.NoError(blank.Flush(s.ctx))
+	s.ErrorIs(blank.Flush(s.ctx), ErrInvalidTitle)
 	snapshot = blank.Snapshot()
-	s.Equal(" \n\t　", snapshot.Content)
-	s.Equal(" \n\t　", snapshot.Note.Content)
+	s.Empty(snapshot.Content)
+	s.Equal("", snapshot.Note.Content)
 	s.Equal(int64(0), snapshot.Note.Revision)
 	_, err = s.store.Get(s.ctx, blank.Snapshot().Note.ID)
 	s.ErrorIs(err, ErrNotFound)
@@ -358,12 +308,12 @@ func (s *editorSuite) TestInjectedSaveErrorsRetainEditsUntilExplicitRetry() {
 			session, err := s.owner.Open(s.ctx, "")
 			s.Require().NoError(err)
 			failures[session.Snapshot().Note.ID] = test.err
+			s.Require().NoError(session.EditTitle("Injected"))
 			s.Require().NoError(session.Edit("initial source"))
-			s.True(s.clock.fire(500 * time.Millisecond))
-			failure := s.waitState(session, SaveError)
+			s.ErrorIs(session.Flush(s.ctx), test.err)
+			failure := session.Snapshot()
 			s.ErrorIs(failure.Err, test.err)
 			s.Require().NoError(session.Edit("latest source"))
-			s.False(s.clock.fireNext())
 			s.Equal(1, calls[session.Snapshot().Note.ID])
 			s.NoError(session.Flush(s.ctx))
 			snapshot := session.Snapshot()
@@ -375,12 +325,14 @@ func (s *editorSuite) TestInjectedSaveErrorsRetainEditsUntilExplicitRetry() {
 }
 
 func (s *editorSuite) TestConflictPreservesLocalSourceAndRecoversAsDuplicate() {
-	base, err := s.store.Save(s.ctx, Note{Content: "base source"})
+	base, err := s.store.Save(s.ctx, Note{Title: "Base", Content: "base source"})
 	s.Require().NoError(err)
 	session, err := s.owner.Open(s.ctx, base.ID)
 	s.Require().NoError(err)
 	s.Require().NoError(session.Edit("local recovery source"))
-	_, err = s.store.Save(s.ctx, Note{ID: base.ID, Content: "external source", Revision: base.Revision})
+	_, err = s.store.Save(s.ctx, Note{
+		ID: base.ID, Title: "External", Content: "external source", Revision: base.Revision,
+	})
 	s.Require().NoError(err)
 	s.Error(session.Flush(s.ctx))
 	snapshot := session.Snapshot()
@@ -401,6 +353,7 @@ func (s *editorSuite) TestConflictPreservesLocalSourceAndRecoversAsDuplicate() {
 func (s *editorSuite) TestFailedCloseRetainsSessionUntilConfirmedDiscard() {
 	session, err := s.owner.Open(s.ctx, "")
 	s.Require().NoError(err)
+	s.Require().NoError(session.EditTitle("Retained"))
 	s.Require().NoError(session.Edit("retained source"))
 	s.owner.save = func(context.Context, Note, []PendingAttachment) (Note, error) {
 		return Note{}, errors.New("injected failure")
@@ -412,10 +365,11 @@ func (s *editorSuite) TestFailedCloseRetainsSessionUntilConfirmedDiscard() {
 	s.ErrorIs(session.Flush(s.ctx), ErrEditorClosed)
 }
 
-func (s *editorSuite) TestHideAndQuiesceFlushBeforeClosingAdmission() {
+func (s *editorSuite) TestHideAndQuiescePreserveDirtySession() {
 	session, err := s.owner.Open(s.ctx, "")
 	s.Require().NoError(err)
 	id := session.Snapshot().Note.ID
+	s.Require().NoError(session.EditTitle("Hidden"))
 	s.Require().NoError(session.Edit("hidden source"))
 	s.NoError(session.Hide(s.ctx))
 	s.Require().NoError(session.Edit("new source before maintenance"))
@@ -423,34 +377,31 @@ func (s *editorSuite) TestHideAndQuiesceFlushBeforeClosingAdmission() {
 	s.Require().NoError(err)
 	snapshot := session.Snapshot()
 	s.Equal("new source before maintenance", snapshot.Content)
-	s.Equal("new source before maintenance", snapshot.Note.Content)
-	committed, err := s.store.Get(s.ctx, id)
-	s.Require().NoError(err)
-	s.Equal("new source before maintenance", committed.Content)
+	s.Equal("", snapshot.Note.Content)
+	_, err = s.store.Get(s.ctx, id)
+	s.ErrorIs(err, ErrNotFound)
 	s.ErrorIs(session.Flush(s.ctx), ErrEditorPaused)
 	s.ErrorIs(session.Edit("blocked"), ErrEditorPaused)
 	_, err = s.owner.Open(s.ctx, id)
 	s.ErrorIs(err, ErrEditorPaused)
 	resume()
+	s.NoError(session.Flush(s.ctx))
 	reopened, err := s.owner.Open(s.ctx, id)
 	s.Require().NoError(err)
 	s.Same(session, reopened)
 	s.Equal("new source before maintenance", reopened.Snapshot().Note.Content)
 }
 
-func (s *editorSuite) TestShutdownFailureRetainsAdmissionForRetry() {
+func (s *editorSuite) TestShutdownRejectsDirtySession() {
 	session, err := s.owner.Open(s.ctx, "")
 	s.Require().NoError(err)
+	s.Require().NoError(session.EditTitle("Shutdown"))
 	s.Require().NoError(session.Edit("safe shutdown source"))
-	s.owner.save = func(context.Context, Note, []PendingAttachment) (Note, error) {
-		return Note{}, errors.New("injected shutdown failure")
-	}
 	s.Error(s.owner.Shutdown(s.ctx))
-	s.Equal("safe shutdown source", session.Snapshot().Content)
-	s.Equal(SaveError, session.Snapshot().State)
-	session.owner.save = s.store.SaveWithAttachments
+	s.Equal(Dirty, session.Snapshot().State)
+	s.Equal("", session.Snapshot().Note.Content)
+	s.NoError(session.Close(s.ctx, true))
 	s.NoError(s.owner.Shutdown(s.ctx))
-	s.Equal("safe shutdown source", session.Snapshot().Note.Content)
 	_, err = s.owner.Open(s.ctx, "")
 	s.ErrorIs(err, ErrEditorClosed)
 }
@@ -461,6 +412,7 @@ func (s *editorSuite) TestConcurrentEditorsShareRealDATAStore() {
 	for i := range editors {
 		session, err := s.owner.Open(s.ctx, "")
 		s.Require().NoError(err)
+		s.Require().NoError(session.EditTitle(fmt.Sprintf("Note %d", i)))
 		s.Require().NoError(session.Edit(fmt.Sprintf("content %d", i)))
 		sessions[i] = session
 	}
@@ -510,7 +462,7 @@ func (s *editorSuite) TestQuiesceCancelsAndJoinsPreparationBeforeReturn() {
 }
 
 func (s *editorSuite) TestUnchangedFlushPreservesCommittedTimestamp() {
-	note, err := s.store.Save(s.ctx, Note{Content: "committed source"})
+	note, err := s.store.Save(s.ctx, Note{Title: "Committed", Content: "committed source"})
 	s.Require().NoError(err)
 	session, err := s.owner.Open(s.ctx, note.ID)
 	s.Require().NoError(err)
@@ -528,15 +480,18 @@ func (s *editorSuite) TestMaintenanceReadinessTracksSessionWorkAndQuiesceFlush()
 	session, err := s.owner.Open(s.ctx, "")
 	s.Require().NoError(err)
 	s.True(s.owner.MaintenanceReady())
+	s.Require().NoError(session.EditTitle("Dirty"))
 	s.Require().NoError(session.Edit("dirty content"))
 	s.False(s.owner.MaintenanceReady())
 
 	resume, err := s.owner.Quiesce(s.ctx)
 	s.Require().NoError(err)
 	s.False(s.owner.MaintenanceReady())
-	s.Equal(Clean, session.Snapshot().State)
-	s.Equal("dirty content", session.Snapshot().Note.Content)
+	s.Equal(Dirty, session.Snapshot().State)
+	s.Equal("", session.Snapshot().Note.Content)
 	resume()
+	s.False(s.owner.MaintenanceReady())
+	s.NoError(session.Flush(s.ctx))
 	s.True(s.owner.MaintenanceReady())
 
 	preparation, err := session.BeginPreparation(s.ctx)
@@ -549,8 +504,7 @@ func (s *editorSuite) TestMaintenanceReadinessTracksSessionWorkAndQuiesceFlush()
 	s.owner.save = func(context.Context, Note, []PendingAttachment) (Note, error) {
 		return Note{}, context.DeadlineExceeded
 	}
-	s.True(s.clock.fireNext())
-	s.waitState(session, SaveError)
+	s.ErrorIs(session.Flush(s.ctx), context.DeadlineExceeded)
 	s.False(s.owner.MaintenanceReady())
 	s.owner.save = s.store.SaveWithAttachments
 	s.NoError(session.Flush(s.ctx))
@@ -568,11 +522,13 @@ func (s *editorSuite) TestMaintenanceReadinessRejectsRunningSave() {
 		<-allowSave
 		return originalSave(ctx, note, pending)
 	}
+	s.Require().NoError(session.EditTitle("Running"))
 	s.Require().NoError(session.Edit("save in progress"))
-	s.True(s.clock.fireNext())
+	flushDone := make(chan error, 1)
+	go func() { flushDone <- session.Flush(s.ctx) }()
 	<-started
 	s.False(s.owner.MaintenanceReady())
 	close(allowSave)
-	s.NoError(session.Flush(s.ctx))
+	s.NoError(<-flushDone)
 	s.True(s.owner.MaintenanceReady())
 }

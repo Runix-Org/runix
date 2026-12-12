@@ -219,7 +219,8 @@ ScrollView {
                 sourceComponent: runixTextFieldComponent
                 onLoaded: {
                     item.Accessible.name = "Name"
-                    item.enabled = Qt.binding(() => root.info.active && !root.info.busy)
+                    item.available = Qt.binding(() => !!root.info.active)
+                    item.inputPending = Qt.binding(() => !!root.info.busy)
                     item.readOnly = Qt.binding(() => root.info.system)
                     item.text = root.info.name
                     item.errorText = root.info.errors.name || ""
@@ -247,7 +248,8 @@ ScrollView {
                         return selected ? selected.name : root.info.icon
                     })
                     item.iconName = Qt.binding(() => root.info.icon)
-                    item.enabled = Qt.binding(() => root.info.active && !root.info.busy)
+                    item.available = Qt.binding(() => !!root.info.active)
+                    item.inputPending = Qt.binding(() => !!root.info.busy)
                     item.clicked.connect(() => iconPicker.item && iconPicker.item.open())
                 }
             }
@@ -268,7 +270,8 @@ ScrollView {
                 onLoaded: {
                     item.text = "Show in Root Search"
                     item.checked = root.info.show_in_root
-                    item.enabled = Qt.binding(() => root.info.active && !root.info.busy)
+                    item.available = Qt.binding(() => !!root.info.active)
+                    item.inputPending = Qt.binding(() => !!root.info.busy)
                     item.checkedChanged.connect(() => root.changed())
                 }
             }
@@ -287,7 +290,8 @@ ScrollView {
                 onLoaded: {
                     item.text = "Include in Search Shortcuts"
                     item.checked = root.info.include_in_search
-                    item.enabled = Qt.binding(() => root.info.active && !root.info.busy)
+                    item.available = Qt.binding(() => !!root.info.active)
+                    item.inputPending = Qt.binding(() => !!root.info.busy)
                     item.checkedChanged.connect(() => root.changed())
                 }
             }

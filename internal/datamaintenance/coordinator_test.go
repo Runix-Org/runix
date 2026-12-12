@@ -184,16 +184,17 @@ func (s *coordinatorSuite) TestBusyAndCancelledWorkLeaveWritesAvailable() {
 	s.Equal(int64(8), result.Bytes)
 }
 
-func (s *coordinatorSuite) TestCompactionFlushesBeforeWriteGateAndResumesEditors() {
+func (s *coordinatorSuite) TestCompactionPreservesDraftAndResumesEditors() {
 	session, err := s.notes.Editors().Open(s.ctx, "")
 	s.Require().NoError(err)
+	s.Require().NoError(session.EditTitle("Draft"))
 	s.Require().NoError(session.Edit("# Preserved\n\nТекст"))
 	plan, err := s.coordinator.Preflight(s.ctx)
 	s.Require().NoError(err)
 	s.Positive(plan.RequiredBytes)
 	s.coordinator.hooks.Quiesce = func(ctx context.Context) (func(), error) {
 		admitted, writeErr := s.data.BackgroundWrite(ctx, func(*sql.Tx) error {
-			return errors.New("background work must not enter during flush")
+			return errors.New("background work must not enter during compaction")
 		})
 		s.NoError(writeErr)
 		s.False(admitted)
@@ -206,30 +207,31 @@ func (s *coordinatorSuite) TestCompactionFlushesBeforeWriteGateAndResumesEditors
 	}
 	result, err := s.coordinator.Compact(s.ctx)
 	s.Require().NoError(err)
-	s.Equal(int64(1), result.After.ActiveNotes)
-	stored, err := s.notes.Get(s.ctx, session.Snapshot().Note.ID)
-	s.Require().NoError(err)
-	s.Equal("# Preserved\n\nТекст", stored.Content)
+	s.Zero(result.After.ActiveNotes)
+	_, err = s.notes.Get(s.ctx, session.Snapshot().Note.ID)
+	s.ErrorIs(err, notes.ErrNotFound)
+	s.Equal("# Preserved\n\nТекст", session.Snapshot().Content)
 	s.Require().NoError(session.Edit("editing resumed"))
 	s.Require().NoError(session.Flush(s.ctx))
 	s.False(s.coordinator.Status().Pending)
 	s.exec("INSERT INTO settings(key,value) VALUES('after_compact','true')")
 }
 
-func (s *coordinatorSuite) TestFailedDirtyFlushBlocksCompactionWithoutLosingInput() {
+func (s *coordinatorSuite) TestCompactionDoesNotRetryFailedSave() {
 	session, err := s.notes.Editors().Open(s.ctx, "")
 	s.Require().NoError(err)
+	s.Require().NoError(session.EditTitle("Failed save"))
 	s.Require().NoError(session.Edit("Keep unsaved source"))
 	s.exec(`CREATE TRIGGER reject_note BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT,'save blocked'); END`)
+	s.Require().ErrorContains(session.Flush(s.ctx), "save blocked")
+	s.exec("DROP TRIGGER reject_note")
 	_, err = s.coordinator.Compact(s.ctx)
-	s.Require().Error(err)
-	s.Contains(err.Error(), "save blocked")
+	s.Require().NoError(err)
+	s.Zero(s.snapshot().ActiveNotes)
 	s.Equal("Keep unsaved source", session.Snapshot().Content)
 	s.Equal(notes.SaveError, session.Snapshot().State)
 	s.False(s.coordinator.Status().Pending)
-	s.True(s.coordinator.Status().LastSuccess.IsZero())
 	s.Require().NoError(session.Edit("Retained and editable"))
-	s.exec("DROP TRIGGER reject_note")
 	s.Require().NoError(session.Flush(s.ctx))
 	_, err = s.coordinator.Compact(s.ctx)
 	s.NoError(err)
@@ -256,7 +258,7 @@ func (s *coordinatorSuite) TestGCFailureRetainsPreviousSuccessAndLogicalBytes() 
 
 func (s *coordinatorSuite) TestAutomaticOffDoesNotDisableRetention() {
 	s.Require().NoError(s.coordinator.SetAutomatic(s.ctx, false))
-	note, err := s.notes.Save(s.ctx, notes.Note{Content: "Expired trash"})
+	note, err := s.notes.Save(s.ctx, notes.Note{Title: "Expired trash"})
 	s.Require().NoError(err)
 	_, err = s.notes.SoftDelete(s.ctx, note.ID, note.Revision)
 	s.Require().NoError(err)
@@ -444,6 +446,7 @@ func (s *coordinatorSuite) TestOptimizeDeclinesGrowthReconfirmationAfterResuming
 		ConfirmCompact: func(plan datadb.CompactionPlan) (bool, error) {
 			confirmations++
 			if confirmations > 1 {
+				s.Require().NoError(session.EditTitle("Resumed"))
 				s.Require().NoError(session.Edit("Editors resumed for confirmation"))
 				s.Require().NoError(session.Flush(s.ctx))
 			}

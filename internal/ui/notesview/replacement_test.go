@@ -42,6 +42,7 @@ func (s *replacementSuite) TestStaleReplacementKeepsCurrentEditorAndSource() {
 
 	session, err := store.Editors().Open(ctx, "")
 	s.Require().NoError(err)
+	defer func() { s.NoError(session.Close(ctx, true)) }()
 	s.Require().NoError(session.Edit("before"))
 	a.current = session
 	a.currentID = session.Snapshot().Note.ID
@@ -90,6 +91,7 @@ func (s *replacementSuite) TestCommittedSamePreparedSessionRemainsCurrent() {
 
 	session, err := store.Editors().Open(ctx, "")
 	s.Require().NoError(err)
+	defer func() { s.NoError(session.Close(ctx, true)) }()
 	s.Require().NoError(session.Edit("kept source"))
 	a.current = session
 	a.currentID = session.Snapshot().Note.ID
@@ -146,7 +148,9 @@ func (s *replacementSuite) TestSuccessfulFlushRetiresEditorAfterPersistingSource
 		time.Sleep(time.Millisecond)
 	}
 	s.Require().False(a.state.RetentionBusy, "initial Notes state did not settle")
+	s.Require().NoError(session.EditTitle("Retirement"))
 	s.Require().NoError(session.Edit("persist before retirement"))
+	s.Require().NoError(session.Flush(ctx))
 	a.current = session
 	a.currentID = session.Snapshot().Note.ID
 	a.sessions[session] = struct{}{}

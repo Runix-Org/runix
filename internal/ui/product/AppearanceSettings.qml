@@ -399,7 +399,7 @@ ScrollView {
 				visible: !root.themesOpen
                 label: "Tray icon color"
                 anchorId: "tray-icon-color"
-				pending: root.trayColorInfo.busy
+                pending: root.trayColorInfo.busy
 				errorText: root.trayColorInfo.error
                 editor: Component {
                     Loader {

@@ -34,6 +34,41 @@ func (s *settingsWindowSuite) TestConstrainedRankingResetRouteRevealsItsDescript
 	s.runSettingsWindow(rankingResetRevealDriver)
 }
 
+func (s *settingsWindowSuite) TestStartupToggleKeepsIntentAndShortcutStatus() {
+	s.runSettingsWindow(`
+    Timer {
+        interval: 20; running: true; repeat: true
+        property int ticks: 0
+        property int changes: 0
+        property bool opened: false
+        onTriggered: {
+            if (++ticks > 200) { Qt.exit(71); return }
+            if (!window.shortcutStartupResolved || window.shortcutInfo.busy) return
+            if (!opened) {
+                opened = true
+                window.requestSettingsRoute("general")
+                return
+            }
+            const settings = window.settingsWindow
+            const box = settings.find("shortcut-autostart", settings.contentItem)
+            const shortcuts = settings.find("settings-shortcut-panel", settings.contentItem)
+            if (!box || !shortcuts) return
+            const expected = changes === 1
+            if (!box.enabled || box.checked !== expected || window.shortcutInfo.autostart.enabled !== expected) {
+                Qt.exit(72); return
+            }
+            if (changes === 2) { Qt.quit(); return }
+            const status = shortcuts.feedback
+            box.click()
+            if (box.enabled || box.checked === expected || shortcuts.feedback !== status) {
+                Qt.exit(73); return
+            }
+            changes++
+        }
+    }
+}`)
+}
+
 func (s *settingsWindowSuite) TestHotkeyRoutesPreserveAssignmentsAndRejectStaleActions() {
 	s.runSettingsWindow(hotkeyRoutesDriver)
 }

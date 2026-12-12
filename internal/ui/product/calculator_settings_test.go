@@ -122,11 +122,17 @@ ApplicationWindow {
                     fail("Confirmed policy did not reach the control"); return
                 }
                 interval.forceActiveFocus(Qt.TabFocusReason)
-                panel.calculatorInfo = snapshot({available: true, interval: 21600000000000, revision: 2})
+                panel.calculatorInfo = snapshot({available: true, interval: 21600000000000, revision: 2,
+                    rates_status: "Last update: today"})
                 break
             case 4:
                 if (!interval.activeFocus || requests !== 1) {
                     fail("Snapshot refresh lost editor focus or executed work"); return
+                }
+                panel.calculatorInfo = snapshot({available: true, refresh_busy: true,
+                    rates_status: "Updating exchange rates…"})
+                if (refresh.enabled || panel.ratesStatus !== "Last update: today") {
+                    fail("Short update replaced the last result or allowed another refresh"); return
                 }
                 panel.calculatorInfo = snapshot({available: true})
                 break

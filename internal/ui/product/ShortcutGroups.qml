@@ -175,7 +175,12 @@ Item {
 		    }
 		    Loader {
 		        anchors.fill: parent
-		        active: root.info.status === "loading" || root.info.status === "error"
+                Loader {
+                    id: groupsDelay
+                    active: root.info.status === "loading"
+                    sourceComponent: runixControlStyle.progressDelay
+                }
+                active: (!!groupsDelay.item && groupsDelay.item.elapsed) || root.info.status === "error"
 		            || root.info.status === "ready" && !root.visibleRows.length
 		        sourceComponent: runixEmptyStateComponent
 		        onLoaded: {

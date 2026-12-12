@@ -5,6 +5,12 @@ import QtQuick.Layouts
 Item {
     id: root
     property var info: ({})
+    Loader {
+        id: progressDelay
+        active: !!root.info.busy
+        sourceComponent: runixControlStyle.progressDelay
+    }
+    readonly property bool progressVisible: !!progressDelay.item && progressDelay.item.elapsed
     property string mode: "details"
     signal request(string action)
     readonly property var contextActions: mode === "diagnostics" ? [
@@ -63,7 +69,7 @@ Item {
         case "Database path": return info.path || "Not available"
         case "Snapshot": return info.statsReady ? (info.statsStale ? "Last available · " : "")
             + info.snapshotTime : "Not available"
-        case "Maintenance": return info.busy ? info.statusText || "Working…" : info.maintenance || "Not available"
+        case "Maintenance": return progressVisible && info.busy ? info.statusText || "Working…" : info.maintenance || "Not available"
         case "Last successful operation": return info.lastSuccess || "Not available"
         case "Last error": return info.status && info.status.Error || info.error || "No error reported"
         }

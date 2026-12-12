@@ -61,5 +61,5 @@ var names = []string{
 	"chevron-left", "arrow-left-right", "copy", "download",
 	"inbox", "circle", "table-2", "file-text", "move-diagonal-2", "folder",
 	"pencil", "star", "star-off", "tag", "keyboard-off", "rotate-ccw", "refresh-cw", "trash-2", "history",
-	"save", "pin-off", "external-link", "x", "upload", "play", "ban", "eraser", "clipboard-paste", "wrench",
+	"save", "pin-off", "external-link", "x", "upload", "play", "ban", "eraser", "clipboard-paste", "wrench", "eye",
 }

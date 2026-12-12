@@ -12,7 +12,8 @@ Loader {
         item.Accessible.name = Qt.binding(function() { return editor.label })
         item.text = Qt.binding(function() { return editor.editState ? String(editor.editState.localValue) : "" })
         item.errorText = Qt.binding(function() { return editor.editState ? editor.editState.visibleError : "" })
-        item.enabled = Qt.binding(function() { return !!editor.editState && !editor.editState.pending })
+        item.available = Qt.binding(() => !!editor.editState)
+        item.inputPending = Qt.binding(function() { return !!editor.editState && editor.editState.pending })
     }
     Connections {
         target: editor.item

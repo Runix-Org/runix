@@ -1155,6 +1155,7 @@ ApplicationWindow {
                                 item.separator = true
                                 item.label = "Startup"
                                 item.anchorId = "login"
+                                item.pending = Qt.binding(() => owner.shortcutInfo.autostart_pending !== undefined)
                                 item.errorText = Qt.binding(function() {
                                     return owner.shortcutInfo.autostart ? owner.shortcutInfo.autostart.error || "" : ""
                                 })
@@ -1171,7 +1172,8 @@ ApplicationWindow {
                             onLoaded: {
                                 item.text = "Start at login"
                                 item.checked = Qt.binding(function() {
-                                    return !!owner.shortcutInfo.autostart && owner.shortcutInfo.autostart.enabled
+                                    const info = owner.shortcutInfo
+                                    return info.autostart_pending ?? !!info.autostart?.enabled
                                 })
                                 item.available = Qt.binding(() => !owner.shortcutInfo.recording)
                                 item.inputPending = Qt.binding(() => owner.shortcutInfo.busy)

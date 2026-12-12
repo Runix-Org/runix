@@ -18,7 +18,7 @@ import (
 )
 
 // dataEditorHost serializes the UI pause with native edit delivery. Draft forms
-// remain intact; Notes flushes only after every UI mutation entrypoint is paused.
+// remain intact; Notes joins admitted saves without writing working copies.
 type dataEditorHost struct {
 	engine  *qml.QQmlApplicationEngine
 	root    *qt.QObject
@@ -97,10 +97,10 @@ func installDataMaintenance(app *qt.QApplication, data *datadb.Store, store *not
 				return nil, errors.New("an editor is busy or has unsaved errors; " +
 					"save it, then try Compact Database again")
 			}
-			resumeNotes, flushErr := editors.Quiesce(operation)
-			if flushErr != nil {
+			resumeNotes, quiesceErr := editors.Quiesce(operation)
+			if quiesceErr != nil {
 				host.resume()
-				return nil, flushErr
+				return nil, quiesceErr
 			}
 			return func() { resumeNotes(); host.resume() }, nil
 		},

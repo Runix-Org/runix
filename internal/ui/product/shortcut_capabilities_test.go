@@ -56,10 +56,20 @@ ApplicationWindow {
                 if (page.feedback || page.feedbackError || page.chosenLabel !== "Super + P") {
                     finish("confirmed shortcut has redundant status or lost chosen keys"); return
                 }
-                page.info = Object.assign({}, page.info, {available: false, capabilities: {}})
+                for (const enabled of [true, false]) {
+                    page.info = Object.assign({}, page.info, {busy: true, autostart_pending: enabled})
+                    const button = page.recordControl
+                    const keys = button.contentItem.item
+                    if (button.enabled || !keys.presentationEnabled || keys.text !== "Super + P") {
+                        finish("Startup save dimmed or unlocked the shortcut button"); return
+                    }
+                }
+                page.info = Object.assign({}, page.info, {busy: false, autostart_pending: undefined,
+                    available: false, capabilities: {}})
                 break
             case 4:
-                if (action("record").enabled || action("check").enabled || action("configure")
+                if (page.recordControl.contentItem.item.presentationEnabled
+                        || action("record").enabled || action("check").enabled || action("configure")
                         || !action("remove").enabled || !action("disable").enabled) {
                     finish("no-backend mode allows registration or blocks removal/disable"); return
                 }

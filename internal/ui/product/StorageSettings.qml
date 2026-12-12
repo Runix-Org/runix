@@ -8,6 +8,14 @@ ScrollView {
     property var info: ({})
     signal navigate(string object)
     readonly property bool dataEditorsBusy: !!Window.window && !!Window.window.dataEditorsBusy
+    Loader {
+        id: progressDelay
+        visible: false
+        active: !!root.info.busy || !!root.info.status?.Pending
+        sourceComponent: runixControlStyle.progressDelay
+        onLoaded: item.operationKey = Qt.binding(() => root.info.operation || "")
+    }
+    readonly property bool progressVisible: !!progressDelay.item && progressDelay.item.elapsed
     readonly property Item actionFocusControl: root
     readonly property var contextActions: [
         ({id: "optimize", label: "Optimize Storage…", semantic: "suggest", group: "Maintenance", enabled: !!info.ready && !info.busy && !(info.status && info.status.Pending) && !dataEditorsBusy, busy: !!info.busy && info.operation === "optimize", destructive: false}),
@@ -96,7 +104,7 @@ ScrollView {
                     item.objectName = "settings-storage-maintenance"
                     item.editorComponent = maintenanceEditor
                     item.errorText = Qt.binding(() => root.info.errorOperation === "automatic" ? root.info.error || "" : "")
-                    item.status = Qt.binding(() => root.info.busy && root.info.operation === "automatic" ? root.info.statusText : "")
+                    item.status = Qt.binding(() => root.progressVisible && root.info.operation === "automatic" ? root.info.statusText : "")
                 }
             }
             Loader {
@@ -107,9 +115,10 @@ ScrollView {
                     item.label = "Optimize storage"
                     item.anchorId = "storage-optimize"
                     item.editorComponent = optimizeEditor
-                    item.status = Qt.binding(() => root.info.busy && !["refresh", "automatic"].includes(root.info.operation)
-                        ? root.info.statusText || "Working…"
-                        : root.info.status && root.info.status.Pending ? "Automatic cleanup is running…" : "")
+                    item.status = Qt.binding(() => !root.progressVisible ? ""
+                        : root.info.busy && !["refresh", "automatic"].includes(root.info.operation)
+                            ? root.info.statusText || "Working…"
+                            : root.info.status?.Pending ? "Automatic cleanup is running…" : "")
                     item.errorText = Qt.binding(() => ["optimize", "collect", "compact"].includes(root.info.errorOperation)
                         ? root.info.error || "" : "")
                 }
@@ -167,15 +176,15 @@ ScrollView {
                 onLoaded: {
                     item.objectName = "settings-storage-optimize"
                     item.text = "Optimize now…"
-                    item.available = Qt.binding(() => root.info.ready && !(root.info.status && root.info.status.Pending) && !root.dataEditorsBusy)
-                    item.inputPending = Qt.binding(() => root.info.busy)
-                    item.busy = Qt.binding(() => !!root.info.busy && ["optimize", "collect", "compact"].includes(root.info.operation))
+                    item.available = Qt.binding(() => !!root.info.ready)
+                    item.inputPending = Qt.binding(() => !!root.info.busy || !!root.info.status?.Pending || root.dataEditorsBusy)
+                    item.busy = Qt.binding(() => root.info.busy && ["optimize", "collect", "compact"].includes(root.info.operation))
                     item.clicked.connect(() => root.runOperation("optimize"))
                 }
             }
             Label {
                 Layout.fillWidth: true
-                visible: (!root.info.busy || ["refresh", "automatic"].includes(root.info.operation)) && !(root.info.status && root.info.status.Pending)
+                visible: !root.progressVisible || (["refresh", "automatic"].includes(root.info.operation) && !root.info.status?.Pending)
                 text: "Free up unused space without removing your saved data."
                 color: runixControlStyle.secondary
                 wrapMode: Text.Wrap

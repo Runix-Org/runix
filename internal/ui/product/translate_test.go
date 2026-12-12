@@ -322,8 +322,8 @@ const translateDriver = `
                 pendingFixture.state = "pending"
                 pendingFixture.resultPreliminary = true
                 translatePanel.item.updateSnapshot(pendingFixture)
-                if (!staleStatus.text.includes("out of date") || !staleStatus.text.includes("Translating")) {
-                    fail("scheduled reverse text did not show outdated and pending states"); return
+                if (!staleStatus.text.includes("out of date") || staleStatus.text.includes("Translating")) {
+                    fail("short pending translation hid stale guidance or flashed progress"); return
                 }
                 const comparisonFixture = JSON.parse(JSON.stringify(comparisonOriginal))
                 comparisonFixture.comparison = {run: 1, items: [

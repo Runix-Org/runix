@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
@@ -25,7 +26,8 @@ func (s *HighlighterSuite) TestAttachesToQMLPlainTextDocument() {
 	engine := qml.NewQQmlApplicationEngine()
 	defer engine.Delete()
 
-	source := "# Heading\n**bold** and *italic* [link](https://example.com)\n" +
+	source := "🙂e\u0301\n# Heading\n**bold** and *italic* [link](https://example.com)\n" +
+		"**outer *nested* text**\n" +
 		"````go\n**literal**\n~~~\nfenced-word\n```\nlonger-fence\n````\n`*code span*` and \\*escaped*"
 	qmlSource := "import QtQuick\nimport QtQuick.Controls\n" +
 		"Window { visible: true; width: 800; height: 600; property alias sourceEditor: editor; " +
@@ -45,6 +47,7 @@ func (s *HighlighterSuite) TestAttachesToQMLPlainTextDocument() {
 		name   string
 		text   string
 		flag   int
+		also   int
 		absent int
 	}{
 		{name: "heading", text: "Heading", flag: 1},
@@ -55,17 +58,33 @@ func (s *HighlighterSuite) TestAttachesToQMLPlainTextDocument() {
 		{name: "short fence does not close longer fence", text: "longer-fence", flag: 8},
 		{name: "inline code shields emphasis", text: "code span", flag: 8, absent: 2},
 		{name: "escaped emphasis", text: "escaped", absent: 2},
+		{name: "nested emphasis", text: "nested", flag: 1, also: 2},
 	} {
 		s.Run(test.name, func() {
-			position := strings.Index(source, test.text)
-			s.Require().GreaterOrEqual(position, 0)
+			bytePosition := strings.Index(source, test.text)
+			s.Require().GreaterOrEqual(bytePosition, 0)
+			position := len(utf16.Encode([]rune(source[:bytePosition])))
 			flags := formatFlagsVariant(editor, position)
 			if test.flag != 0 {
 				s.NotZero(flags&test.flag, "QTextLayout format flags at %d", position)
+			}
+			if test.also != 0 {
+				s.NotZero(flags&test.also, "QTextLayout additional format flags at %d", position)
 			}
 			if test.absent != 0 {
 				s.Zero(flags&test.absent, "unexpected QTextLayout format flags at %d", position)
 			}
 		})
 	}
+}
+
+func (s *HighlighterSuite) TestHighlightsKnownLanguageAndEscapesUnknownLanguage() {
+	const foreground = "#202124"
+	const accent = "#d02070"
+	const secondary = "#777777"
+	known := HighlightCode("go", "package main\nfunc main() { println(\"<tag>\") }", foreground, accent, secondary)
+	s.Contains(known, "color:#d02070", "Go keywords use the supplied accent color")
+	s.Contains(known, "&lt;tag&gt;", "source code is HTML-escaped")
+	unknown := HighlightCode("not-a-real-language", "<tag>&", foreground, accent, secondary)
+	s.Equal("&lt;tag&gt;&amp;", unknown)
 }

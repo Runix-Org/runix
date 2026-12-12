@@ -7,6 +7,14 @@ ScrollView {
     property var info: ({revision: 0, busy: true, config: ({mode: "system", url: "", username: ""}),
         endpoint: ({protocol: "http", host: "", port: ""}), has_profile: false, summary: "No custom proxy is saved.",
         auth_available: false, has_password: false, warning: "", error: "", field_errors: ({})})
+    Loader {
+        id: progressDelay
+        visible: false
+        active: !!root.info.busy || !!root.info.secret_busy
+        sourceComponent: runixControlStyle.progressDelay
+        onLoaded: item.operationKey = Qt.binding(() => root.info.busy ? "proxy" : "secret")
+    }
+    readonly property bool progressVisible: !!progressDelay.item && progressDelay.item.elapsed
     property bool interactionActive: false
     property bool embedded: false
     signal revealRequested(var control)
@@ -39,8 +47,8 @@ ScrollView {
         && Object.keys(info.field_errors || ({})).length === 0
     readonly property string actionRevision: JSON.stringify([info.revision, editRevision, editorOpen,
 	    info.busy, info.secret_busy])
-    readonly property string operationMessage: info.busy ? "Checking or saving proxy settings…"
-	    : info.secret_busy ? "Checking secret storage…"
+    readonly property string operationMessage: progressVisible && info.busy ? "Checking or saving proxy settings…"
+        : progressVisible && info.secret_busy ? "Checking secret storage…"
 	    : (editorOpen ? editorError : info.error || info.secret_error || "").length > 0
 	        ? (editorOpen ? editorError : info.error || info.secret_error)
 	        : savedFeedback ? info.connection_checked

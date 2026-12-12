@@ -25,18 +25,18 @@ Button {
     icon.color: !runixControlStyle.inputAvailable(control) ? runixControlStyle.disabled
         : destructive ? runixControlStyle.errorIcon : runixControlStyle.icon
     contentItem: Item {
-        implicitWidth: (label.visible ? label.implicitWidth : 0) + (control.busy ? 22 : 0)
+        implicitWidth: (label.visible ? label.implicitWidth : 0) + (spinner.visible ? 22 : 0)
             + (ownedIcon.visible ? ownedIcon.width + (label.visible ? 6 : 0) : 0)
         implicitHeight: Math.max(label.implicitHeight, 18)
         Loader {
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            width: control.busy ? 18 : 0
+            id: spinner
+            width: 18
             height: 18
-            visible: control.busy
-            sourceComponent: runixIconComponent
-            onLoaded: { item.name = "loader-circle"; item.size = 18; item.color = Qt.binding(() => runixControlStyle.loader) }
-            RotationAnimator on rotation { from: 0; to: 360; duration: 900; loops: Animation.Infinite; running: control.busy && control.visible }
+            active: control.busy && control.visible
+            visible: !!item && item.active
+            sourceComponent: runixControlStyle.busyIndicator
         }
         Loader {
             id: ownedIcon
@@ -44,7 +44,7 @@ Button {
             anchors.verticalCenter: parent.verticalCenter
             width: control.icon.width
             height: control.icon.height
-            visible: !!control.iconName && control.display !== AbstractButton.TextOnly && !control.busy
+            visible: !!control.iconName && control.display !== AbstractButton.TextOnly && !spinner.visible
             sourceComponent: runixIconComponent
             onLoaded: {
                 item.name = Qt.binding(() => control.iconName)
@@ -55,7 +55,7 @@ Button {
         IconLabel {
             id: label
             anchors.fill: parent
-            anchors.leftMargin: control.busy ? 22 : ownedIcon.visible && !control.ownedIconOnly ? ownedIcon.width + 6 : 0
+            anchors.leftMargin: spinner.visible ? 22 : ownedIcon.visible && !control.ownedIconOnly ? ownedIcon.width + 6 : 0
             icon: control.icon
             text: control.text
             font: control.font

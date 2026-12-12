@@ -406,7 +406,7 @@ Item {
         const trashDocument = panel && panel.trashMode ? panel.trashPreviewDocument : null
         if (trashDocument) semanticDebug.registerControl("notes-trash-document", trashDocument,
             "textbox", "Deleted note preview", ["focus", "select"], null, true, window)
-        for (const [id, label] of [["notes-mode", "Edit or preview"], ["notes-retry", "Retry save"],
+        for (const [id, label] of [["notes-mode", "Edit or preview"],
                 ["notes-load-more", "Load more"]])
             if (control(id)) register(id, "button", label, ["focus"])
         const resultsID = panel && panel.trashMode ? "notes-trash-results" : "notes-results"

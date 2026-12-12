@@ -24,8 +24,8 @@ const (
 )
 
 // Hooks belong to the live domain owners, not the database. Quiesce must stop new
-// edits/preparation and flush existing work WITHOUT taking DATA admission. Its
-// release restores admission after maintenance, including after a failed flush.
+// edits/preparation and join admitted work WITHOUT taking DATA admission.
+// Its release restores admission after maintenance without saving drafts.
 // A host with more editors must compose all of them here before offering Compact.
 type Hooks struct {
 	Ready   func() bool

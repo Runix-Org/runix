@@ -96,6 +96,7 @@ ApplicationWindow {
         Button { text: "Sample action"; Component.onCompleted: window.rowControl = this }
     }
     property real idleRowHeight: 0
+    property double pendingStart: 0
     function require(condition, message) {
         if (condition) return true
         outcome = message
@@ -159,6 +160,8 @@ ApplicationWindow {
             case 2:
                 if (!window.require(window.writes === 1 && state.pending && state.localValue === "discard",
                                     "focusOut did not finish the preserved draft exactly once")) return
+                if (!window.require(!editor.item.field.enabled && editor.item.field.color === other.item.color,
+                                    "pending editor allowed input or dimmed the draft")) return
                 state.complete(window.token, "discard", "")
                 other.item.forceActiveFocus()
                 window.stage++
@@ -167,21 +170,26 @@ ApplicationWindow {
                 if (!window.require(window.writes === 1 && state.committedValue === "discard",
                                     "focusOut completion submitted twice")) return
                 window.idleRowHeight = row.item.implicitHeight
+                window.pendingStart = Date.now()
                 row.item.pending = true
                 window.stage++
                 break
             case 4:
                 if (!window.require(row.item.implicitHeight === window.idleRowHeight,
                                     "fast save changed row geometry")) return
+                if (Date.now() - window.pendingStart < 550) return
                 row.item.pending = false
                 window.stage++
                 break
             case 5:
+                window.pendingStart = Date.now()
                 row.item.pending = true
                 window.stage++
                 break
             case 6:
                 if (row.item.implicitHeight === window.idleRowHeight) return
+                if (!window.require(Date.now() - window.pendingStart >= 950,
+                                    "new save inherited the earlier delay")) return
                 row.item.errorText = "Could not save. Try again."
                 row.item.pending = false
                 window.stage++
@@ -227,5 +235,5 @@ ApplicationWindow {
             }
         }
     }
-    Timer { interval: 3000; running: true; onTriggered: { window.outcome = "timeout"; Qt.quit() } }
+    Timer { interval: 4500; running: true; onTriggered: { window.outcome = "timeout"; Qt.quit() } }
 }`

@@ -30,12 +30,12 @@ func replaceIndexAnalyzed(ctx context.Context, tx *sql.Tx, note Note, doc markdo
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO notes_search(id,title,body) VALUES(?,?,?)`,
-		note.ID, doc.Title, doc.PlainText); err != nil {
+		note.ID, note.Title, doc.PlainText); err != nil {
 		return fmt.Errorf("index note: %w", err)
 	}
 	_, err := tx.ExecContext(ctx,
 		`INSERT INTO notes_search_text(id,title_norm,body_norm,snippet) VALUES(?,?,?,?)`,
-		note.ID, searchNormalize(doc.Title), searchNormalize(doc.PlainText), safeSnippet(doc.PlainText))
+		note.ID, searchNormalize(note.Title), searchNormalize(doc.PlainText), safeSnippet(doc.PlainText))
 	return err
 }
 
@@ -80,8 +80,11 @@ func (s *Store) RebuildIndex(ctx context.Context) error {
 			if doc.Error != nil {
 				return doc.Error
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE notes SET title=? WHERE id=?`, doc.Title, n.ID); err != nil {
-				return err
+			if strings.TrimSpace(n.Title) == "" {
+				n.Title = "Untitled Note"
+				if _, err := tx.ExecContext(ctx, `UPDATE notes SET title=? WHERE id=?`, n.Title, n.ID); err != nil {
+					return err
+				}
 			}
 			if err := replaceIndexAnalyzed(ctx, tx, n, doc); err != nil {
 				return err

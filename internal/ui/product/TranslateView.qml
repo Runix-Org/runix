@@ -325,12 +325,21 @@ Item {
     property alias sourceScroll: sourceField.scroll
     property alias resultScroll: resultField.scroll
     readonly property bool outdated: !!info.resultStale || !!info.resultPreliminary
+    Loader {
+        id: translationDelay
+        active: root.info.state === "loading" || root.info.state === "pending"
+        sourceComponent: runixControlStyle.progressDelay
+        onLoaded: item.operationKey = Qt.binding(() => root.contextKey)
+    }
     readonly property string resultMessage: {
         const state = info.state
         const stale = outdated ? "Translation is out of date." : ""
         if (state === "disabled" && !info.provider && (choiceSnapshot(choiceProviderBridge).rows || []).length)
             return [stale, "Choose a provider."].filter(Boolean).join(" ")
-        if (state === "loading" || state === "pending") return stale ? stale + " Translating…" : "Translating…"
+        if (state === "loading" || state === "pending") {
+            if (!translationDelay.item || !translationDelay.item.elapsed) return stale
+            return stale ? stale + " Translating…" : "Translating…"
+        }
         if (state === "error") return stale ? stale + " Could not translate text" : "Could not translate text"
         if (state === "awaiting_input") return stale || "Press Ctrl+Enter to translate"
         if (state === "ready" || state === "idle") return stale
@@ -681,7 +690,13 @@ Item {
                             }
                             Label {
                                 Layout.fillWidth: true
-                                visible: modelData.state === "loading"
+                                Loader {
+                                    id: comparisonDelay
+                                    active: modelData.state === "loading"
+                                    sourceComponent: runixControlStyle.progressDelay
+                                    onLoaded: item.operationKey = Qt.binding(() => String(root.info.comparison?.run))
+                                }
+                                visible: !!comparisonDelay.item && comparisonDelay.item.elapsed
                                 text: "Translating…"
                                 color: runixControlStyle.secondary
                             }

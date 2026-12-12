@@ -157,7 +157,8 @@ ScrollView {
                     sourceComponent: runixTextFieldComponent
                     onLoaded: {
                         item.Accessible.name = "Alias"
-                        item.enabled = Qt.binding(function() { return root.info.active && !root.info.busy })
+                        item.available = Qt.binding(() => !!root.info.active)
+                        item.inputPending = Qt.binding(() => !!root.info.busy)
                         item.text = root.info.text || ""
                         item.errorText = root.info.error || ""
                         item.textChanged.connect(function() { root.editDraft() })

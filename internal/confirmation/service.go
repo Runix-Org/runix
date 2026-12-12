@@ -40,6 +40,7 @@ const (
 	Confirmed Outcome = iota + 1
 	Cancelled
 	Dismissed
+	Discarded
 )
 
 var (
@@ -56,6 +57,7 @@ type Request struct {
 	Title         string
 	Message       string
 	ConfirmLabel  string
+	DiscardLabel  string
 	CancelLabel   string
 	Icon          Icon
 	Information   string
@@ -69,7 +71,7 @@ type Presentation struct {
 }
 
 // Ticket is returned only for an accepted request. Result delivers once, then closes.
-// Only Confirmed authorizes an operation; the caller must still validate its captured intent.
+// Discarded is available only for explicit three-way decisions. Revalidate intent before acting.
 type Ticket struct {
 	ID     uint64
 	Result <-chan Outcome
@@ -185,13 +187,16 @@ func (p *Presenter) Current() (Presentation, bool) {
 // Resolve consumes an ID before publishing a decision. Escape and explicit Cancel use Cancelled.
 // The adapter must logically close its popup before calling Resolve to authorize an operation.
 func (p *Presenter) Resolve(id uint64, outcome Outcome) bool {
-	if outcome != Confirmed && outcome != Cancelled && outcome != Dismissed {
+	if outcome != Confirmed && outcome != Cancelled && outcome != Dismissed && outcome != Discarded {
 		return false
 	}
 	s := p.service
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.presenter != p || s.active == nil || s.active.presentation.ID != id {
+		return false
+	}
+	if outcome == Discarded && strings.TrimSpace(s.active.presentation.DiscardLabel) == "" {
 		return false
 	}
 	// Cancellation must win even if its AfterFunc has not been scheduled yet.

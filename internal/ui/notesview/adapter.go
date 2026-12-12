@@ -43,49 +43,53 @@ type row struct {
 	Revision  int64  `json:"revision,omitempty"`
 }
 type snapshot struct {
-	ID                string     `json:"id"`
-	Key               string     `json:"key"`
-	Source            string     `json:"source"`
-	Title             string     `json:"title"`
-	State             string     `json:"state"`
-	Error             string     `json:"error"`
-	Busy              bool       `json:"busy"`
-	Rows              []row      `json:"rows"`
-	Query             string     `json:"query"`
-	AcceptedQuery     string     `json:"acceptedQuery"`
-	PreviewLoading    bool       `json:"previewLoading"`
-	Selected          string     `json:"selected"`
-	Detail            string     `json:"detail"`
-	Offset            int        `json:"offset"`
-	HasMore           bool       `json:"hasMore"`
-	Revision          int64      `json:"revision"`
-	Sequence          uint64     `json:"sequence"`
-	Favorite          bool       `json:"favorite"`
-	ExitSequence      uint64     `json:"exitSequence"`
-	QuitSequence      uint64     `json:"quitSequence"`
-	DuplicateID       string     `json:"duplicateID"`
-	ImageBusy         bool       `json:"imageBusy"`
-	ImageError        string     `json:"imageError"`
-	ImageInput        string     `json:"imageInput"`
-	ImageEdit         *imageEdit `json:"imageEdit"`
-	PasteTextSequence uint64     `json:"pasteTextSequence"`
-	Trash             bool       `json:"trash"`
-	TrashRows         []row      `json:"trashRows"`
-	TrashQuery        string     `json:"trashQuery"`
-	TrashSelected     string     `json:"trashSelected"`
-	TrashMore         bool       `json:"trashMore"`
-	TrashOffset       int        `json:"trashOffset"`
-	TrashDetail       string     `json:"trashDetail"`
-	TrashDetailBusy   bool       `json:"trashDetailBusy"`
-	TrashBusy         bool       `json:"trashBusy"`
-	TrashError        string     `json:"trashError"`
-	PurgePending      bool       `json:"purgePending"`
-	CleanupPending    bool       `json:"cleanupPending"`
-	RetentionDays     int        `json:"retentionDays"`
-	RetentionReady    bool       `json:"retentionReady"`
-	RetentionBusy     bool       `json:"retentionBusy"`
-	RetentionError    string     `json:"retentionError"`
-	DeleteSequence    uint64     `json:"deleteSequence"`
+	ID                 string     `json:"id"`
+	Key                string     `json:"key"`
+	Source             string     `json:"source"`
+	EditorTitle        string     `json:"editorTitle"`
+	TitleError         string     `json:"titleError"`
+	TitleErrorSequence uint64     `json:"titleErrorSequence"`
+	Dirty              bool       `json:"dirty"`
+	Title              string     `json:"title"`
+	State              string     `json:"state"`
+	Error              string     `json:"error"`
+	Busy               bool       `json:"busy"`
+	Rows               []row      `json:"rows"`
+	Query              string     `json:"query"`
+	AcceptedQuery      string     `json:"acceptedQuery"`
+	PreviewLoading     bool       `json:"previewLoading"`
+	Selected           string     `json:"selected"`
+	Detail             string     `json:"detail"`
+	Offset             int        `json:"offset"`
+	HasMore            bool       `json:"hasMore"`
+	Revision           int64      `json:"revision"`
+	Sequence           uint64     `json:"sequence"`
+	Favorite           bool       `json:"favorite"`
+	ExitSequence       uint64     `json:"exitSequence"`
+	QuitSequence       uint64     `json:"quitSequence"`
+	DuplicateID        string     `json:"duplicateID"`
+	ImageBusy          bool       `json:"imageBusy"`
+	ImageError         string     `json:"imageError"`
+	ImageInput         string     `json:"imageInput"`
+	ImageEdit          *imageEdit `json:"imageEdit"`
+	PasteTextSequence  uint64     `json:"pasteTextSequence"`
+	Trash              bool       `json:"trash"`
+	TrashRows          []row      `json:"trashRows"`
+	TrashQuery         string     `json:"trashQuery"`
+	TrashSelected      string     `json:"trashSelected"`
+	TrashMore          bool       `json:"trashMore"`
+	TrashOffset        int        `json:"trashOffset"`
+	TrashDetail        string     `json:"trashDetail"`
+	TrashDetailBusy    bool       `json:"trashDetailBusy"`
+	TrashBusy          bool       `json:"trashBusy"`
+	TrashError         string     `json:"trashError"`
+	PurgePending       bool       `json:"purgePending"`
+	CleanupPending     bool       `json:"cleanupPending"`
+	RetentionDays      int        `json:"retentionDays"`
+	RetentionReady     bool       `json:"retentionReady"`
+	RetentionBusy      bool       `json:"retentionBusy"`
+	RetentionError     string     `json:"retentionError"`
+	DeleteSequence     uint64     `json:"deleteSequence"`
 }
 type command struct {
 	Action    string `json:"action"`
@@ -513,7 +517,7 @@ func (a *Adapter) CanCommitNavigation(destination string) bool {
 	return !a.stopped.Load() && a.prepared != nil && a.prepared.destination == destination
 }
 
-// GuardReplacement flushes the current editor before a root is replaced. done runs on the GUI thread.
+// GuardReplacement obtains consent before retiring the current editor. done runs on the GUI thread.
 func (a *Adapter) GuardReplacement(valid func() bool, done func(bool)) {
 	if a.retirementPending.Load() {
 		if done != nil {
@@ -548,26 +552,22 @@ func (a *Adapter) GuardReplacement(valid func() bool, done func(bool)) {
 		}
 		return
 	}
-	if a.editErr != nil {
-		a.workers.Add(1)
-		go func() {
-			defer a.workers.Done()
-			a.confirmReplacement(capture, valid, done)
-		}()
-		return
-	}
+	editErr := a.editErr
+	a.state.Busy = true
+	a.publish()
 	a.workers.Add(1)
 	go func() {
 		defer a.workers.Done()
-		err := s.Flush(a.workCtx)
-		if err != nil {
-			a.confirmReplacement(capture, valid, done)
-			return
-		}
+		discard, err := a.guardExit(s, editErr)
 		mainthread.Start(func() {
-			ok := a.replacementValid(capture, valid)
+			if a.stopped.Load() {
+				return
+			}
+			a.finishOperation(s, err)
+			ok := err == nil && a.replacementValid(capture, valid)
 			if ok {
 				capture.approved = true
+				capture.discard = discard
 			}
 			if done != nil {
 				done(ok)
@@ -584,43 +584,36 @@ func (a *Adapter) replacementValid(capture *replacement, valid func() bool) bool
 	return ok && (valid == nil || valid())
 }
 
-func (a *Adapter) confirmReplacement(capture *replacement, valid func() bool, done func(bool)) {
+// guardExit runs on a worker while the native fields are read-only. Only Save
+// authorizes a write. Cancel, dismissal and admission failures all veto exit.
+func (a *Adapter) guardExit(s *notes.Session, editErr error) (bool, error) {
+	value := s.Snapshot()
+	if editErr == nil && !dirty(value) {
+		return false, nil
+	}
 	if a.confirmations == nil {
-		mainthread.Start(func() {
-			if done != nil {
-				done(false)
-			}
-		})
-		return
+		return false, confirmation.ErrUnavailable
 	}
 	ticket, err := a.confirmations.Submit(a.workCtx, confirmation.Request{
-		Kind: confirmation.Warning, Title: "Discard unsaved changes?",
-		Message:      "The note could not be saved. Your latest changes will be lost.",
-		ConfirmLabel: "Discard changes", CancelLabel: "Cancel", Source: "notes-view",
+		Kind: confirmation.Warning, Icon: confirmation.WarningIcon,
+		Title: "Save note changes?", Message: "If you discard your changes, you will lose them.",
+		ConfirmLabel: "Save", DiscardLabel: "Discard", CancelLabel: "Cancel",
+		Source: "note:" + value.Note.ID,
 	})
 	if err != nil {
-		mainthread.Start(func() {
-			if done != nil {
-				done(false)
-			}
-		})
-		return
+		return false, err
 	}
-	a.workers.Add(1)
-	go func() {
-		defer a.workers.Done()
-		outcome := <-ticket.Result
-		mainthread.Start(func() {
-			ok := outcome == confirmation.Confirmed && a.replacementValid(capture, valid)
-			if ok {
-				capture.approved = true
-				capture.discard = outcome == confirmation.Confirmed
-			}
-			if done != nil {
-				done(ok)
-			}
-		})
-	}()
+	switch <-ticket.Result {
+	case confirmation.Discarded:
+		return true, nil
+	case confirmation.Confirmed:
+		if editErr != nil {
+			return false, editErr
+		}
+		return false, s.Flush(a.workCtx)
+	default:
+		return false, context.Canceled
+	}
 }
 
 // CancelReplacement revokes a pending or approved root replacement without changing the editor.
@@ -765,7 +758,8 @@ func (a *Adapter) CommitNavigation(destination string) bool {
 		a.state.ID = s.Note.ID
 		a.state.Key = a.identity(s.Note.ID).String()
 		a.state.Source = s.Content
-		a.state.Title = s.Note.Title
+		a.state.EditorTitle = s.Title
+		a.state.TitleError = ""
 		a.state.Detail = ""
 		a.applySessionStatus(s)
 		if !wasCurrent {
@@ -776,6 +770,9 @@ func (a *Adapter) CommitNavigation(destination string) bool {
 		a.state.Key = ""
 		a.state.Source = ""
 		a.state.Title = ""
+		a.state.EditorTitle = ""
+		a.state.Dirty = false
+		a.state.TitleError = ""
 		a.state.Revision = 0
 		a.state.Sequence = 0
 		a.state.Favorite = false
@@ -815,12 +812,11 @@ func (a *Adapter) watchSession(s *notes.Session) {
 					if a.stopped.Load() || a.current != s {
 						return
 					}
-					previous := a.state.State
 					value := s.Snapshot()
-					a.applySessionStatus(value)
-					a.publish()
-					if a.editErr == nil && previous != string(notes.Clean) && value.State == notes.Clean {
-						a.startSearch(a.state.Query, 0)
+					if a.state.State != string(value.State) || a.state.Sequence != value.Sequence ||
+						a.state.Revision != value.Note.Revision {
+						a.applySessionStatus(value)
+						a.publish()
 					}
 				})
 			case <-ctx.Done():
@@ -904,8 +900,20 @@ func (a *Adapter) dispatch(c command) {
 		} else {
 			a.startSearch(a.state.Query, a.state.Offset)
 		}
+	case "title":
+		if a.current != nil && !a.state.Busy {
+			a.cancelImagePreparation()
+			if err := a.current.EditTitle(c.Text); err != nil {
+				a.setError(err)
+				return
+			}
+			a.state.EditorTitle = c.Text
+			a.state.TitleError = ""
+			a.applySessionStatus(a.current.Snapshot())
+			a.publish()
+		}
 	case "edit":
-		if !a.shutdownRunning.Load() {
+		if !a.state.Busy {
 			a.cancelImagePreparation()
 			a.edit(c.Text)
 		}
@@ -923,15 +931,13 @@ func (a *Adapter) dispatch(c command) {
 		}
 	case "cancel-image":
 		a.cancelImagePreparation()
-	case "retry":
-		a.cancelImagePreparation()
-		a.sessionAction("retry", false)
-	case "leave":
-		a.cancelImagePreparation()
-		a.leave(false)
+	case "save", "leave":
+		if !a.state.Busy {
+			a.cancelImagePreparation()
+			a.sessionAction(c.Action == "leave")
+		}
 	case "hide":
 		a.cancelImagePreparation()
-		a.sessionAction("hide", false)
 	case "duplicate":
 		a.cancelImagePreparation()
 		a.duplicate(c.ID)
@@ -1241,6 +1247,7 @@ func (a *Adapter) deleteNote(id string, revision int64) {
 	a.state.Busy = true
 	a.state.Error = ""
 	a.publish()
+	editErr := a.editErr
 	retention := "Notes retention is unavailable. Check Notes Settings."
 	if a.state.RetentionReady {
 		retention = "Notes retention is Never."
@@ -1263,9 +1270,10 @@ func (a *Adapter) deleteNote(id string, revision int64) {
 		sessionClosed := false
 		var closeErr error
 		if session != nil {
-			closeErr = session.Close(a.workCtx, false)
-			if closeErr != nil && a.confirmDiscard(a.workCtx, "Save note changes?", "The note could not be saved.") {
-				closeErr = session.Close(a.workCtx, true)
+			var discard bool
+			discard, closeErr = a.guardExit(session, editErr)
+			if closeErr == nil {
+				closeErr = session.Close(a.workCtx, discard)
 			}
 			if closeErr == nil {
 				sessionClosed = true
@@ -1294,12 +1302,14 @@ func (a *Adapter) deleteNote(id string, revision int64) {
 				a.state.Key = ""
 				a.state.Source = ""
 				a.state.Detail = ""
+				a.state.Dirty = false
+				a.state.EditorTitle = ""
+				a.state.TitleError = ""
 				a.state.State = "list"
 				a.state.DeleteSequence++
 			}
 			if closeErr != nil {
-				a.state.Error = errorText(closeErr)
-				a.publish()
+				a.finishOperation(session, closeErr)
 				return
 			}
 			a.state.Selected = ""
@@ -1330,8 +1340,13 @@ func (a *Adapter) confirmWarning(title, message string) bool {
 	}
 }
 
+func dirty(s notes.EditorSnapshot) bool {
+	return s.Title != s.Note.Title || s.Content != s.Note.Content
+}
+
 func (a *Adapter) applySessionStatus(s notes.EditorSnapshot) {
 	a.state.Title = s.Note.Title
+	a.state.Dirty = dirty(s) || a.editErr != nil
 	a.state.Revision = s.Note.Revision
 	a.state.Sequence = s.Sequence
 	a.state.State = string(s.State)
@@ -1403,7 +1418,6 @@ func (a *Adapter) startSearch(query string, offset int) {
 		var requests []notes.SearchRequest
 		if query == "" {
 			requests = []notes.SearchRequest{
-				{Section: "Favorites", Limit: pageSize, Offset: offset},
 				{Section: "Recent", Limit: pageSize, Offset: offset},
 				{Section: "All Notes", Limit: pageSize, Offset: offset},
 			}
@@ -1502,7 +1516,7 @@ func (a *Adapter) startSearch(query string, offset int) {
 }
 
 func mergeRows(existing, incoming []row) []row {
-	sections := [...]string{"Favorites", "Recent", "All Notes", "Search"}
+	sections := [...]string{"Recent", "All Notes", "Search"}
 	merged := make([]row, 0, len(existing)+len(incoming))
 	for _, section := range sections {
 		for _, r := range existing {
@@ -1568,6 +1582,7 @@ func (a *Adapter) edit(text string) {
 	a.state.Source = text
 	if err := s.Edit(text); err != nil {
 		a.editErr = err
+		a.state.Dirty = true
 		a.state.State = "save_error"
 		a.state.Error = errorText(err)
 		a.publish()
@@ -1578,18 +1593,36 @@ func (a *Adapter) edit(text string) {
 	a.publish()
 }
 
-func (a *Adapter) sessionAction(action string, discard bool) {
-	a.mu.Lock()
+func (a *Adapter) finishOperation(s *notes.Session, err error) {
+	a.state.Busy = false
+	if s != nil && s == a.current {
+		a.applySessionStatus(s.Snapshot())
+	}
+	if err != nil && !errors.Is(err, context.Canceled) {
+		if errors.Is(err, notes.ErrInvalidTitle) {
+			a.state.Error = ""
+			a.state.TitleError = "Enter a note title."
+			a.state.TitleErrorSequence++
+		} else {
+			a.state.Error = errorText(err)
+			if a.publisher != nil {
+				a.publisher.Create(notifications.Message{
+					Source: "notes", Severity: notifications.Warning, Title: "Note operation failed",
+					Message: "Check the note and try again.", SessionDetails: err.Error(),
+				})
+			}
+		}
+	}
+	a.publish()
+}
+
+func (a *Adapter) sessionAction(leave bool) {
 	s := a.current
-	a.mu.Unlock()
 	if s == nil {
 		return
 	}
-	if a.editErr != nil {
-		a.state.Busy = false
-		a.state.State = "save_error"
-		a.state.Error = errorText(a.editErr)
-		a.publish()
+	editErr := a.editErr
+	if !leave && editErr == nil && s.Snapshot().Note.Revision > 0 && !a.state.Dirty {
 		return
 	}
 	a.state.Busy = true
@@ -1597,65 +1630,27 @@ func (a *Adapter) sessionAction(action string, discard bool) {
 	a.workers.Add(1)
 	go func() {
 		defer a.workers.Done()
-		var err error
-		switch action {
-		case "retry":
+		err := editErr
+		if leave {
+			var discard bool
+			discard, err = a.guardExit(s, editErr)
+			if err == nil {
+				err = s.Close(a.workCtx, discard)
+			}
+		} else if err == nil {
 			err = s.Flush(a.workCtx)
-		case "hide":
-			err = s.Hide(a.workCtx)
 		}
 		mainthread.Start(func() {
-			if a.stopped.Load() {
+			if a.stopped.Load() || a.current != s {
 				return
 			}
-			a.state.Busy = false
-			if err != nil {
-				a.setError(err)
-				return
-			}
-			a.applySessionStatus(s.Snapshot())
-			a.publish()
-			a.startSearch(a.state.Query, 0)
-		})
-	}()
-}
-
-func (a *Adapter) leave(discard bool) {
-	a.mu.Lock()
-	s := a.current
-	a.mu.Unlock()
-	if s == nil {
-		return
-	}
-	a.state.Busy = true
-	a.publish()
-	if a.editErr != nil {
-		a.workers.Add(1)
-		go func() { defer a.workers.Done(); a.confirmLeave(s) }()
-		return
-	}
-	a.workers.Add(1)
-	go func() {
-		defer a.workers.Done()
-		err := s.Close(a.workCtx, discard)
-		if err != nil && !discard {
-			a.confirmLeave(s)
-			return
-		}
-		mainthread.Start(func() {
-			if a.stopped.Load() {
-				return
-			}
-			if err != nil {
-				a.state.Busy = false
-				a.setError(err)
+			if err != nil || !leave {
+				a.finishOperation(s, err)
 				return
 			}
 			a.mu.Lock()
-			if a.current == s {
-				a.current = nil
-				a.currentID = ""
-			}
+			a.current = nil
+			a.currentID = ""
 			delete(a.sessions, s)
 			a.mu.Unlock()
 			a.stopWatching(s)
@@ -1665,65 +1660,9 @@ func (a *Adapter) leave(discard bool) {
 			a.state.ID = ""
 			a.state.Key = ""
 			a.state.Source = ""
-			a.state.Detail = ""
-			a.state.State = "list"
-			a.publish()
-			a.startSearch(a.state.Query, 0)
-		})
-	}()
-}
-
-func (a *Adapter) confirmLeave(s *notes.Session) {
-	if a.confirmations == nil {
-		mainthread.Start(func() { a.state.Busy = false; a.setError(errors.New("save failed; keep editing or retry")) })
-		return
-	}
-	ticket, err := a.confirmations.Submit(a.workCtx, confirmation.Request{
-		Kind: confirmation.Warning, Title: "Discard unsaved changes?",
-		Message:      "The note could not be saved. Your latest changes will be lost.",
-		ConfirmLabel: "Discard changes", CancelLabel: "Cancel", Source: "notes-view",
-	})
-	if err != nil {
-		mainthread.Start(func() { a.state.Busy = false; a.setError(err) })
-		return
-	}
-	a.workers.Add(1)
-	go func() {
-		defer a.workers.Done()
-		outcome := <-ticket.Result
-		if outcome != confirmation.Confirmed {
-			mainthread.Start(func() { a.state.Busy = false; a.publish() })
-			return
-		}
-		a.leaveSessionDiscard(s)
-	}()
-}
-
-func (a *Adapter) leaveSessionDiscard(s *notes.Session) {
-	a.workers.Add(1)
-	go func() {
-		defer a.workers.Done()
-		err := s.Close(a.workCtx, true)
-		mainthread.Start(func() {
-			if err != nil {
-				a.state.Busy = false
-				a.setError(err)
-				return
-			}
-			a.mu.Lock()
-			if a.current == s {
-				a.current = nil
-				a.currentID = ""
-			}
-			delete(a.sessions, s)
-			a.mu.Unlock()
-			a.stopWatching(s)
-			a.editErr = nil
-			a.state.Busy = false
-			a.state.ExitSequence++
-			a.state.ID = ""
-			a.state.Key = ""
-			a.state.Source = ""
+			a.state.EditorTitle = ""
+			a.state.TitleError = ""
+			a.state.Dirty = false
 			a.state.Detail = ""
 			a.state.State = "list"
 			a.publish()
@@ -1737,6 +1676,9 @@ func (a *Adapter) duplicate(id string) {
 	s := a.current
 	a.mu.Unlock()
 	if s != nil {
+		if s.Snapshot().Note.Revision == 0 {
+			return
+		}
 		if a.editErr != nil {
 			a.setError(a.editErr)
 			return
@@ -1846,6 +1788,9 @@ func (a *Adapter) favorite(pinned bool, id string) {
 }
 
 func (a *Adapter) preferenceAction(action, id, text string) {
+	if a.current != nil && a.current.Snapshot().Note.Revision == 0 {
+		return
+	}
 	if a.history == nil {
 		a.setError(errors.New("preferences for Notes are unavailable"))
 		return
@@ -1939,7 +1884,7 @@ func (a *Adapter) waitPreference(id uint64, alias bool) error {
 	}
 }
 
-// Shutdown asynchronously flushes and stops every editor; callback is GUI-thread delivered.
+// Shutdown guards unsaved input before stopping editors; callback is GUI-thread delivered.
 func (a *Adapter) Shutdown(callback func(bool)) {
 	if a.stopped.Load() {
 		if callback != nil {
@@ -1947,7 +1892,7 @@ func (a *Adapter) Shutdown(callback func(bool)) {
 		}
 		return
 	}
-	if !a.shutdownRunning.CompareAndSwap(false, true) {
+	if a.current != nil && a.state.Busy || !a.shutdownRunning.CompareAndSwap(false, true) {
 		if callback != nil {
 			callback(false)
 		}
@@ -1976,19 +1921,21 @@ func (a *Adapter) Shutdown(callback func(bool)) {
 		a.mu.Unlock()
 		ok := true
 		discarded := make([]*notes.Session, 0)
+		var operationErr error
 		for _, session := range sessions {
-			var flushErr error
-			if session == current && editErr != nil {
-				flushErr = editErr
-			} else {
-				flushErr = session.Flush(a.workCtx)
+			var inputErr error
+			if session == current {
+				inputErr = editErr
 			}
-			if flushErr != nil {
-				if !a.confirmDiscard(a.workCtx, "Quit with unsaved Notes?", "A note could not be saved.") {
-					ok = false
-					break
-				}
+			discard, guardErr := a.guardExit(session, inputErr)
+			if guardErr != nil {
+				operationErr = guardErr
+				ok = false
+				break
+			}
+			if discard {
 				if closeErr := session.Close(a.workCtx, true); closeErr != nil {
+					operationErr = closeErr
 					ok = false
 					break
 				}
@@ -2001,6 +1948,7 @@ func (a *Adapter) Shutdown(callback func(bool)) {
 		}
 		if ok && a.store != nil {
 			if err := a.store.Editors().Shutdown(a.workCtx); err != nil {
+				operationErr = err
 				ok = false
 			}
 		}
@@ -2021,46 +1969,21 @@ func (a *Adapter) Shutdown(callback func(bool)) {
 						a.state.Key = ""
 						a.state.Source = ""
 						a.state.Detail = ""
+						a.state.Dirty = false
+						a.state.EditorTitle = ""
+						a.state.TitleError = ""
 						a.state.State = "list"
 						a.state.ExitSequence++
 					}
 					a.mu.Unlock()
 				}
-				a.state.Busy = false
-				a.publish()
+				a.finishOperation(current, operationErr)
 			}
 			if callback != nil {
 				callback(ok)
 			}
 		})
 	}()
-}
-
-func (a *Adapter) confirmDiscard(ctx context.Context, title, message string) bool {
-	if a.confirmations == nil {
-		if a.publisher != nil {
-			a.publisher.Create(notifications.Message{
-				Source: "notes", Severity: notifications.Warning, Title: "Notes are still open",
-				Message: "A note could not be saved. Keep editing and try again.",
-			})
-		}
-		return false
-	}
-	ticket, err := a.confirmations.Submit(ctx, confirmation.Request{
-		Kind: confirmation.Warning, Title: title, Message: message,
-		Information:  "Cancel to keep runix open, or confirm to discard unsaved changes.",
-		ConfirmLabel: "Discard Unsaved Changes", CancelLabel: "Keep Editing", Source: "notes-shutdown",
-	})
-	if err != nil {
-		if a.publisher != nil {
-			a.publisher.Create(notifications.Message{
-				Source: "notes", Severity: notifications.Warning, Title: "Notes are still open",
-				Message: "A note could not be saved. Keep editing and try again.",
-			})
-		}
-		return false
-	}
-	return <-ticket.Result == confirmation.Confirmed
 }
 
 // Stop cancels work and joins workers after successful shutdown or when no editor is live.

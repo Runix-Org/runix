@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"time"
 	"unicode/utf8"
 
 	"runix/internal/markdown"
@@ -27,8 +26,6 @@ var (
 	ErrPreparationStale = errors.New("note changed during image preparation; insert the image again")
 )
 
-type editorTimer interface{ Stop() bool }
-
 // Editors owns one editable controller per ID. Hosts transfer this controller, never
 // construct a second writer. Constructed once per Notes Store through Editors().
 type Editors struct {
@@ -38,40 +35,37 @@ type Editors struct {
 	sessions       map[string]*Session
 	paused, closed bool
 	preparations   int
-	after          func(time.Duration, func()) editorTimer
 	save           func(context.Context, Note, []PendingAttachment) (Note, error)
 }
 
 // Session retains authoritative local Markdown. Native documents, cursor and Undo
-// remain with the UI host. Every method is safe across timer/save/host goroutines.
+// remain with the UI host. Every method is safe across save/host goroutines.
 type Session struct {
-	owner             *Editors
-	note              Note
-	content           string
-	sequence          uint64
-	acknowledged      uint64
-	state             EditorState
-	err               error
-	closed, exiting   bool
-	running           chan struct{}
-	saveDue           bool
-	debounce, maximum editorTimer
-	timerGeneration   uint64
-	maximumGeneration uint64
-	pending           map[string]PendingAttachment
-	preparations      map[*Preparation]struct{}
-	reads             map[*sessionRead]struct{}
-	release           *media.NoteHold
-	changes           chan struct{}
+	owner           *Editors
+	note            Note
+	content         string
+	title           string
+	sequence        uint64
+	acknowledged    uint64
+	state           EditorState
+	err             error
+	closed, exiting bool
+	running         chan struct{}
+	pending         map[string]PendingAttachment
+	preparations    map[*Preparation]struct{}
+	reads           map[*sessionRead]struct{}
+	release         *media.NoteHold
+	changes         chan struct{}
 }
 
 type sessionRead struct{ release func() }
 
-// EditorSnapshot is immutable. Content always includes the latest accepted edit.
+// EditorSnapshot is immutable. Content and Title are the latest accepted local values.
 type EditorSnapshot struct {
 	// Note is the last acknowledged save result. Revision zero is an unpersisted draft.
 	Note     Note
 	Content  string
+	Title    string
 	Sequence uint64
 	State    EditorState
 	Err      error
@@ -84,8 +78,7 @@ func (s *Store) Editors() *Editors {
 	if s.editors == nil {
 		s.editors = &Editors{
 			store: s, sessions: make(map[string]*Session),
-			after: func(d time.Duration, f func()) editorTimer { return time.AfterFunc(d, f) },
-			save:  s.SaveWithAttachments,
+			save: s.SaveWithAttachments,
 		}
 	}
 	return s.editors
@@ -123,7 +116,7 @@ func (e *Editors) Open(ctx context.Context, id string) (*Session, error) {
 		return nil, err
 	}
 	session := &Session{
-		owner: e, note: n, content: n.Content, state: Clean, release: release,
+		owner: e, note: n, content: n.Content, title: n.Title, state: Clean, release: release,
 		pending: make(map[string]PendingAttachment), preparations: make(map[*Preparation]struct{}),
 		reads: make(map[*sessionRead]struct{}), changes: make(chan struct{}, 1),
 	}
@@ -134,7 +127,10 @@ func (e *Editors) Open(ctx context.Context, id string) (*Session, error) {
 func (s *Session) Snapshot() EditorSnapshot {
 	s.owner.mu.Lock()
 	defer s.owner.mu.Unlock()
-	return EditorSnapshot{Note: s.note, Content: s.content, Sequence: s.sequence, State: s.state, Err: s.err}
+	return EditorSnapshot{
+		Note: s.note, Content: s.content, Title: s.title,
+		Sequence: s.sequence, State: s.state, Err: s.err,
+	}
 }
 
 // Changes coalesces invalidations without carrying source or running host callbacks.
@@ -183,66 +179,41 @@ func (s *Session) Edit(content string) error {
 	return nil
 }
 
+// EditTitle changes the working title. The title is persisted only by Flush.
+func (s *Session) EditTitle(title string) error {
+	s.owner.mu.Lock()
+	defer s.owner.mu.Unlock()
+	if err := s.admissionLocked(); err != nil {
+		return err
+	}
+	if s.title == title {
+		return nil
+	}
+	s.title = title
+	s.sequence++
+	s.refreshDirtyLocked()
+	s.notifyLocked()
+	return nil
+}
+
+func (s *Session) refreshDirtyLocked() {
+	if s.content == s.note.Content && s.title == s.note.Title {
+		s.err = nil
+		s.state = Clean
+		s.acknowledged = s.sequence
+	} else {
+		s.state = Dirty
+	}
+}
+
 func (s *Session) editLocked(content string) {
 	if content == s.content {
 		return
 	}
 	s.content = content
 	s.sequence++
-	if s.err == nil {
-		s.state = Dirty
-		s.scheduleLocked()
-	}
+	s.refreshDirtyLocked()
 	s.notifyLocked()
-}
-
-func (s *Session) stopTimersLocked() {
-	if s.debounce != nil {
-		s.debounce.Stop()
-		s.debounce = nil
-	}
-	if s.maximum != nil {
-		s.maximum.Stop()
-		s.maximum = nil
-	}
-	s.timerGeneration++
-	s.maximumGeneration++
-}
-
-func (s *Session) scheduleLocked() {
-	if s.closed || s.exiting || s.owner.paused || s.err != nil {
-		return
-	}
-	if s.debounce != nil {
-		s.debounce.Stop()
-	}
-	s.timerGeneration++
-	generation := s.timerGeneration
-	s.debounce = s.owner.after(500*time.Millisecond, func() {
-		s.owner.mu.Lock()
-		defer s.owner.mu.Unlock()
-		if generation == s.timerGeneration {
-			s.requestSaveLocked()
-		}
-	})
-	if s.maximum == nil {
-		maximumGeneration := s.maximumGeneration
-		s.maximum = s.owner.after(5*time.Second, func() {
-			s.owner.mu.Lock()
-			defer s.owner.mu.Unlock()
-			if maximumGeneration == s.maximumGeneration && !s.closed && !s.exiting && !s.owner.paused && s.err == nil {
-				s.requestSaveLocked()
-			}
-		})
-	}
-}
-
-func (s *Session) requestSaveLocked() {
-	if s.running != nil {
-		s.saveDue = true
-		return
-	}
-	s.startLocked()
 }
 
 func (s *Session) pendingLocked() []PendingAttachment {
@@ -264,10 +235,9 @@ func (s *Session) startLocked() {
 	if s.running != nil || s.closed || s.err != nil || s.sequence == s.acknowledged {
 		return
 	}
-	s.saveDue = false
-	s.stopTimersLocked()
 	snapshot := s.note
 	snapshot.Content = s.content
+	snapshot.Title = s.title
 	sequence := s.sequence
 	pending := s.pendingLocked()
 	done := make(chan struct{})
@@ -283,7 +253,6 @@ func (s *Session) startLocked() {
 		if err != nil {
 			s.err = err
 			s.state = SaveError
-			s.stopTimersLocked()
 		} else {
 			s.note = saved
 			s.acknowledged = sequence
@@ -293,13 +262,11 @@ func (s *Session) startLocked() {
 			}
 			if sequence == s.sequence {
 				s.state = Clean
+			} else if s.content == s.note.Content && s.title == s.note.Title {
+				s.acknowledged = s.sequence
+				s.state = Clean
 			} else {
 				s.state = Dirty
-				if s.saveDue && !s.exiting && !s.owner.paused {
-					s.startLocked()
-				} else {
-					s.scheduleLocked()
-				}
 			}
 		}
 		close(done)
@@ -307,9 +274,8 @@ func (s *Session) startLocked() {
 	}()
 }
 
-// Flush is the common Ctrl+S/Retry/Back/switch/hide/mutation contract. It waits
-// for the latest accepted source; cancellation retains all live input/resources.
-// A failed autosave is retried once explicitly, never in an automatic loop.
+// Flush explicitly validates and saves the latest accepted source. Cancellation
+// retains all local input and staged resources.
 func (s *Session) Flush(ctx context.Context) error {
 	return s.flush(ctx, false)
 }
@@ -326,6 +292,7 @@ func (s *Session) flush(ctx context.Context, allowPaused bool) error {
 		return ErrEditorPaused
 	}
 	s.err = nil
+	target := s.sequence
 	for {
 		if s.closed {
 			e.mu.Unlock()
@@ -344,7 +311,19 @@ func (s *Session) flush(ctx context.Context, allowPaused bool) error {
 			e.mu.Unlock()
 			return err
 		}
-		if s.running == nil && s.sequence == s.acknowledged {
+		if s.acknowledged >= target && s.running == nil {
+			if s.note.Revision == 0 && s.title == "" {
+				e.mu.Unlock()
+				return ErrInvalidTitle
+			}
+			e.mu.Unlock()
+			return nil
+		}
+		if s.running == nil && s.sequence == s.acknowledged && s.content == s.note.Content && s.title == s.note.Title {
+			if s.note.Revision == 0 && s.title == "" {
+				e.mu.Unlock()
+				return ErrInvalidTitle
+			}
 			s.state = Clean
 			e.mu.Unlock()
 			return nil
@@ -361,8 +340,12 @@ func (s *Session) flush(ctx context.Context, allowPaused bool) error {
 	}
 }
 
-// Hide attempts a flush but never closes a session or requests focus on failure.
-func (s *Session) Hide(ctx context.Context) error { return s.Flush(ctx) }
+// Hide does not save or close the session.
+func (s *Session) Hide(context.Context) error {
+	s.owner.mu.Lock()
+	defer s.owner.mu.Unlock()
+	return s.admissionLocked()
+}
 
 // ReadMedia binds an original-byte read hold to this session or explicit release.
 func (s *Session) ReadMedia(ctx context.Context, id string) ([]byte, func(), error) {
@@ -485,14 +468,6 @@ func (p *Preparation) Complete(content string, pending []PendingAttachment) erro
 	}
 	for _, item := range pending {
 		s.pending[item.ID] = item
-	}
-	if content == s.content && len(pending) != 0 {
-		s.sequence++
-		if s.err == nil {
-			s.state = Dirty
-			s.scheduleLocked()
-		}
-		s.notifyLocked()
 	}
 	s.editLocked(content)
 	return nil

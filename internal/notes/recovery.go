@@ -29,7 +29,10 @@ func (s *Store) recoverDraft(ctx context.Context, local Note, pending []PendingA
 		return Note{}, err
 	}
 	if local.Revision == 0 && strings.TrimSpace(local.Content) == "" {
-		return Note{ID: newID, Content: local.Content, Title: doc.Title}, nil
+		return Note{ID: newID, Content: local.Content, Title: local.Title}, nil
+	}
+	if strings.TrimSpace(local.Title) == "" {
+		return Note{}, ErrInvalidTitle
 	}
 	remappedPending := make(map[string]string, len(pending))
 	for _, attachment := range pending {
@@ -41,9 +44,12 @@ func (s *Store) recoverDraft(ctx context.Context, local Note, pending []PendingA
 	}
 	var recovered Note
 	err = s.data.Write(ctx, func(tx *sql.Tx) error {
-		stamp := nowMS()
+		stamp, stampErr := nextUpdatedMS(ctx, tx)
+		if stampErr != nil {
+			return stampErr
+		}
 		recovered = Note{
-			ID: newID, Content: local.Content, Title: doc.Title,
+			ID: newID, Content: local.Content, Title: local.Title,
 			CreatedMS: stamp, UpdatedMS: stamp, Revision: 1,
 		}
 		if _, insertErr := tx.ExecContext(ctx,

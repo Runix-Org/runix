@@ -39,21 +39,75 @@ func (s *lifecycleSuite) TearDownTest() {
 	s.Require().NoError(s.data.Close(s.ctx))
 }
 
+func (s *lifecycleSuite) TestSaveRequiresIndependentTitleAndAllowsEmptyContent() {
+	_, err := s.store.Save(s.ctx, Note{Content: "body without a title"})
+	s.ErrorIs(err, ErrInvalidTitle)
+
+	note, err := s.store.Save(s.ctx, Note{Title: "  Project Notes  ", Content: "# Markdown heading"})
+	s.Require().NoError(err)
+	s.Equal("  Project Notes  ", note.Title)
+	note.Content = "# A different heading"
+	updated, err := s.store.Save(s.ctx, note)
+	s.Require().NoError(err)
+	s.Equal("  Project Notes  ", updated.Title)
+	titleMatches, err := s.store.Search(s.ctx, SearchRequest{Query: "project notes"}, nil)
+	s.Require().NoError(err)
+	s.Require().Len(titleMatches, 1)
+	s.Equal(note.ID, titleMatches[0].ID)
+	bodyMatches, err := s.store.Search(s.ctx, SearchRequest{Query: "different heading"}, nil)
+	s.Require().NoError(err)
+	s.Require().Len(bodyMatches, 1)
+	s.Equal(note.ID, bodyMatches[0].ID)
+
+	empty, err := s.store.Save(s.ctx, Note{Title: "Empty body", Content: ""})
+	s.Require().NoError(err)
+	s.Empty(empty.Content)
+	s.Equal("Empty body", empty.Title)
+}
+
+func (s *lifecycleSuite) TestOpenMigratesMissingTitlesToFallback() {
+	note, err := s.store.Save(s.ctx, Note{Title: "Legacy title", Content: "legacy body"})
+	s.Require().NoError(err)
+	s.Require().NoError(s.data.Write(s.ctx, func(tx *sql.Tx) error {
+		if _, noteErr := tx.ExecContext(s.ctx, `UPDATE notes SET title='' WHERE id=?`, note.ID); noteErr != nil {
+			return noteErr
+		}
+		_, searchErr := tx.ExecContext(s.ctx, `UPDATE notes_search SET title='' WHERE id=?`, note.ID)
+		if searchErr != nil {
+			return searchErr
+		}
+		_, textErr := tx.ExecContext(s.ctx, `UPDATE notes_search_text SET title_norm='' WHERE id=?`, note.ID)
+		return textErr
+	}))
+
+	_, err = Open(s.ctx, s.data, nil)
+	s.Require().NoError(err)
+	loaded, err := s.store.Get(s.ctx, note.ID)
+	s.Require().NoError(err)
+	s.Equal("Untitled Note", loaded.Title)
+	matches, err := s.store.Search(s.ctx, SearchRequest{Query: "untitled note"}, nil)
+	s.Require().NoError(err)
+	s.Equal([]string{note.ID}, []string{matches[0].ID})
+}
+
 func (s *lifecycleSuite) TestSaveNoopConflictDeleteRestoreAndPurgeRetry() {
-	note, err := s.store.Save(s.ctx, Note{Content: "# First\n\nbody"})
+	note, err := s.store.Save(s.ctx, Note{Title: "First", Content: "# First\n\nbody"})
 	s.Require().NoError(err)
 	s.Equal("First", note.Title)
 	s.Equal(int64(1), note.Revision)
-	unchanged, err := s.store.Save(s.ctx, Note{ID: note.ID, Content: note.Content, Revision: note.Revision})
+	unchanged, err := s.store.Save(s.ctx, Note{
+		ID: note.ID, Title: note.Title, Content: note.Content, Revision: note.Revision,
+	})
 	s.Require().NoError(err)
 	s.Equal(note.Revision, unchanged.Revision)
 	s.Equal(note.UpdatedMS, unchanged.UpdatedMS)
-	_, err = s.store.Save(s.ctx, Note{ID: note.ID, Content: "local", Revision: 0})
+	_, err = s.store.Save(s.ctx, Note{ID: note.ID, Title: note.Title, Content: "local", Revision: 0})
 	var conflict *ConflictError
 	s.ErrorAs(err, &conflict)
 	deleted, err := s.store.SoftDelete(s.ctx, note.ID, note.Revision)
 	s.Require().NoError(err)
 	s.True(deleted.DeletedMS.Valid)
+	s.Equal(note.UpdatedMS, deleted.UpdatedMS, "soft deletion is not a content update")
 	state, err := usage.Open(s.ctx, usage.Environment{StateHome: filepath.Join(s.root, "state"), Home: s.root})
 	s.Require().NoError(err)
 	s.Require().NoError(state.Close(s.ctx))
@@ -71,7 +125,7 @@ func (s *lifecycleSuite) TestSaveNoopConflictDeleteRestoreAndPurgeRetry() {
 }
 
 func (s *lifecycleSuite) TestRestoreAndPurgeSerializeAtExpectedRevision() {
-	note, err := s.store.Save(s.ctx, Note{Content: "recover me"})
+	note, err := s.store.Save(s.ctx, Note{Title: "Recovery", Content: "recover me"})
 	s.Require().NoError(err)
 	deleted, err := s.store.SoftDelete(s.ctx, note.ID, note.Revision)
 	s.Require().NoError(err)
@@ -86,7 +140,7 @@ func (s *lifecycleSuite) TestRestoreAndPurgeSerializeAtExpectedRevision() {
 }
 
 func (s *lifecycleSuite) TestRestoreAndPurgeRaceHasOneSerializedOutcome() {
-	note, err := s.store.Save(s.ctx, Note{Content: "race"})
+	note, err := s.store.Save(s.ctx, Note{Title: "Race", Content: "race"})
 	s.Require().NoError(err)
 	deleted, err := s.store.SoftDelete(s.ctx, note.ID, note.Revision)
 	s.Require().NoError(err)
@@ -117,7 +171,7 @@ func (s *lifecycleSuite) TestRestoreAndPurgeRaceHasOneSerializedOutcome() {
 }
 
 func (s *lifecycleSuite) TestCommittedNoteSurvivesOwnerRestart() {
-	note, err := s.store.Save(s.ctx, Note{Content: "persisted"})
+	note, err := s.store.Save(s.ctx, Note{Title: "Persisted", Content: "persisted"})
 	s.Require().NoError(err)
 	s.Require().NoError(s.data.Close(s.ctx))
 	s.data, err = datadb.Open(s.ctx, datadb.Environment{DataHome: filepath.Join(s.root, "data"), Home: s.root})
@@ -130,18 +184,17 @@ func (s *lifecycleSuite) TestCommittedNoteSurvivesOwnerRestart() {
 }
 
 func (s *lifecycleSuite) TestBlankDraftAndInvalidContentDoNotPersist() {
-	draft, err := s.store.Save(s.ctx, Note{})
+	_, err := s.store.Save(s.ctx, Note{Content: ""})
+	s.ErrorIs(err, ErrInvalidTitle)
+	id, err := NewID()
 	s.Require().NoError(err)
-	s.NotEmpty(draft.ID)
-	_, err = s.store.Get(s.ctx, draft.ID)
-	s.ErrorIs(err, ErrNotFound)
-	_, err = s.store.Save(s.ctx, Note{Content: string([]byte{0xff})})
+	_, err = s.store.Save(s.ctx, Note{Title: "Invalid UTF-8", Content: string([]byte{0xff})})
 	s.Error(err)
-	_, err = s.store.Save(s.ctx, Note{Content: string(make([]byte, 1<<20+1))})
+	_, err = s.store.Save(s.ctx, Note{Title: "Oversized", Content: string(make([]byte, 1<<20+1))})
 	s.Error(err)
 	canceled, cancel := context.WithCancel(s.ctx)
 	cancel()
-	_, err = s.store.Save(canceled, Note{ID: draft.ID, Content: "cancelled"})
+	_, err = s.store.Save(canceled, Note{ID: id, Title: "Cancelled", Content: "cancelled"})
 	s.ErrorIs(err, context.Canceled)
 	s.Require().NoError(s.data.Read(s.ctx, func(tx *sql.Tx) error {
 		var notesCount, indexCount int
@@ -160,16 +213,18 @@ func (s *lifecycleSuite) TestBlankDraftAndInvalidContentDoNotPersist() {
 func (s *lifecycleSuite) TestEmptyNotesPersistAndNoopSaveDoesNotPublish() {
 	var publications int
 	s.store.changed = func(Change) { publications++ }
-	note, err := s.store.Save(s.ctx, Note{Content: "first"})
+	note, err := s.store.Save(s.ctx, Note{Title: "First", Content: "first"})
 	s.Require().NoError(err)
 	s.Equal(1, publications)
-	unchanged, err := s.store.Save(s.ctx, Note{ID: note.ID, Content: note.Content, Revision: note.Revision})
+	unchanged, err := s.store.Save(s.ctx, Note{
+		ID: note.ID, Title: note.Title, Content: note.Content, Revision: note.Revision,
+	})
 	s.Require().NoError(err)
 	s.Equal(note.Revision, unchanged.Revision)
 	s.Equal(note.UpdatedMS, unchanged.UpdatedMS)
 	s.Equal(1, publications, "unchanged content must not publish")
 	empty, err := s.store.Save(s.ctx, Note{
-		ID: note.ID, Content: "", Revision: note.Revision,
+		ID: note.ID, Title: note.Title, Content: "", Revision: note.Revision,
 		DeletedMS: sql.NullInt64{Int64: 42, Valid: true},
 	})
 	s.Require().NoError(err)
@@ -184,7 +239,7 @@ func (s *lifecycleSuite) TestEmptyNotesPersistAndNoopSaveDoesNotPublish() {
 }
 
 func (s *lifecycleSuite) TestDuplicateCopiesOnlySourceContent() {
-	note, err := s.store.Save(s.ctx, Note{Content: "source"})
+	note, err := s.store.Save(s.ctx, Note{Title: "Source", Content: "source"})
 	s.Require().NoError(err)
 	s.Require().NoError(s.data.Write(s.ctx, func(tx *sql.Tx) error {
 		if _, insertErr := tx.ExecContext(s.ctx,
@@ -237,7 +292,7 @@ func (s *lifecycleSuite) TestDuplicateCopiesOnlySourceContent() {
 }
 
 func (s *lifecycleSuite) TestIndexWriteFailureRollsBackSourceAndRevision() {
-	note, err := s.store.Save(s.ctx, Note{Content: "before"})
+	note, err := s.store.Save(s.ctx, Note{Title: "Before", Content: "before"})
 	s.Require().NoError(err)
 	s.Require().NoError(s.data.Write(s.ctx, func(tx *sql.Tx) error {
 		if _, dropErr := tx.ExecContext(s.ctx, `DROP TABLE notes_search`); dropErr != nil {
@@ -257,7 +312,7 @@ func (s *lifecycleSuite) TestIndexWriteFailureRollsBackSourceAndRevision() {
 }
 
 func (s *lifecycleSuite) TestExternalBusyWriteLeavesNoteUnchanged() {
-	note, err := s.store.Save(s.ctx, Note{Content: "before busy"})
+	note, err := s.store.Save(s.ctx, Note{Title: "Busy", Content: "before busy"})
 	s.Require().NoError(err)
 	db, err := sql.Open("sqlite", s.data.FilePath())
 	s.Require().NoError(err)
@@ -278,7 +333,7 @@ func (s *lifecycleSuite) TestExternalBusyWriteLeavesNoteUnchanged() {
 }
 
 func (s *lifecycleSuite) TestPurgeRemovesOnlyMatchingNotePreferences() {
-	note, err := s.store.Save(s.ctx, Note{Content: "purge me"})
+	note, err := s.store.Save(s.ctx, Note{Title: "Purge", Content: "purge me"})
 	s.Require().NoError(err)
 	s.Require().NoError(s.data.Write(s.ctx, func(tx *sql.Tx) error {
 		for _, row := range []struct {
@@ -336,15 +391,16 @@ func (s *lifecycleSuite) TestPurgeRemovesOnlyMatchingNotePreferences() {
 	}))
 }
 
-func (s *lifecycleSuite) TestWhitespaceDraftIsSkippedButExistingIDStillConflicts() {
-	draft, err := s.store.Save(s.ctx, Note{Content: "\u2003\n\t"})
+func (s *lifecycleSuite) TestWhitespaceContentCanBeSavedWithTitleButExistingIDStillConflicts() {
+	draft, err := s.store.Save(s.ctx, Note{Title: "Whitespace body", Content: "\u2003\n\t"})
 	s.Require().NoError(err)
 	s.NotEmpty(draft.ID)
-	_, err = s.store.Get(s.ctx, draft.ID)
-	s.ErrorIs(err, ErrNotFound)
-	existing, err := s.store.Save(s.ctx, Note{Content: "existing"})
+	loadedDraft, err := s.store.Get(s.ctx, draft.ID)
 	s.Require().NoError(err)
-	_, err = s.store.Save(s.ctx, Note{ID: existing.ID, Content: " \u2003", Revision: 0})
+	s.Equal("Whitespace body", loadedDraft.Title)
+	existing, err := s.store.Save(s.ctx, Note{Title: "Existing", Content: "existing"})
+	s.Require().NoError(err)
+	_, err = s.store.Save(s.ctx, Note{ID: existing.ID, Title: existing.Title, Content: " \u2003", Revision: 0})
 	var conflict *ConflictError
 	s.ErrorAs(err, &conflict)
 	loaded, err := s.store.Get(s.ctx, existing.ID)
@@ -354,7 +410,7 @@ func (s *lifecycleSuite) TestWhitespaceDraftIsSkippedButExistingIDStillConflicts
 }
 
 func (s *lifecycleSuite) TestTrashSearchAndCapturedRetentionConfirmation() {
-	note, err := s.store.Save(s.ctx, Note{Content: "# Retention target\n\nprivate content"})
+	note, err := s.store.Save(s.ctx, Note{Title: "Retention target", Content: "# Retention target\n\nprivate content"})
 	s.Require().NoError(err)
 	deleted, err := s.store.SoftDelete(s.ctx, note.ID, note.Revision)
 	s.Require().NoError(err)
@@ -394,7 +450,7 @@ func (s *lifecycleSuite) TestTrashSearchAndCapturedRetentionConfirmation() {
 }
 
 func (s *lifecycleSuite) TestNeverRetentionAndStaleProposalAreNonDestructive() {
-	note, err := s.store.Save(s.ctx, Note{Content: "# Never target"})
+	note, err := s.store.Save(s.ctx, Note{Title: "Never target", Content: "# Never target"})
 	s.Require().NoError(err)
 	deleted, err := s.store.SoftDelete(s.ctx, note.ID, note.Revision)
 	s.Require().NoError(err)
@@ -430,7 +486,7 @@ func (s *lifecycleSuite) TestNeverRetentionAndStaleProposalAreNonDestructive() {
 }
 
 func (s *lifecycleSuite) TestPurgeRejectsActiveEditorSession() {
-	note, err := s.store.Save(s.ctx, Note{Content: "# Session guard"})
+	note, err := s.store.Save(s.ctx, Note{Title: "Session guard", Content: "# Session guard"})
 	s.Require().NoError(err)
 	session, err := s.store.Editors().Open(s.ctx, note.ID)
 	s.Require().NoError(err)
@@ -447,7 +503,7 @@ func (s *lifecycleSuite) TestPurgeRejectsActiveEditorSession() {
 func (s *lifecycleSuite) TestPurgeBatchAcceptsMoreThanRetentionLimitAtomically() {
 	captured := make([]Note, 0, trashBatchLimit+1)
 	for range trashBatchLimit + 1 {
-		note, err := s.store.Save(s.ctx, Note{Content: "# Trash item"})
+		note, err := s.store.Save(s.ctx, Note{Title: "Trash item", Content: "# Trash item"})
 		s.Require().NoError(err)
 		deleted, err := s.store.SoftDelete(s.ctx, note.ID, note.Revision)
 		s.Require().NoError(err)
@@ -464,11 +520,11 @@ func (s *lifecycleSuite) TestPurgeBatchAcceptsMoreThanRetentionLimitAtomically()
 }
 
 func (s *lifecycleSuite) TestTrashSearchUsesUnicodeCasefoldAndNormalization() {
-	matching, err := s.store.Save(s.ctx, Note{Content: "# Ёлка Éclair"})
+	matching, err := s.store.Save(s.ctx, Note{Title: "Ёлка Éclair", Content: "# Ёлка Éclair"})
 	s.Require().NoError(err)
 	deleted, err := s.store.SoftDelete(s.ctx, matching.ID, matching.Revision)
 	s.Require().NoError(err)
-	unrelated, err := s.store.Save(s.ctx, Note{Content: "# Other title"})
+	unrelated, err := s.store.Save(s.ctx, Note{Title: "Other title", Content: "# Other title"})
 	s.Require().NoError(err)
 	_, err = s.store.SoftDelete(s.ctx, unrelated.ID, unrelated.Revision)
 	s.Require().NoError(err)
@@ -490,7 +546,7 @@ func (s *lifecycleSuite) TestTrashSearchUsesUnicodeCasefoldAndNormalization() {
 	s.Require().NoError(err)
 	s.Len(captured, 1)
 	s.Empty(captured[0].Content)
-	newer, err := s.store.Save(s.ctx, Note{Content: "# Ёлка later"})
+	newer, err := s.store.Save(s.ctx, Note{Title: "Ёлка later", Content: "# Ёлка later"})
 	s.Require().NoError(err)
 	newer, err = s.store.SoftDelete(s.ctx, newer.ID, newer.Revision)
 	s.Require().NoError(err)
@@ -508,11 +564,11 @@ func (s *lifecycleSuite) TestTrashSearchUsesUnicodeCasefoldAndNormalization() {
 }
 
 func (s *lifecycleSuite) TestRunRetentionCutoffSkipsNewerTrashAndWritesNoEmptyReceipt() {
-	expired, err := s.store.Save(s.ctx, Note{Content: "# Expired"})
+	expired, err := s.store.Save(s.ctx, Note{Title: "Expired", Content: "# Expired"})
 	s.Require().NoError(err)
 	expired, err = s.store.SoftDelete(s.ctx, expired.ID, expired.Revision)
 	s.Require().NoError(err)
-	fresh, err := s.store.Save(s.ctx, Note{Content: "# Fresh"})
+	fresh, err := s.store.Save(s.ctx, Note{Title: "Fresh", Content: "# Fresh"})
 	s.Require().NoError(err)
 	fresh, err = s.store.SoftDelete(s.ctx, fresh.ID, fresh.Revision)
 	s.Require().NoError(err)
@@ -550,7 +606,7 @@ func (s *lifecycleSuite) TestRunRetentionCutoffSkipsNewerTrashAndWritesNoEmptyRe
 }
 
 func (s *lifecycleSuite) TestRestoreRacesScheduledRetentionAtomically() {
-	note, err := s.store.Save(s.ctx, Note{Content: "# Restore race"})
+	note, err := s.store.Save(s.ctx, Note{Title: "Restore race", Content: "# Restore race"})
 	s.Require().NoError(err)
 	deleted, err := s.store.SoftDelete(s.ctx, note.ID, note.Revision)
 	s.Require().NoError(err)
@@ -603,7 +659,7 @@ func (s *lifecycleSuite) TestRestoreRacesScheduledRetentionAtomically() {
 }
 
 func (s *lifecycleSuite) TestPurgePublishesAfterReleasingEditorAdmission() {
-	note, err := s.store.Save(s.ctx, Note{Content: "# Notification lock"})
+	note, err := s.store.Save(s.ctx, Note{Title: "Notification lock", Content: "# Notification lock"})
 	s.Require().NoError(err)
 	deleted, err := s.store.SoftDelete(s.ctx, note.ID, note.Revision)
 	s.Require().NoError(err)

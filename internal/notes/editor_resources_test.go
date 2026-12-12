@@ -13,6 +13,7 @@ import (
 
 func (s *editorSuite) insertImage(session *Session) (string, string) {
 	s.T().Helper()
+	s.Require().NoError(session.EditTitle("Image note"))
 	prepared, err := media.Prepare([]byte("editor image bytes"), "png", 2, 3)
 	s.Require().NoError(err)
 	staged, err := s.store.media.Stage(s.ctx, prepared)
@@ -105,6 +106,7 @@ func (s *editorSuite) TestSessionCloseReleasesUndoReadAndPendingHolds() {
 func (s *editorSuite) TestOverdueSaveCoalescesLatestSourceWithoutParallelCommits() {
 	session, err := s.owner.Open(s.ctx, "")
 	s.Require().NoError(err)
+	s.Require().NoError(session.EditTitle("Snapshots"))
 	s.Require().NoError(session.Edit("first snapshot"))
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -124,13 +126,15 @@ func (s *editorSuite) TestOverdueSaveCoalescesLatestSourceWithoutParallelCommits
 		}
 		return original(ctx, n, pending)
 	}
-	s.Require().True(s.clock.fire(500 * time.Millisecond))
+	flushDone := make(chan error, 1)
+	go func() { flushDone <- session.Flush(s.ctx) }()
 	<-started
 	s.Require().NoError(session.Edit("second snapshot"))
-	s.Require().True(s.clock.fire(500 * time.Millisecond))
 	s.Require().NoError(session.Edit("latest snapshot"))
 	unblock.Do(func() { close(release) })
-	snapshot := s.waitState(session, Clean)
+	s.NoError(<-flushDone)
+	s.NoError(session.Flush(s.ctx))
+	snapshot := session.Snapshot()
 	s.Equal("latest snapshot", snapshot.Content)
 	s.Equal("latest snapshot", snapshot.Note.Content)
 	s.Equal(int64(2), snapshot.Note.Revision)
@@ -144,6 +148,7 @@ func (s *editorSuite) TestOverdueSaveCoalescesLatestSourceWithoutParallelCommits
 func (s *editorSuite) TestConfirmedDiscardJoinsAdmittedCommitWithoutSavingLaterInput() {
 	session, err := s.owner.Open(s.ctx, "")
 	s.Require().NoError(err)
+	s.Require().NoError(session.EditTitle("Admitted"))
 	s.Require().NoError(session.Edit("admitted snapshot"))
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -158,10 +163,10 @@ func (s *editorSuite) TestConfirmedDiscardJoinsAdmittedCommitWithoutSavingLaterI
 		}
 		return original(ctx, n, pending)
 	}
-	s.Require().True(s.clock.fire(500 * time.Millisecond))
+	flushDone := make(chan error, 1)
+	go func() { flushDone <- session.Flush(s.ctx) }()
 	<-started
 	s.Require().NoError(session.Edit("discard only this later input"))
-	s.Require().True(s.clock.fire(500 * time.Millisecond))
 	preparation, err := session.BeginPreparation(s.ctx)
 	s.Require().NoError(err)
 	defer preparation.Finish()
@@ -172,6 +177,7 @@ func (s *editorSuite) TestConfirmedDiscardJoinsAdmittedCommitWithoutSavingLaterI
 	preparation.Finish()
 	unblock.Do(func() { close(release) })
 	s.Require().NoError(<-closed)
+	s.Error(<-flushDone)
 	committed, err := s.store.Get(s.ctx, session.Snapshot().Note.ID)
 	s.Require().NoError(err)
 	s.Equal("admitted snapshot", committed.Content)

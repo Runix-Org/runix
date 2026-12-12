@@ -5,6 +5,9 @@ TextField {
     id: control
     property bool search: false
     property bool launcherSearch: false
+    property bool inputPending: false
+    property bool available: true
+    enabled: available && !inputPending
     property var controlStyle: runixControlStyle
     property string errorText: ""
     property var editLifecycle: null
@@ -14,7 +17,7 @@ TextField {
     }
     Accessible.description: errorText
     color: controlStyle.foreground(control)
-    placeholderTextColor: enabled ? controlStyle.placeholder : controlStyle.disabled
+    placeholderTextColor: controlStyle.inputAvailable(control) ? controlStyle.placeholder : controlStyle.disabled
     selectByMouse: true
     cursorDelegate: Rectangle {
         width: 1
@@ -44,7 +47,7 @@ TextField {
             radius: controlStyle.radius
             color: control.readOnly || control.search || control.launcherSearch ? "transparent" : controlStyle.surface
             border.width: control.search || control.launcherSearch ? 0 : 1
-            border.color: !control.enabled ? controlStyle.disabledBorder
+            border.color: !controlStyle.inputAvailable(control) ? controlStyle.disabledBorder
                 : control.errorText.length > 0 ? controlStyle.error
                     : control.hovered && !control.readOnly
                         ? controlStyle.hoverBorder : controlStyle.fieldBorder

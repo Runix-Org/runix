@@ -35,7 +35,10 @@ func (s *Store) Duplicate(ctx context.Context, id string, revision int64) (Note,
 		if source.Revision != revision {
 			return &ConflictError{ID: id, Expected: revision, Actual: source.Revision}
 		}
-		stamp := nowMS()
+		stamp, stampErr := nextUpdatedMS(ctx, tx)
+		if stampErr != nil {
+			return stampErr
+		}
 		copy = Note{
 			ID: newID, Content: source.Content, Title: source.Title,
 			CreatedMS: stamp, UpdatedMS: stamp, Revision: 1,
@@ -115,19 +118,15 @@ func (s *Store) setDeleted(ctx context.Context, id string, revision int64, delet
 			return ErrNotFound
 		}
 		n = current
-		n.UpdatedMS = nowMS()
-		if n.UpdatedMS <= current.UpdatedMS {
-			n.UpdatedMS = current.UpdatedMS + 1
-		}
 		n.Revision++
 		if deleting {
-			n.DeletedMS = sql.NullInt64{Int64: n.UpdatedMS, Valid: true}
+			n.DeletedMS = sql.NullInt64{Int64: nowMS(), Valid: true}
 		} else {
 			n.DeletedMS = sql.NullInt64{}
 		}
 		if _, updateErr := tx.ExecContext(ctx,
-			`UPDATE notes SET updated_ms=?,deleted_ms=?,revision=? WHERE id=? AND revision=?`,
-			n.UpdatedMS, nullableInt(n.DeletedMS), n.Revision, id, revision); updateErr != nil {
+			`UPDATE notes SET deleted_ms=?,revision=? WHERE id=? AND revision=?`,
+			nullableInt(n.DeletedMS), n.Revision, id, revision); updateErr != nil {
 			return updateErr
 		}
 		return replaceIndex(ctx, tx, n)

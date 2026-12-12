@@ -18,6 +18,8 @@ Item {
     property bool actionsAvailable: actions.some(action => action.visible !== false)
     property string primaryObjectName: "context-primary-action"
     property string contextLabel: ""
+    property string contextStatus: ""
+    property bool overlayStatus: false
     property string contextIcon: ""
     property bool backAvailable: false
     property bool backAllowed: true
@@ -41,7 +43,7 @@ Item {
     signal notificationReadingChanged(bool reading)
     readonly property var primaryAction: actions.find(action => action.visible !== false && action.role === "primary") || null
     readonly property var primaryBinding: actionHost ? actionHost.binding("primary") : ({hint: primaryAction ? primaryAction.shortcut || "" : ""})
-    property string primaryShortcut: primaryBinding.hint || ""
+    property string primaryShortcut: primaryAction && primaryAction.shortcut || primaryBinding.hint || ""
     readonly property alias primaryControl: primaryButton
     readonly property alias actionsControl: actionsButton
     signal triggered(var action)
@@ -57,6 +59,9 @@ Item {
         id: control
         property string shortcut: ""
         property bool busy: false
+        property string operationKey: ""
+        readonly property bool showBusy: !!spinner.item && spinner.item.active
+        readonly property bool presentationEnabled: available || (busy && !showBusy)
         property bool destructive: false
         property bool available: true
         property bool pending: false
@@ -78,13 +83,18 @@ Item {
         contentItem: RowLayout {
             spacing: root.controlStyle.spacing
             Loader {
+                id: spinner
                 Layout.alignment: Qt.AlignVCenter
-                Layout.preferredWidth: control.busy ? 18 : 0
+                Layout.preferredWidth: 18
                 Layout.preferredHeight: 18
-                visible: control.busy
-                sourceComponent: runixIconComponent
-                onLoaded: { item.name = "loader-circle"; item.size = 18; item.color = Qt.binding(() => root.controlStyle.loader) }
-                RotationAnimator on rotation { from: 0; to: 360; duration: 900; loops: Animation.Infinite; running: control.busy && control.visible && !root.reducedMotion }
+                active: control.busy && control.visible
+                visible: control.showBusy
+                sourceComponent: runixControlStyle.busyIndicator
+                onLoaded: {
+                    item.operationKey = Qt.binding(() => control.operationKey)
+                    item.reducedMotion = Qt.binding(() => root.reducedMotion)
+                    item.tint = Qt.binding(() => root.controlStyle.loader)
+                }
             }
             Label {
                 id: label
@@ -95,7 +105,7 @@ Item {
                 text: control.text
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                color: !control.available ? root.controlStyle.disabled
+                color: !control.presentationEnabled ? root.controlStyle.disabled
                     : control.destructive ? root.controlStyle.error : root.controlStyle.text
             }
             Loader {
@@ -107,7 +117,7 @@ Item {
                 onLoaded: {
                     item.controlStyle = Qt.binding(() => root.controlStyle)
                     item.compact = true
-                    item.presentationEnabled = Qt.binding(() => control.available)
+                    item.presentationEnabled = Qt.binding(() => control.presentationEnabled)
                     item.text = Qt.binding(() => control.shortcut)
                 }
             }
@@ -149,12 +159,18 @@ Item {
     Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
+        anchors.leftMargin: root.overlayStatus ? -root.controlStyle.contentInset : 0
+        anchors.rightMargin: anchors.leftMargin
         y: root.statusHeight
         height: 1
         color: root.controlStyle.separator
     }
-    Item {
+    Rectangle {
         id: leading
+        color: root.overlayStatus && toast.visible ? root.controlStyle.popup : "transparent"
+        radius: root.overlayStatus ? root.controlStyle.radius : 0
+        border.width: root.overlayStatus && toast.visible ? 1 : 0
+        border.color: root.controlStyle.popupBorder
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
@@ -224,18 +240,21 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     opacity: toast.reveal
                     readonly property string severity: toast.displayed ? toast.displayed.severity : "info"
-                    sourceComponent: runixIconComponent
+                    readonly property bool progress: severity === "progress"
+                    active: !progress || (toast.visible && !!root.shownNotification)
+                    sourceComponent: progress ? runixControlStyle.busyIndicator : runixIconComponent
                     onLoaded: {
+                        if (progress) {
+                            item.operationKey = Qt.binding(() => toast.displayed ? String(toast.displayed.id) : "")
+                            item.reducedMotion = Qt.binding(() => root.reducedMotion)
+                            item.tint = Qt.binding(() => root.controlStyle.loader)
+                            return
+                        }
                         item.name = Qt.binding(() => ({error: "circle-x", warning: "triangle-alert",
-                            success: "circle-check", progress: "loader-circle"})[statusIcon.severity] || "info")
+                            success: "circle-check"})[statusIcon.severity] || "info")
                         item.size = 16
-                        item.color = Qt.binding(() => statusIcon.severity === "progress" ? root.controlStyle.loader
-                            : root.controlStyle.hueIcon(({error: "red", warning: "yellow", success: "green"})[statusIcon.severity] || "blue"))
-                    }
-                    RotationAnimator on rotation {
-                        from: 0; to: 360; duration: 900; loops: Animation.Infinite
-                        running: statusIcon.severity === "progress" && toast.visible
-                            && root.visible && root.notificationAllowed && !root.reducedMotion
+                        item.color = Qt.binding(() => root.controlStyle.hueIcon(
+                            ({error: "red", warning: "yellow", success: "green"})[statusIcon.severity] || "blue"))
                     }
                 }
                 Label {
@@ -305,6 +324,7 @@ Item {
                 text: root.notificationAction ? root.notificationAction.label : ""
                 shortcut: ""
                 busy: !!root.notificationAction && !!root.notificationAction.busy
+                operationKey: busy && root.shownNotification ? root.shownNotification.id + ":" + root.notificationAction.id : ""
                 destructive: !!root.notificationAction && !!root.notificationAction.destructive
                 available: visible && root.allowed && !!root.notificationAction
                     && root.notificationAction.enabled && !busy
@@ -382,6 +402,16 @@ Item {
                 elide: Text.ElideRight
                 Accessible.ignored: true
             }
+            Label {
+                visible: !!root.contextStatus
+                text: root.contextStatus
+                textFormat: Text.PlainText
+                color: root.controlStyle.secondary
+                Layout.minimumWidth: 0
+                Layout.maximumWidth: Math.max(0, identity.width - 75)
+                elide: Text.ElideRight
+                Accessible.name: text
+            }
             HoverHandler { id: identityHover }
             Loader {
                 active: identityHover.hovered && identityLabel.truncated
@@ -403,7 +433,8 @@ Item {
             objectName: root.primaryObjectName
             Layout.minimumWidth: visible ? Math.min(implicitWidth, 100) : 0
             Layout.maximumWidth: Math.max(0, root.width / 2)
-            text: !root.primaryAction ? "" : root.primaryAction.busy
+            operationKey: root.primaryAction ? root.screenIdentity + ":" + root.primaryAction.id : ""
+            text: !root.primaryAction ? "" : showBusy
                 ? root.primaryAction.busyLabel || "Working…" : root.primaryAction.label
             shortcut: root.primaryShortcut
             busy: !!root.primaryAction && !!root.primaryAction.busy

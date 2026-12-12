@@ -9,10 +9,13 @@ ColumnLayout {
     property alias text: sourceEditor.text
     property string ownerID: ""
     property bool preview: false
+    property bool borderless: false
     property bool readOnly: false
     property bool formattingEnabled: true
     property bool insertionEnabled: false
+    property bool previewShortcutEnabled: true
     readonly property alias sourceEditor: sourceEditor
+    readonly property alias sourceViewport: sourceFlick
     signal linkActivated(string url)
     signal imagePasteRequested(int start, int end)
     readonly property alias previewView: previewLoader.item
@@ -50,24 +53,40 @@ ColumnLayout {
         return true
     }
 
+    function insertLink() {
+        if (!formattingEnabled || readOnly || preview || sourceEditor.inputMethodComposing) return
+        const start = sourceEditor.selectionStart
+        const end = sourceEditor.selectionEnd
+        const active = sourceEditor.cursorPosition
+        const hasSelection = start !== end
+        const prefix = hasSelection ? "[" : "[text](url"
+        const suffix = hasSelection ? "](url)" : ")"
+        const urlStart = hasSelection ? end + 3 : start + 7
+        if (!nativeEdit(start, end, prefix, suffix, active)) return
+        sourceEditor.select(urlStart, urlStart + 3)
+    }
+
     function continueList(event) {
         if (readOnly || preview || sourceEditor.inputMethodComposing
                 || event.modifiers !== Qt.NoModifier
                 || sourceEditor.selectionStart !== sourceEditor.selectionEnd) return false
         const cursor = sourceEditor.cursorPosition
-        const lineStart = sourceEditor.text.lastIndexOf("\n", cursor - 1) + 1
-        const lineEndIndex = sourceEditor.text.indexOf("\n", cursor)
-        const lineEnd = lineEndIndex < 0 ? sourceEditor.text.length : lineEndIndex
-        if (cursor !== lineEnd) return false
+        const text = sourceEditor.text
+        if (cursor < text.length && text[cursor] !== "\n") return false
+        const lineStart = text.lastIndexOf("\n", cursor - 1) + 1
+        const lineEnd = cursor
+        const line = text.slice(lineStart, lineEnd)
+        const match = /^(\s*)([-+*]|\d{1,9}[.)])\s+(\[[ xX]\]\s+)?(.*)$/.exec(line)
+        if (!match) return false
         const fenceOpen = /^ {0,3}(`{3,}|~{3,})/
         const fenceClose = /^ {0,3}(`{3,}|~{3,})\s*$/
         let fenceMarker = ""
         let fenceLength = 0
         let scan = 0
         while (scan < lineStart) {
-            let end = sourceEditor.text.indexOf("\n", scan)
+            let end = text.indexOf("\n", scan)
             if (end < 0 || end > lineStart) end = lineStart
-            const previousLine = sourceEditor.text.slice(scan, end)
+            const previousLine = text.slice(scan, end)
             const fence = fenceOpen.exec(previousLine)
             if (fence) {
                 const marker = fence[1][0]
@@ -83,21 +102,15 @@ ColumnLayout {
             }
             scan = end + 1
         }
-        const line = sourceEditor.text.slice(lineStart, lineEnd)
-        const match = /^(\s*)([-+*]|\d+[.)])\s+(\[[ xX]\]\s+)?(.*)$/.exec(line)
-        if (!match) return false
+        if (fenceMarker) return false
         if (match[4].length === 0) {
             if (!nativeEdit(lineStart, lineEnd, "", "", cursor)) return false
             sourceEditor.cursorPosition = lineStart
             return true
         }
-        let prefix = match[1] + match[2] + " " + (match[3] || "")
-        if (/^\d/.test(match[2])) {
-            prefix = match[1] + (Number.parseInt(match[2], 10) + 1)
-                + match[2].slice(-1) + " " + (match[3] || "")
-        } else if (match[3]) {
-            prefix = match[1] + match[2] + " [ ] "
-        }
+        const marker = /^\d/.test(match[2])
+            ? (Number.parseInt(match[2], 10) + 1) + match[2].slice(-1) : match[2]
+        const prefix = match[1] + marker + (match[3] ? " [ ] " : " ")
         if (!nativeEdit(cursor, cursor, "\n" + prefix, "", cursor)) return false
         sourceEditor.cursorPosition = runixMarkdownBridge.data(
             runixMarkdownBridge.index(0, 0), Qt.UserRole + 7)
@@ -127,7 +140,9 @@ ColumnLayout {
             savedSourceScroll = sourceFlick.contentY
             previewView.forceActiveFocus()
         } else {
+            const owner = ownerID
             Qt.callLater(function() {
+                if (!root.visible || root.preview || owner !== root.ownerID) return
                 if (savedSelectionStart !== savedSelectionEnd) {
                     sourceEditor.select(savedSelectionBackward ? savedSelectionEnd : savedSelectionStart,
                         savedSelectionBackward ? savedSelectionStart : savedSelectionEnd)
@@ -149,7 +164,8 @@ ColumnLayout {
             {policy: ScrollBar.AsNeeded})
         PhysicalShortcut {
             sequence: "Ctrl+E"
-            enabled: sourceEditor.activeFocus && !sourceEditor.inputMethodComposing
+            enabled: root.previewShortcutEnabled && sourceEditor.activeFocus
+                && !sourceEditor.inputMethodComposing
             onActivated: root.preview = true
         }
         PhysicalShortcut {
@@ -168,10 +184,21 @@ ColumnLayout {
             sequence: "Ctrl+K"
             enabled: sourceEditor.activeFocus && root.formattingEnabled && !root.readOnly
                 && !sourceEditor.inputMethodComposing
-            onActivated: root.wrapSelection("[", "]()")
+            onActivated: root.insertLink()
         }
         TextArea.flickable: TextArea {
             id: sourceEditor
+            property color markdownForeground: runixControlStyle.foreground(sourceEditor)
+            property color markdownAccent: activeAppearance.foregrounds["blue-text"]
+            property color markdownSecondary: runixControlStyle.secondary
+            property color markdownSurface: runixControlStyle.surface
+            function refreshHighlighting() {
+                runixMarkdownBridge.setData(runixMarkdownBridge.index(0, 0), sourceEditor, Qt.UserRole + 1)
+            }
+            onMarkdownForegroundChanged: refreshHighlighting()
+            onMarkdownAccentChanged: refreshHighlighting()
+            onMarkdownSecondaryChanged: refreshHighlighting()
+            onMarkdownSurfaceChanged: refreshHighlighting()
             text: ""
             readOnly: root.readOnly
             visible: !root.preview
@@ -191,24 +218,16 @@ ColumnLayout {
                 color: runixControlStyle.caret
                 visible: sourceEditor.cursorVisible && sourceEditor.enabled && !sourceEditor.readOnly
             }
-            background: Item {
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: -2
-                    radius: runixControlStyle.radius + 2
-                    color: "transparent"
-                    border.width: sourceEditor.activeFocus ? 2 : 0
-                    border.color: runixControlStyle.focus
-                }
-                Rectangle {
-                    anchors.fill: parent
-                    radius: runixControlStyle.radius
-                    color: sourceEditor.readOnly ? "transparent" : runixControlStyle.surface
-                    border.width: 1
-                    border.color: !sourceEditor.enabled ? runixControlStyle.disabledBorder
+            padding: root.borderless ? runixControlStyle.contentInset : 14
+            background: Rectangle {
+                visible: !root.borderless
+                radius: runixControlStyle.radius
+                color: sourceEditor.readOnly ? "transparent" : runixControlStyle.surface
+                border.width: 1
+                border.color: !sourceEditor.enabled ? runixControlStyle.disabledBorder
+                    : sourceEditor.activeFocus ? runixControlStyle.focus
                         : sourceEditor.hovered && !sourceEditor.readOnly
                             ? runixControlStyle.hoverBorder : runixControlStyle.fieldBorder
-                }
             }
             Keys.onShortcutOverride: event => {
                 if (inputMethodComposing) event.accepted = true
@@ -235,6 +254,7 @@ ColumnLayout {
         visible: root.preview
         sourceComponent: runixMarkdownViewComponent
         onLoaded: {
+            item.insetDocument = Qt.binding(() => root.borderless)
             item.text = Qt.binding(function() { return root.text })
             item.ownerID = Qt.binding(function() { return root.ownerID })
             item.linkActivated.connect(url => root.linkActivated(url))

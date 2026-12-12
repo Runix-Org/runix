@@ -12,6 +12,13 @@ FocusScope {
     property int delegateCount: collection.item ? collection.item.delegateCount : 0
     readonly property var view: collection.item ? collection.item.view : null
     property bool providerLoading: false
+    Loader {
+        id: providerDelay
+        visible: false
+        active: root.providerLoading
+        sourceComponent: runixControlStyle.progressDelay
+    }
+    readonly property bool providerProgressVisible: !!providerDelay.item && providerDelay.item.elapsed
     property bool providerUnavailable: false
     property bool selectionVisible: true
     property bool additionalResultsPending: false
@@ -129,7 +136,7 @@ FocusScope {
     }
     Timer {
         id: searchFeedbackDelay
-        interval: 1000
+        interval: runixControlStyle.progressDelayMs
         onTriggered: root.searchProgressVisible = root.presentationPending
             && root.feedbackGeneration === root.info.generation
     }
@@ -200,16 +207,17 @@ FocusScope {
         id: emptyState
         anchors.fill: parent
         active: collection.item && collection.item.view.count === 0 && !root.additionalResultsVisible
-            && (root.presentedEmpty || root.searchProgressVisible || root.providerLoading || root.providerUnavailable)
+            && ((root.presentedEmpty && !root.providerLoading) || root.searchProgressVisible
+                || root.providerProgressVisible || root.providerUnavailable)
         visible: active
         sourceComponent: runixEmptyStateComponent
         onLoaded: {
-            item.kind = Qt.binding(() => root.searchProgressVisible || root.providerLoading ? "loading"
+            item.kind = Qt.binding(() => root.searchProgressVisible || root.providerProgressVisible ? "loading"
                 : root.providerUnavailable ? "error" : root.presentedQuery ? "no-results" : "empty")
-            item.title = Qt.binding(() => root.searchProgressVisible ? "Searching…" : root.providerLoading
+            item.title = Qt.binding(() => root.searchProgressVisible ? "Searching…" : root.providerProgressVisible
                 ? "Loading items…" : root.providerUnavailable ? "Could not load items"
                 : root.presentedQuery ? "No results" : "No items yet")
-            item.description = Qt.binding(() => root.searchProgressVisible || root.providerLoading ? "Please wait."
+            item.description = Qt.binding(() => root.searchProgressVisible || root.providerProgressVisible ? "Please wait."
                 : root.providerUnavailable ? "Check the item source and try again."
                 : root.presentedQuery ? "Try a different search." : "Available items will appear here.")
             item.actionText = Qt.binding(() => root.emptyActionText)
@@ -221,7 +229,7 @@ FocusScope {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         visible: (collection.item && collection.item.view.count > 0 || root.additionalResultsVisible)
-            && (root.searchProgressVisible || root.providerLoading)
+            && (root.searchProgressVisible || root.providerProgressVisible)
         text: root.searchProgressVisible ? "Searching…" : "Loading applications…"
         textFormat: Text.PlainText
         color: runixControlStyle.loader

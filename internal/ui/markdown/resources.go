@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"html"
 	"strings"
 	"unsafe"
 
@@ -100,11 +101,14 @@ func renderPreview(raw string, engine *qml.QQmlApplicationEngine) string {
 		return unavailable
 	}
 	var request struct {
-		Text    string `json:"text"`
-		Owner   string `json:"owner"`
-		View    string `json:"view"`
-		Visible bool   `json:"visible"`
-		Width   int    `json:"width"`
+		Text       string `json:"text"`
+		Owner      string `json:"owner"`
+		View       string `json:"view"`
+		Visible    bool   `json:"visible"`
+		Width      int    `json:"width"`
+		Foreground string `json:"foreground"`
+		Accent     string `json:"accent"`
+		Secondary  string `json:"secondary"`
 	}
 	if json.Unmarshal([]byte(raw), &request) != nil {
 		return unavailable
@@ -113,14 +117,24 @@ func renderPreview(raw string, engine *qml.QQmlApplicationEngine) string {
 		if manager := managerFor(engine); manager != nil {
 			manager.update(request.View, request.Owner, request.Text, request.Visible)
 		}
+		if !request.Visible {
+			return ""
+		}
+	}
+	renderCode := func(language, source string) string {
+		if len(source) > 256*1024 || len(language) > 64 || strings.ContainsRune(source, 0) ||
+			strings.ContainsRune(language, 0) {
+			return html.EscapeString(source)
+		}
+		return HighlightCode(language, source, request.Foreground, request.Accent, request.Secondary)
 	}
 	if request.Owner == "" || strings.ContainsRune(request.Owner, 0) {
-		return semantic.Analyze(request.Text).HTML
+		return semantic.AnalyzeWithCodeRenderer(request.Text, renderCode).HTML
 	}
 	owner := C.CString(request.Owner)
 	defer C.free(unsafe.Pointer(owner))
 	var cache map[string]semantic.Resource
-	return semantic.AnalyzeWithResources(request.Text, request.Owner, min(request.Width, 32768),
+	return semantic.AnalyzeWithResourcesAndCode(request.Text, request.Owner, min(request.Width, 32768),
 		func(_, uri string) (semantic.Resource, bool) {
 			if result, exists := cache[uri]; exists {
 				return result, result.Token != ""
@@ -139,5 +153,5 @@ func renderPreview(raw string, engine *qml.QQmlApplicationEngine) string {
 			}
 			cache[uri] = resource
 			return resource, resource.Token != ""
-		}).HTML
+		}, renderCode).HTML
 }

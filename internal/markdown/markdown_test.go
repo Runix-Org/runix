@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"html"
 	"strings"
 	"testing"
 
@@ -11,13 +12,9 @@ type MarkdownSuite struct{ suite.Suite }
 
 func TestMarkdownSuite(t *testing.T) { suite.Run(t, new(MarkdownSuite)) }
 
-func (s *MarkdownSuite) TestReadableTitleAndGFM() {
-	for _, tc := range []struct{ source, title string }{
-		{"# English title\n\nbody", "English title"},
-		{"## Русский заголовок\n\nbody", "Русский заголовок"},
-		{"# 😀 title", "😀 title"},
-	} {
-		s.Run(tc.title, func() { doc := Analyze(tc.source); s.Equal(tc.title, doc.Title); s.NotEmpty(doc.PlainText) })
+func (s *MarkdownSuite) TestReadableGFM() {
+	for _, source := range []string{"# English title\n\nbody", "## Русский заголовок\n\nbody", "# 😀 title"} {
+		s.Run(source, func() { s.NotEmpty(Analyze(source).PlainText) })
 	}
 	doc := Analyze("| A | B |\n|---|---|\n| x | y |\n\n- [x] done\n- [ ] next")
 	s.Contains(doc.PlainText, "done")
@@ -25,16 +22,13 @@ func (s *MarkdownSuite) TestReadableTitleAndGFM() {
 	s.Contains(doc.HTML, "☐")
 }
 
-func (s *MarkdownSuite) TestReadableTextAndTitlesKeepMeaningfulCharacters() {
-	for _, value := range []string{"2026 release", "1.2.3", "#hashtag", "code title"} {
-		s.Equal(value, Analyze(value).Title)
-	}
+func (s *MarkdownSuite) TestReadableTextKeepsMeaningfulCharacters() {
 	doc := Analyze("A &amp; B and \\*literal\\*\n\n~~removed~~ https://example.test\n\n" +
 		"| A | B |\n|---|---|\n| x | y |\n\n<b>literal</b>")
 	s.Contains(doc.PlainText, "A & B and *literal*")
 	s.Contains(doc.HTML, "<s>removed</s>")
 	s.Contains(doc.PlainText, "https://example.test")
-	s.Contains(doc.HTML, "<table>")
+	s.Contains(doc.HTML, "<table ")
 	s.Contains(doc.PlainText, "A\tB")
 	s.Contains(doc.PlainText, "<b>literal</b>")
 }
@@ -72,12 +66,33 @@ func (s *MarkdownSuite) TestReferenceURIWithColonAndNewline() {
 	s.Equal("![pic][id:part]\n\n[id:part]:\n  <new.png>", got)
 }
 
-func (s *MarkdownSuite) TestEscapesCodeAndTaskTitle() {
+func (s *MarkdownSuite) TestEscapesAndCodeLiterals() {
 	s.Equal(`C:\Users\file`, Analyze(`C:\Users\file`).PlainText)
 	s.Equal(`\x &amp;`, Analyze("`\\x &amp;`").PlainText)
 	s.Equal("& *star*", Analyze(`&amp; \*star\*`).PlainText)
-	s.Equal("2026 launch", Analyze("- [x] 2026 launch").Title)
-	s.Equal("[x] discussion", Analyze("[x] discussion").Title)
+}
+
+func (s *MarkdownSuite) TestRichMarkdownBlockRendering() {
+	source := "> quoted\n\n- [x] done\n- [ ] next\n\n" +
+		"| Name | Center | Right |\n| :--- | :---: | ---: |\n| value | middle | 42 |\n\n" +
+		"```go\nfmt.Println(\"<unsafe>\")\n```"
+	var language, code string
+	doc := AnalyzeWithCodeRenderer(source, func(gotLanguage, gotCode string) string {
+		language, code = gotLanguage, gotCode
+		return "<b>" + html.EscapeString(gotCode) + "</b>"
+	})
+	s.Equal("go", language)
+	s.Equal("fmt.Println(\"<unsafe>\")\n", code)
+	s.Contains(doc.HTML, "<blockquote>")
+	s.Contains(doc.HTML, `list-style-type:none`)
+	s.Contains(doc.HTML, "☑ ")
+	s.Contains(doc.HTML, "☐ ")
+	s.Contains(doc.HTML, `<th align="center">`)
+	s.Contains(doc.HTML, `<td align="right">`)
+	s.Contains(doc.HTML, "<b>"+html.EscapeString(code)+"</b>")
+	s.NotContains(doc.HTML, "<unsafe>")
+	mixed := Analyze("- [x] task\n- ordinary item")
+	s.NotContains(mixed.HTML, "list-style-type:none")
 }
 
 func (s *MarkdownSuite) TestUntrustedMarkupAndResources() {
@@ -102,12 +117,9 @@ func (s *MarkdownSuite) TestImageSpansAndRewritePreserveSource() {
 	s.Contains(rewritten, `\![escaped](old.png)`)
 }
 
-func (s *MarkdownSuite) TestTitleLimitAndOversize() {
-	long := strings.Repeat("界", 121)
-	s.Equal(120, len([]rune(Analyze(long).Title)))
+func (s *MarkdownSuite) TestOversize() {
 	doc := Analyze(strings.Repeat("x", MaxInputBytes+1))
 	s.Error(doc.Error)
-	s.Equal("Untitled Note", doc.Title)
 	s.Contains(doc.HTML, "too large")
 	s.NotContains(doc.HTML, strings.Repeat("x", 20))
 }

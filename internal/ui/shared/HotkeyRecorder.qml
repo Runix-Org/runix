@@ -97,6 +97,13 @@ Popup {
                 }
                 Label {
                     Layout.fillWidth: true
+                    Loader {
+                        id: phaseDelay
+                        active: root.visible && (root.phase === "saving" || root.phase === "checking")
+                        sourceComponent: runixControlStyle.progressDelay
+                        onLoaded: item.operationKey = Qt.binding(() => root.phase)
+                    }
+                    opacity: phaseDelay.item && !phaseDelay.item.elapsed ? 0 : 1
                     text: root.phase === "saving" ? "Saving shortcut…"
                         : root.phase === "checking" ? "Checking shortcut…"
                         : root.phase === "held" ? "Release all keys to continue."

@@ -45,12 +45,7 @@ ScrollView {
             Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
             Layout.minimumWidth: 0
             sourceComponent: runixSettingsSectionComponent
-            onLoaded: {
-                item.title = "Recently Deleted"
-                item.description = "Deleted notes keep their images until permanent deletion. "
-                    + "Automatic deletion runs only while runix is running."
-                item.contentComponent = retentionRow
-            }
+            onLoaded: item.contentComponent = retentionRow
         }
     }
     Component {
@@ -60,9 +55,7 @@ ScrollView {
             onLoaded: {
                 item.label = "Keep deleted notes"
                 item.anchorId = "notes-retention"
-                item.description = "A shorter period may permanently delete existing notes. "
-                    + "runix asks before saving a period that makes notes ready for deletion."
-                item.pending = Qt.binding(() => !!root.info.retentionBusy)
+                item.pending = Qt.binding(() => root.info.retentionBusy)
                 item.errorText = Qt.binding(() => root.info.retentionError || "")
                 item.editorComponent = retentionEditor
                 item.revealRequested.connect(root.reveal)

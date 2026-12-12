@@ -1,9 +1,13 @@
 package markdown
 
 /*
-#cgo CXXFLAGS: -std=c++17
+#cgo CXXFLAGS: -std=c++17 -I/usr/include/KF6/KSyntaxHighlighting
 #cgo pkg-config: Qt6Quick Qt6Gui
-#cgo LDFLAGS: -lstdc++
+#cgo LDFLAGS: -lKF6SyntaxHighlighting -lstdc++
+#include <stdlib.h>
+extern char *runix_markdown_highlight_code(const char *language, const char *code,
+    const char *foreground, const char *accent, const char *secondary);
+extern void runix_markdown_free(char *value);
 extern int runix_markdown_attach(void *source);
 extern int runix_markdown_attach_variant(void *value);
 extern int runix_markdown_format_flags_variant(void *value, int position);
@@ -13,7 +17,9 @@ import "C"
 
 import (
 	"fmt"
+	"html"
 	"runtime"
+	"unsafe"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
@@ -149,6 +155,31 @@ func attachVariant(value *qt.QVariant) error {
 		return fmt.Errorf("markdown source editor has no QQuickTextDocument")
 	}
 	return nil
+}
+
+// HighlightCode returns escaped HTML with syntax styling from the system's
+// KSyntaxHighlighting definitions. Unknown languages return escaped plain code.
+// The result is a fragment; callers should place it inside a preformatted block.
+func HighlightCode(language, code, foreground, accent, secondary string) string {
+	cLanguage := C.CString(language)
+	defer C.free(unsafe.Pointer(cLanguage))
+	cCode := C.CString(code)
+	defer C.free(unsafe.Pointer(cCode))
+	cForeground := C.CString(foreground)
+	defer C.free(unsafe.Pointer(cForeground))
+	cAccent := C.CString(accent)
+	defer C.free(unsafe.Pointer(cAccent))
+	cSecondary := C.CString(secondary)
+	defer C.free(unsafe.Pointer(cSecondary))
+
+	result := C.runix_markdown_highlight_code(
+		cLanguage, cCode, cForeground, cAccent, cSecondary,
+	)
+	if result == nil {
+		return html.EscapeString(code)
+	}
+	defer C.runix_markdown_free(result)
+	return C.GoString(result)
 }
 
 func formatFlagsVariant(value *qt.QVariant, position int) int {

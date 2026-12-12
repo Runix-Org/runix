@@ -14,6 +14,7 @@ Item {
     property bool logicalOpen: false
     readonly property bool active: logicalOpen || !!popup && popup.visible
     readonly property Item cancelControl: popup && popup.contentItem ? popup.contentItem.cancelControl : null
+    readonly property Item discardControl: popup && popup.contentItem ? popup.contentItem.discardControl : null
     readonly property Item confirmControl: popup && popup.contentItem ? popup.contentItem.confirmControl : null
     signal decided(int id, string outcome)
     signal closed()
@@ -65,15 +66,21 @@ Item {
             return
         } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Right
                    || event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
-            const next = event.key === Qt.Key_Left || event.key === Qt.Key_Up ? cancelControl : confirmControl
+            const backward = event.key === Qt.Key_Left || event.key === Qt.Key_Up
+            const middle = discardControl && discardControl.visible
+            const next = backward ? middle && target === confirmControl ? discardControl : cancelControl
+                                  : middle && target === cancelControl ? discardControl : confirmControl
             if (next && next.enabled) next.forceActiveFocus(Qt.TabFocusReason)
         } else if (event.key === Qt.Key_Escape) resolve("cancelled")
         else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            if (target && target.activeFocus && target.enabled && (target === cancelControl || target === confirmControl))
-                resolve(target === confirmControl ? "confirmed" : "cancelled")
+            if (target && target.activeFocus && target.enabled) {
+                if (target === discardControl) resolve("discarded")
+                else if (target === confirmControl) resolve("confirmed")
+                else if (target === cancelControl) resolve("cancelled")
+            }
         } else if (event.key === Qt.Key_Space) {
             // The focused shared AbstractButton owns native Space press/release activation.
-            event.accepted = target !== cancelControl && target !== confirmControl
+            event.accepted = target !== cancelControl && target !== confirmControl && target !== discardControl
             return
         }
         event.accepted = true
@@ -84,8 +91,9 @@ Item {
             event.accepted = true
         } else event.accepted = !logicalOpen || event.isAutoRepeat || event.key !== Qt.Key_Space
     }
-    function prepareButton(button, confirm) {
+    function prepareButton(button, confirm, discard = false) {
         button.text = Qt.binding(function() {
+            if (discard) return String(root.presentation.discard_label || "")
             return String(confirm ? root.presentation.confirm_label || "Confirm" : root.presentation.cancel_label || "Cancel")
         })
         button.enabled = Qt.binding(function() { return root.logicalOpen })
@@ -94,13 +102,14 @@ Item {
         button.font.bold = confirm
         button.Accessible.name = Qt.binding(function() { return button.text })
         button.Accessible.description = Qt.binding(function() {
+            if (discard) return "Discard changes"
             return confirm ? Number(root.presentation.kind) === 2 ? "Destructive action"
                 : Number(root.presentation.kind) === 1 ? "Warning action" : "Confirm action" : "Cancel confirmation"
         })
         button.Keys.priority = Keys.BeforeItem
         button.Keys.pressed.connect(function(event) { root.press(event, button) })
         button.Keys.released.connect(root.release)
-        button.clicked.connect(function() { root.resolve(confirm ? "confirmed" : "cancelled") })
+        button.clicked.connect(function() { root.resolve(discard ? "discarded" : confirm ? "confirmed" : "cancelled") })
     }
     Loader {
         id: popupLoader
@@ -145,6 +154,7 @@ Item {
         ColumnLayout {
             id: content
             readonly property Item cancelControl: cancelLoader.item
+            readonly property Item discardControl: discardLoader.item
             readonly property Item confirmControl: confirmLoader.item
             readonly property real scrollY: body.contentY
             function resetScroll() { body.contentY = 0 }
@@ -230,7 +240,9 @@ Item {
                     id: buttons
                     anchors.right: parent.right
                     width: Math.min(parent.width, implicitWidth)
-                    columns: parent.width >= cancelLoader.implicitWidth + confirmLoader.implicitWidth + columnSpacing ? 2 : 1
+                    columns: parent.width >= cancelLoader.implicitWidth + confirmLoader.implicitWidth + columnSpacing
+                        + (discardLoader.visible ? discardLoader.implicitWidth + columnSpacing : 0)
+                        ? (discardLoader.visible ? 3 : 2) : 1
                     columnSpacing: runixControlStyle.spacing
                     rowSpacing: runixControlStyle.spacing
                     Loader {
@@ -240,6 +252,15 @@ Item {
                         Layout.alignment: Qt.AlignLeft
                         sourceComponent: runixButtonComponent
                         onLoaded: root.prepareButton(item, false)
+                    }
+                    Loader {
+                        id: discardLoader
+                        active: !!root.presentation.discard_label
+                        visible: active
+                        Layout.maximumWidth: content.width
+                        Layout.fillWidth: buttons.columns === 1
+                        sourceComponent: runixButtonComponent
+                        onLoaded: root.prepareButton(item, false, true)
                     }
                     Loader {
                         id: confirmLoader

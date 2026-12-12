@@ -59,7 +59,7 @@ func (s *Store) Search(
 	if section == "" {
 		section = "All Notes"
 	}
-	if section != "Favorites" && section != "Recent" && section != "All Notes" {
+	if section != "Recent" && section != "All Notes" {
 		return nil, errors.New("unknown Notes search section")
 	}
 	limit := req.Limit
@@ -146,6 +146,9 @@ func (s *Store) Search(
 			}
 			stats := statistics[launchable.Identity{ProviderID: "note", ItemID: value.result.ID}]
 			value.lastOpened = stats.LastSuccess
+			if !value.lastOpened.Valid || value.result.UpdatedMS > value.lastOpened.Int64 {
+				value.lastOpened = sql.NullInt64{Int64: value.result.UpdatedMS, Valid: true}
+			}
 			value.frecency = frecency.Effective(stats.Frecency, now)
 			all = append(all, value)
 		}
@@ -209,7 +212,7 @@ func homeSection(all []scoredNote, section string) []scoredNote {
 	})
 	recent := make(map[string]bool, 5)
 	for _, value := range all {
-		if !value.result.Favorite && value.lastOpened.Valid && len(recent) < 5 {
+		if value.lastOpened.Valid && len(recent) < 5 {
 			recent[value.result.ID] = true
 		}
 	}
@@ -217,12 +220,10 @@ func homeSection(all []scoredNote, section string) []scoredNote {
 	for _, value := range all {
 		keep := false
 		switch section {
-		case "Favorites":
-			keep = value.result.Favorite
 		case "Recent":
 			keep = recent[value.result.ID]
 		case "All Notes":
-			keep = !value.result.Favorite && !recent[value.result.ID]
+			keep = !recent[value.result.ID]
 		}
 		if keep {
 			filtered = append(filtered, value)
@@ -233,9 +234,6 @@ func homeSection(all []scoredNote, section string) []scoredNote {
 	}
 	sort.Slice(filtered, func(i, j int) bool {
 		a, b := filtered[i], filtered[j]
-		if section == "Favorites" && a.favoritePosition != b.favoritePosition {
-			return a.favoritePosition < b.favoritePosition
-		}
 		if a.result.UpdatedMS != b.result.UpdatedMS {
 			return a.result.UpdatedMS > b.result.UpdatedMS
 		}

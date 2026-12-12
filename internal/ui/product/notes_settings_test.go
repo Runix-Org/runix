@@ -38,7 +38,7 @@ func (s *notesSettingsSuite) TestShorteningRequiresDecisionAndRetainsCommittedCh
 	s.Require().NoError(err)
 	store, err := notes.Open(ctx, data, nil)
 	s.Require().NoError(err)
-	note, err := store.Save(ctx, notes.Note{Content: "# Retention fixture"})
+	note, err := store.Save(ctx, notes.Note{Title: "Retention fixture"})
 	s.Require().NoError(err)
 	_, err = store.SoftDelete(ctx, note.ID, note.Revision)
 	s.Require().NoError(err)

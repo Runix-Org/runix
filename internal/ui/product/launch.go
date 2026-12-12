@@ -21,6 +21,7 @@ type launchAdapter struct {
 	model               *qt.QAbstractListModel
 	notifications       notifications.Publisher
 	commandGuard        func() bool
+	directNotes         bool
 	commandActivated    func(string)
 	itemAdmission       func() bool
 	prepareNavigation   func(context.Context, string) error
@@ -115,8 +116,16 @@ func installLaunch(
 			if !ok {
 				return false
 			}
+			if a.value.Busy {
+				return false
+			}
 			a.controller.SetCatalog(catalog)
-			return a.controller.Submit(id, target.Generation, launchable.QueryContext{})
+			a.directNotes = command.Action != "notifications-history"
+			if !a.controller.Submit(id, target.Generation, launchable.QueryContext{}) {
+				a.directNotes = false
+				return false
+			}
+			return true
 		default:
 			return false
 		}
@@ -129,6 +138,7 @@ func installLaunch(
 		current := a.externalCurrent()
 		fromDetail := a.externalGuard != nil
 		if !outcome.State.Busy {
+			a.directNotes = false
 			a.commandGuard = nil
 			a.navigationReady = nil
 			a.commandActivated = nil
@@ -170,7 +180,13 @@ func installLaunch(
 		}
 		return result, err
 	}, mainthread.Start, changed)
-	results.SetSelectionHandler(a.controller.Select)
+	results.SetSelectionHandler(func(id string) {
+		// A background Root refresh cannot retarget an explicit Notes command.
+		// Root row activations still require their original live selection.
+		if !a.directNotes {
+			a.controller.Select(id)
+		}
+	})
 	lifecycle.SetBeforeShow(func() {
 		if a.controller.BeforeShow() {
 			results.Reset()

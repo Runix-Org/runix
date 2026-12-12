@@ -364,10 +364,11 @@ Item {
                         readonly property var descriptor: modelData
                         objectName: "notification-" + modelData.id
                         text: descriptor ? descriptor.label : ""
-                        enabled: !!descriptor && descriptor.enabled && !descriptor.busy
                         onClicked: root.dispatchAction(captured)
                         onLoaded: {
-                            item.busy = Qt.binding(function() { return !!descriptor && !!descriptor.busy })
+                            item.available = Qt.binding(() => !!descriptor && descriptor.enabled)
+                            item.inputPending = Qt.binding(() => !!descriptor && !!descriptor.busy)
+                            item.busy = Qt.binding(() => item.inputPending)
                             item.destructive = Qt.binding(function() { return !!descriptor && !!descriptor.destructive })
                             item.pressedChanged.connect(function() { if (item.pressed) captured = descriptor })
                             item.KeyNavigation.tab = modelData.id === "close" ? fullText : null

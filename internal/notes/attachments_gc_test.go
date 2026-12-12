@@ -21,7 +21,7 @@ func (s *lifecycleSuite) TestDraftSessionHoldCoversFutureImagesAndGraceAfterRele
 	id := s.newAttachment()
 	staged := s.stageImage()
 	note, err := s.store.SaveWithAttachments(s.ctx,
-		Note{ID: draftID, Content: "![image](attachment://" + id + ")"},
+		Note{ID: draftID, Title: "Image", Content: "![image](attachment://" + id + ")"},
 		[]PendingAttachment{{ID: id, Staged: staged}})
 	s.Require().NoError(err)
 	staged.Release()
@@ -49,7 +49,7 @@ func (s *lifecycleSuite) TestUndoSaveRacingCollectorPreservesOwnedImageAndSource
 	id := s.newAttachment()
 	staged := s.stageImage()
 	original := "![image](attachment://" + id + ")"
-	note, err := s.store.SaveWithAttachments(s.ctx, Note{Content: original},
+	note, err := s.store.SaveWithAttachments(s.ctx, Note{Title: "Original", Content: original},
 		[]PendingAttachment{{ID: id, Staged: staged}})
 	s.Require().NoError(err)
 	staged.Release()
