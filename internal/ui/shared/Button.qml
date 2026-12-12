@@ -9,6 +9,9 @@ Button {
     readonly property bool ownedIconOnly: !!iconName && display === AbstractButton.IconOnly
     property bool destructive: false
     property bool busy: false
+    property bool available: true
+    property bool inputPending: false
+    enabled: available && !inputPending
     property bool showActiveFocus: false
     property var editLifecycle: null
     implicitWidth: iconOnly ? 36 : Math.max(84, contentItem.implicitWidth + leftPadding + rightPadding)
@@ -19,7 +22,7 @@ Button {
     display: iconOnly ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
     icon.width: 18
     icon.height: 18
-    icon.color: !enabled ? runixControlStyle.disabled
+    icon.color: !runixControlStyle.inputAvailable(control) ? runixControlStyle.disabled
         : destructive ? runixControlStyle.errorIcon : runixControlStyle.icon
     contentItem: Item {
         implicitWidth: (label.visible ? label.implicitWidth : 0) + (control.busy ? 22 : 0)
@@ -62,7 +65,7 @@ Button {
             display: control.iconName ? AbstractButton.TextOnly
                 : control.iconOnly && !control.icon.name && !control.icon.source.toString()
                     ? AbstractButton.TextOnly : control.display
-            color: !control.enabled ? runixControlStyle.disabled
+            color: !runixControlStyle.inputAvailable(control) ? runixControlStyle.disabled
                 : control.iconOnly ? control.icon.color
                     : control.destructive ? runixControlStyle.error : runixControlStyle.text
         }

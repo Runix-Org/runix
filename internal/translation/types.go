@@ -13,6 +13,7 @@ type Route string
 const (
 	RouteDirect Route = "direct"
 	RouteProxy  Route = "proxy"
+	RouteGlobal Route = "global"
 )
 
 type Provider struct {
@@ -85,7 +86,7 @@ func (e *Error) Error() string {
 	case Unavailable:
 		return "This translation provider is unavailable."
 	case RouteUnavailable:
-		return "Translation route is unavailable. Choose Direct or configure a proxy in General Settings."
+		return "Translation route is unavailable. Check General Settings or choose Direct."
 	case InvalidInput:
 		return "Enter valid text and language choices."
 	case Busy:

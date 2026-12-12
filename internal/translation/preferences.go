@@ -28,10 +28,15 @@ type preferenceStore interface {
 
 // DefaultSettings returns the initial translation preferences.
 func DefaultSettings() Settings {
+	providers := builtinProviders()
+	enabled := make([]string, len(providers))
+	for i := range providers {
+		enabled[i] = providers[i].ID
+	}
 	return Settings{
 		PreferredLanguages: []string{"en"},
 		DefaultProvider:    "yandex", AutoTranslate: true,
-		EnabledProviders: []string{"yandex"},
+		EnabledProviders: enabled,
 	}
 }
 
@@ -206,12 +211,12 @@ func (s Settings) ProviderRoute(id string) Route {
 	}
 	if raw, ok := s.ProviderRoutes[id]; ok {
 		var route Route
-		if json.Unmarshal(raw, &route) == nil && (route == RouteDirect || route == RouteProxy) {
+		if json.Unmarshal(raw, &route) == nil && (route == RouteDirect || route == RouteProxy || route == RouteGlobal) {
 			return route
 		}
 		return ""
 	}
-	for _, provider := range Providers() {
+	for _, provider := range builtinProviders() {
 		if provider.ID == id {
 			return provider.Route
 		}

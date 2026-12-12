@@ -8,17 +8,37 @@ Item {
         id: control
         property string label: ""
         property string accessibleLabel: ""
+        property string helpText: ""
+        property bool helpInRail: false
+        property string iconName: ""
+        property bool iconOnly: false
         property bool available: true
         property bool destructive: false
         property var focusScroll: null
         signal activated()
         sourceComponent: runixButtonComponent
+        Loader {
+            active: !!control.item && !!control.helpText
+            sourceComponent: runixToolTipComponent
+            onLoaded: {
+                item.parent = control.item
+                item.text = Qt.binding(() => control.helpText)
+                if (control.helpInRail) {
+                    item.x = Qt.binding(() => -item.width - runixControlStyle.spacing)
+                    item.y = Qt.binding(() => (control.item.height - item.height) / 2)
+                }
+                item.visible = Qt.binding(() => !!control.item && control.item.hovered)
+            }
+        }
         onLoaded: {
             item.objectName = control.objectName
             item.text = Qt.binding(() => control.label)
+            item.iconName = Qt.binding(() => control.iconName)
+            item.iconOnly = Qt.binding(() => control.iconOnly)
             item.enabled = Qt.binding(() => control.available)
             item.destructive = Qt.binding(() => control.destructive)
             item.Accessible.name = Qt.binding(() => control.accessibleLabel || control.label)
+            if (control.helpText) item.Accessible.description = Qt.binding(() => control.helpText)
             item.focusPolicy = Qt.TabFocus
             item.clicked.connect(control.activated)
             item.activeFocusChanged.connect(function() {
@@ -48,9 +68,24 @@ Item {
     }
     readonly property string contextKey: String(info.contextKey || "")
     readonly property Item focusControl: comparisonMode ? comparisonScroll : sourceEditor.item
+    readonly property bool sourceCopyFeedbackVisible: sourceCopyTimer.running
+    readonly property bool translationCopyFeedbackVisible: translationCopyTimer.running
     property bool applyingSnapshot: false
     property string observedSource: ""
     property string observedEffect: ""
+    property bool hasSnapshot: false
+
+
+    Timer { id: sourceCopyTimer; interval: 1200 }
+    Timer { id: translationCopyTimer; interval: 1200 }
+
+    Connections {
+        target: root.owner
+        function onCurrentScreenChanged() {
+            sourceCopyTimer.stop()
+            translationCopyTimer.stop()
+        }
+    }
 
     Repeater {
         id: stateBridge
@@ -76,6 +111,9 @@ Item {
         const previousActive = !!info.active
         const previousRun = Number(info.comparison && info.comparison.run || 0)
         const sourceChanged = nextSource !== observedSource
+        const contextChanged = String(value.contextKey || "") !== String(info.contextKey || "")
+        const initialSnapshot = !hasSnapshot
+        hasSnapshot = true
         const run = Number(value.comparison && value.comparison.run || 0)
         if (!value.active || !previousActive || run === 0) {
             comparisonRequestedRun = 0
@@ -111,18 +149,27 @@ Item {
             })
         }
         const sequence = String(value.effectSequence || "")
-        if (sequence !== observedEffect) {
-            observedEffect = sequence
-            if (value.active && value.effect) {
-                const effect = value.effect
-                const key = String(value.contextKey)
-                const instanceID = owner && owner.currentScreen ? owner.currentScreen.id : ""
-                Qt.callLater(function() {
-                    if (root.isCurrentTranslate(instanceID) && root.info.active && root.contextKey === key
-                            && root.observedEffect === sequence)
-                        root.applyEffect(effect)
-                })
-            }
+        const effectContext = String(value.effectContextKey || "")
+        const isNewEffect = !initialSnapshot && sequence !== observedEffect
+        observedEffect = sequence
+        if (contextChanged || !value.active) {
+            sourceCopyTimer.stop()
+            translationCopyTimer.stop()
+        }
+        if (!isNewEffect || !value.active || !value.effect || effectContext !== root.contextKey) return
+        const instanceID = owner && owner.currentScreen ? owner.currentScreen.id : ""
+        if (!isCurrentTranslate(instanceID)) return
+        switch (value.effect) {
+        case "copy-source-ok": sourceCopyTimer.restart(); break
+        case "copy-ok": translationCopyTimer.restart(); break
+        case "copy-source-failed": sourceCopyTimer.stop(); break
+        case "copy-failed": translationCopyTimer.stop(); break
+        default:
+            Qt.callLater(function() {
+                if (root.isCurrentTranslate(instanceID) && root.info.active
+                        && root.contextKey === effectContext && root.observedEffect === sequence)
+                    root.applyEffect(value.effect)
+            })
         }
     }
     function captureViewState() {
@@ -174,6 +221,11 @@ Item {
             sourceSelectionEnd: state.sourceSelectionEnd, sourceScrollY: state.sourceScrollY,
             resultScrollY: state.resultScrollY, pageScrollY: state.pageScrollY,
             activePicker: inspect()}
+    }
+    function actionEnabled(id) {
+        const values = info.actions || []
+        const action = values.find(function(value) { return value.id === id })
+        return !!action && !!action.enabled && !action.busy
     }
     function applyEffect(effect) {
         if (effect === "paste-source" && sourceEditor.item) {
@@ -347,10 +399,14 @@ Item {
                 }
                 TranslateButton {
                     objectName: "translate-swap"
-                    Layout.maximumWidth: 64
-                    Layout.minimumWidth: 0
-                    label: "Swap"
-                    accessibleLabel: "Swap languages"
+                    Layout.preferredWidth: 36
+                    Layout.minimumWidth: 36
+                    iconName: "arrow-left-right"
+                    iconOnly: true
+                    accessibleLabel: "Swap Languages and Texts"
+                    helpText: root.info.canSwap ? accessibleLabel
+                        : (root.info.swapReason || "A current translation is required to swap languages and texts.")
+                    focusScroll: page
                     available: !!root.info.canSwap
                     onActivated: root.request("swap")
                 }
@@ -403,62 +459,131 @@ Item {
                     onActivated: root.request("clear")
                 }
             }
-            ScrollView {
-                id: sourceScroll
+            Rectangle {
+                id: sourceField
                 visible: !root.comparisonMode
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(runixControlStyle.textAreaHeight, (page.availableHeight - 148
-                    - (root.info.unknownSource ? 36 : 0) - (root.info.unchangedWarning ? 36 : 0)) / 2)
-                Layout.minimumHeight: runixControlStyle.textAreaHeight
-                clip: true
-                contentWidth: availableWidth
-                ScrollBar.vertical: runixScrollBarComponent.createObject(null)
-                QtObject {
-                    id: sourceEditor
-                    // A direct child lets TextArea attach to ScrollView and own its scroll geometry.
-                    readonly property Item item: runixTextAreaComponent.createObject(
-                        sourceScroll.contentItem.contentItem, {
-                            objectName: "translate-source",
-                            wrapMode: TextEdit.Wrap,
-                            persistentSelection: true,
-                            textFormat: TextEdit.PlainText,
-                            placeholderText: "Type or paste text"
-                        })
-                    Component.onCompleted: {
-                        item.Accessible.name = "Source text"
-                        item.KeyNavigation.priority = KeyNavigation.BeforeItem
-                        item.KeyNavigation.tab = Qt.binding(() => resultEditor.item)
-                        item.textChanged.connect(root.sendEdit)
-                        item.inputMethodComposingChanged.connect(root.sendEdit)
-                        item.text = root.info.source || ""
+                Layout.preferredHeight: Math.max(runixControlStyle.textAreaHeight, (page.availableHeight - 228
+                    - (root.info.unknownSource ? 36 : 0) - (root.info.unchangedWarning ? 36 : 0)) / 2) + 40
+                Layout.minimumHeight: runixControlStyle.textAreaHeight + 40
+                radius: runixControlStyle.radius
+                color: runixControlStyle.surface
+                border.width: sourceEditor.item && sourceEditor.item.activeFocus
+                    || sourceCopyButton.item && sourceCopyButton.item.activeFocus ? 2 : 1
+                border.color: sourceEditor.item && sourceEditor.item.activeFocus
+                    || sourceCopyButton.item && sourceCopyButton.item.activeFocus
+                    ? runixControlStyle.focus
+                    : sourceEditor.item && sourceEditor.item.hovered
+                        || sourceCopyButton.item && sourceCopyButton.item.hovered
+                        ? runixControlStyle.hoverBorder : runixControlStyle.fieldBorder
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    spacing: 0
+                    ScrollView {
+                        id: sourceScroll
+                        visible: !root.comparisonMode
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.preferredHeight: Math.max(runixControlStyle.textAreaHeight, (page.availableHeight - 228
+                            - (root.info.unknownSource ? 36 : 0) - (root.info.unchangedWarning ? 36 : 0)) / 2)
+                        Layout.minimumHeight: runixControlStyle.textAreaHeight
+                        clip: true
+                        contentWidth: availableWidth
+                        ScrollBar.vertical: runixScrollBarComponent.createObject(null)
+                        QtObject {
+                            id: sourceEditor
+                            readonly property Item item: runixTextAreaComponent.createObject(
+                                sourceScroll.contentItem.contentItem, {
+                                    objectName: "translate-source",
+                                    wrapMode: TextEdit.Wrap,
+                                    persistentSelection: true,
+                                    textFormat: TextEdit.PlainText,
+                                    placeholderText: "Type or paste text"
+                                })
+                            Component.onCompleted: {
+                                item.background = null
+                                item.Accessible.name = "Source text"
+                                item.KeyNavigation.priority = KeyNavigation.BeforeItem
+                                item.KeyNavigation.tab = Qt.binding(() => sourceCopyButton.item)
+                                item.textChanged.connect(root.sendEdit)
+                                item.inputMethodComposingChanged.connect(root.sendEdit)
+                                item.text = root.info.source || ""
+                            }
+                        }
+                        Connections {
+                            target: sourceEditor.item
+                            function onActiveFocusChanged() {
+                                if (sourceEditor.item && sourceEditor.item.activeFocus)
+                                    root.reveal(sourceEditor.item, sourceScroll)
+                            }
+                            function onCursorRectangleChanged() {
+                                root.revealCursor(sourceEditor.item, sourceScroll)
+                            }
+                        }
                     }
-                }
-                Connections {
-                    target: sourceEditor.item
-                    function onActiveFocusChanged() {
-                        if (sourceEditor.item && sourceEditor.item.activeFocus) root.reveal(sourceEditor.item, sourceScroll)
+                    RowLayout {
+                        objectName: "translate-source-copy-rail"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 36
+                        spacing: 0
+                        Item { Layout.fillWidth: true }
+                        TranslateButton {
+                            id: sourceCopyButton
+                            objectName: "translate-copy-source"
+                            focusScroll: page
+                            Layout.preferredWidth: 36
+                            Layout.preferredHeight: 36
+                            iconOnly: true
+                            iconName: sourceCopyTimer.running ? "check" : "copy"
+                            accessibleLabel: sourceCopyTimer.running ? "Source text copied" : "Copy Original Text"
+                            helpText: accessibleLabel
+                            helpInRail: true
+                            available: root.actionEnabled("copy-source")
+                            onActivated: root.request("copy-source")
+                        }
                     }
-                    function onCursorRectangleChanged() { root.revealCursor(sourceEditor.item, sourceScroll) }
                 }
             }
             RowLayout {
                 Layout.fillWidth: true
                 Label {
                     visible: !root.comparisonMode
-                    text: root.info.resultStale ? "Previous result (outdated)" : "Result"
+                    text: root.info.resultPreliminary ? "Preliminary text (not verified)"
+                        : root.info.resultStale ? "Previous result (outdated)" : "Result"
                     font.bold: true
                     color: runixControlStyle.text
                     textFormat: Text.PlainText
                 }
+                Loader {
+                    objectName: "translate-result-busy"
+                    visible: root.info.state === "pending" || root.info.state === "loading"
+                    Layout.preferredWidth: visible ? 16 : 0
+                    Layout.preferredHeight: 16
+                    sourceComponent: visible ? runixIconComponent : null
+                    onLoaded: { item.name = "loader-circle"; item.size = 16; item.color = Qt.binding(() => runixControlStyle.loader) }
+                    RotationAnimator on rotation { from: 0; to: 360; duration: 900; loops: Animation.Infinite; running: parent.visible }
+                }
                 Item { Layout.fillWidth: true }
                 Label {
+                    objectName: "translate-result-origin"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     wrapMode: Text.Wrap
                     horizontalAlignment: Text.AlignRight
-                    visible: !!root.info.actualTarget
-                    text: "Translation to "
-                        + root.choiceName(root.choiceSnapshot(choiceTargetBridge), root.info.actualTarget, root.info.actualTarget)
+                    visible: !!root.info.actualSource || !!root.info.actualTarget
+                    text: root.info.resultPreliminary
+                        ? "Unverified reverse text · " + root.choiceName(root.choiceSnapshot(choiceSourceBridge),
+                            root.info.actualSource, root.info.actualSource) + " to "
+                            + root.choiceName(root.choiceSnapshot(choiceTargetBridge), root.info.actualTarget, root.info.actualTarget)
+                            + (root.info.resultProvider ? " · " + root.info.resultProvider : "")
+                        : root.info.resultStale
+                            ? "Previous result · " + root.choiceName(root.choiceSnapshot(choiceSourceBridge),
+                                root.info.actualSource, root.info.actualSource) + " to "
+                                + root.choiceName(root.choiceSnapshot(choiceTargetBridge), root.info.actualTarget, root.info.actualTarget)
+                                + (root.info.resultProvider ? " · " + root.info.resultProvider : "")
+                            : "Translation to "
+                                + root.choiceName(root.choiceSnapshot(choiceTargetBridge), root.info.actualTarget, root.info.actualTarget)
                     color: runixControlStyle.secondary
                     textFormat: Text.PlainText
                 }
@@ -494,15 +619,16 @@ Item {
                     onActivated: root.request("compare", {recipients: root.info.selectedRecipients || []})
                 }
             }
-            Label {
-                Layout.fillWidth: true
-                visible: !root.comparisonMode && root.statusCaption().length > 0
-                text: root.statusCaption()
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                color: root.info.error || root.info.state === "invalid" || root.info.state === "error"
-                    ? runixControlStyle.error : runixControlStyle.secondary
-            }
+                Label {
+                    objectName: "translate-status"
+                    Layout.fillWidth: true
+                    visible: !root.comparisonMode && root.statusCaption().length > 0
+                    text: root.statusCaption()
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: root.info.error || root.info.state === "invalid" || root.info.state === "error"
+                        ? runixControlStyle.error : runixControlStyle.secondary
+                }
             Label {
                 Layout.fillWidth: true
                 visible: !root.comparisonMode && !!root.info.unknownSource
@@ -519,39 +645,90 @@ Item {
                 wrapMode: Text.Wrap
                 color: runixControlStyle.hueText("yellow")
             }
-            ScrollView {
-                id: resultScroll
-				visible: !root.comparisonMode
+            Rectangle {
+                id: resultField
+                visible: !root.comparisonMode
                 Layout.fillWidth: true
-                Layout.preferredHeight: sourceScroll.Layout.preferredHeight
-                Layout.minimumHeight: runixControlStyle.textAreaHeight
-                clip: true
-                contentWidth: availableWidth
-                ScrollBar.vertical: runixScrollBarComponent.createObject(null)
-                QtObject {
-                    id: resultEditor
-                    readonly property Item item: runixTextAreaComponent.createObject(
-                        resultScroll.contentItem.contentItem, {
-                            objectName: "translate-result",
-                            readOnly: true,
-                            selectByMouse: true,
-                            persistentSelection: true,
-                            wrapMode: TextEdit.Wrap,
-                            textFormat: TextEdit.PlainText
-                        })
-                    Component.onCompleted: {
-                        item.Accessible.name = "Translation result"
-                        item.KeyNavigation.priority = KeyNavigation.BeforeItem
-                        item.KeyNavigation.tab = providerButton.item
-                        item.text = root.info.result || ""
+                Layout.preferredHeight: sourceScroll.Layout.preferredHeight + 40
+                Layout.minimumHeight: runixControlStyle.textAreaHeight + 40
+                radius: runixControlStyle.radius
+                color: runixControlStyle.surface
+                border.width: resultEditor.item && resultEditor.item.activeFocus
+                    || translationCopyButton.item && translationCopyButton.item.activeFocus ? 2 : 1
+                border.color: resultEditor.item && resultEditor.item.activeFocus
+                    || translationCopyButton.item && translationCopyButton.item.activeFocus
+                    ? runixControlStyle.focus
+                    : resultEditor.item && resultEditor.item.hovered
+                        || translationCopyButton.item && translationCopyButton.item.hovered
+                        ? runixControlStyle.hoverBorder : runixControlStyle.fieldBorder
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    spacing: 0
+                    ScrollView {
+                        id: resultScroll
+                        visible: !root.comparisonMode
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.preferredHeight: sourceScroll.Layout.preferredHeight
+                        Layout.minimumHeight: runixControlStyle.textAreaHeight
+                        clip: true
+                        contentWidth: availableWidth
+                        ScrollBar.vertical: runixScrollBarComponent.createObject(null)
+                        QtObject {
+                            id: resultEditor
+                            readonly property Item item: runixTextAreaComponent.createObject(
+                                resultScroll.contentItem.contentItem, {
+                                    objectName: "translate-result",
+                                    readOnly: true,
+                                    selectByMouse: true,
+                                    persistentSelection: true,
+                                    wrapMode: TextEdit.Wrap,
+                                    textFormat: TextEdit.PlainText,
+                                    placeholderText: "Translation appears here"
+                                })
+                            Component.onCompleted: {
+                                item.background = null
+                                item.Accessible.name = Qt.binding(() => root.info.resultPreliminary
+                                    ? "Previous text, not yet verified"
+                                    : root.info.resultStale ? "Previous translation, outdated" : "Translation result")
+                                item.KeyNavigation.priority = KeyNavigation.BeforeItem
+                                item.KeyNavigation.tab = Qt.binding(() => translationCopyButton.item)
+                                item.text = root.info.result || ""
+                            }
+                        }
+                        Connections {
+                            target: resultEditor.item
+                            function onActiveFocusChanged() {
+                                if (resultEditor.item && resultEditor.item.activeFocus)
+                                    root.reveal(resultEditor.item, resultScroll)
+                            }
+                            function onCursorRectangleChanged() {
+                                root.revealCursor(resultEditor.item, resultScroll)
+                            }
+                        }
                     }
-                }
-                Connections {
-                    target: resultEditor.item
-                    function onActiveFocusChanged() {
-                        if (resultEditor.item && resultEditor.item.activeFocus) root.reveal(resultEditor.item, resultScroll)
+                    RowLayout {
+                        objectName: "translate-result-copy-rail"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 36
+                        spacing: 0
+                        Item { Layout.fillWidth: true }
+                        TranslateButton {
+                            id: translationCopyButton
+                            objectName: "translate-copy"
+                            focusScroll: page
+                            Layout.preferredWidth: 36
+                            Layout.preferredHeight: 36
+                            iconOnly: true
+                            iconName: translationCopyTimer.running ? "check" : "copy"
+                            accessibleLabel: translationCopyTimer.running ? "Translation copied" : "Copy Translation"
+                            helpText: accessibleLabel
+                            helpInRail: true
+                            available: root.actionEnabled("copy")
+                            onActivated: root.request("copy")
+                        }
                     }
-                    function onCursorRectangleChanged() { root.revealCursor(resultEditor.item, resultScroll) }
                 }
             }
             ScrollView {

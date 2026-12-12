@@ -64,7 +64,8 @@ Item {
                 root.browserBox = box
                 item.Accessible.name = "Default browser"
                 item.Accessible.description = Qt.binding(function() { return root.browserInfo.error })
-                item.enabled = Qt.binding(function() { return root.browserInfo.ready && !root.browserInfo.busy })
+                item.available = Qt.binding(() => root.browserInfo.ready)
+                item.inputPending = Qt.binding(() => root.browserInfo.busy)
                 item.activated.connect(function(index) {
                     const choice = root.browserInfo.choices[index]
                     if (choice && !choice.unavailable && root.browserInfo.ready && !root.browserInfo.busy)

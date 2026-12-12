@@ -394,7 +394,8 @@ ScrollView {
                 item.model = ["From environment", "No proxy", "Custom proxy"]
                 item.Accessible.name = "Proxy"
                 item.currentIndex = Math.max(0, ["system", "direct", "custom"].indexOf(root.info.config.mode))
-                item.enabled = Qt.binding(function() { return !root.info.busy && !root.info.secret_busy && !root.editorOpen })
+                item.available = Qt.binding(() => !root.editorOpen)
+                item.inputPending = Qt.binding(() => root.info.busy || root.info.secret_busy)
                 item.activated.connect(root.chooseMode)
             }
         }
@@ -421,10 +422,8 @@ ScrollView {
             onLoaded: {
                 root.configureControl = item
                 item.text = "Configure proxy"
-                item.enabled = Qt.binding(function() {
-                    return !root.info.busy && !root.info.secret_busy && !root.editorOpen
-                        && root.info.config.mode === "custom"
-                })
+                item.available = Qt.binding(() => !root.editorOpen && root.info.config.mode === "custom")
+                item.inputPending = Qt.binding(() => root.info.busy || root.info.secret_busy)
                 item.clicked.connect(function() { root.openEditor(false) })
             }
         }

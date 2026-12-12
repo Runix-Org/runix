@@ -25,6 +25,8 @@ func (s *Service) RouteStatus(id string) RouteStatus {
 	switch status.Route {
 	case RouteDirect:
 		status.Label = "Direct"
+	case RouteGlobal:
+		status.Label = "Global network settings"
 	case RouteProxy:
 		status.SettingsAnchor = "general#proxy-mode"
 		if s.network == nil {
@@ -51,7 +53,7 @@ func (s *Service) RouteStatus(id string) RouteStatus {
 			}
 		}
 	default:
-		status.Reason = "This saved route is not supported. Choose Direct or Proxy."
+		status.Reason = "This saved route is not supported. Choose Direct or Global network settings."
 	}
 	return status
 }
@@ -79,18 +81,11 @@ func (s *Service) SaveProviderRoute(revision uint64, provider string, route Rout
 	if s.closed || revision != s.revision {
 		return ErrStaleIntent
 	}
-	if route != RouteDirect && route != RouteProxy {
-		return &Error{Category: InvalidInput}
-	}
-	known := false
-	for _, p := range Providers() {
-		if p.ID == provider {
-			known = true
-			break
-		}
-	}
-	if !known {
+	if (Settings{}).ProviderRoute(provider) == "" {
 		return &Error{Category: Unavailable}
+	}
+	if route != RouteDirect && route != RouteGlobal {
+		return &Error{Category: InvalidInput}
 	}
 	next := cloneSettings(s.settings)
 	if next.ProviderRoutes == nil {
@@ -224,6 +219,22 @@ func (a *routedAdapter) build(ctx context.Context, capture operationRoute) (adap
 	case RouteDirect:
 		base := networksettings.NewDirectClient()
 		transport, _ = base.Transport.(*http.Transport)
+	case RouteGlobal:
+		if a.network == nil {
+			return nil, nil, &Error{Category: RouteUnavailable}
+		}
+		var revision uint64
+		var err error
+		transport, revision, err = a.network.CaptureGlobal(ctx)
+		if err != nil || revision != capture.networkRevision {
+			if transport != nil {
+				transport.CloseIdleConnections()
+			}
+			if ctx.Err() != nil {
+				return nil, nil, normalizeError(ctx.Err())
+			}
+			return nil, nil, &Error{Category: RouteUnavailable}
+		}
 	case RouteProxy:
 		var revision uint64
 		var err error

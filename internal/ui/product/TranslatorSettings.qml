@@ -81,7 +81,7 @@ Item {
         model: translationSettingsProviderChoices
         delegate: Item {
             readonly property var snapshot: JSON.parse(model.snapshot)
-            function send(action, values) { model.command = JSON.stringify(Object.assign({action: action}, values || ({}))) }
+
         }
     }
     Repeater {
@@ -140,24 +140,7 @@ Item {
                 sourceComponent: runixSettingsSectionComponent
                 onLoaded: { item.contentComponent = generalRows }
             }
-            Loader {
-                Layout.fillWidth: true
-                Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth
-                Layout.minimumWidth: 0
-                sourceComponent: runixOrderedLanguageEditorComponent
-                onLoaded: {
-                    root.preferredEditor = item
-                    item.objectName = "translator-preferred-languages"
-                    item.anchorId = "translator-preferred-languages"
-                    item.busy = Qt.binding(() => root.info.busy)
-                    item.languages = Qt.binding(() => root.info.languages.choices || [])
-                    item.choiceView = Qt.binding(() => preferredChoiceBridge.bridgeItem)
-                    item.operationView = Qt.binding(() => operationBridge.bridgeItem)
-                    root.preferredEdit = runixSettingsEditComponent.createObject(root, {
-                        committedValue: root.info.languages.preferredLanguages || []})
-                    item.editState = Qt.binding(() => root.preferredEdit)
-                }
-            }
+
             Loader {
                 Layout.fillWidth: true; Layout.maximumWidth: runixControlStyle.settingsGroupMaxWidth; Layout.minimumWidth: 0
                 sourceComponent: runixSettingsSectionComponent
@@ -166,8 +149,9 @@ Item {
             Label {
                 objectName: "translator-settings-status"
                 Layout.fillWidth: true
-                visible: !!info.error && !root.providerErrorID
-                text: info.error || ""
+                visible: !!info.error && !(root.preferredEdit && root.preferredEdit.errorText === info.error)
+                text: root.providerErrorID && info.error ? ((info.providers || []).find(p => p.id === root.providerErrorID)?.name
+                    || root.providerErrorID) + ": " + info.error : info.error || ""
                 textFormat: Text.PlainText; color: runixControlStyle.error; wrapMode: Text.Wrap
             }
         }
@@ -175,11 +159,11 @@ Item {
     component Row: Loader {
         id: settingsRow
         property string label: ""
-        property string description: ""
+
         property string status: ""
         property string errorText: ""
         property string anchorId: ""
-        property bool pending: false
+
         property bool separator: false
         property Component editor: null
         Layout.fillWidth: true
@@ -187,17 +171,17 @@ Item {
         sourceComponent: runixSettingsRowComponent
         onLoaded: {
             item.label = Qt.binding(() => settingsRow.label)
-            item.description = Qt.binding(() => settingsRow.description)
+
             item.status = Qt.binding(() => settingsRow.status)
             item.errorText = Qt.binding(() => settingsRow.errorText)
             item.anchorId = Qt.binding(() => settingsRow.anchorId)
-            item.pending = Qt.binding(() => settingsRow.pending)
+
             item.separator = Qt.binding(() => settingsRow.separator)
             item.editorComponent = Qt.binding(() => settingsRow.editor)
             item.revealRequested.connect(root.reveal)
         }
     }
-    component ImmediateToggle: Loader {
+    component ImmediateCheck: Loader {
         id: toggle
         property string controlID: ""
         property string accessibleName: ""
@@ -207,7 +191,7 @@ Item {
         property string provider: ""
         property var value: false
         property bool available: true
-        property bool routeChoice: false
+
         readonly property var editState: runixSettingsEditComponent.createObject(toggle)
         sourceComponent: runixCheckBoxComponent
         function synchronize() {
@@ -218,12 +202,8 @@ Item {
         }
         function bindValue() {
             if (!item) return
-            if (routeChoice) {
-                item.checkState = Qt.binding(() => editState.localValue === "proxy" ? Qt.Checked
-                    : editState.localValue === "direct" ? Qt.Unchecked : Qt.PartiallyChecked)
-            } else {
-                item.checked = Qt.binding(() => !!editState.localValue)
-            }
+            item.checkState = Qt.binding(() => editState.localValue === null ? Qt.PartiallyChecked
+                : editState.localValue ? Qt.Checked : Qt.Unchecked)
         }
         onValueChanged: synchronize()
         Component.onCompleted: synchronize()
@@ -234,18 +214,20 @@ Item {
         Connections {
             target: toggle.editState
             function onCommitRequested(value, token) {
-                root.send({action: toggle.action, provider: toggle.provider, [toggle.valueKey]: value})
+                const setting = toggle.action === "set_provider_route" ? (value ? "global" : "direct") : value
+                root.send({action: toggle.action, provider: toggle.provider, [toggle.valueKey]: setting})
             }
         }
         onLoaded: {
-            item.objectName = controlID
-            item.Accessible.name = accessibleName
+            item.objectName = Qt.binding(() => toggle.controlID)
+            item.Accessible.name = Qt.binding(() => toggle.accessibleName)
+            item.activeFocusChanged.connect(() => { if (item && item.activeFocus) root.reveal(item) })
             item.text = Qt.binding(() => toggle.label)
             item.enabled = Qt.binding(() => toggle.available)
             bindValue()
             item.toggled.connect(() => {
                 if (root.interactionActive && !root.info.busy)
-                    editState.activate(routeChoice ? (item.checked ? "proxy" : "direct") : !!item.checked)
+                    editState.activate(!!item.checked)
                 bindValue()
             })
         }
@@ -256,7 +238,7 @@ Item {
             spacing: 0
             Row {
                 label: "Default provider"; anchorId: "translator-default-provider"
-                status: !root.info.default_provider ? "Enable a provider below to choose a default." : ""
+
                 editor: Component {
                     Loader {
                         id: defaultProviderControl
@@ -265,8 +247,7 @@ Item {
                             root.defaultProviderControl = item
                             item.objectName = "translator-default-provider"
                             item.Accessible.name = "Default provider"
-                            item.model = Qt.binding(() => providerChoiceBridge.bridgeItem.snapshot.rows
-                                .filter(choice => choice.available))
+                            item.model = Qt.binding(() => providerChoiceBridge.bridgeItem?.snapshot.rows || [])
                             item.textRole = "name"; item.valueRole = "id"
                             item.enabled = Qt.binding(() => item.count > 0)
                             item.currentIndex = Qt.binding(() => item.model.findIndex(choice => choice.id === root.info.default_provider))
@@ -281,16 +262,38 @@ Item {
                 }
             }
             Row {
-                label: "Auto Translate"; anchorId: "translator-auto-translate"
+                label: "Translation"; anchorId: "translator-auto-translate"
                 separator: true
                 editor: Component {
-                    ImmediateToggle {
+                    ImmediateCheck {
                         controlID: "translator-auto-translate"
-                        accessibleName: "Auto Translate"
-                        label: "Translate as you type."
+                        accessibleName: label
+                        label: "Translate as you type"
                         value: !!root.info.auto_translate
                         action: "set_auto_translate"
                         valueKey: "autoTranslate"
+                    }
+                }
+            }
+            Row {
+                label: "Preferred languages"; separator: true
+                status: "Languages are used in this order when choosing a target language automatically."
+                errorText: root.preferredEdit ? root.preferredEdit.errorText : ""
+                editor: Component {
+                    Loader {
+                        sourceComponent: runixOrderedLanguageEditorComponent
+                        onLoaded: {
+                            item.pickerHost = root
+                            root.preferredEditor = item
+                            item.objectName = "translator-preferred-languages"
+                            item.busy = Qt.binding(() => root.info.busy)
+                            item.languages = Qt.binding(() => root.info.languages.choices || [])
+                            item.choiceView = Qt.binding(() => preferredChoiceBridge.bridgeItem)
+                            item.operationView = Qt.binding(() => operationBridge.bridgeItem)
+                            root.preferredEdit = runixSettingsEditComponent.createObject(root, {
+                                committedValue: root.info.languages.preferredLanguages || []})
+                            item.editState = Qt.binding(() => root.preferredEdit)
+                        }
                     }
                 }
             }
@@ -298,41 +301,60 @@ Item {
     }
     Component {
         id: providerRows
-        ColumnLayout {
-            spacing: 0
-            Repeater {
-                model: (root.info.providers || []).length
-                delegate: Row {
-                    id: providerRow
-                    required property int index
-                    readonly property var modelData: (root.info.providers || [])[index] || ({})
-                    label: modelData.name
-                    anchorId: index === 0 ? "translator-providers" : ""
-                    separator: index > 0
-                    errorText: root.providerErrorID === modelData.id ? root.info.error || "" : ""
-                    editor: Component {
-                        RowLayout {
-                            spacing: runixControlStyle.formColumnGap
-                            ImmediateToggle {
-                                controlID: "translator-provider-" + providerRow.modelData.id
-                                label: "Enable"; accessibleName: providerRow.modelData.name + ": Enable"
-                                value: !!providerRow.modelData.enabled
-                                available: !!providerRow.modelData.enabled || !!providerRow.modelData.available
-                                action: "set_provider_enabled"; valueKey: "enabled"
-                                provider: providerRow.modelData.id
-                            }
-                            ImmediateToggle {
-                                controlID: "translator-provider-route-" + providerRow.modelData.id
-                                label: "Use proxy"; accessibleName: providerRow.modelData.name + ": Use proxy"
-                                value: providerRow.modelData.saved_route; routeChoice: true
-                                action: "set_provider_route"; valueKey: "route"
-                                provider: providerRow.modelData.id
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                    }
+        Loader {
+            sourceComponent: runixSettingsTableComponent
+            onLoaded: {
+                item.headers = ["Provider", "Enabled", "Use proxy"]
+                item.rowCount = Qt.binding(() => (root.info.providers || []).length)
+                item.cell = providerCell
+                item.helpText = "Use the proxy configured in General, or connect directly if none is configured."
+            }
+        }
+    }
+    Component {
+        id: providerCell
+        Loader {
+            readonly property var providerData: (root.info.providers || [])[parent.rowIndex] || ({})
+            readonly property bool routeColumn: parent.columnIndex === 2
+            sourceComponent: parent.columnIndex === 0 ? providerName : providerCheck
+        }
+    }
+    Component {
+        id: providerName
+        Label {
+            text: parent.providerData.name || ""
+            color: runixControlStyle.text
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+        }
+    }
+    Component {
+        id: providerCheck
+        ImmediateCheck {
+            readonly property var dataRow: parent.providerData
+            readonly property bool routeColumn: parent.routeColumn
+            controlID: (routeColumn ? "translator-provider-route-" : "translator-provider-") + dataRow.id
+            accessibleName: dataRow.name + (routeColumn ? ": Use proxy" : ": Enabled")
+            value: !routeColumn ? !!dataRow.enabled : dataRow.saved_route === "direct" ? false
+                : dataRow.saved_route === "global" ? true : null
+            readonly property string routeHint: !routeColumn || value !== null ? "" : dataRow.saved_route === "proxy"
+                ? "Saved choice: require a proxy. Change this setting to replace it."
+                : "Unknown saved route. Change this setting to replace it."
+            id: providerControl
+            onLoaded: item.Accessible.description = Qt.binding(() => routeHint)
+            Loader {
+                active: providerControl.routeHint.length > 0 && !!providerControl.item && providerControl.item.hovered
+                sourceComponent: runixToolTipComponent
+                onLoaded: {
+                    item.parent = providerControl.item
+                    item.text = providerControl.routeHint
+                    item.open()
                 }
             }
+            available: !!dataRow.enabled || (!routeColumn && !!dataRow.available)
+            action: routeColumn ? "set_provider_route" : "set_provider_enabled"
+            valueKey: routeColumn ? "route" : "enabled"
+            provider: dataRow.id
         }
     }
 }

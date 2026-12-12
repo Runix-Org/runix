@@ -249,9 +249,9 @@ var settings = []Setting{
 		Route:       Route{Page: Translator, Anchor: "translator-default-provider"},
 	},
 	{
-		ID: "translator-auto-translate", Label: "Auto Translate", Category: "Translator",
-		Description: "Translate submitted text after a pause when Auto Translate is on",
-		Keywords:    []string{"automatic translation", "автоперевод", "переводчик"},
+		ID: "translator-auto-translate", Label: "Translate as you type", Category: "Translator",
+		Description: "Translate automatically after you stop typing",
+		Keywords:    []string{"auto translate", "automatic translation", "автоперевод", "переводчик"},
 		Route:       Route{Page: Translator, Anchor: "translator-auto-translate"},
 	},
 	{
@@ -262,19 +262,19 @@ var settings = []Setting{
 	},
 	{
 		ID: "translator-providers", Label: "Translation providers", Category: "Translator",
-		Description: "Enable translation providers and choose proxy routing",
+		Description: "Enable providers and choose whether they use the proxy from General",
 		Keywords:    []string{"Yandex", "Google", "DeepL", "Bing", "direct", "proxy", "прокси", "провайдеры"},
 		Route:       Route{Page: Translator, Anchor: "translator-providers"},
 	},
 	{
 		ID: "translator-provider-route-google", Label: "Google route", Category: "Translator",
-		Description: "Choose Direct or Proxy for Google translation independently of provider enablement",
+		Description: "Choose whether Google uses the proxy from General",
 		Keywords:    []string{"Google", "Direct", "Proxy", "provider route", "прямое подключение", "прокси", "маршрут"},
 		Route:       Route{Page: Translator, Anchor: "provider-route-google"},
 	},
 	{
 		ID: "translator-provider-route-microsoft", Label: "Bing route", Category: "Translator",
-		Description: "Choose Direct or Proxy for Bing translation independently of provider enablement",
+		Description: "Choose whether Bing uses the proxy from General",
 		Keywords: []string{
 			"Bing", "Microsoft", "Direct", "Proxy", "provider route", "прямое подключение", "прокси", "маршрут",
 		},
@@ -282,13 +282,13 @@ var settings = []Setting{
 	},
 	{
 		ID: "translator-provider-route-yandex", Label: "Yandex route", Category: "Translator",
-		Description: "Choose Direct or Proxy for Yandex translation independently of provider enablement",
+		Description: "Choose whether Yandex uses the proxy from General",
 		Keywords:    []string{"Yandex", "Direct", "Proxy", "provider route", "прямое подключение", "прокси", "маршрут"},
 		Route:       Route{Page: Translator, Anchor: "provider-route-yandex"},
 	},
 	{
 		ID: "translator-provider-route-deepl", Label: "DeepL route", Category: "Translator",
-		Description: "Choose Direct or Proxy for DeepL translation independently of provider enablement",
+		Description: "Choose whether DeepL uses the proxy from General",
 		Keywords:    []string{"DeepL", "Direct", "Proxy", "provider route", "прямое подключение", "прокси", "маршрут"},
 		Route:       Route{Page: Translator, Anchor: "provider-route-deepl"},
 	},

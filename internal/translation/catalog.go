@@ -162,17 +162,14 @@ func (s *Service) refreshCatalog(id string, state *catalogState) {
 	ctx, cancel := context.WithTimeout(s.lifetime, operationTimeout)
 	state.cancel = cancel
 	route, revision := s.settings.ProviderRoute(id), s.providerRevisions[id]
-	var networkRevision uint64
-	if s.network != nil && route == RouteProxy {
-		networkRevision = s.network.PolicyRevision()
-	}
+	networkRevision := s.routeNetworkRevision(route)
 	s.mu.Unlock()
 	admit := func() error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.closed || ctx.Err() != nil || revision != s.providerRevisions[id] ||
 			!slices.Contains(s.settings.EnabledProviders, id) ||
-			(route == RouteProxy && s.network != nil && networkRevision != s.network.PolicyRevision()) {
+			networkRevision != s.routeNetworkRevision(route) {
 			return &Error{Category: Cancelled}
 		}
 		return nil
@@ -191,7 +188,7 @@ func (s *Service) refreshCatalog(id string, state *catalogState) {
 	state.cancel = nil
 	if s.closed || ctx.Err() != nil && errors.Is(ctx.Err(), context.Canceled) ||
 		!slices.Contains(s.settings.EnabledProviders, id) || revision != s.providerRevisions[id] ||
-		(route == RouteProxy && s.network != nil && networkRevision != s.network.PolicyRevision()) {
+		networkRevision != s.routeNetworkRevision(route) {
 		return
 	}
 	now := s.catalogClock.Now()
@@ -248,6 +245,18 @@ func (s *Service) fetchCatalog(ctx context.Context, source catalogSource, route 
 	switch route {
 	case RouteDirect:
 		transport, _ = networksettings.NewDirectClient().Transport.(*http.Transport)
+	case RouteGlobal:
+		if s.network != nil {
+			var captured uint64
+			var err error
+			transport, captured, err = s.network.CaptureGlobal(ctx)
+			if err != nil || captured != revision {
+				if transport != nil {
+					transport.CloseIdleConnections()
+				}
+				return translationlanguage.Definition{}, &Error{Category: RouteUnavailable}
+			}
+		}
 	case RouteProxy:
 		if s.network != nil {
 			var captured uint64

@@ -128,7 +128,8 @@ ScrollView {
                         const index = root.intervals.indexOf(root.calculatorInfo.interval)
                         return index < 0 ? "Unavailable" : root.intervalLabels[index]
                     })
-                    item.enabled = Qt.binding(() => !!root.calculatorInfo.policy_ready && !root.calculatorInfo.busy)
+                    item.available = Qt.binding(() => root.calculatorInfo.policy_ready)
+                    item.inputPending = Qt.binding(() => root.calculatorInfo.busy)
                     item.activated.connect(index => {
                         if (index >= 0 && index < root.intervals.length && root.calculatorInfo.policy_ready
                                 && !root.calculatorInfo.busy) root.request("interval", root.intervals[index])
@@ -152,7 +153,8 @@ ScrollView {
             sourceComponent: runixButtonComponent
             onLoaded: {
                 item.text = "Update now"
-                item.enabled = Qt.binding(() => root.contextActions[0].enabled)
+                item.available = Qt.binding(() => root.calculatorInfo.available && root.calculatorInfo.policy_ready)
+                item.inputPending = Qt.binding(() => root.calculatorInfo.busy || root.calculatorInfo.refresh_busy)
                 item.busy = Qt.binding(() => root.contextActions[0].busy)
                 item.clicked.connect(() => root.dispatchAction("refresh-rates"))
             }
@@ -210,7 +212,7 @@ ScrollView {
                     sourceComponent: runixButtonComponent
                     onLoaded: {
                         item.text = "Try again"
-                        item.enabled = Qt.binding(() => !root.calculatorInfo.busy && !root.calculatorInfo.refresh_busy)
+                        item.inputPending = Qt.binding(() => root.calculatorInfo.busy || root.calculatorInfo.refresh_busy)
                         item.clicked.connect(() => root.request("probe", root.calculatorInfo.interval))
                     }
                 }

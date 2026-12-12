@@ -388,7 +388,7 @@ ScrollView {
                             item.currentIndex = Qt.binding(() => root.scaleChoices.indexOf(root.scaleInfo.percent))
                             item.displayText = Qt.binding(() => runixControlStyle.percent(root.scaleInfo.percent / 100,
                                 Number.isInteger(root.scaleInfo.percent) ? 0 : 2))
-                            item.enabled = Qt.binding(() => !root.scaleInfo.busy)
+                            item.inputPending = Qt.binding(() => root.scaleInfo.busy)
                             item.Accessible.name = "Interface scale"
                             item.activated.connect(index => scaleCommands.itemAt(0).send({action: "save", percent: root.scaleChoices[index]}))
                         }
@@ -411,7 +411,8 @@ ScrollView {
                                 "Colored for light backgrounds", "Monochrome for dark backgrounds",
                                 "Monochrome for light backgrounds"]
 							item.currentIndex = Qt.binding(() => root.trayColorInfo.index)
-							item.enabled = Qt.binding(() => root.trayColorInfo.ready && !root.trayColorInfo.busy)
+							item.available = Qt.binding(() => root.trayColorInfo.ready)
+							item.inputPending = Qt.binding(() => root.trayColorInfo.busy)
                             item.activated.connect(index => trayCommands.itemAt(0).send([
                                 "universal-colored", "colored-dark", "colored-light",
                                 "monochrome-dark", "monochrome-light"][index]))
@@ -422,7 +423,6 @@ ScrollView {
             SettingRow {
 				visible: root.themesOpen
                 label: "Theme mode"; anchorId: "appearance-mode"
-                pending: root.appearance.mutationBusy
                 editor: Component {
                     Loader {
                         objectName: "settings-appearance-mode"
@@ -431,7 +431,7 @@ ScrollView {
                             root.modeControl = item
                             item.Accessible.name = "Theme mode"
                             item.model = ["System", "Light", "Dark"]
-                            item.enabled = Qt.binding(() => !root.appearance.mutationBusy)
+                            item.inputPending = Qt.binding(() => root.appearance.mutationBusy)
                             item.activated.connect(index => {
                                 root.updateDraft({mode: ["system", "light", "dark"][index]})
                             })
@@ -444,7 +444,6 @@ ScrollView {
                 label: "Light theme"; anchorId: "light-theme"
 				visible: root.themesOpen
                 statusText: root.editorAppearance.lightStatus
-                pending: root.appearance.mutationBusy
                 editor: Component {
                     RowLayout {
                         spacing: runixControlStyle.spacing
@@ -457,7 +456,7 @@ ScrollView {
                                 root.lightControl = item
                                 item.Accessible.name = "Light theme"
                                 item.searchable = true
-                                item.enabled = Qt.binding(() => !root.appearance.mutationBusy)
+                                item.inputPending = Qt.binding(() => root.appearance.mutationBusy)
                                 item.activated.connect(index => {
                                     const theme = root.appearance.lightThemes[index]
                                     if (theme) root.updateDraft({light_id: theme.id})
@@ -469,9 +468,9 @@ ScrollView {
                             objectName: "settings-light-theme-export"
                             sourceComponent: runixButtonComponent
                             onLoaded: {
-                                item.enabled = Qt.binding(() => !root.appearance.mutationBusy
-                                    && root.editorAppearance.lightSelected
+                                item.available = Qt.binding(() => !!root.editorAppearance.lightSelected
                                     && root.editorAppearance.lightSelected.id === root.editorPreferences.light_id)
+                                item.inputPending = Qt.binding(() => root.appearance.mutationBusy)
                                 item.iconName = "download"
                                 item.iconOnly = true
                                 item.Accessible.name = "Export selected light theme"
@@ -485,7 +484,6 @@ ScrollView {
                 label: "Dark theme"; anchorId: "dark-theme"
 				visible: root.themesOpen
                 statusText: root.editorAppearance.darkStatus
-                pending: root.appearance.mutationBusy
                 editor: Component {
                     RowLayout {
                         spacing: runixControlStyle.spacing
@@ -498,7 +496,7 @@ ScrollView {
                                 root.darkControl = item
                                 item.Accessible.name = "Dark theme"
                                 item.searchable = true
-                                item.enabled = Qt.binding(() => !root.appearance.mutationBusy)
+                                item.inputPending = Qt.binding(() => root.appearance.mutationBusy)
                                 item.activated.connect(index => {
                                     const theme = root.appearance.darkThemes[index]
                                     if (theme) root.updateDraft({dark_id: theme.id})
@@ -510,9 +508,9 @@ ScrollView {
                             objectName: "settings-dark-theme-export"
                             sourceComponent: runixButtonComponent
                             onLoaded: {
-                                item.enabled = Qt.binding(() => !root.appearance.mutationBusy
-                                    && root.editorAppearance.darkSelected
+                                item.available = Qt.binding(() => !!root.editorAppearance.darkSelected
                                     && root.editorAppearance.darkSelected.id === root.editorPreferences.dark_id)
+                                item.inputPending = Qt.binding(() => root.appearance.mutationBusy)
                                 item.iconName = "download"
                                 item.iconOnly = true
                                 item.Accessible.name = "Export selected dark theme"
@@ -539,7 +537,7 @@ ScrollView {
                                 item.Accessible.name = "Use simulated background"
                                 item.Accessible.description = "Use a simulated background instead of the real desktop "
                                     + "for better readability"
-                                item.enabled = Qt.binding(() => !root.appearance.mutationBusy)
+                                item.inputPending = Qt.binding(() => root.appearance.mutationBusy)
                                 item.toggled.connect(() => {
                                     root.updateDraft({background_mode: item.checked ? "simulated" : "desktop"})
                                 })
@@ -566,7 +564,6 @@ ScrollView {
                         && (root.editorAppearance.diagnostics || []).some(value => value.diagnostic.target > 0
                             && !value.diagnostic.passing)
                         ? "Some text or indicators may still be hard to see. Try another theme." : ""
-                pending: root.appearance.mutationBusy
                 editor: Component {
                     ColumnLayout {
                         spacing: runixControlStyle.settingsDescriptionGap
@@ -581,7 +578,7 @@ ScrollView {
                                 item.Accessible.name = "Improve contrast"
                                 item.Accessible.description = "Make text and indicators easier to see. "
                                     + "Keep theme backgrounds unchanged."
-                                item.enabled = Qt.binding(() => !root.appearance.mutationBusy)
+                                item.inputPending = Qt.binding(() => root.appearance.mutationBusy)
                                 item.toggled.connect(() => {
                                     root.updateDraft({improve_contrast: item.checked})
                                 })
@@ -619,7 +616,7 @@ ScrollView {
                                 item.to = 100
                                 item.live = false
                                 item.stepSize = 1
-                                item.enabled = Qt.binding(() => !root.appearance.mutationBusy)
+                                item.inputPending = Qt.binding(() => root.appearance.mutationBusy)
                                 item.moved.connect(() => root.saveTransparency())
                                 item.pressedChanged.connect(() => root.saveTransparency())
                                 root.refresh()

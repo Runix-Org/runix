@@ -84,7 +84,8 @@ ScrollView {
                     const index = root.policies.indexOf(root.info.retentionDays)
                     return root.info.retentionReady && index >= 0 ? root.policyLabels[index] : "Unavailable"
                 })
-                item.enabled = Qt.binding(() => !!root.info.retentionReady && !root.info.retentionBusy)
+                item.available = Qt.binding(() => root.info.retentionReady)
+                item.inputPending = Qt.binding(() => root.info.retentionBusy)
                 item.activated.connect(function(index) {
                     if (index >= 0 && index < root.policies.length && root.info.retentionReady && !root.info.retentionBusy)
                         bridge.itemAt(0).send(root.policies[index])

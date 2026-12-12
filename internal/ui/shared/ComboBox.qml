@@ -6,6 +6,9 @@ ComboBox {
     id: control
     implicitWidth: Math.max(120, contentItem.implicitWidth + 52)
     implicitHeight: Math.max(runixControlStyle.fieldHeight, contentItem.implicitHeight + 12)
+    property bool available: true
+    property bool inputPending: false
+    enabled: available && !inputPending
     property bool searchable: false
     property string searchRole: ""
     property Item invokingFocusItem: null
@@ -84,7 +87,7 @@ ComboBox {
             text: control.displayText
             textFormat: Text.PlainText
             font: control.font
-            color: !control.enabled ? runixControlStyle.disabled : runixControlStyle.text
+            color: !runixControlStyle.inputAvailable(control) ? runixControlStyle.disabled : runixControlStyle.text
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
             visible: !control.searchable || !control.popup.visible
@@ -99,7 +102,7 @@ ComboBox {
         onLoaded: {
             item.name = "chevron-down"
             item.size = 16
-            item.color = Qt.binding(() => control.enabled ? runixControlStyle.icon : runixControlStyle.disabled)
+            item.color = Qt.binding(() => runixControlStyle.inputAvailable(control) ? runixControlStyle.icon : runixControlStyle.disabled)
         }
     }
     background: Item {
@@ -115,7 +118,7 @@ ComboBox {
             anchors.fill: parent
             radius: runixControlStyle.radius
             color: runixControlStyle.surface
-            border.color: !control.enabled ? runixControlStyle.disabledBorder
+            border.color: !runixControlStyle.inputAvailable(control) ? runixControlStyle.disabledBorder
                 : control.hovered ? runixControlStyle.hoverBorder : runixControlStyle.fieldBorder
         }
     }

@@ -17,7 +17,9 @@ ScrollView {
     readonly property var capabilities: info.capabilities || ({})
     readonly property bool systemManaged: capabilities.Ownership === 2
     readonly property bool ready: !info.busy && !info.pending && !info.recording && !selecting
-    readonly property bool canRegister: ready && !!info.available && !info.repair_required
+    readonly property bool registerAvailable: !!info.available && !info.repair_required && !selecting && !info.recording
+    readonly property bool registerPending: !!info.busy || !!info.pending
+    readonly property bool canRegister: registerAvailable && !registerPending
     readonly property var saved: (info.assignments || []).find(value => value.action === "toggle")
         || (!selecting ? info.saved : null)
     readonly property var selectedStatus: (info.targets || []).find(value => value.target.action === "toggle") || null
@@ -185,20 +187,25 @@ ScrollView {
                     item.implicitHeight = Qt.binding(function() {
                         return Math.max(36, item.contentItem.implicitHeight + item.topPadding + item.bottomPadding)
                     })
-                    item.enabled = Qt.binding(function() { return root.canRegister && !!root.capabilities.Keyboard })
+                    item.available = Qt.binding(() => root.registerAvailable && !!root.capabilities.Keyboard)
+                    item.inputPending = Qt.binding(() => root.registerPending)
                     item.clicked.connect(function() { root.requested("record", root.target) })
                 }
             }
             Repeater {
-                model: root.contextActions.filter(function(action) { return action.id === "assign" || action.id === "configure" })
+                readonly property var actions: root.contextActions.filter(action => action.id === "assign" || action.id === "configure")
+                id: registrationActions
+                model: actions.length
                 delegate: Loader {
-                    required property var modelData
+                    required property int index
+                    readonly property var action: registrationActions.actions[index]
                     sourceComponent: runixButtonComponent
                     onLoaded: {
-                        item.text = Qt.binding(function() { return modelData.label })
-                        item.enabled = Qt.binding(function() { return modelData.enabled })
-                        item.objectName = "shortcut-" + modelData.id
-                        item.clicked.connect(function() { root.requested(modelData.id, root.target) })
+                        item.text = Qt.binding(() => action.label)
+                        item.available = Qt.binding(() => root.registerAvailable)
+                        item.inputPending = Qt.binding(() => root.registerPending)
+                        item.objectName = Qt.binding(() => "shortcut-" + action.id)
+                        item.clicked.connect(() => root.requested(action.id, root.target))
                     }
                 }
             }

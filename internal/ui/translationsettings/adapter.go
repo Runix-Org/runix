@@ -221,8 +221,8 @@ func parseRoute(value string) (translation.Route, error) {
 	switch value {
 	case "direct":
 		return translation.RouteDirect, nil
-	case "proxy":
-		return translation.RouteProxy, nil
+	case "global":
+		return translation.RouteGlobal, nil
 	default:
 		return "", errors.New("unsupported provider route")
 	}
@@ -261,12 +261,12 @@ func (a *Adapter) makeSnapshot(current translation.Snapshot, catalog languageIte
 		}
 		status := a.service.RouteStatus(provider.ID)
 		savedRoute := string(settings.ProviderRoute(provider.ID))
-		if savedRoute != "direct" && savedRoute != "proxy" {
+		if savedRoute != "direct" && savedRoute != "proxy" && savedRoute != "global" {
 			savedRoute = "unsupported"
 		}
 		if raw, ok := settings.ProviderRoutes[provider.ID]; ok {
 			var value string
-			if json.Unmarshal(raw, &value) != nil || (value != "direct" && value != "proxy") {
+			if json.Unmarshal(raw, &value) != nil || (value != "direct" && value != "proxy" && value != "global") {
 				savedRoute = "unsupported"
 			} else {
 				savedRoute = value
@@ -277,7 +277,7 @@ func (a *Adapter) makeSnapshot(current translation.Snapshot, catalog languageIte
 			Available: available, Reason: provider.UnavailableReason, Admission: admission,
 			LastCheck: "No saved live check", TermsURL: provider.TermsURL,
 			EffectiveRoute: status.Label, SavedRoute: savedRoute, RouteReason: status.Reason,
-			RouteAnchor: status.SettingsAnchor,
+			RouteAnchor:  status.SettingsAnchor,
 		})
 	}
 	return result

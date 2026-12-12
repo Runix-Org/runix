@@ -27,6 +27,7 @@ func (s *serviceSuite) fixture(settings Settings, replies ...adapterReply) (
 
 func enabledSettings() Settings {
 	settings := DefaultSettings()
+	settings.EnabledProviders = []string{"yandex"}
 	return settings
 }
 
@@ -62,7 +63,7 @@ func (s *serviceSuite) TestDisabledProviderRejectsBeforeDispatch() {
 }
 
 func (s *serviceSuite) TestProviderPreferenceWritesAndFailedWriteRetention() {
-	service, a, store := s.fixture(DefaultSettings())
+	service, a, store := s.fixture(enabledSettings())
 	before := service.Snapshot()
 	store.updateErr = errors.New("synthetic save failure")
 	s.ErrorIs(service.SetProviderEnabled(before.Revision, "microsoft", true), ErrSave)
@@ -210,7 +211,7 @@ func (s *serviceSuite) TestComparisonRejectsReplacedIntentSettingsAndExcessRecip
 }
 
 func (s *serviceSuite) TestPreferenceWritesDoNotInvalidateProviderWorkOrRepairDefaultAtomically() {
-	service, _, store := s.fixture(DefaultSettings())
+	service, _, store := s.fixture(enabledSettings())
 	before := service.Snapshot()
 	s.Require().NoError(service.SaveAutoTranslate(before.Revision, false))
 	afterPreference := service.Snapshot()

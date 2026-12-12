@@ -78,12 +78,16 @@ type SessionView struct {
 	State                        SessionState
 	Result                       Result
 	ResultStale                  bool
+	ResultPreliminary            bool
 	Feedback                     string
 	Failure                      *Error
 	CanCopy, CanSwap, CanCompare bool
 	SwapReason                   string
 	Comparison                   ComparisonView
 }
+
+// CanCopySource reports whether the open editor has committed text, including whitespace.
+func (v *SessionView) CanCopySource() bool { return v.Active && v.Source != "" }
 
 // Session owns no application-wide resources. Close it before closing Service.
 // Changes are coalesced wake-ups for in-memory GUI delivery, not debug exports.
@@ -161,20 +165,11 @@ func (s *Session) invalidateLocked() {
 		s.intent.Cancel()
 		s.intent = nil
 	}
-	if s.compareCancel != nil {
-		s.compareCancel()
-		s.compareCancel = nil
-	}
-	if s.comparison != nil && s.comparison.intent != nil {
-		s.comparison.intent.Cancel()
-	}
-	s.comparison = nil
-	s.view.Comparison = ComparisonView{}
+	s.invalidateComparisonLocked()
 	s.view.Identity.Revision++
 	s.view.Identity.Operation++
-	s.view.Result = Result{}
 	s.view.DetectedSource, s.view.EffectiveTarget = "", ""
-	s.view.ResultStale = false
+	s.view.ResultStale = s.view.Result.Text != ""
 	s.view.Failure = nil
 	s.view.Feedback = ""
 	s.view.CanCopy, s.view.CanSwap, s.view.CanCompare = false, false, false
@@ -199,10 +194,8 @@ func (s *Session) refreshLocked() {
 		slices.Contains(previous.Settings.EnabledProviders, provider)
 	s.policy = policy
 	if s.view.Active && disabledCurrent {
-		result := s.view.Result
 		s.invalidateMainLocked()
-		s.view.Result = Result{Text: result.Text}
-		s.view.ResultStale = result.Text != ""
+		s.view.ResultStale = s.view.Result.Text != ""
 		s.view.Choices.Provider = policy.Settings.DefaultProvider
 		s.view.Failure = nil
 		s.view.Feedback = "The selected provider is off. Choose another provider or translate again."
@@ -222,6 +215,10 @@ func (s *Session) refreshLocked() {
 				s.invalidateMainLocked()
 				s.view.State = AwaitingInput
 				s.view.Failure = nil
+			} else if s.view.State == Ready {
+				s.invalidateMainLocked()
+				s.view.ResultStale = s.view.Result.Text != ""
+				s.view.State = AwaitingInput
 			} else if s.view.State == Disabled && slices.Contains(policy.Settings.EnabledProviders, provider) {
 				s.prepareLocked(false)
 			}
@@ -235,7 +232,20 @@ func (s *Session) refreshLocked() {
 	}
 }
 
+func (s *Session) invalidateComparisonLocked() {
+	if s.compareCancel != nil {
+		s.compareCancel()
+		s.compareCancel = nil
+	}
+	if s.comparison != nil && s.comparison.intent != nil {
+		s.comparison.intent.Cancel()
+	}
+	s.comparison = nil
+	s.view.Comparison = ComparisonView{}
+}
+
 func (s *Session) invalidateMainLocked() {
+	s.invalidateComparisonLocked()
 	if s.cancel != nil {
 		s.cancel()
 		s.cancel = nil
@@ -246,6 +256,7 @@ func (s *Session) invalidateMainLocked() {
 	}
 	s.view.Identity.Revision++
 	s.view.Identity.Operation++
+	s.view.DetectedSource, s.view.EffectiveTarget = "", ""
 	s.view.Failure = nil
 	s.view.CanCopy, s.view.CanSwap, s.view.CanCompare = false, false, false
 }
@@ -270,29 +281,45 @@ func (s *Session) refreshComparisonProvidersLocked(changed func(string) bool) bo
 	return anyChanged
 }
 
-func (s *Session) refreshCatalogActionsLocked() {
-	if s.view.ResultStale {
-		s.view.CanCopy, s.view.CanSwap, s.view.CanCompare = false, false, false
-		return
+func (s *Session) swapReasonLocked() string {
+	if s.view.ResultStale || s.view.ResultPreliminary || s.view.State != Ready {
+		return "Translate to get a current result before swapping."
 	}
-	var provider Provider
-	for _, candidate := range s.service.Providers() {
-		if candidate.ID == s.view.Choices.Provider {
-			provider = candidate
-			break
+	result := s.view.Result
+	if s.view.Preedit || result.Text == "" {
+		return "Translate to get a nonempty result before swapping."
+	}
+	if result.Source == "" || result.Target == "" || result.UnknownSource || result.Identity != s.view.Identity {
+		return "The translation direction is unknown, so it cannot be swapped."
+	}
+	if result.Provider != s.view.Choices.Provider ||
+		!slices.Contains(s.policy.Settings.EnabledProviders, result.Provider) {
+		return "The translation provider is unavailable for Swap."
+	}
+	for _, provider := range s.service.Providers() {
+		if provider.ID == result.Provider {
+			if !provider.Admitted {
+				return "The translation provider is unavailable for Swap."
+			}
+			if !supports(provider, result.Target, result.Source) {
+				return "This provider does not support the reverse language pair."
+			}
+			return ""
 		}
 	}
-	source, target := s.view.Choices.Source, s.view.Choices.Target
-	if s.view.State == Ready {
-		source, target = s.view.Result.Source, s.view.Result.Target
+	return "The translation provider is unavailable for Swap."
+}
+
+func (s *Session) updateSwapLocked() {
+	s.view.SwapReason = s.swapReasonLocked()
+	s.view.CanSwap = s.view.SwapReason == ""
+}
+
+func (s *Session) refreshCatalogActionsLocked() {
+	if s.view.ResultStale || s.view.State != Ready || s.view.Result.Text == "" {
+		s.view.CanCopy, s.view.CanSwap, s.view.CanCompare = false, false, false
 	}
-	s.view.CanSwap = !s.view.Preedit && provider.Admitted && supports(provider, target, source) &&
-		(s.view.State == Ready || supports(provider, source, target))
-	if s.view.CanSwap {
-		s.view.SwapReason = ""
-	} else {
-		s.view.SwapReason = "Choose supported explicit languages to swap."
-	}
+	s.updateSwapLocked()
 }
 
 // Open begins a fresh session. It never imports Root Search or clipboard contents.
@@ -381,6 +408,10 @@ func (s *Session) Edit(committed string, preedit bool) {
 	}
 	s.invalidateLocked()
 	s.view.Source, s.view.Preedit = committed, preedit
+	if strings.TrimSpace(committed) == "" {
+		s.view.Result, s.view.ResultStale, s.view.ResultPreliminary = Result{}, false, false
+		s.view.DetectedSource, s.view.EffectiveTarget = "", ""
+	}
 	s.autoSendBlocked = false
 	s.prepareLocked(true)
 	s.publishLocked()
@@ -426,7 +457,7 @@ func (s *Session) requestLocked() Request {
 
 func (s *Session) prepareLocked(automatic bool) {
 	s.view.State = Idle
-	s.view.SwapReason = "Choose two different explicit languages to swap."
+	s.updateSwapLocked()
 	c := s.view.Choices
 	var provider Provider
 	for _, p := range s.service.Providers() {
@@ -434,11 +465,6 @@ func (s *Session) prepareLocked(automatic bool) {
 			provider = p
 			break
 		}
-	}
-	s.view.CanSwap = !s.view.Preedit && provider.Admitted && c.Source != "auto" &&
-		supports(provider, c.Source, c.Target) && supports(provider, c.Target, c.Source)
-	if s.view.CanSwap {
-		s.view.SwapReason = ""
 	}
 	if !provider.Admitted {
 		if c.Provider == "" {
@@ -473,7 +499,6 @@ func (s *Session) prepareLocked(automatic bool) {
 		return
 	}
 	if s.view.Preedit {
-		s.view.CanSwap = false
 		s.view.State = AwaitingInput
 		return
 	}
@@ -602,15 +627,12 @@ func (s *Session) launchLocked(delay time.Duration) {
 				}
 			}
 		} else if result.NoSuitableTarget {
-			result.Identity = identity
-			s.view.Result = result
 			s.view.State = NoSuitableTarget
 			if s.view.Choices.Source == "auto" {
 				s.view.DetectedSource = result.Source
 			}
 			s.view.EffectiveTarget = ""
 		} else if result.SameLanguage {
-			result.Identity = identity
 			s.view.State = SameLanguage
 			if s.view.Choices.Source == "auto" {
 				s.view.DetectedSource = result.Source
@@ -618,17 +640,14 @@ func (s *Session) launchLocked(delay time.Duration) {
 			s.view.EffectiveTarget = result.Target
 		} else {
 			result.Identity = identity
-			s.view.State, s.view.Result, s.view.CanCopy = Ready, result, true
+			s.view.State, s.view.Result, s.view.CanCopy = Ready, result, result.Text != ""
 			if s.view.Choices.Source == "auto" {
 				s.view.DetectedSource = result.Source
 			}
 			s.view.EffectiveTarget = result.Target
-			s.view.ResultStale, s.view.Feedback = false, ""
-			s.view.CanCompare = result.Source != "" && !result.UnknownSource
-			s.view.CanSwap = s.view.CanCompare
-			if s.view.CanSwap {
-				s.view.SwapReason = ""
-			}
+			s.view.ResultStale, s.view.ResultPreliminary, s.view.Feedback = false, false, ""
+			s.view.CanCompare = result.Text != "" && result.Source != "" && !result.UnknownSource
+			s.updateSwapLocked()
 		}
 		s.publishLocked()
 	}()
@@ -648,7 +667,7 @@ func (s *Session) CopySource(identity SessionIdentity) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refreshLocked()
-	if !s.currentLocked(identity) {
+	if !s.currentLocked(identity) || !s.view.CanCopySource() {
 		return "", ErrStaleIntent
 	}
 	return s.view.Source, nil
@@ -658,28 +677,23 @@ func (s *Session) Swap(identity SessionIdentity) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refreshLocked()
-	if !s.currentLocked(identity) || !s.view.CanSwap {
+	if !s.currentLocked(identity) || s.swapReasonLocked() != "" {
 		return ErrStaleIntent
 	}
-	var provider Provider
-	for _, candidate := range s.service.Providers() {
-		if candidate.ID == s.view.Choices.Provider {
-			provider = candidate
-			break
-		}
-	}
-	if s.view.State == Ready && !supports(provider, s.view.Result.Target, s.view.Result.Source) {
-		return &Error{Category: Unsupported}
-	}
-	c, text := s.view.Choices, s.view.Source
-	if s.view.State == Ready {
-		c.Source, c.Target, text = s.view.Result.Target, s.view.Result.Source, s.view.Result.Text
-	} else {
-		c.Source, c.Target = c.Target, c.Source
-	}
+	result := s.view.Result
+	oldSource := s.view.Source
+	c := s.view.Choices
+	c.Source, c.Target = result.Target, result.Source
 	s.invalidateLocked()
-	s.view.Choices, s.view.Source = c, text
+	s.view.Choices, s.view.Source = c, result.Text
+	s.view.Result = Result{
+		Provider: result.Provider, Text: oldSource, Source: result.Target, Target: result.Source,
+		Identity: s.view.Identity,
+	}
+	s.view.ResultStale = true
 	s.prepareLocked(true)
+	s.view.ResultStale, s.view.ResultPreliminary = true, true
+	s.view.CanCopy, s.view.CanSwap, s.view.CanCompare = false, false, false
 	s.publishLocked()
 	return nil
 }
@@ -718,6 +732,8 @@ func (s *Session) Clear(identity SessionIdentity) error {
 	}
 	s.invalidateLocked()
 	s.view.Source, s.view.Preedit = "", false
+	s.view.Result, s.view.ResultStale, s.view.ResultPreliminary = Result{}, false, false
+	s.view.DetectedSource, s.view.EffectiveTarget = "", ""
 	s.prepareLocked(false)
 	s.publishLocked()
 	return nil
@@ -977,22 +993,11 @@ func (s *Session) UseComparison(identity SessionIdentity, run uint64, provider s
 		s.view.DetectedSource = result.Source
 	}
 	s.view.EffectiveTarget = result.Target
-	s.view.ResultStale, s.view.Feedback = false, ""
+	s.view.ResultStale, s.view.ResultPreliminary, s.view.Feedback = false, false, ""
 	s.autoSendBlocked = false
 	s.view.State, s.view.Failure = Ready, nil
-	s.view.CanCopy, s.view.CanCompare = true, result.Source != "" && !result.UnknownSource
-	s.view.CanSwap = false
-	for _, candidate := range s.service.Providers() {
-		if candidate.ID == provider {
-			s.view.CanSwap = s.view.CanCompare && supports(candidate, result.Target, result.Source)
-			break
-		}
-	}
-	if s.view.CanSwap {
-		s.view.SwapReason = ""
-	} else {
-		s.view.SwapReason = "Choose supported explicit languages to swap."
-	}
+	s.view.CanCopy, s.view.CanCompare = true, result.Text != "" && result.Source != "" && !result.UnknownSource
+	s.updateSwapLocked()
 	s.publishLocked()
 	return nil
 }

@@ -133,6 +133,13 @@ func (s *Service) watchNetwork(changes <-chan struct{}) {
 	}
 }
 
+func (s *Service) routeNetworkRevision(route Route) uint64 {
+	if s.network != nil && (route == RouteProxy || route == RouteGlobal) {
+		return s.network.PolicyRevision()
+	}
+	return 0
+}
+
 func (s *Service) refreshNetworkLocked() {
 	if s.closed || s.network == nil {
 		return
@@ -142,7 +149,10 @@ func (s *Service) refreshNetworkLocked() {
 		return
 	}
 	s.networkRevision = revision
-	s.invalidateProvidersLocked(func(id string) bool { return s.settings.ProviderRoute(id) == RouteProxy })
+	s.invalidateProvidersLocked(func(id string) bool {
+		route := s.settings.ProviderRoute(id)
+		return route == RouteProxy || route == RouteGlobal
+	})
 	s.publishPolicyLocked()
 }
 
@@ -417,10 +427,7 @@ func (s *Service) translateWithRetry(i *Intent, request Request, grant *Comparis
 	s.nextOperation++
 	id, revision := s.nextOperation, s.providerRevisions[request.Provider]
 	route := s.settings.ProviderRoute(request.Provider)
-	var networkRevision uint64
-	if s.network != nil && route == RouteProxy {
-		networkRevision = s.network.PolicyRevision()
-	}
+	networkRevision := s.routeNetworkRevision(route)
 	ctx = context.WithValue(ctx, operationRouteKey{}, operationRoute{route: route, networkRevision: networkRevision})
 	s.operations[id] = serviceOperation{provider: request.Provider, cancel: cancel}
 	s.workers.Add(1)
@@ -436,7 +443,7 @@ func (s *Service) translateWithRetry(i *Intent, request Request, grant *Comparis
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if ctx.Err() != nil || revision != s.providerRevisions[request.Provider] ||
-			(route == RouteProxy && s.network != nil && networkRevision != s.network.PolicyRevision()) {
+			networkRevision != s.routeNetworkRevision(route) {
 			return ErrStaleIntent
 		}
 		return s.authorized(i, request.Provider, grant)
@@ -445,7 +452,7 @@ func (s *Service) translateWithRetry(i *Intent, request Request, grant *Comparis
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ctx.Err() != nil || revision != s.providerRevisions[request.Provider] ||
-		(route == RouteProxy && s.network != nil && networkRevision != s.network.PolicyRevision()) {
+		networkRevision != s.routeNetworkRevision(route) {
 		grantFailure(grant, request.Provider, true)
 		return Result{}, &Error{Category: Cancelled}
 	}

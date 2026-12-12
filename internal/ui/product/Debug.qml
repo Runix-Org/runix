@@ -369,7 +369,8 @@ Item {
             semanticDebug.registerControl(id, control(id), "textbox", id === "translate-source" ? "Source" : "Result",
                 ["focus"], null, true, window)
         for (const [id, label] of [["translate-provider", "Provider"], ["translate-source-language", "Source language"],
-                ["translate-target-language", "Target language"], ["translate-swap", "Swap languages"],
+                ["translate-target-language", "Target language"], ["translate-swap", "Swap Languages and Texts"],
+                ["translate-copy-source", "Copy Original Text"], ["translate-copy", "Copy Translation"],
                 ["translate-clear", "Clear Source"], ["translate-compare-recipients", "Comparison providers"],
                 ["translate-compare", "Compare"]])
             if (control(id)) register(id, id === "translate-compare-recipients" ? "combobox" : "button", label, ["focus"])

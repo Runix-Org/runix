@@ -146,7 +146,8 @@ ScrollView {
                     item.Accessible.name = "Clean up automatically"
                     item.text = "Clean up automatically"
                     item.checked = Qt.binding(() => !!root.info.automatic)
-                    item.enabled = Qt.binding(() => !!root.info.ready && !root.info.busy)
+                    item.available = Qt.binding(() => root.info.ready)
+                    item.inputPending = Qt.binding(() => root.info.busy)
                     item.toggled.connect(() => root.send("automatic", item.checked))
                 }
             }
@@ -166,8 +167,8 @@ ScrollView {
                 onLoaded: {
                     item.objectName = "settings-storage-optimize"
                     item.text = "Optimize now…"
-                    item.enabled = Qt.binding(() => !!root.info.ready && !root.info.busy
-                        && !(root.info.status && root.info.status.Pending) && !root.dataEditorsBusy)
+                    item.available = Qt.binding(() => root.info.ready && !(root.info.status && root.info.status.Pending) && !root.dataEditorsBusy)
+                    item.inputPending = Qt.binding(() => root.info.busy)
                     item.busy = Qt.binding(() => !!root.info.busy && ["optimize", "collect", "compact"].includes(root.info.operation))
                     item.clicked.connect(() => root.runOperation("optimize"))
                 }

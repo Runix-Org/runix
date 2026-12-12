@@ -67,6 +67,14 @@ func (s *settingsWindowSuite) runSettingsWindow(driver string) string {
 	entry := "[Desktop Entry]\nType=Application\nName=Aaa Settings Window Fixture\nExec=/bin/true\n"
 	s.Require().NoError(os.WriteFile(filepath.Join(applications, "settings-window-fixture.desktop"),
 		[]byte(entry), 0o600))
+	if driver == translatorToggleDriver {
+		config := preferences.New(filepath.Join(root, "CONFIG"))
+		s.Require().NoError(config.Update(func(values map[string]json.RawMessage) error {
+			values["translation"] = json.RawMessage(`{"enabledProviders":["yandex"],` +
+				`"providerRoutes":{"google":"proxy"}}`)
+			return nil
+		}))
+	}
 	if driver == contrastWarningDriver {
 		themes := filepath.Join(root, "DATA", "runix", "themes", "nested")
 		s.Require().NoError(os.MkdirAll(themes, 0o700))

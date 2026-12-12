@@ -34,10 +34,10 @@ func (s *PreferencesSuite) TestRouteDefaultsAndMalformedIntentSurviveUnrelatedSa
 	s.Require().NoError(json.Unmarshal(before, &old))
 	s.Require().NoError(json.Unmarshal(store.root[settingsKey], &next))
 	s.JSONEq(string(old["providerRoutes"]), string(next["providerRoutes"]))
+	s.Equal(RouteGlobal, DefaultSettings().ProviderRoute("deepl"))
 	for _, id := range []string{"google", "microsoft", "yandex"} {
 		s.Equal(RouteDirect, DefaultSettings().ProviderRoute(id))
 	}
-	s.Equal(RouteProxy, DefaultSettings().ProviderRoute("deepl"))
 }
 
 func (s *serviceSuite) TestOneRouteCommitPreservesUnknownValuesAndRollsBackOnFailure() {
@@ -51,7 +51,7 @@ func (s *serviceSuite) TestOneRouteCommitPreservesUnknownValuesAndRollsBackOnFai
 	defer service.Close()
 	before := service.Snapshot()
 	store.updateErr = errors.New("synthetic save failure")
-	s.ErrorIs(service.SaveProviderRoute(before.Revision, "google", RouteProxy), ErrSave)
+	s.ErrorIs(service.SaveProviderRoute(before.Revision, "google", RouteGlobal), ErrSave)
 	s.Equal(before, service.Snapshot())
 	store.updateErr = nil
 	// An unrelated transaction added another entry since the domain snapshot was loaded.
@@ -60,12 +60,12 @@ func (s *serviceSuite) TestOneRouteCommitPreservesUnknownValuesAndRollsBackOnFai
 			`{"providerRoutes":{"google":"future","deepl":false,"unknown":{"keep":true},"later":"custom"}}`)
 		return nil
 	}))
-	s.Require().NoError(service.SaveProviderRoute(before.Revision, "google", RouteProxy))
+	s.Require().NoError(service.SaveProviderRoute(before.Revision, "google", RouteGlobal))
 	var saved struct {
 		Routes map[string]json.RawMessage `json:"providerRoutes"`
 	}
 	s.Require().NoError(json.Unmarshal(store.root[settingsKey], &saved))
-	s.JSONEq(`"proxy"`, string(saved.Routes["google"]))
+	s.JSONEq(`"global"`, string(saved.Routes["google"]))
 	s.JSONEq(`false`, string(saved.Routes["deepl"]))
 	s.JSONEq(`{"keep":true}`, string(saved.Routes["unknown"]))
 	s.JSONEq(`"custom"`, string(saved.Routes["later"]))
@@ -89,7 +89,21 @@ func (s *serviceSuite) TestRoutePersistsInConfigAcrossServiceRestart() {
 	s.Require().NoError(err)
 	defer restarted.Close()
 	s.Equal(RouteDirect, restarted.Snapshot().Settings.ProviderRoute("deepl"))
-	s.Equal([]string{"yandex"}, restarted.Snapshot().Settings.EnabledProviders)
+	s.Equal(DefaultSettings().EnabledProviders, restarted.Snapshot().Settings.EnabledProviders)
+	s.Require().NoError(restarted.SaveProviderRoute(restarted.Snapshot().Revision, "deepl", RouteGlobal))
+	s.Equal(RouteGlobal, restarted.Snapshot().Settings.ProviderRoute("deepl"))
+}
+
+func (s *serviceSuite) TestNewRouteChoicesRejectLegacyProxyWrites() {
+	store := &memoryPreferenceStore{root: map[string]json.RawMessage{}}
+	settings := DefaultSettings()
+	service := newService(store, testEngine(&recordingAdapter{}, newTestOperationClock()), settings)
+	defer service.Close()
+	before := service.Snapshot()
+	var routeError *Error
+	s.ErrorAs(service.SaveProviderRoute(before.Revision, "yandex", RouteProxy), &routeError)
+	s.Equal(InvalidInput, routeError.Category)
+	s.Equal(before, service.Snapshot())
 }
 
 func (s *serviceSuite) TestRouteChangeCancelsActiveWorkWithoutResettingCooldown() {
@@ -106,7 +120,7 @@ func (s *serviceSuite) TestRouteChangeCancelsActiveWorkWithoutResettingCooldown(
 	state.cooldown = service.engine.clock.Now().Add(time.Minute)
 	cooldown := state.cooldown
 	service.engine.mu.Unlock()
-	s.Require().NoError(service.SaveProviderRoute(service.Snapshot().Revision, "yandex", RouteProxy))
+	s.Require().NoError(service.SaveProviderRoute(service.Snapshot().Revision, "yandex", RouteGlobal))
 	select {
 	case err := <-done:
 		s.Equal(Cancelled, operationError(err).Category)
@@ -130,16 +144,20 @@ func (s *serviceSuite) TestProxyUnavailableAndInvalidRouteSendNothing() {
 	}))
 	defer proxy.Close()
 	store := preferences.New(s.T().TempDir())
+	s.Require().NoError(store.Update(func(values map[string]json.RawMessage) error {
+		values[settingsKey] = json.RawMessage(`{"providerRoutes":{"yandex":"proxy"}}`)
+		return nil
+	}))
 	manager := testNetworkManager(s.T(), store)
 	s.Require().NoError(manager.Save(s.T().Context(), networksettings.Config{Mode: "direct"}, "", false))
 	service, err := NewService(store, manager)
 	s.Require().NoError(err)
 	defer service.Close()
-	s.Require().NoError(service.SaveProviderRoute(service.Snapshot().Revision, "yandex", RouteProxy))
 	intent := service.NewIntent(s.T().Context())
 	defer intent.Cancel()
 	_, err = service.Translate(intent, request("en", "ru", "synthetic"))
 	s.Equal(RouteUnavailable, operationError(err).Category)
+	s.Equal("Global network settings", service.RouteStatus("deepl").Label)
 	s.Equal("Unavailable", service.RouteStatus("yandex").Label)
 	s.NotEmpty(service.RouteStatus("yandex").Reason)
 	s.Zero(calls.Load())
@@ -157,16 +175,17 @@ func (s *sessionSuite) TestOtherProviderRouteChangePreservesReadySession() {
 	controller.Choose(choices)
 	s.Require().NoError(controller.TranslateNow(controller.View().Identity))
 	ready := s.state(controller, Ready)
-	s.Require().NoError(service.SaveProviderRoute(service.Snapshot().Revision, "microsoft", RouteProxy))
+	s.Require().NoError(service.SaveProviderRoute(service.Snapshot().Revision, "microsoft", RouteDirect))
 	after := controller.View()
 	s.Equal(ready.Identity, after.Identity)
 	s.Equal(ready.Result, after.Result)
 	s.True(after.CanCopy)
-	s.Require().NoError(service.SaveProviderRoute(service.Snapshot().Revision, "yandex", RouteProxy))
+	s.Require().NoError(service.SaveProviderRoute(service.Snapshot().Revision, "yandex", RouteGlobal))
 	changed := controller.View()
-	s.Equal(ready.Identity, changed.Identity)
+	s.NotEqual(ready.Identity, changed.Identity)
 	s.Equal(ready.Result, changed.Result)
-	s.True(changed.CanCopy)
+	s.True(changed.ResultStale)
+	s.False(changed.CanCopy)
 	s.Len(provider.snapshot(), 1)
 }
 
@@ -231,10 +250,11 @@ func (s *serviceSuite) TestNetworkChangeCancelsProxyButJoinsWithoutTouchingDirec
 	directAdapter := &recordingAdapter{replies: []adapterReply{{
 		started: directStarted, release: directRelease, result: exchange{Text: "answer", Source: "ru"},
 	}}}
+	s.Require().NoError(service.SaveProviderRoute(service.Snapshot().Revision, "yandex", RouteGlobal))
 	service.engine.providers["yandex"].adapter = proxyAdapter
 	service.engine.providers["microsoft"].adapter = directAdapter
 	s.Require().NoError(service.SetProviderEnabled(service.Snapshot().Revision, "microsoft", true))
-	s.Require().NoError(service.SaveProviderRoute(service.Snapshot().Revision, "yandex", RouteProxy))
+	s.Require().NoError(service.SaveProviderRoute(service.Snapshot().Revision, "microsoft", RouteDirect))
 	intent := service.NewIntent(s.T().Context())
 	defer intent.Cancel()
 	proxyDone, directDone := make(chan error, 1), make(chan error, 1)

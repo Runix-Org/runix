@@ -114,6 +114,29 @@ func (m *Manager) ProxyStatus(recipients []string) ProxyPolicy {
 	return policy
 }
 
+// CaptureGlobal snapshots the committed application network mode into a caller-owned transport.
+// Direct mode intentionally bypasses proxies; system mode follows the environment; custom mode
+// requires its configured credentials and never degrades to direct on credential failure.
+func (m *Manager) CaptureGlobal(ctx context.Context) (*http.Transport, uint64, error) {
+	if err := m.WaitReady(ctx); err != nil {
+		return nil, m.PolicyRevision(), err
+	}
+	m.mu.RLock()
+	cfg, password, revision, closed := m.config, m.password, m.revision, m.closed
+	m.mu.RUnlock()
+	if closed {
+		return nil, revision, errors.New("network settings manager is closed")
+	}
+	if cfg.Mode != "direct" && cfg.Mode != "system" && cfg.Mode != "custom" {
+		return nil, revision, errors.New("network mode is unavailable")
+	}
+	transport, ok := m.makeTransport(cfg, password).(*http.Transport)
+	if !ok {
+		return nil, revision, errors.New("network credentials are unavailable")
+	}
+	return transport, revision, nil
+}
+
 // CaptureProxy returns a caller-owned transport that never falls back to direct connections.
 func (m *Manager) CaptureProxy(ctx context.Context, recipients []string) (*http.Transport, uint64, error) {
 	status := m.ProxyStatus(recipients)

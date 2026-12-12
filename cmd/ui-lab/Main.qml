@@ -559,6 +559,14 @@ ApplicationWindow {
                     property bool failNextSave: false
                     property var editorControl: null
                     property var failControl: null
+                    Label {
+                        Layout.fillWidth: true
+                        text: "Preferred languages"
+                        font.pixelSize: runixControlStyle.headingSize
+                        color: runixControlStyle.text
+                    }
+
+
                     function exposeControls() {
                         if (typeof semanticDebug === "undefined" || !editorControl || !editorControl.addControl) return
                         const editorInstance = editorControl
@@ -600,6 +608,22 @@ ApplicationWindow {
                             Qt.callLater(languageFixture.exposeControls)
                         }
                     }
+                    Label {
+                        Layout.fillWidth: true
+                        text: "Languages are used in this order when choosing a target language automatically."
+                        color: runixControlStyle.secondary
+                        wrapMode: Text.Wrap
+                    }
+                    Label {
+                        objectName: "preferred-language-error"
+                        Layout.fillWidth: true
+                        visible: !!window.preferredEdit.errorText
+                        text: window.preferredEdit.errorText
+                        textFormat: Text.PlainText
+                        color: runixControlStyle.error
+                        wrapMode: Text.Wrap
+                    }
+
                     Connections {
                         target: languageFixture.editorControl
                         function onAddControlChanged() { Qt.callLater(languageFixture.exposeControls) }

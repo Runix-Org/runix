@@ -94,12 +94,16 @@ QtObject {
     readonly property int detailTitleSize: 24
     readonly property int detailArtworkSize: 64
 
-    function foreground(control) { return control.enabled ? text : disabled }
+    function inputAvailable(control) {
+        return control.enabled || (control.inputPending === true && control.available && (!control.parent || control.parent.enabled))
+    }
+
+    function foreground(control) { return inputAvailable(control) ? text : disabled }
 
     function focusVisible(control) { return control.visualFocus }
 
     function wash(control) {
-        return !control.enabled ? "transparent"
+        return !inputAvailable(control) ? "transparent"
             : control.pressed ? press : control.hovered ? hover : "transparent"
     }
 

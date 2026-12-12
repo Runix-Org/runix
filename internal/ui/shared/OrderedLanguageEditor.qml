@@ -6,28 +6,30 @@ import QtQuick.Window
 Item {
     id: editor
     implicitWidth: body.implicitWidth
-    implicitHeight: sectionLoader.implicitHeight
+    implicitHeight: body.implicitHeight
+    property Item pickerHost: editor
     property var languages: []
     property var choiceView: null
     property var operationView: null
     property var editState: null
     property bool busy: false
+    readonly property bool inputLocked: busy || !!editState && editState.pending
     property string anchorId: ""
     readonly property bool pickerOpen: !!picker.item && picker.item.opened
     readonly property var filteredChoiceSnapshot: {
         if (!choiceView) return ({generation: "", query: "", rows: []})
         const source = choiceView.snapshot
         const saved = editState ? editState.localValue : []
-        return Object.assign({}, source, {rows: (source.rows || []).map(function(row) {
-            if (saved.indexOf(row.id) < 0) return row
-            return Object.assign({}, row, {available: false, reason: "Already preferred"})
-        })})
+        const used = new Set(saved)
+        return Object.assign({}, source, {rows: (source.rows || []).filter(row => !used.has(row.id))})
     }
     property int observedChoiceCommits: 0
     property int observedOperations: 0
     property int commitCount: 0
-    property string focusLanguageId: ""
+
+    property bool pickerRequested: false
     property var addControl: null
+    property var orderedList: null
     readonly property var filterControl: picker.item ? picker.item.searchFieldItem : null
     signal pickerOpened()
 
@@ -52,6 +54,21 @@ Item {
         }
         return ""
     }
+    function focusedLanguageAction() {
+        for (let item = editor.Window.activeFocusItem; item; item = item.parent) {
+            const match = /^preferred-(.+)-(up|down|remove)$/.exec(item.objectName || "")
+            if (match) return match[2]
+        }
+        return "remove"
+    }
+    function openPicker() {
+        if (!picker.item) {
+            pickerRequested = true
+            return
+        }
+        pickerRequested = false
+        if (picker.item.open()) pickerOpened()
+    }
     function closeChoice() {
         if (!picker.item || !picker.item.opened) return false
         picker.item.close(true)
@@ -65,6 +82,7 @@ Item {
             pending: !!editState && editState.pending,
             error: editState ? editState.errorText : "",
             focused_language_id: focusedLanguageID(),
+            focused_language_action: focusedLanguageAction(),
             picker_open: !!choice && choice.opened,
             picker_query: choice ? choice.query : "",
             picker_selected_id: choice ? choice.selectedId : "",
@@ -73,162 +91,46 @@ Item {
             picker: choice ? choice.inspect() : null
         }
     }
-    function requestOperation(action, id, index, focusId) {
+    function requestOperation(action, id, index) {
         if (!editState || editState.pending || !operationView) return
-        focusLanguageId = focusId || id
+        if (action === "add") orderedList.rememberFocus(id, "remove")
         operationView.apply(action, id, editState.committedValue.slice(), index)
     }
 
     Component {
-        id: rowsComponent
-        Loader {
-            Layout.fillWidth: true
-            sourceComponent: runixSettingsRowComponent
-            onLoaded: {
-                item.label = "Preferred languages"
-                item.description = "Choose and order target languages for automatic selection."
-                item.anchorId = Qt.binding(() => editor.anchorId)
-                item.editorComponent = rowEditorComponent
-                item.errorText = Qt.binding(() => editor.editState ? editor.editState.errorText : "")
-                item.pending = Qt.binding(() => !!editor.editState && editor.editState.pending)
-            }
-        }
-    }
-    Component {
         id: rowEditorComponent
-        ColumnLayout {
-            spacing: runixControlStyle.spacing
-            Loader {
-                id: addButton
-                Layout.fillWidth: true
-                sourceComponent: runixButtonComponent
-                onLoaded: {
-                    item.text = "Add language"
-                    item.objectName = "preferred-add"
-                    item.editLifecycle = Qt.binding(() => editor.editState)
-                    item.showActiveFocus = true
-                    item.enabled = Qt.binding(() => !!editor.editState && !editor.editState.pending && !editor.busy)
-                    item.Accessible.name = "Add language"
-                    editor.addControl = item
-                    item.clicked.connect(function() {
-                        if (picker.item && picker.item.open()) editor.pickerOpened()
-                    })
-                }
-            }
-            ScrollView {
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(contentHeight, 360)
-                Layout.minimumHeight: Math.min(contentHeight, 72)
-                clip: true
-                contentWidth: availableWidth
-                ColumnLayout {
-                    width: parent.width
-                    spacing: 0
-                    Repeater {
-                        model: editor.editState ? editor.editState.localValue : []
-                        delegate: ColumnLayout {
-                            id: row
-                            required property string modelData
-                            required property int index
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            spacing: 2
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Label {
-                                    Layout.maximumWidth: Math.max(0, row.width - codeLabel.implicitWidth - parent.spacing)
-                                    Layout.minimumWidth: 0
-                                    text: editor.languageName(row.modelData)
-                                    color: runixControlStyle.text
-                                    textFormat: Text.PlainText
-                                    wrapMode: Text.Wrap
-                                }
-                                Label {
-                                    id: codeLabel
-                                    Layout.alignment: Qt.AlignLeft
-                                    text: row.modelData
-                                    color: runixControlStyle.secondary
-                                    textFormat: Text.PlainText
-                                }
-                            }
-                            RowLayout {
-                                Layout.bottomMargin: runixControlStyle.spacing
-                                spacing: runixControlStyle.spacing
-                                Loader {
-                                    sourceComponent: runixButtonComponent
-                                    onLoaded: {
-                                        item.text = "Move up"
-                                        item.objectName = Qt.binding(() => "preferred-" + row.modelData + "-up")
-                                        item.editLifecycle = Qt.binding(() => editor.editState)
-                                        item.enabled = Qt.binding(() => row.index > 0 && !editor.editState.pending && !editor.busy)
-                                        item.Accessible.name = Qt.binding(() => "Move " + editor.languageName(row.modelData) + " up")
-                                        item.Accessible.description = Qt.binding(() => row.index > 0
-                                            ? "Move this language earlier" : "This is already first")
-                                        item.clicked.connect(function() {
-                                            editor.requestOperation("move", row.modelData, row.index - 1)
-                                        })
-                                    }
-                                }
-                                Loader {
-                                    sourceComponent: runixButtonComponent
-                                    onLoaded: {
-                                        item.text = "Move down"
-                                        item.objectName = Qt.binding(() => "preferred-" + row.modelData + "-down")
-                                        item.editLifecycle = Qt.binding(() => editor.editState)
-                                        item.enabled = Qt.binding(() => row.index < editor.editState.localValue.length - 1
-                                            && !editor.editState.pending && !editor.busy)
-                                        item.Accessible.name = Qt.binding(() => "Move " + editor.languageName(row.modelData) + " down")
-                                        item.Accessible.description = Qt.binding(() => row.index < editor.editState.localValue.length - 1
-                                            ? "Move this language later" : "This is already last")
-                                        item.clicked.connect(function() {
-                                            editor.requestOperation("move", row.modelData, row.index + 1)
-                                        })
-                                    }
-                                }
-                                Loader {
-                                    sourceComponent: runixButtonComponent
-                                    onLoaded: {
-                                        item.text = "Remove"
-                                        item.showActiveFocus = true
-                                        item.objectName = Qt.binding(() => "preferred-" + row.modelData + "-remove")
-                                        item.editLifecycle = Qt.binding(() => editor.editState)
-                                        item.enabled = Qt.binding(() => editor.editState.localValue.length > 1
-                                            && !editor.editState.pending && !editor.busy)
-                                        item.Accessible.name = Qt.binding(() => "Remove " + editor.languageName(row.modelData))
-                                        item.Accessible.description = Qt.binding(() => item.enabled
-                                            ? "Remove this language" : "At least one preferred language is required")
-                                        item.clicked.connect(function() {
-                                            editor.requestOperation("remove", row.modelData, undefined,
-                                                editor.editState.localValue[row.index + 1]
-                                                    || editor.editState.localValue[row.index - 1])
-                                        })
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    ColumnLayout {
-        id: body
-        anchors.fill: parent
         Loader {
-            id: sectionLoader
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            sourceComponent: runixSettingsSectionComponent
+            id: languageList
+            sourceComponent: runixOrderedListComponent
             onLoaded: {
-                item.title = "Automatic target order"
-                item.description = "Preferred languages are separate from the app display language."
-                item.contentComponent = Qt.binding(() => rowsComponent)
+                item.items = Qt.binding(() => editor.editState ? editor.editState.localValue : [])
+                item.labelFor = Qt.binding(() => id => editor.languageName(id))
+                item.objectNamePrefix = "preferred"
+                item.addText = "Add language"
+                item.maximumHeight = 240
+                item.minimumItems = 1
+                item.showActiveFocus = true
+                item.editLifecycle = Qt.binding(() => editor.editState)
+                item.available = Qt.binding(() => !!editor.editState)
+                item.inputPending = Qt.binding(() => editor.inputLocked)
+                item.moveRequested.connect((id, index) => editor.requestOperation("move", id, index))
+                item.removeRequested.connect(id => editor.requestOperation("remove", id))
+                item.addRequested.connect(() => editor.openPicker())
+                editor.orderedList = item
+                editor.addControl = item.firstControl
             }
         }
     }
     Loader {
-        id: picker
+        id: body
         anchors.fill: parent
+        sourceComponent: rowEditorComponent
+    }
+    Loader {
+        id: picker
+        parent: editor.pickerHost
+        anchors.fill: parent
+        z: 1
         active: !!editor.choiceView
         sourceComponent: runixSearchableChoiceComponent
         onLoaded: {
@@ -237,12 +139,14 @@ Item {
             item.currentId = ""
             item.contextKey = "preferred-languages"
             item.title = "Add a preferred language"
+            item.showCodes = false
             item.filterPlaceholder = "Search language names or codes"
             item.objectName = "preferred-language-picker"
             item.filterRequested.connect(query => editor.choiceView.filter(query))
             item.chosen.connect(function(id, generation) {
                 editor.choiceView.choose(id, generation)
             })
+            if (editor.pickerRequested) editor.openPicker()
         }
     }
     Connections {
@@ -268,19 +172,6 @@ Item {
             if (JSON.stringify(candidate) === JSON.stringify(editor.editState.committedValue)) return
             editor.commitCount++
             editor.editState.activate(candidate)
-        }
-    }
-    Connections {
-        target: editor.editState
-        function onPendingChanged() {
-            if (!editor.editState || editor.editState.pending || !editor.focusLanguageId) return
-            Qt.callLater(function() {
-                const target = editor.focusLanguageId
-                editor.focusLanguageId = ""
-                let control = editor.findControl(editor, "preferred-" + target + "-remove")
-                if (!control || !control.enabled) control = editor.addControl
-                if (control && control.enabled) control.forceActiveFocus(Qt.TabFocusReason)
-            })
         }
     }
 }

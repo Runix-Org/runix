@@ -31,7 +31,7 @@ func (s *bingAdapterSuite) TestCommittedProxyChangesApplyWithoutDirectFallback()
 	s.Require().NoError(err)
 	defer service.Close()
 	s.Require().NoError(service.SetProviderEnabled(service.Snapshot().Revision, "microsoft", true))
-	s.Require().NoError(service.SaveProviderRoute(service.Snapshot().Revision, "microsoft", RouteProxy))
+	s.Require().NoError(service.SaveProviderRoute(service.Snapshot().Revision, "microsoft", RouteGlobal))
 	translate := func() {
 		ctx, cancel := context.WithTimeout(s.T().Context(), 2*time.Second)
 		defer cancel()
@@ -58,7 +58,6 @@ func (s *bingAdapterSuite) TestBingEnabledProviderSendsDirectlyAndKeepsYandexDef
 	provider := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "Привет", Source: "en"}}}}
 	engine := newEngine(map[string]adapter{"microsoft": provider}, newTestOperationClock())
 	settings := DefaultSettings()
-	settings.EnabledProviders = append(settings.EnabledProviders, "microsoft")
 	service := newService(&memoryPreferenceStore{}, engine, settings)
 	defer service.Close()
 	intent := service.NewIntent(context.Background())

@@ -42,7 +42,7 @@ func builtinProviders() []Provider {
 			ID: "deepl", Name: "DeepL", Admitted: true,
 			Capabilities:  builtinCapabilities["deepl"],
 			MaxCodePoints: 5000, MaxBytes: 20000, MaxUTF16Units: 1500,
-			Recipients: []string{"oneshot-free.www.deepl.com", "itunes.apple.com"}, Route: RouteProxy,
+			Recipients: []string{"oneshot-free.www.deepl.com", "itunes.apple.com"}, Route: RouteGlobal,
 			Experimental: true, Cloud: true,
 			TermsURL: "https://www.deepl.com/en/terms-of-use", PrivacyURL: "https://www.deepl.com/en/privacy",
 		},

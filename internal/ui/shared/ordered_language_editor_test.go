@@ -146,6 +146,8 @@ ApplicationWindow {
                 break
             case 1:
                 if (!editor.inspect().picker_open) return
+                if (!window.check(editor.inspect().picker.row_count === 1,
+                        "Picker offered languages already in the list")) return
                 editor.filterControl.text = "French"
                 if (!window.check(editor.inspect().picker.row_count === 1
                         && editor.inspect().picker_selected_id === "fr",
@@ -201,20 +203,25 @@ ApplicationWindow {
             case 7:
                 if (window.editState.pending) return
                 if (!window.check(JSON.stringify(editor.inspect().committed_ids) === '["en","fr","ru"]'
-                        && editor.inspect().focused_language_id === "fr",
-                        "Keyboard move did not retain identity")) return
+                        && editor.inspect().focused_language_id === "fr"
+                        && editor.inspect().focused_language_action === "up",
+                        "Keyboard move did not retain identity and direction focus")) return
                 const moveDown = editor.findControl(editor, "preferred-fr-down")
                 if (!moveDown || !moveDown.enabled) {
                     window.outcome = "Moved language down control missing"; Qt.quit(); return
                 }
-                window.click(moveDown)
+                const label = moveDown.parent.parent.children[0]
+                const targetY = label.height * 1.5
+                window.events.mousePress(label, 5, label.height / 2, Qt.LeftButton, Qt.NoModifier, 0)
+                window.events.mouseMove(label, 5, targetY, 20, Qt.LeftButton, Qt.NoModifier)
+                window.events.mouseRelease(label, 5, targetY, Qt.LeftButton, Qt.NoModifier, 0)
                 window.stage++
                 break
             case 8:
                 if (window.editState.pending) return
                 if (!window.check(JSON.stringify(editor.inspect().committed_ids) === '["en","ru","fr"]'
                         && editor.inspect().focused_language_id === "fr",
-                        "Pointer move did not restore identity")) return
+                        "Drag reorder did not restore identity")) return
                 const remove = editor.findControl(editor, "preferred-fr-remove")
                 if (!remove || !remove.enabled) { window.outcome = "Remove control missing"; Qt.quit(); return }
                 window.click(remove)
@@ -245,6 +252,16 @@ ApplicationWindow {
                 if (!window.check(window.commits === 6 && window.failures === 1
                         && editor.inspect().choice_commits === 2,
                         "Commit counts include browsing or omit an action")) return
+                const longList = Array.from({length: 50}, (_, i) => "entry-" + i)
+                window.editState.reset(longList)
+                window.stage++
+                break
+            case 11:
+                const end = editor.findControl(editor, "preferred-entry-49-remove")
+                end.forceActiveFocus(Qt.TabFocusReason)
+                const y = end.mapToItem(editor, 0, 0).y
+                if (!window.check(y >= 0 && y + end.height <= editor.addControl.mapToItem(editor, 0, 0).y,
+                        "Last focused row was not inside the bounded list")) return
                 window.outcome = "ok"
                 Qt.quit()
             }

@@ -19,8 +19,14 @@ QtObject {
     property bool preserveFailureDraft: false
     signal commitRequested(var value, int token)
 
+    // Ordered settings contain primitive IDs. Fresh JSON arrays need not replace a live model.
+    function sameValue(a, b) {
+        return a === b || Array.isArray(a) && Array.isArray(b) && a.length === b.length
+            && a.every((value, index) => value === b[index])
+    }
     // Snapshot delivery never expresses user intent or emits a write.
     function refresh(value) {
+        if (sameValue(value, committedValue)) return
         const keepDraft = dirty || pending
         committedValue = value
         if (!keepDraft) localValue = value
@@ -82,8 +88,8 @@ QtObject {
     function complete(token, value, error) {
         if (!pending || token !== activeToken) return false
         if (!error) {
-            committedValue = value
-            localValue = value
+            if (!sameValue(localValue, value)) localValue = value
+            committedValue = localValue
             preserveFailureDraft = false
         } else if (!preserveFailureDraft) {
             localValue = committedValue

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,6 +76,15 @@ func (s *catalogSuite) service(cache catalogCache, clock *catalogTestClock, sett
 	sources map[string]catalogSource,
 ) (*Service, *recordingAdapter) {
 	a := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "translated", Source: "en"}}}}
+	if settings.ProviderRoutes == nil {
+		settings.ProviderRoutes = make(map[string]json.RawMessage)
+	}
+	if _, exists := settings.ProviderRoutes["yandex"]; !exists {
+		settings.ProviderRoutes["yandex"], _ = json.Marshal(RouteDirect)
+	}
+	if _, exists := settings.ProviderRoutes["google"]; !exists {
+		settings.ProviderRoutes["google"], _ = json.Marshal(RouteDirect)
+	}
 	service := newService(&memoryPreferenceStore{}, newEngine(map[string]adapter{"yandex": a, "google": a},
 		newTestOperationClock()), settings)
 	service.startCatalogs(cache, sources, clock)
@@ -444,6 +454,38 @@ func (s *catalogSuite) TestCatalogTransportBoundsRecipientsBodiesAndRetryAfter()
 	_, err = io.ReadAll(result.Body)
 	s.Error(err)
 	s.Equal(2, calls)
+}
+
+func (s *catalogSuite) TestGlobalCatalogUsesCapturedCustomNetworkTransport() {
+	var proxyTarget string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyTarget = r.Host
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer proxy.Close()
+	store := networkPreferences(s.T())
+	manager := testNetworkManager(s.T(), store)
+	config := networksettings.Config{Mode: "custom", URL: proxy.URL}
+	s.Require().NoError(manager.Save(s.T().Context(), config, "", false))
+	service := newService(&memoryPreferenceStore{}, newEngine(nil, newTestOperationClock()), DefaultSettings())
+	service.network = manager
+	defer service.Close()
+	defer manager.Close()
+	source := fakeCatalog(func(ctx context.Context, client *http.Client) (translationlanguage.Definition, error) {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://catalog.invalid/catalog", nil)
+		if err != nil {
+			return translationlanguage.Definition{}, err
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			return translationlanguage.Definition{}, err
+		}
+		defer response.Body.Close()
+		return smallCatalog(), nil
+	})
+	_, err := service.fetchCatalog(s.T().Context(), source, RouteGlobal, manager.PolicyRevision(), nil)
+	s.Error(err)
+	s.Equal("catalog.invalid:443", proxyTarget)
 }
 
 func (s *catalogSuite) TestUnavailableCredentialsNeverOpenBackgroundAccessOrFetch() {

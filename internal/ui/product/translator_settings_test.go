@@ -123,10 +123,34 @@ const translatorSettingsDriver = `
                 if (!lastRemove || lastRemove.enabled || panel.preferredEdit.localValue.length !== 1) {
                     fail("final-language protection failed"); return
                 }
-                settings.actionFooter.backControl.clicked()
+                editor.addControl.clicked()
                 stage++
                 break
             case 6:
+                const unfiltered = editor.inspect().picker
+                if (!unfiltered.opened || !unfiltered.visible_rows.some(row => row.height >= 20)) {
+                    fail("empty language picker with one preferred language"); return
+                }
+                editor.filterControl.text = "French"
+                stage++
+                break
+            case 7:
+                const row = editor.inspect().picker.visible_rows.find(row => row.id === "fr")
+                if (!row || row.height < 20) { fail("removed French has no visible result"); return }
+                const events = Qt.createQmlObject('import QtTest; TestEvent {}', settings.contentItem)
+                events.mouseClick(settings.contentItem, row.x + row.width / 2, row.y + row.height / 2,
+                    Qt.LeftButton, Qt.NoModifier, 0)
+                stage++
+                break
+            case 8:
+                if (panel.info.busy) return
+                if (editor.pickerOpen || !panel.info.languages.preferredLanguages.includes("fr")) {
+                    fail("clicking removed French did not add it again"); return
+                }
+                settings.actionFooter.backControl.clicked()
+                stage++
+                break
+            case 9:
                 if (window.confirmationActive) { fail("saved list left a dirty Settings draft"); return }
                 if (!settings.visible) Qt.quit()
             }
@@ -151,7 +175,11 @@ const translatorToggleDriver = `
         property int revision: 0
         property string backColor: ""
         property var backChanges: []
-        readonly property var ids: ["translator-provider-yandex", "translator-provider-route-yandex",
+        property var languageRow: null
+        property string languageRowName: ""
+        property var pixels: null
+        property real rowY: 0
+        readonly property var ids: ["translator-provider-route-yandex", "translator-provider-yandex",
             "translator-auto-translate"]
         function fail(message) {
             running = false
@@ -171,8 +199,13 @@ const translatorToggleDriver = `
                     "translator-provider-yandex", "translator-provider-route-yandex",
                     "translator-provider-google", "translator-provider-route-google"].every(function(id) {
                     const item = settings.find(id, panel)
-                    return item && (id === "translator-default-provider"
-                        ? item.enabled === !!panel.info.default_provider : item.enabled)
+                    if (!item) return false
+                    if (id === "translator-default-provider") return item.enabled === !!panel.info.default_provider
+                    if (id.indexOf("translator-provider-route-") === 0) {
+                        const provider = panel.info.providers.find(row => id === "translator-provider-route-" + row.id)
+                        return provider && item.enabled === provider.enabled
+                    }
+                    return item.enabled
                 }) && String(settings.actionFooter.backControl.contentItem.item.color) === backColor
         }
         onTriggered: {
@@ -189,10 +222,17 @@ const translatorToggleDriver = `
                         || settings.currentPanel.info.busy) return
                 panel = settings.currentPanel
                 control = settings.find(ids[index], panel)
+                languageRowName = "preferred-" + panel.info.languages.preferredLanguages[0] + "-remove"
+                languageRow = settings.find(languageRowName, panel)
+                if (!languageRow) { fail("missing preferred language row"); return }
                 if (!control || !control.enabled) { fail("control is unavailable"); return }
                 expected = !control.checked
                 revision = panel.info.revision
                 changes = []
+                if (!pixels) pixels = Qt.createQmlObject('import QtTest; TestResult {}', settings.contentItem)
+                const add = panel.preferredEditor.addControl
+                const before = pixels.grabImage(add)
+                rowY = control.mapToItem(panel.contentItem.contentItem, 0, 0).y
                 backColor = String(settings.actionFooter.backControl.contentItem.item.color)
                 backChanges = []
                 settings.actionFooter.backControl.contentItem.item.colorChanged.connect(recordBack)
@@ -201,6 +241,9 @@ const translatorToggleDriver = `
                 if (!panel.info.busy || control.checked !== expected
                         || JSON.stringify(changes) !== JSON.stringify([expected]) || !stableControls()) {
                     fail("pending publication reverted the choice or dimmed the page"); return
+                }
+                if (!before.width || !before.equals(pixels.grabImage(add))) {
+                    fail("provider save repainted the unrelated Add language button"); return
                 }
                 control.checkedChanged.disconnect(record)
                 settings.actionFooter.backControl.clicked()
@@ -219,11 +262,15 @@ const translatorToggleDriver = `
                 if (panel.info.busy) return
                 if (panel.info.error || panel.info.revision !== revision + 1
                         || settings.find(ids[index], panel) !== control || control.checked !== expected
+                        || settings.find(languageRowName, panel) !== languageRow
+                        || control.mapToItem(panel.contentItem.contentItem, 0, 0).y !== rowY
                         || !settings.actionFooter.backControl.enabled || backChanges.length) {
                     fail("completion duplicated the write, replaced the control or lost its value"); return
                 }
                 if (ids[index] === "translator-provider-yandex") {
                     const select = settings.find("translator-default-provider", panel)
+                    const proxy = settings.find("translator-provider-route-yandex", panel)
+                    if (!proxy.checked || proxy.enabled) { fail("disabled provider lost its proxy choice"); return }
                     if (panel.info.default_provider || select.displayText !== "None" || select.enabled
                             || select.count !== 0) {
                         fail("last provider Off did not expose a disabled None selector"); return
@@ -266,6 +313,51 @@ const translatorToggleDriver = `
                         || !defaultSelect.enabled || defaultSelect.displayText !== "Google"
                         || defaultSelect.count !== 1) {
                     fail("first enabled provider did not restore the default selector"); return
+                }
+                const legacy = settings.find("translator-provider-route-google", panel)
+                if (!legacy.enabled || legacy.checkState !== Qt.PartiallyChecked) {
+                    fail("legacy proxy requirement was shown as a regular proxy choice"); return
+                }
+                control = settings.find("translator-provider-yandex", panel)
+                toggle(true)
+                stage++
+                break
+            case 6:
+                if (panel.info.busy) return
+                control = settings.find("translator-provider-route-yandex", panel)
+                if (!control.enabled || !control.checked) { fail("re-enabling Yandex lost its proxy choice"); return }
+                toggle(false)
+                stage++
+                break
+            case 7:
+                if (panel.info.busy) return
+                const yandex = panel.info.providers.find(row => row.id === "yandex")
+                if (control.checked || yandex.saved_route !== "direct") {
+                    fail("turning off Use proxy did not restore direct routing"); return
+                }
+                control = settings.find("translator-provider-deepl", panel)
+                toggle(true)
+                stage++
+                break
+            case 8:
+                if (panel.info.busy) return
+                control = settings.find("translator-provider-route-deepl", panel)
+                if (!control.enabled || control.checkState !== Qt.Checked) { fail("DeepL proxy not selected"); return }
+                toggle(false)
+                stage++
+                break
+            case 9:
+                if (panel.info.busy) return
+                if (control.checked || panel.info.providers.find(row => row.id === "deepl").saved_route !== "direct") {
+                    fail("turning off Use proxy did not save a direct route"); return
+                }
+                toggle(true)
+                stage++
+                break
+            case 10:
+                if (panel.info.busy) return
+                if (!control.checked || panel.info.providers.find(row => row.id === "deepl").saved_route !== "global") {
+                    fail("enabling Use proxy did not restore General settings"); return
                 }
                 Qt.quit()
                 break

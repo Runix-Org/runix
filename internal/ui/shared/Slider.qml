@@ -3,6 +3,9 @@ import QtQuick.Controls
 
 Slider {
     id: control
+    property bool available: true
+    property bool inputPending: false
+    enabled: available && !inputPending
     implicitWidth: orientation === Qt.Horizontal ? 180 : 28
     implicitHeight: orientation === Qt.Horizontal ? 28 : 180
     background: Item {
@@ -13,7 +16,7 @@ Slider {
         Rectangle {
             anchors.fill: parent
             radius: width < height ? width / 2 : height / 2
-            color: control.enabled ? runixControlStyle.track : runixControlStyle.disabledTrack
+            color: runixControlStyle.inputAvailable(control) ? runixControlStyle.track : runixControlStyle.disabledTrack
         }
         Rectangle {
             x: control.orientation === Qt.Horizontal && control.mirrored ? parent.width - width : 0
@@ -21,7 +24,7 @@ Slider {
             width: control.orientation === Qt.Horizontal ? control.position * parent.width : parent.width
             height: control.orientation === Qt.Horizontal ? parent.height : control.position * parent.height
             radius: width < height ? width / 2 : height / 2
-            color: control.enabled ? runixControlStyle.sliderFill : runixControlStyle.disabled
+            color: runixControlStyle.inputAvailable(control) ? runixControlStyle.sliderFill : runixControlStyle.disabled
         }
     }
     handle: Item {
@@ -36,7 +39,7 @@ Slider {
         Rectangle {
             anchors.fill: parent
             radius: width / 2
-            color: control.enabled ? runixControlStyle.sliderThumb : runixControlStyle.disabled
+            color: runixControlStyle.inputAvailable(control) ? runixControlStyle.sliderThumb : runixControlStyle.disabled
             border.width: 1
             border.color: activeAppearance.surfaces.border
         }

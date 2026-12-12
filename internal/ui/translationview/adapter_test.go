@@ -159,6 +159,50 @@ func (s *AdapterSuite) TestDisabledAndStaleActionsNeverReachEditorOrDefaults() {
 	s.Equal("current source", session.View().Source)
 }
 
+func (s *AdapterSuite) TestCopySourceActionUsesExactNonemptySourceEligibility() {
+	service, closeService := offlineService(s.T())
+	defer closeService()
+	session := translation.NewSession(service)
+	defer session.Close()
+	a := &Adapter{service: service, session: session}
+	copySource := func(view translation.SessionView) action {
+		for _, candidate := range a.actions(view) {
+			if candidate.ID == "copy-source" {
+				return candidate
+			}
+		}
+		s.FailNow("missing copy-source action")
+		return action{}
+	}
+	view := translation.SessionView{Active: true, Source: "  \n🙂  "}
+	s.True(copySource(view).Enabled)
+	view.Source = ""
+	s.False(copySource(view).Enabled)
+	view.Source, view.Preedit = "text", true
+	s.True(copySource(view).Enabled)
+}
+
+func (s *AdapterSuite) TestCopyDeliveryReportsFailureButSuppressesObsoleteIntent() {
+	service, closeService := offlineService(s.T())
+	defer closeService()
+	session := translation.NewSession(service)
+	defer session.Close()
+	session.Open("old source")
+	oldIdentity := session.View().Identity
+	a := &Adapter{session: session}
+	session.Edit("replacement", false)
+	a.finishCopy(oldIdentity, "copy-source", true)
+	s.Empty(a.effect, "obsolete copies must not produce feedback")
+	s.Equal(uint64(0), a.effectSequence)
+
+	current := session.View().Identity
+	a.finishCopy(current, "copy", false)
+	s.Equal("copy-failed", a.effect)
+	s.Equal(identityKey(current), a.effectContextKey)
+	s.Equal(uint64(1), a.effectSequence)
+	s.Equal("Could not copy the text. Try again.", a.uiError)
+}
+
 func (s *AdapterSuite) TestCopyFeedbackNeverContainsTranslationText() {
 	message := copiedTranslationNotice()
 	s.Equal(notifications.Ephemeral, message.Persistence)
@@ -186,7 +230,9 @@ func (s *AdapterSuite) TestDefaultActionRequiresAnEnabledProvider() {
 		return action{}
 	}
 	s.True(defaultAction().Enabled)
-	s.Require().NoError(service.SetProviderEnabled(service.Snapshot().Revision, "yandex", false))
+	for _, id := range service.Snapshot().Settings.EnabledProviders {
+		s.Require().NoError(service.SetProviderEnabled(service.Snapshot().Revision, id, false))
+	}
 	s.False(defaultAction().Enabled)
 	current := session.View()
 	a.dispatch(command{Action: "default-provider", ContextKey: identityKey(current.Identity)})

@@ -13,6 +13,7 @@ Item {
     property real bottomInset: 0
     property string title: "Choose an option"
     property string filterPlaceholder: "Search names or codes"
+    property bool showCodes: true
     property string currentId: ""
     property bool opened: false
     readonly property var searchFieldItem: filterField.item
@@ -255,7 +256,7 @@ Item {
                     + (description.visible ? description.implicitHeight + 4 : 0)
                     + (reason.visible ? reason.implicitHeight + 4 : 0) + 16)
                 Accessible.role: Accessible.ListItem
-                Accessible.name: modelData.name + (modelData.code ? ", " + modelData.code : "")
+                Accessible.name: modelData.name + (root.showCodes && modelData.code ? ", " + modelData.code : "")
                 Accessible.description: [modelData.description || "", modelData.reason || ""]
                     .filter(value => !!value).join(" ")
                 Accessible.selected: root.selectedId === modelData.id
@@ -300,7 +301,7 @@ Item {
                     x: row.modelData.icon ? 48 : 24
                     y: row.headerHeight + 8
                     width: Math.max(0, parent.width - x - 16)
-                    text: row.modelData.name + (row.modelData.code ? " (" + row.modelData.code + ")" : "")
+                    text: row.modelData.name + (root.showCodes && row.modelData.code ? " (" + row.modelData.code + ")" : "")
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     color: row.modelData.available ? runixControlStyle.text : runixControlStyle.disabled

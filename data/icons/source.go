@@ -58,6 +58,6 @@ var names = []string{
 	"app-window", "search", "settings", "palette", "keyboard", "globe", "network", "calculator",
 	"languages", "link", "bell", "pin", "info", "circle-check", "triangle-alert", "circle-x",
 	"loader-circle", "chevron-down", "chevron-up", "arrow-right", "circle-help", "check", "minus", "plus",
-	"chevron-left", "copy", "download",
+	"chevron-left", "arrow-left-right", "copy", "download",
 	"inbox", "circle", "table-2", "file-text", "move-diagonal-2", "folder",
 }

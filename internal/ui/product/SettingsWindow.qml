@@ -790,10 +790,11 @@ ApplicationWindow {
                     ColumnLayout {
                         width: parent.width
                         Repeater {
-                            model: settings.pages
+                            model: settings.pages.length
                             delegate: Item {
                                 id: category
-                                required property var modelData
+                                required property int index
+                                readonly property var modelData: settings.pages[index]
                                 Layout.fillWidth: true
                                 implicitHeight: 38
                                 readonly property bool selected: modelData.id === settings.page
@@ -838,7 +839,7 @@ ApplicationWindow {
                     id: generalPage
                     property var languageInfo: ({committed: "en", effective: "en"})
 	                    readonly property var secretInfo: networkSettings.item
-	                        ? networkSettings.item.info : ({secret_mode: "system", secret_busy: false,
+	                        ? networkSettings.item.info : ({busy: false, secret_mode: "system", secret_busy: false,
 	                            secret_error: "", secret_warning: ""})
 	                    function sendSecretCommand(value) {
 	                        if (networkSettings.item) networkSettings.item.send(value)
@@ -1043,8 +1044,8 @@ ApplicationWindow {
                             sourceComponent: runixButtonComponent
                             onLoaded: {
                                 item.text = "Reset search ranking"
-                                item.enabled = Qt.binding(function() { return owner.rankingResetInfo.known
-                                    && !owner.rankingResetInfo.pending })
+                                item.available = Qt.binding(() => owner.rankingResetInfo.known)
+                                item.inputPending = Qt.binding(() => owner.rankingResetInfo.pending)
                                 item.busy = Qt.binding(function() { return !!owner.rankingResetInfo.pending })
                                 item.destructive = true
                                 item.clicked.connect(function() {
@@ -1113,7 +1114,7 @@ ApplicationWindow {
                             item.valueRole = "code"
                             item.searchRole = "search"
                             item.model = choices
-                            item.enabled = Qt.binding(() => !picker.info.pending)
+                            item.inputPending = Qt.binding(() => picker.info.pending)
                             item.activated.connect(function(index) {
                                 const choice = picker.choices[index]
                                 if (choice && !picker.info.pending) picker.chosen(choice.code)
@@ -1172,9 +1173,8 @@ ApplicationWindow {
                                 item.checked = Qt.binding(function() {
                                     return !!owner.shortcutInfo.autostart && owner.shortcutInfo.autostart.enabled
                                 })
-                                item.enabled = Qt.binding(function() {
-                                    return !owner.shortcutInfo.busy && !owner.shortcutInfo.recording
-                                })
+                                item.available = Qt.binding(() => !owner.shortcutInfo.recording)
+                                item.inputPending = Qt.binding(() => owner.shortcutInfo.busy)
                                 item.toggled.connect(function() {
                                     owner.shortcutRequest(item.checked ? "autostart-on" : "autostart-off")
                                 })
@@ -1214,9 +1214,7 @@ ApplicationWindow {
                                             : generalPage.secretInfo.secret_mode
                                         return mode === "local" ? 1 : 0
                                     })
-                                    item.enabled = Qt.binding(function() {
-	                                        return !generalPage.secretInfo.secret_busy && !generalPage.secretInfo.busy
-	                                    })
+                                    item.inputPending = Qt.binding(() => generalPage.secretInfo.secret_busy || generalPage.secretInfo.busy)
                                     item.activated.connect(function(index) {
                                         generalPage.sendSecretCommand({action: "secret-mode",
                                             config: {mode: index === 1 ? "local" : "system"}})
@@ -1261,9 +1259,7 @@ ApplicationWindow {
                             sourceComponent: runixButtonComponent
                             onLoaded: {
                                 item.text = "Unlock keyring"
-	                                item.enabled = Qt.binding(function() {
-	                                    return !generalPage.secretInfo.secret_busy && !generalPage.secretInfo.busy
-	                                })
+	                                item.inputPending = Qt.binding(() => generalPage.secretInfo.secret_busy || generalPage.secretInfo.busy)
                                 item.clicked.connect(function() {
                                     generalPage.sendSecretCommand({action: "unlock"})
                                 })

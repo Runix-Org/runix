@@ -148,7 +148,8 @@ Item {
                 sourceComponent: runixButtonComponent
                 onLoaded: {
                     item.text = "Refresh"
-                    item.enabled = Qt.binding(() => !!root.info.ready && !root.info.busy)
+                    item.available = Qt.binding(() => root.info.ready)
+                    item.inputPending = Qt.binding(() => root.info.busy)
                     item.clicked.connect(() => root.request("refresh"))
                 }
             }

@@ -19,9 +19,11 @@ func (s *AdapterSuite) TestProviderRoutesAreClosedChoices() {
 	direct, err := parseRoute("direct")
 	s.Require().NoError(err)
 	s.Equal(translation.RouteDirect, direct)
-	proxy, err := parseRoute("proxy")
+	_, err = parseRoute("proxy")
+	s.Error(err)
+	global, err := parseRoute("global")
 	s.Require().NoError(err)
-	s.Equal(translation.RouteProxy, proxy)
+	s.Equal(translation.RouteGlobal, global)
 	_, err = parseRoute("auto")
 	s.Error(err)
 }

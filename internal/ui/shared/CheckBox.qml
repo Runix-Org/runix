@@ -3,6 +3,9 @@ import QtQuick.Controls
 
 CheckBox {
     id: control
+    property bool available: true
+    property bool inputPending: false
+    enabled: available && !inputPending
     spacing: runixControlStyle.spacing
     background: Rectangle {
         color: runixControlStyle.wash(control)
@@ -22,9 +25,9 @@ CheckBox {
         Rectangle {
             anchors.fill: parent
             radius: 4
-            color: control.checked && control.enabled ? runixControlStyle.selectedFill : "transparent"
-            border.width: control.checked && control.enabled ? 0 : 1
-            border.color: control.enabled ? runixControlStyle.unchecked : runixControlStyle.disabled
+            color: control.checked && runixControlStyle.inputAvailable(control) ? runixControlStyle.selectedFill : "transparent"
+            border.width: control.checked && runixControlStyle.inputAvailable(control) ? 0 : 1
+            border.color: runixControlStyle.inputAvailable(control) ? runixControlStyle.unchecked : runixControlStyle.disabled
             Loader {
                 anchors.centerIn: parent
                 width: 13
@@ -34,7 +37,7 @@ CheckBox {
                 onLoaded: {
                     item.name = Qt.binding(() => control.checkState === Qt.PartiallyChecked ? "minus" : "check")
                     item.size = 13
-                    item.color = Qt.binding(() => control.enabled && control.checked
+                    item.color = Qt.binding(() => runixControlStyle.inputAvailable(control) && control.checked
                         ? runixControlStyle.onChecked : runixControlStyle.disabled)
                 }
             }

@@ -53,6 +53,8 @@ type snapshot struct {
 	State              string            `json:"state"`
 	Result             string            `json:"result"`
 	ResultStale        bool              `json:"resultStale"`
+	ResultPreliminary  bool              `json:"resultPreliminary"`
+	ResultProvider     string            `json:"resultProvider"`
 	ActualSource       string            `json:"actualSource"`
 	ActualTarget       string            `json:"actualTarget"`
 	UnknownSource      bool              `json:"unknownSource"`
@@ -71,6 +73,7 @@ type snapshot struct {
 	CodePoints         int               `json:"codePoints"`
 	Effect             string            `json:"effect"`
 	EffectSequence     string            `json:"effectSequence"`
+	EffectContextKey   string            `json:"effectContextKey"`
 }
 
 type comparisonState struct {
@@ -121,6 +124,7 @@ type Adapter struct {
 	stopSignal          chan struct{}
 	savingDefaults      bool
 	effect              string
+	effectContextKey    string
 	catalogRevision     uint64
 	choiceProvider      string
 	effectSequence      uint64
@@ -292,8 +296,9 @@ func (a *Adapter) publish() {
 		SourceMode: sourceMode(c.Source), TargetMode: targetMode(c.Target), EffectiveTarget: v.EffectiveTarget,
 		AutoTranslate: c.AutoTranslate,
 		State:         string(v.State), Result: v.Result.Text,
-		ResultStale:  v.ResultStale,
-		ActualSource: v.Result.Source, ActualTarget: v.Result.Target,
+		ResultStale: v.ResultStale, ResultPreliminary: v.ResultPreliminary,
+		ResultProvider: v.Result.Provider,
+		ActualSource:   v.Result.Source, ActualTarget: v.Result.Target,
 		UnknownSource: v.Result.UnknownSource, UnchangedWarning: v.Result.UnchangedWarning, CanCopy: v.CanCopy,
 		CanSwap: v.CanSwap, DetectedSource: v.DetectedSource, SwapReason: v.SwapReason,
 		LanguageNames: languageNames(c.Source, c.Target, v.DetectedSource, v.EffectiveTarget,
@@ -301,6 +306,7 @@ func (a *Adapter) publish() {
 		CanCompare: v.CanCompare, Comparison: comparisonSnapshot(v.Comparison),
 		SelectedRecipients: append([]string(nil), a.selectedRecipients...),
 		Actions:            a.actions(v), Effect: a.effect, EffectSequence: strconv.FormatUint(a.effectSequence, 10),
+		EffectContextKey: a.effectContextKey,
 	}
 	if c.Provider != "" {
 		status := a.service.RouteStatus(c.Provider)
@@ -366,7 +372,7 @@ func (a *Adapter) actions(v translation.SessionView) []action {
 	}
 	return []action{
 		primary,
-		{ID: "copy-source", Label: "Copy Source", Enabled: ready && v.Source != ""},
+		{ID: "copy-source", Label: "Copy Original Text", Enabled: v.CanCopySource()},
 		{ID: "paste-source", Label: "Paste Source", Enabled: ready},
 		{ID: "change-provider", Label: "Change Provider", Enabled: ready},
 		{ID: "change-source", Label: "Change Source Language", Enabled: ready, Shortcut: "Ctrl+Shift+P"},
@@ -414,6 +420,9 @@ func status(v translation.SessionView) string {
 		}
 		return "This provider is off. Enable it in Settings to send text."
 	case translation.AwaitingInput:
+		if v.ResultStale {
+			return "Out of date. Translate to update."
+		}
 		return "Ready to translate."
 	case translation.Pending:
 		return "Translation will start shortly."
@@ -488,17 +497,10 @@ func (a *Adapter) dispatch(c command) {
 		a.copy(identity)
 	case "copy-source":
 		text, err := a.session.CopySource(identity)
-		if err == nil {
-			qt.QGuiApplication_Clipboard().SetText(text)
-			if a.publisher != nil {
-				a.publisher.Create(notifications.Message{
-					Source: "translation", Group: "copy", Severity: notifications.Success,
-					Title: "Copied source", Persistence: notifications.Ephemeral,
-				})
-			}
-		}
+		a.deliverCopy(text, err, identity, "copy-source")
 	case "paste-source", "change-provider", "change-source", "change-target", "open-settings":
 		a.effect = c.Action
+		a.effectContextKey = identityKey(identity)
 		a.effectSequence++
 	case "default-provider":
 		a.saveProviderDefault(identity)
@@ -519,11 +521,9 @@ func (a *Adapter) dispatch(c command) {
 	case "comparison-remove":
 		a.removeComparisonRecipient(c.Value)
 	case "comparison-copy":
-		if text, err := a.session.CopyComparison(identity, c.Run, c.Provider); err == nil {
-			qt.QGuiApplication_Clipboard().SetText(text)
-			if a.publisher != nil {
-				a.publisher.Create(copiedTranslationNotice())
-			}
+		text, err := a.session.CopyComparison(identity, c.Run, c.Provider)
+		if err == nil {
+			a.finishCopy(identity, c.Action, writeClipboard(text))
 		}
 	case "comparison-use":
 		_ = a.session.UseComparison(identity, c.Run, c.Provider)
@@ -675,12 +675,47 @@ func (a *Adapter) refreshChoices() {
 
 func (a *Adapter) copy(identity translation.SessionIdentity) {
 	text, err := a.session.CopyTranslation(identity)
-	if err != nil {
+	a.deliverCopy(text, err, identity, "copy")
+}
+
+func (a *Adapter) deliverCopy(text string, err error, identity translation.SessionIdentity, field string) {
+	if err == nil {
+		a.finishCopy(identity, field, writeClipboard(text))
+	}
+}
+
+// Qt's SetText has no return value. Confirm ownership without reading clipboard contents.
+func writeClipboard(text string) bool {
+	clipboard := qt.QGuiApplication_Clipboard()
+	if clipboard == nil {
+		return false
+	}
+	clipboard.SetText(text)
+	return clipboard.OwnsClipboard()
+}
+
+func (a *Adapter) finishCopy(identity translation.SessionIdentity, field string, confirmed bool) {
+	if a.stopped || a.session.View().Identity != identity {
 		return
 	}
-	qt.QGuiApplication_Clipboard().SetText(text)
+	if field != "comparison-copy" {
+		a.effect = field + "-failed"
+		if confirmed {
+			a.effect = field + "-ok"
+		}
+		a.effectContextKey = identityKey(identity)
+		a.effectSequence++
+	}
+	if !confirmed {
+		a.uiError = "Could not copy the text. Try again."
+		return
+	}
 	if a.publisher != nil {
-		a.publisher.Create(copiedTranslationNotice())
+		notice := copiedTranslationNotice()
+		if field == "copy-source" {
+			notice.Title = "Copied original text"
+		}
+		a.publisher.Create(notice)
 	}
 }
 

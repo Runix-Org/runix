@@ -55,7 +55,9 @@ func (s *PreferencesSuite) TestAbsentListInitializesAndPersistsOnlyOnce() {
 	s.Equal([]string{"en"}, settings.PreferredLanguages)
 	s.Equal("yandex", settings.DefaultProvider)
 	s.True(settings.AutoTranslate)
-	s.Equal([]string{"yandex"}, settings.EnabledProviders)
+	for _, provider := range Providers() {
+		s.Contains(settings.EnabledProviders, provider.ID)
+	}
 	s.Equal(1, store.writes)
 	var nested map[string]json.RawMessage
 	s.Require().NoError(json.Unmarshal(store.root[settingsKey], &nested))

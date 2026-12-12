@@ -3,6 +3,7 @@ package translation
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ func (s *sessionSuite) fixture(settings Settings, provider adapter) (*Session, *
 }
 
 func authorizedSettings() Settings {
-	settings := DefaultSettings()
+	settings := enabledSettings()
 	settings.PreferredLanguages = []string{"ru"}
 	return settings
 }
@@ -85,7 +86,9 @@ func (s *sessionSuite) wait(clock *sessionClock) sessionWait {
 }
 
 func (s *sessionSuite) TestDebouncePreeditExactSourceAndActionInvalidation() {
-	provider := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "привет", Source: "en"}}}}
+	provider := &recordingAdapter{replies: []adapterReply{
+		{result: exchange{Text: "  こんにちは\nمرحبا 🙂\nдобрый день  ", Source: "en"}},
+	}}
 	controller, _, clock := s.fixture(authorizedSettings(), provider)
 	controller.Open("")
 	s.Equal(Idle, controller.View().State)
@@ -107,7 +110,7 @@ func (s *sessionSuite) TestDebouncePreeditExactSourceAndActionInvalidation() {
 	s.True(ready.CanCompare)
 	text, err := controller.CopyTranslation(ready.Identity)
 	s.NoError(err)
-	s.Equal("привет", text)
+	s.Equal("  こんにちは\nمرحبا 🙂\nдобрый день  ", text)
 	controller.Edit("replacement", false)
 	s.False(controller.View().CanCopy)
 	_, err = controller.CopyTranslation(ready.Identity)
@@ -116,6 +119,28 @@ func (s *sessionSuite) TestDebouncePreeditExactSourceAndActionInvalidation() {
 	controller.Edit("", false)
 	s.Equal(Idle, controller.View().State)
 	s.Empty(controller.View().Result.Text)
+}
+
+func (s *sessionSuite) TestCopySourcePreservesExactContentAndRejectsEmptyOrStaleSource() {
+	controller, _, _ := s.fixture(authorizedSettings(), &recordingAdapter{})
+	controller.Open("  first line\n二行目 🙂\n ")
+	identity := controller.View().Identity
+	text, err := controller.CopySource(identity)
+	s.NoError(err)
+	s.Equal("  first line\n二行目 🙂\n ", text)
+	controller.Edit(" \n\t", false)
+	text, err = controller.CopySource(controller.View().Identity)
+	s.NoError(err)
+	s.Equal(" \n\t", text, "whitespace-only source remains exact source content")
+	controller.Edit("committed", true)
+	text, err = controller.CopySource(controller.View().Identity)
+	s.NoError(err)
+	s.Equal("committed", text, "committed source remains copyable during preedit")
+	controller.Edit("", false)
+	_, err = controller.CopySource(controller.View().Identity)
+	s.ErrorIs(err, ErrStaleIntent)
+	_, err = controller.CopySource(identity)
+	s.ErrorIs(err, ErrStaleIntent)
 }
 
 func (s *sessionSuite) TestTranslateNowSkipsDebounceButNeverDuplicatesLoading() {
@@ -231,27 +256,158 @@ func (s *sessionSuite) TestProviderDefaultActionDoesNotChangeSessionOrLanguagePo
 	s.Equal(identity, controller.View().Identity)
 }
 
-func (s *sessionSuite) TestSwapUsesCurrentActualDirectionAndResultOnly() {
+func (s *sessionSuite) TestSwapRequiresFreshResultAndStagesExactPreliminaryReverseText() {
 	settings := authorizedSettings()
 	settings.AutoTranslate = false
-	provider := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "перевод\nполный", Source: "en"}}}}
+	exact := "  " + strings.Repeat("Полный перевод — 訳文 🙂\n", 80) + "  "
+	provider := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: exact, Source: "en"}}}}
 	controller, service, _ := s.fixture(settings, provider)
-	controller.Open("source")
-	s.False(controller.View().CanSwap)
-	s.NotEmpty(controller.View().SwapReason)
+	controller.Open("source\nexact")
+	view := controller.View()
+	s.False(view.CanSwap)
+	s.ErrorIs(controller.Swap(view.Identity), ErrStaleIntent)
+	s.NoError(controller.TranslateNow(view.Identity))
+	ready := s.state(controller, Ready)
+	copied, err := controller.CopyTranslation(ready.Identity)
+	s.Require().NoError(err)
+	s.Equal(exact, copied)
+	s.Require().NoError(controller.Swap(ready.Identity))
+	view = controller.View()
+	copied, err = controller.CopySource(view.Identity)
+	s.Require().NoError(err)
+	s.Equal(exact, copied)
+	_, err = controller.CopyTranslation(view.Identity)
+	s.ErrorIs(err, ErrStaleIntent)
+	s.Equal(exact, view.Source)
+	s.Equal("ru", view.Choices.Source)
+	s.Equal("en", view.Choices.Target)
+	s.Equal("source\nexact", view.Result.Text)
+	s.Equal("ru", view.Result.Source)
+	s.Equal("en", view.Result.Target)
+	s.Equal("yandex", view.Result.Provider)
+	s.True(view.ResultStale)
+	s.True(view.ResultPreliminary)
+	s.False(view.CanCopy)
+	s.False(view.CanSwap)
+	s.False(view.CanCompare)
+	s.ErrorIs(controller.Swap(view.Identity), ErrStaleIntent)
+	s.Equal([]adapterCall{{"auto", "ru", "source\nexact"}}, provider.snapshot())
+	s.Equal(settings.PreferredLanguages, service.Snapshot().Settings.PreferredLanguages)
+}
+
+func (s *sessionSuite) TestManualReverseFailureRetainsPreliminaryUntilFreshReplacement() {
+	settings := authorizedSettings()
+	settings.AutoTranslate = false
+	provider := &recordingAdapter{replies: []adapterReply{
+		{result: exchange{Text: "first translation", Source: "en"}},
+		{err: &Error{Category: Network}},
+		{result: exchange{Text: "new back translation", Source: "ru"}},
+	}}
+	controller, _, _ := s.fixture(settings, provider)
+	controller.Open("original source")
 	s.NoError(controller.TranslateNow(controller.View().Identity))
 	ready := s.state(controller, Ready)
 	s.NoError(controller.Swap(ready.Identity))
-	view := controller.View()
-	s.Equal("перевод\nполный", view.Source)
-	s.Equal("ru", view.Choices.Source)
-	s.Equal("en", view.Choices.Target)
-	s.Equal(AwaitingInput, view.State)
+	preliminary := controller.View()
+	s.True(preliminary.ResultPreliminary)
+	s.Equal("original source", preliminary.Result.Text)
+	s.Equal("ru", preliminary.Result.Source)
+	s.Equal("en", preliminary.Result.Target)
+	s.NoError(controller.TranslateNow(preliminary.Identity))
+	failed := s.state(controller, Failed)
+	s.True(failed.ResultStale)
+	s.True(failed.ResultPreliminary)
+	s.Equal("original source", failed.Result.Text)
+	s.Equal("ru", failed.Result.Source)
+	s.Equal("en", failed.Result.Target)
+	s.Equal(Network, failed.Failure.Category)
+	s.NoError(controller.TranslateNow(failed.Identity))
+	fresh := s.state(controller, Ready)
+	s.Equal("new back translation", fresh.Result.Text)
+	s.False(fresh.ResultStale)
+	s.False(fresh.ResultPreliminary)
+	s.Equal("ru", fresh.Result.Source)
+	s.Equal("en", fresh.Result.Target)
+	s.Equal([]adapterCall{
+		{"auto", "ru", "original source"},
+		{"ru", "en", "first translation"},
+		{"ru", "en", "first translation"},
+	}, provider.snapshot())
+}
+
+func (s *sessionSuite) TestAutomaticSwapSchedulesOneDebouncedReverseRun() {
+	settings := authorizedSettings()
+	settings.AutoTranslate = true
+	provider := &recordingAdapter{replies: []adapterReply{
+		{result: exchange{Text: "first translation", Source: "en"}},
+		{result: exchange{Text: "different reverse result", Source: "ru"}},
+	}}
+	controller, _, clock := s.fixture(settings, provider)
+	controller.Open("original source")
+	first := s.wait(clock)
+	s.Equal(editDebounce, first.delay)
+	close(first.fire)
+	ready := s.state(controller, Ready)
+	s.NoError(controller.Swap(ready.Identity))
+	preliminary := controller.View()
+	s.True(preliminary.ResultPreliminary)
+	s.Equal("original source", preliminary.Result.Text)
+	reverse := s.wait(clock)
+	s.Equal(editDebounce, reverse.delay)
+	close(reverse.fire)
+	fresh := s.state(controller, Ready)
+	s.Equal("different reverse result", fresh.Result.Text)
+	s.False(fresh.ResultPreliminary)
+	s.Equal([]adapterCall{
+		{"auto", "ru", "original source"},
+		{"ru", "en", "first translation"},
+	}, provider.snapshot())
+}
+
+func (s *sessionSuite) TestEditsRetainPriorResultMetadataButWhitespaceClearsIt() {
+	settings := authorizedSettings()
+	settings.AutoTranslate = false
+	provider := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "old result", Source: "en"}}}}
+	controller, _, _ := s.fixture(settings, provider)
+	controller.Open("source")
+	s.NoError(controller.TranslateNow(controller.View().Identity))
+	ready := s.state(controller, Ready)
+	controller.Edit("changed", false)
+	stale := controller.View()
+	s.Equal("old result", stale.Result.Text)
+	s.Equal(ready.Result.Source, stale.Result.Source)
+	s.Equal(ready.Result.Target, stale.Result.Target)
+	s.Equal(ready.Result.Provider, stale.Result.Provider)
+	s.True(stale.ResultStale)
+	s.False(stale.ResultPreliminary)
+	s.False(stale.CanCopy)
+	s.False(stale.CanCompare)
+	controller.Edit(" \n\t", false)
+	s.Empty(controller.View().Result.Text)
+	s.False(controller.View().ResultStale)
+}
+
+func (s *sessionSuite) TestLanguageChoiceRetainsOldMetadataForNeutralNoTarget() {
+	settings := authorizedSettings()
+	settings.AutoTranslate = false
+	provider := &recordingAdapter{replies: []adapterReply{{result: exchange{Text: "old result", Source: "en"}}}}
+	controller, _, _ := s.fixture(settings, provider)
+	controller.Open("source")
+	s.NoError(controller.TranslateNow(controller.View().Identity))
+	ready := s.state(controller, Ready)
+	choices := ready.Choices
+	choices.Source, choices.Target = "ru", "automatic"
+	controller.Choose(choices)
+	view := s.state(controller, NoSuitableTarget)
+	s.Equal("old result", view.Result.Text)
+	s.Equal(ready.Result.Provider, view.Result.Provider)
+	s.Equal(ready.Result.Source, view.Result.Source)
+	s.Equal(ready.Result.Target, view.Result.Target)
+	s.True(view.ResultStale)
+	s.False(view.ResultPreliminary)
 	s.False(view.CanCopy)
-	s.Equal(settings.PreferredLanguages, service.Snapshot().Settings.PreferredLanguages)
-	s.NoError(controller.Swap(view.Identity))
-	s.Equal("перевод\nполный", controller.View().Source)
-	s.Equal("en", controller.View().Choices.Source)
+	s.False(view.CanSwap)
+	s.False(view.CanCompare)
 }
 
 func (s *sessionSuite) TestUnknownDirectionAndErrorsNeverEnableResultActions() {
@@ -490,9 +646,9 @@ func (s *sessionSuite) TestComparisonReusesPrimaryPromotesRetriesAndInvalidatesS
 	s.Len(microsoft.snapshot(), 2)
 	s.Require().NoError(service.SetProviderEnabled(service.Snapshot().Revision, "microsoft", false))
 	afterDisable := controller.View()
-	s.Equal(Ready, afterDisable.Comparison.Items[0].State)
-	s.Equal("основа", afterDisable.Comparison.Items[0].Result.Text)
-	s.Equal(Disabled, afterDisable.Comparison.Items[1].State)
+	s.Empty(afterDisable.Comparison.Items)
+	s.True(afterDisable.ResultStale)
+	s.ErrorIs(controller.UseComparison(promoted.Identity, failedRun, "yandex"), ErrStaleIntent)
 	controller.Edit("changed", false)
 	_, err = controller.CopyComparison(promoted.Identity, failedRun, "microsoft")
 	s.ErrorIs(err, ErrStaleIntent)
@@ -516,8 +672,9 @@ func (s *sessionSuite) TestDisablingCurrentProviderRetainsStaleResultWithoutAuto
 	view := controller.View()
 	s.Equal("exact source", view.Source)
 	s.Equal("old result", view.Result.Text)
-	s.Empty(view.Result.Source)
-	s.Empty(view.Result.Target)
+	s.Equal("en", view.Result.Source)
+	s.Equal("ru", view.Result.Target)
+	s.Equal("yandex", view.Result.Provider)
 	s.True(view.ResultStale)
 	s.False(view.CanCopy)
 	s.False(view.CanSwap)
@@ -711,14 +868,12 @@ func (s *sessionSuite) TestUnrelatedComparisonProviderChangePreservesOtherWork()
 	s.True(view.ResultStale)
 	s.False(view.CanCopy)
 	s.False(view.CanSwap)
-	s.Equal(Disabled, view.Comparison.Items[0].State)
-	s.Equal("microsoft", view.Comparison.Items[2].Result.Text)
+	s.Empty(view.Comparison.Items)
 	_, err = controller.CopyComparison(comparison.Identity, comparison.Comparison.Run, "yandex")
 	s.ErrorIs(err, ErrStaleIntent)
 	s.ErrorIs(controller.UseComparison(comparison.Identity, comparison.Comparison.Run, "yandex"), ErrStaleIntent)
-	s.NoError(controller.UseComparison(comparison.Identity, comparison.Comparison.Run, "microsoft"))
-	s.Equal("microsoft", controller.View().Choices.Provider)
-	s.False(controller.View().ResultStale)
+	s.ErrorIs(controller.UseComparison(comparison.Identity, comparison.Comparison.Run, "microsoft"), ErrStaleIntent)
+	s.True(controller.View().ResultStale)
 }
 
 func providerIDs(providers []Provider) []string {

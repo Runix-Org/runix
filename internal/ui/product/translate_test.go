@@ -193,6 +193,15 @@ const translateDriver = `
                 if (window.contextActions.find(action => action.id === "compare").enabled) {
                     fail("Compare was enabled without a current Ready result"); return
                 }
+                const sourceCopyButton = findChoice(translatePanel.item, "translate-copy-source")
+                const resultCopyButton = findChoice(translatePanel.item, "translate-copy")
+                if (!sourceCopyButton || !resultCopyButton || !sourceCopyButton.visible || !resultCopyButton.visible
+                        || !sourceCopyButton.iconOnly || !resultCopyButton.iconOnly
+                        || !sourceCopyButton.available || resultCopyButton.available
+                        || sourceCopyButton.item.Accessible.name !== "Copy Original Text"
+                        || resultCopyButton.item.Accessible.name !== "Copy Translation") {
+                    fail("copy controls did not expose accessible names and shared eligibility"); return
+                }
                 stage++
                 break
             case 6:
@@ -221,12 +230,30 @@ const translateDriver = `
                 if (source().text !== beforePaste) { fail("Paste bypassed native Undo"); return }
                 const copy = window.contextActions.find(action => action.id === "copy-source")
                 if (!window.dispatchContextAction(copy, copy.context)) { fail("Copy Source rejected"); return }
+                stage = 30
+                break
+            case 30:
+                const copyFeedbackButton = findChoice(translatePanel.item, "translate-copy-source")
+                const copyStatus = findChoice(translatePanel.item, "translate-status")
+                // Qt's offscreen clipboard stores the text but does not confirm ownership.
+                if (!window.translateInfo.error.includes("Could not copy")
+                        || !copyStatus || copyStatus.text !== window.translateInfo.error
+                        || !copyFeedbackButton || copyFeedbackButton.iconName === "check") {
+                    fail("clipboard failure showed a success check or missing error feedback"); return
+                }
                 source().selectAll()
                 source().paste()
                 if (source().text !== beforePaste) { fail("Copy Source did not copy full source"); return }
                 const disabled = window.contextActions.find(action => action.id === "swap")
                 if (disabled.enabled || window.dispatchContextAction(disabled, disabled.context)) {
                     fail("unknown Auto Swap was dispatched"); return
+                }
+                const swapButton = findChoice(translatePanel.item, "translate-swap")
+                if (!swapButton || swapButton.iconName !== "arrow-left-right" || !swapButton.iconOnly
+                        || swapButton.available || !swapButton.item
+                        || swapButton.item.Accessible.name !== "Swap Languages and Texts"
+                        || !swapButton.item.Accessible.description) {
+                    fail("Swap control is not a permanently visible, accessible icon button"); return
                 }
                 const change = window.contextActions.find(action => action.id === "change-source")
                 if (!window.dispatchContextAction(change, change.context)) { fail("picker action rejected"); return }
@@ -279,6 +306,42 @@ const translateDriver = `
                 }
                 sourceViewState = translatePanel.item.inspectViewState()
                 comparisonOriginal = JSON.parse(JSON.stringify(window.translateInfo))
+                const staleFixture = JSON.parse(JSON.stringify(comparisonOriginal))
+                staleFixture.result = "previous translation"
+                staleFixture.resultStale = true
+                staleFixture.resultPreliminary = false
+                staleFixture.resultProvider = "yandex"
+                staleFixture.actualSource = "en"
+                staleFixture.actualTarget = "fr"
+                staleFixture.autoTranslate = false
+                staleFixture.state = "awaiting_input"
+                staleFixture.status = "Out of date. Translate to update."
+                staleFixture.languageNames = {en: "English", fr: "French"}
+                translatePanel.item.updateSnapshot(staleFixture)
+                const staleCaption = findChoice(translatePanel.item, "translate-result")
+                const staleStatus = findChoice(translatePanel.item, "translate-status")
+                const staleOrigin = findChoice(translatePanel.item, "translate-result-origin")
+                const idleSpinner = findChoice(translatePanel.item, "translate-result-busy")
+                if (!staleCaption || staleCaption.text !== "previous translation"
+                        || !staleStatus || staleStatus.text !== "Out of date. Translate to update."
+                        || !staleOrigin || !staleOrigin.text.includes("yandex")
+                        || !staleOrigin.text.includes("English") || !staleOrigin.text.includes("French")
+                        || idleSpinner.visible) {
+                    fail("manual stale result did not show update guidance without a spinner"); return
+                }
+                const pendingFixture = JSON.parse(JSON.stringify(staleFixture))
+                pendingFixture.autoTranslate = true
+                pendingFixture.state = "pending"
+                pendingFixture.resultPreliminary = true
+                translatePanel.item.updateSnapshot(pendingFixture)
+                const preliminaryTitle = findChoice(translatePanel.item, "translate-result-origin")
+                if (!findChoice(translatePanel.item, "translate-result").Accessible.name.includes("not yet verified")
+                        || !preliminaryTitle.text.includes("Unverified reverse text")) {
+                    fail("preliminary reverse text was presented as a verified response"); return
+                }
+                if (!findChoice(translatePanel.item, "translate-result-busy").visible) {
+                    fail("scheduled stale result did not show its busy indicator"); return
+                }
                 const comparisonFixture = JSON.parse(JSON.stringify(comparisonOriginal))
                 comparisonFixture.comparison = {run: 1, items: [
                     {provider: "yandex", state: "ready", text: "stable translation line\n".repeat(30)},
@@ -323,6 +386,52 @@ const translateDriver = `
                 if (!window.translateOpen || source().text !== beforePaste || source().selectedText !== "private"
                         || JSON.stringify(restoredSourceState) !== JSON.stringify(sourceViewState)) {
                     fail("comparison Back ended the session or failed to restore source selection and scroll"); return
+                }
+                const feedbackView = translatePanel.item
+                const feedbackBase = JSON.parse(JSON.stringify(window.translateInfo))
+                const testContext = feedbackBase.contextKey + "-feedback-test"
+                const withFeedback = fields => Object.assign({}, feedbackBase, fields)
+                let feedbackSequence = Number(feedbackBase.effectSequence || 0) + 1
+                feedbackView.hasSnapshot = false
+                feedbackView.updateSnapshot(withFeedback({ contextKey: testContext,
+                    effectContextKey: testContext, effect: "copy-source-ok",
+                    effectSequence: String(feedbackSequence)}))
+                if (feedbackView.sourceCopyFeedbackVisible || feedbackView.translationCopyFeedbackVisible) {
+                    fail("initial snapshot replayed an old copy effect"); return
+                }
+                feedbackView.hasSnapshot = true
+                feedbackSequence++
+                feedbackView.updateSnapshot(withFeedback({ contextKey: testContext,
+                    effectContextKey: testContext, effect: "copy-source-ok",
+                    effectSequence: String(feedbackSequence)}))
+                if (!feedbackView.sourceCopyFeedbackVisible) {
+                    fail("matching Source success did not start its checkmark timer"); return
+                }
+                feedbackSequence++
+                feedbackView.updateSnapshot(withFeedback({ contextKey: testContext,
+                    effectContextKey: testContext, effect: "copy-ok",
+                    effectSequence: String(feedbackSequence)}))
+                if (!feedbackView.sourceCopyFeedbackVisible || !feedbackView.translationCopyFeedbackVisible) {
+                    fail("copy controls did not retain independent success feedback"); return
+                }
+                feedbackView.updateSnapshot(withFeedback({ contextKey: testContext + "-replacement",
+                    effectContextKey: testContext, effect: "copy-ok",
+                    effectSequence: String(feedbackSequence)}))
+                if (feedbackView.sourceCopyFeedbackVisible || feedbackView.translationCopyFeedbackVisible) {
+                    fail("old-context copy feedback survived identity replacement"); return
+                }
+                feedbackSequence++
+                feedbackView.updateSnapshot(withFeedback({ contextKey: testContext + "-replacement",
+                    effectContextKey: testContext + "-replacement", effect: "copy-ok",
+                    effectSequence: String(feedbackSequence)}))
+                if (!feedbackView.translationCopyFeedbackVisible) {
+                    fail("matching copy success after identity change was discarded"); return
+                }
+                feedbackView.updateSnapshot(withFeedback({ contextKey: testContext + "-next",
+                    effectContextKey: testContext + "-replacement", effect: "copy-ok",
+                    effectSequence: String(feedbackSequence)}))
+                if (feedbackView.translationCopyFeedbackVisible) {
+                    fail("same-sequence effect replayed on replacement identity"); return
                 }
                 const replacement = window.pushScreen("notifications-history")
                 if (!replacement || window.popScreen(removedComparisonID)

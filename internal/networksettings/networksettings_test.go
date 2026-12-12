@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -51,6 +53,128 @@ func (s *settingsSuite) TestNewDirectClientFailsClosedWithoutStandardTransport()
 }
 
 func TestNetworkSettingsSuite(t *testing.T) { suite.Run(t, new(settingsSuite)) }
+
+func (s *settingsSuite) TestCaptureGlobalUsesCommittedNetworkModesAndFailsClosed() {
+	t := s.T()
+	manager, err := newManager(testPreferences(t), &memorySecrets{})
+	s.Require().NoError(err)
+	defer manager.Close()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://external.invalid/", nil)
+	s.Require().NoError(err)
+
+	s.Require().NoError(manager.Save(t.Context(), Config{Mode: "direct"}, "", false))
+	direct, _, err := manager.CaptureGlobal(t.Context())
+	s.Require().NoError(err)
+	s.Nil(direct.Proxy)
+	var directPath string
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directPath = r.URL.Path
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer origin.Close()
+	originURL, err := url.Parse(origin.URL)
+	s.Require().NoError(err)
+	direct.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", originURL.Port()))
+	}
+	directClient := &http.Client{Transport: direct}
+	directRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		"http://external.invalid:"+originURL.Port()+"/global-direct", nil)
+	s.Require().NoError(err)
+	directResponse, err := directClient.Do(directRequest)
+	s.Require().NoError(err)
+	s.Equal(http.StatusNoContent, directResponse.StatusCode)
+	s.NoError(directResponse.Body.Close())
+	s.Equal("/global-direct", directPath)
+	direct.CloseIdleConnections()
+
+	proxy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer proxy.Close()
+	s.Require().NoError(manager.Save(t.Context(), Config{Mode: "custom", URL: proxy.URL}, "", false))
+	custom, _, err := manager.CaptureGlobal(t.Context())
+	s.Require().NoError(err)
+	customURL, err := custom.Proxy(request)
+	s.Require().NoError(err)
+	s.Equal(proxy.URL, customURL.String())
+	bypassRequest := request.Clone(t.Context())
+	bypassRequest.URL, err = url.Parse("https://localhost/")
+	s.Require().NoError(err)
+	bypassURL, err := custom.Proxy(bypassRequest)
+	s.NoError(err)
+	s.Nil(bypassURL, "the committed local bypass policy must remain active")
+	custom.CloseIdleConnections()
+
+	s.Require().NoError(manager.Save(t.Context(),
+		Config{Mode: "custom", URL: proxy.URL, Username: "user"}, "password", false))
+	manager.mu.Lock()
+	manager.password = ""
+	manager.mu.Unlock()
+	unavailable, _, err := manager.CaptureGlobal(t.Context())
+	s.Nil(unavailable)
+	s.Error(err, "missing credentials must not silently become a direct transport")
+}
+
+func TestCaptureGlobalSystemProxyIsCaptured(t *testing.T) {
+	const childKey = "RUNIX_CAPTURE_GLOBAL_SYSTEM_PROXY_CHILD"
+	if os.Getenv(childKey) == "1" {
+		var proxyTarget string
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			proxyTarget = r.URL.Host
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		defer proxy.Close()
+		t.Setenv("HTTPS_PROXY", proxy.URL)
+		t.Setenv("https_proxy", proxy.URL)
+		t.Setenv("HTTP_PROXY", proxy.URL)
+		t.Setenv("http_proxy", proxy.URL)
+		t.Setenv("NO_PROXY", "")
+		t.Setenv("no_proxy", "")
+		manager, err := newManager(testPreferences(t), &memorySecrets{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer manager.Close()
+		if saveErr := manager.Save(t.Context(), Config{Mode: "system"}, "", false); saveErr != nil {
+			t.Fatal(saveErr)
+		}
+		transport, _, err := manager.CaptureGlobal(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer transport.CloseIdleConnections()
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://external.invalid/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		captured, err := transport.Proxy(request)
+		if err != nil || captured == nil || captured.String() != proxy.URL {
+			t.Fatalf("captured system proxy = %v, error = %v", captured, err)
+		}
+		request, err = http.NewRequestWithContext(t.Context(), http.MethodGet, "http://external.invalid/system", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := (&http.Client{Transport: transport}).Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusNoContent || proxyTarget != "external.invalid" {
+			t.Fatalf("system proxy request status=%d target=%q", response.StatusCode, proxyTarget)
+		}
+		return
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(t.Context(), executable, "-test.run=^TestCaptureGlobalSystemProxyIsCaptured$")
+	command.Env = append(os.Environ(), childKey+"=1")
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("isolated environment proxy check failed: %v\n%s", err, output)
+	}
+}
 
 func (s *settingsSuite) TestProxyPolicyRevisionTracksOnlyCommittedConfigChanges() {
 	t := s.T()
