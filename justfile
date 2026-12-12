@@ -35,20 +35,35 @@ test: native-payload
 mod-check:
     go mod tidy -diff
 
-# Build the optional calculator bridge for embedding in the executable.
+# Prepare embedded language catalogs, compressed QML and notices, and the calculator bridge.
 native-payload:
+    go run -tags=generate_assets ./scripts/prepare-assets.go
     ./scripts/prepare-calculator.sh
 
-# Build a local binary without installing it.
-build: native-payload
+# Build with development tools and debug information.
+build-debug: native-payload
     GOFLAGS="-tags=devtools" go build .
 
-# Build a local release binary without debugger symbols or DWARF information.
-build-release: native-payload
+# Build the stripped product without development tools.
+build: native-payload
     go build -tags='' -ldflags="-s -w" .
 
-# Build and replace the user-local executable and desktop entry.
-install: build-release
+# Optimize native and application code for size; shorten Go source paths.
+build-release: native-payload
+    CGO_CFLAGS="-Os -ffunction-sections -fdata-sections -flto=auto" \
+    CGO_CXXFLAGS="-Os -ffunction-sections -fdata-sections -flto=auto" \
+    CGO_LDFLAGS="-Wl,--gc-sections -flto=auto -fwhole-program" \
+    go build -tags='' -ldflags="-s -w" \
+        -gcflags="all='-trimpath=$(go env GOMODCACHE)=>mod;$(go env GOROOT)=>go'" \
+        -gcflags="runix/...=-l '-trimpath=$PWD=>runix'" .
+
+# Install the ordinary product, desktop entry and icon.
+install: build _install
+
+# Install the size-optimized product, desktop entry and icon.
+install-release: build-release _install
+
+_install:
     #!/bin/sh
     set -eu
     install -Dm755 runix "$HOME/.config/bin/runix"
@@ -78,4 +93,4 @@ run *args: native-payload
     GOFLAGS="-tags=devtools" go run . {{args}}
 
 # Run the checks required before committing; never rewrite source files.
-precommit: lint test build
+precommit: lint test build-debug

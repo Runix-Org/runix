@@ -7,10 +7,13 @@ import (
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
+	"runix/internal/ui/qmlasset"
 )
 
-//go:embed Policy.qml
-var document []byte
+//go:embed Policy.qml.gz
+var documentGzip string
+
+var document = qmlasset.MustDecode("Policy.qml", documentGzip)
 
 // Install exposes windowPolicy in the engine context. The engine owns its lifetime.
 // Call on the GUI thread before loading the visual tree.

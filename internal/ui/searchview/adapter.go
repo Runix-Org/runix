@@ -17,10 +17,13 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
+	"runix/internal/ui/qmlasset"
 )
 
-//go:embed ResultList.qml
-var document []byte
+//go:embed ResultList.qml.gz
+var documentGzip string
+
+var document = qmlasset.MustDecode("ResultList.qml", documentGzip)
 
 const (
 	snapshotRole = int(qt.UserRole) + 1 + iota

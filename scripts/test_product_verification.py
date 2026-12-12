@@ -160,19 +160,23 @@ class ProductVerificationTests(unittest.TestCase):
         self.session.activate.assert_called_once_with("pointer")
         self.assertEqual(self.session.report["checks"][0]["status"], "passed")
 
+    def ready_launcher(self, root):
+        self.session.output = Path(root)
+        self.session.launches = Path(root) / "launches.jsonl"
+        snapshot = search_snapshot()
+        snapshot["search"]["state"].update(loading=False, activation_enabled=True,
+                                            generation=2, applied_generation=2)
+        snapshot["window"] = {"visible": True}
+        self.session.report["checks"].clear()
+        self.session.window.snapshot.side_effect = None
+        self.session.window.snapshot.return_value = snapshot
+        self.session.window.client.return_value = None
+        return snapshot
+
     def test_activation_dispatches_only_the_selected_native_input(self):
         for mode in ("keyboard", "pointer"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
-                self.session.output = Path(root)
-                self.session.launches = Path(root) / "launches.jsonl"
-                snapshot = search_snapshot()
-                snapshot["search"]["state"].update(loading=False, activation_enabled=True,
-                                                    generation=1, applied_generation=1)
-                snapshot["window"] = {"visible": True}
-                self.session.report["checks"].clear()
-                self.session.window.snapshot.side_effect = None
-                self.session.window.snapshot.return_value = snapshot
-                self.session.window.client.return_value = None
+                snapshot = self.ready_launcher(root)
 
                 def launched(*args, **kwargs):
                     self.session.launches.write_text('["alpha"]\n')
@@ -198,19 +202,39 @@ class ProductVerificationTests(unittest.TestCase):
     def test_activation_rejects_unsafe_selection_before_sending_input(self):
         cases = {"different fixture": {"selected_id": "other"}, "still loading": {"loading": True},
                  "disabled": {"activation_enabled": False}, "stale results": {"applied_generation": 1}}
+        for name, change in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
+                snapshot = self.ready_launcher(root)
+                snapshot["search"]["state"].update(change)
+                with patch.object(self.session, "key") as key, patch.object(self.session, "click") as click:
+                    with self.assertRaisesRegex(RuntimeError, "fixture is not selected and ready"):
+                        self.session.activate("keyboard")
+                    key.assert_not_called()
+                    click.assert_not_called()
+
+    def test_activation_rejects_existing_launch_before_input(self):
         with tempfile.TemporaryDirectory() as root:
-            self.session.launches = Path(root) / "launches.jsonl"
-            for name, change in cases.items():
-                with self.subTest(name=name):
-                    snapshot = search_snapshot()
-                    snapshot["search"]["state"].update(loading=False, activation_enabled=True,
-                                                        generation=2, applied_generation=2)
-                    snapshot["search"]["state"].update(change)
-                    self.session.window.snapshot.return_value = snapshot
-                    with patch.object(self.session, "key", side_effect=AssertionError("unsafe key input")), \
-                            patch.object(self.session, "click", side_effect=AssertionError("unsafe pointer input")):
-                        with self.assertRaises(RuntimeError):
-                            self.session.activate("keyboard")
+            self.ready_launcher(root)
+            self.session.launches.write_text('["alpha"]\n')
+            with patch.object(self.session, "click") as click, patch.object(self.session, "key") as key:
+                with self.assertRaisesRegex(RuntimeError, "before the activation check"):
+                    self.session.activate("pointer")
+                click.assert_not_called()
+                key.assert_not_called()
+
+    def test_activation_rejects_wrong_or_repeated_helper_even_when_hidden(self):
+        for name, records in {"wrong": '["other"]\n', "duplicate": '["alpha"]\n' * 2}.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
+                snapshot = self.ready_launcher(root)
+
+                def launched(*args, **kwargs):
+                    self.session.launches.write_text(records)
+                    snapshot["window"]["visible"] = False
+
+                with patch.object(self.session, "key", side_effect=launched), patch.object(self.session, "click"):
+                    with self.assertRaisesRegex(RuntimeError, "exactly one launch"):
+                        self.session.activate("keyboard")
+                self.assertEqual(self.session.report["checks"], [])
 
 
 class ReportVerificationTests(unittest.TestCase):

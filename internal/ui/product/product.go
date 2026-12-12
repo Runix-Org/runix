@@ -43,6 +43,7 @@ import (
 	"runix/internal/ui/localeformat"
 	"runix/internal/ui/notesview"
 	"runix/internal/ui/notificationview"
+	"runix/internal/ui/qmlasset"
 	"runix/internal/ui/searchview"
 	"runix/internal/ui/shared"
 	"runix/internal/ui/storagesettings"
@@ -54,8 +55,10 @@ import (
 	"runix/internal/usage"
 )
 
-//go:embed Main.qml
-var document []byte
+//go:embed Main.qml.gz
+var documentGzip string
+
+var document = qmlasset.MustDecode("Main.qml", documentGzip)
 
 // Options contains the product's explicit window and activation integrations.
 type Options struct {

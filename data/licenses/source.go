@@ -2,7 +2,9 @@
 package licenses
 
 import (
-	"embed"
+	"bytes"
+	"compress/gzip"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,8 +30,8 @@ type Component struct {
 	Text         string   `json:"text"`
 }
 
-//go:embed notices/* inventory.json
-var files embed.FS
+//go:embed payload.gz
+var payload []byte
 
 type record struct {
 	ID           string   `json:"id"`
@@ -80,21 +82,41 @@ func Contains(id string) bool {
 	return false
 }
 
+type notices map[string]string
+
+func (n notices) ReadFile(name string) ([]byte, error) {
+	text, ok := n[name]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return []byte(text), nil
+}
+
 func load() {
-	data, err := files.ReadFile("inventory.json")
+	reader, err := gzip.NewReader(bytes.NewReader(payload))
 	if err != nil {
-		cache.err = fmt.Errorf("read license inventory: %w", err)
+		cache.err = fmt.Errorf("open license payload: %w", err)
+		return
+	}
+	defer reader.Close()
+	var files notices
+	if err = json.NewDecoder(reader).Decode(&files); err != nil {
+		cache.err = fmt.Errorf("decode license payload: %w", err)
 		return
 	}
 	var entries []record
-	if err := json.Unmarshal(data, &entries); err != nil {
+	if err = json.Unmarshal([]byte(files["inventory.json"]), &entries); err != nil {
 		cache.err = fmt.Errorf("decode license inventory: %w", err)
 		return
 	}
 	cache.components, cache.err = build(entries, files, sourceText)
 }
 
-func build(entries []record, noticeFS fs.FS, resolveSource func(string) (string, error)) ([]Component, error) {
+func build(
+	entries []record,
+	noticeFS interface{ ReadFile(string) ([]byte, error) },
+	resolveSource func(string) (string, error),
+) ([]Component, error) {
 	seen := make(map[string]bool, len(entries))
 	components := make([]Component, 0, len(entries))
 	for _, entry := range entries {
@@ -126,7 +148,7 @@ func build(entries []record, noticeFS fs.FS, resolveSource func(string) (string,
 			}
 		}
 		for _, notice := range entry.Notices {
-			value, err := fs.ReadFile(noticeFS, "notices/"+notice)
+			value, err := noticeFS.ReadFile("notices/" + notice)
 			if err != nil {
 				return nil, fmt.Errorf("component %s notice %s: %w", entry.ID, notice, err)
 			}

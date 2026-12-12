@@ -1,11 +1,8 @@
 package secretstorage
 
 import (
-	"bufio"
 	"context"
 	"errors"
-	"os/exec"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -90,19 +87,7 @@ func (f *fakeProperties) Get(iface, property string) (dbus.Variant, error) {
 
 func (s *secretStorageSuite) TestSecretServiceProtocolOnPrivateBus() {
 	t := s.T()
-	cmd := exec.CommandContext(t.Context(), "dbus-daemon", "--session", "--nofork", "--print-address=1")
-	stdout, err := cmd.StdoutPipe()
-	require.NoError(t, err)
-	require.NoError(t, cmd.Start())
-	address, err := bufio.NewReader(stdout).ReadString('\n')
-	require.NoError(t, err)
-	t.Setenv("DBUS_SESSION_BUS_ADDRESS", strings.TrimSpace(address))
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	conn, err := dbus.ConnectSessionBus()
-	require.NoError(t, err)
-	defer conn.Close()
-	_, err = conn.RequestName(secretBus, dbus.NameFlagDoNotQueue)
-	require.NoError(t, err)
+	conn := s.privateService()
 	fake := &fakeSecretService{item: &fakeSecretItem{}}
 	fake.item.service = fake
 	collection := &fakeSecretCollection{service: fake}
@@ -134,8 +119,10 @@ func (s *secretStorageSuite) TestSecretServiceProtocolOnPrivateBus() {
 	require.True(t, locked)
 	props.locked.Store(false)
 	fake.item.locked.Store(true)
-	_, _, err = backend.Get(ctx, id)
-	require.Error(t, err)
+	password, found, err = backend.Get(ctx, id)
+	require.ErrorIs(t, err, ErrLocked)
+	s.False(found)
+	s.Empty(password)
 	fake.item.locked.Store(false)
 	require.NoError(t, backend.Delete(ctx, id))
 	_, found, err = backend.Get(ctx, id)

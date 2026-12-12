@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/suite"
 )
@@ -352,18 +352,22 @@ func (s *secretManagerSuite) TestFirstShowCancellationReleasesWaitersAndExplicit
 	ref, _ := json.Marshal("runix-proxy-example-reference")
 	store := &valuesStore{values: map[string]json.RawMessage{recordsKey: secretRef, "network_secret_ref": ref}}
 	backend := &memoryBackend{locked: true, unlockErr: ErrCancelled}
-	manager := s.manager(store, System, backend)
-
-	result := make(chan error, 1)
-	go func() { result <- manager.WaitReady(context.Background()) }()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	s.ErrorIs(manager.FirstShow(ctx), ErrCancelled)
-	s.ErrorIs(<-result, ErrCancelled)
-
-	backend.unlockErr = nil
-	s.NoError(manager.Unlock(ctx))
-	s.NoError(manager.WaitReady(ctx))
+	synctest.Test(s.T(), func(t *testing.T) {
+		manager := s.manager(store, System, backend)
+		result := make(chan error, 1)
+		go func() { result <- manager.WaitReady(t.Context()) }()
+		synctest.Wait()
+		select {
+		case err := <-result:
+			t.Fatalf("WaitReady returned before first show: %v", err)
+		default:
+		}
+		s.ErrorIs(manager.FirstShow(t.Context()), ErrCancelled)
+		s.ErrorIs(<-result, ErrCancelled)
+		backend.unlockErr = nil
+		s.NoError(manager.Unlock(t.Context()))
+		s.NoError(manager.WaitReady(t.Context()))
+	})
 }
 
 func (s *secretManagerSuite) TestCachedSecretRemainsAvailableAfterKeyringRelocks() {
@@ -393,7 +397,7 @@ func (s *secretManagerSuite) TestFailedMigrationLeavesSelectedModeUnchanged() {
 	manager := s.manager(store, System, backend)
 
 	err := manager.SetMode(context.Background(), Local)
-	s.Error(err)
+	s.ErrorIs(err, ErrCancelled)
 	s.Equal(System, manager.Mode())
 	values, readErr := store.Read()
 	s.Require().NoError(readErr)

@@ -9,10 +9,13 @@ import (
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
+	"runix/internal/ui/qmlasset"
 )
 
-//go:embed DetailPanel.qml
-var document []byte
+//go:embed DetailPanel.qml.gz
+var documentGzip string
+
+var document = qmlasset.MustDecode("DetailPanel.qml", documentGzip)
 
 const (
 	snapshotRole = int(qt.UserRole) + 1 + iota

@@ -14,10 +14,13 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
+	"runix/internal/ui/qmlasset"
 )
 
-//go:embed Registry.qml
-var document []byte
+//go:embed Registry.qml.gz
+var documentGzip string
+
+var document = qmlasset.MustDecode("Registry.qml", documentGzip)
 
 // Adapter dispatches bounded requests; engine and registry are GUI-thread owned.
 type Adapter struct {

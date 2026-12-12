@@ -2,6 +2,8 @@ module runix
 
 go 1.26.0
 
+replace github.com/mappu/miqt => github.com/Runix-Org/miqt v0.15.0-runix.1
+
 require (
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/godbus/dbus/v5 v5.2.4

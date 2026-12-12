@@ -19,10 +19,13 @@ import (
 	"runix/internal/formattinglocale"
 	"runix/internal/notifications"
 	"runix/internal/ui/notificationview"
+	"runix/internal/ui/qmlasset"
 )
 
-//go:embed History.qml
-var document []byte
+//go:embed History.qml.gz
+var documentGzip string
+
+var document = qmlasset.MustDecode("History.qml", documentGzip)
 
 var nextOwner atomic.Uint64
 

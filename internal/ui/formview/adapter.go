@@ -14,10 +14,13 @@ import (
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
 	"runix/internal/form"
+	"runix/internal/ui/qmlasset"
 )
 
-//go:embed FormView.qml
-var document []byte
+//go:embed FormView.qml.gz
+var documentGzip string
+
+var document = qmlasset.MustDecode("FormView.qml", documentGzip)
 
 const (
 	snapshotRole = int(qt.UserRole) + 1 + iota

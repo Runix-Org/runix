@@ -14,10 +14,13 @@ import (
 	"github.com/mappu/miqt/qt6/qml"
 	"runix/internal/formattinglocale"
 	"runix/internal/notifications"
+	"runix/internal/ui/qmlasset"
 )
 
-//go:embed Notifications.qml
-var document []byte
+//go:embed Notifications.qml.gz
+var documentGzip string
+
+var document = qmlasset.MustDecode("Notifications.qml", documentGzip)
 
 // Adapter owns the delivery worker; Stop must precede engine destruction.
 type Adapter struct {

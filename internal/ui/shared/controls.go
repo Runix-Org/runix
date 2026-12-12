@@ -11,9 +11,10 @@ import (
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
+	"runix/internal/ui/qmlasset"
 )
 
-//go:embed *.qml
+//go:embed *.qml.gz
 var controls embed.FS
 
 // Install exposes the shared native controls to one engine. The engine owns all Qt resources.
@@ -89,7 +90,7 @@ func Install(engine *qml.QQmlApplicationEngine) error {
 		{"MarkdownEditor", "runixMarkdownEditorComponent"},
 	}
 	for _, resource := range resources {
-		document, err := controls.ReadFile(resource.name + ".qml")
+		document, err := qmlasset.ReadFile(controls, resource.name+".qml")
 		if err != nil {
 			return fmt.Errorf("read shared %s: %w", resource.name, err)
 		}

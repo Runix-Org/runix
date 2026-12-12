@@ -2,3 +2,7 @@ __pycache__
 /runix
 /data/calculator/*.so
 /data/calculator/*.so.tmp.*
+/data/licenses/payload.gz
+/data/languages/content.json
+/data/languages/translation.json
+/internal/ui/*/*.qml.gz

@@ -60,20 +60,42 @@ func (s *secretStorageSuite) privateBus() *dbus.Conn {
 	s.Require().NoError(err)
 	s.Require().NoError(command.Start())
 	s.T().Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
-	address, err := bufio.NewReader(stdout).ReadString('\n')
-	s.Require().NoError(err)
-	s.T().Setenv("DBUS_SESSION_BUS_ADDRESS", strings.TrimSpace(address))
-	connection, err := dbus.ConnectSessionBus()
+	ready := make(chan string, 1)
+	go func() {
+		line, readErr := bufio.NewReader(stdout).ReadString('\n')
+		if readErr == nil {
+			ready <- strings.TrimSpace(line)
+		}
+		close(ready)
+	}()
+	var address string
+	select {
+	case address = <-ready:
+		s.Require().NotEmpty(address, "private bus did not print its address")
+	case <-time.After(3 * time.Second):
+		_ = command.Process.Kill()
+		<-ready
+		s.FailNow("private bus did not start")
+	}
+	s.T().Setenv("DBUS_SESSION_BUS_ADDRESS", address)
+	connection, err := dbus.Connect(address)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = connection.Close() })
 	return connection
 }
 
-func (s *secretStorageSuite) unlockFixture() (*unlockFixtureService, *unlockFixturePrompt) {
+func (s *secretStorageSuite) privateService() *dbus.Conn {
 	s.T().Helper()
 	connection := s.privateBus()
-	_, err := connection.RequestName(secretBus, dbus.NameFlagDoNotQueue)
+	reply, err := connection.RequestName(secretBus, dbus.NameFlagDoNotQueue)
 	s.Require().NoError(err)
+	s.Require().Equal(dbus.RequestNameReplyPrimaryOwner, reply)
+	return connection
+}
+
+func (s *secretStorageSuite) unlockFixture() (*unlockFixtureService, *unlockFixturePrompt) {
+	s.T().Helper()
+	connection := s.privateService()
 	base := &fakeSecretService{item: &fakeSecretItem{id: "locked-reference", secret: secretValue{
 		Session: dbus.ObjectPath("/session/1"), Value: []byte("private-test-secret"), ContentType: "text/plain",
 	}}}
@@ -100,7 +122,12 @@ func (s *secretStorageSuite) TestUnlockReadsSecretAfterImmediatePromptCompletion
 	_, _, err := backend.Get(ctx, "locked-reference")
 	s.ErrorIs(err, ErrLocked)
 	s.Require().NoError(backend.UnlockReference(ctx, "locked-reference"))
-	s.ElementsMatch([]dbus.ObjectPath{defaultCollection, dbus.ObjectPath("/item/1")}, <-service.requested)
+	select {
+	case paths := <-service.requested:
+		s.ElementsMatch([]dbus.ObjectPath{defaultCollection, dbus.ObjectPath("/item/1")}, paths)
+	default:
+		s.FailNow("unlock returned without requesting the locked objects")
+	}
 	password, found, err := backend.Get(ctx, "locked-reference")
 	s.Require().NoError(err)
 	s.True(found)

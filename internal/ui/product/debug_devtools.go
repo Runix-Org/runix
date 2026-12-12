@@ -11,12 +11,15 @@ import (
 	"github.com/mappu/miqt/qt6/qml"
 	"runix/internal/confirmation"
 	"runix/internal/notifications"
+	"runix/internal/ui/qmlasset"
 	"runix/internal/ui/semanticdebug"
 	"runix/internal/uidebug"
 )
 
-//go:embed Debug.qml
-var debugDocument []byte
+//go:embed Debug.qml.gz
+var debugDocumentGzip string
+
+var debugDocument = qmlasset.MustDecode("Debug.qml", debugDocumentGzip)
 
 // DebugOptions enables explicitly requested development instrumentation.
 type DebugOptions struct {

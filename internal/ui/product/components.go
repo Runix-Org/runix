@@ -6,58 +6,93 @@ import (
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
+	"runix/internal/ui/qmlasset"
 )
 
-//go:embed AppearanceSettings.qml
-var appearanceDocument []byte
+//go:embed AppearanceSettings.qml.gz
+var appearanceDocumentGzip string
 
-//go:embed ThemePreview.qml
-var themePreviewDocument []byte
+var appearanceDocument = qmlasset.MustDecode("AppearanceSettings.qml", appearanceDocumentGzip)
 
-//go:embed BrowserSettings.qml
-var browserDocument []byte
+//go:embed ThemePreview.qml.gz
+var themePreviewDocumentGzip string
 
-//go:embed CalculatorSettings.qml
-var calculatorSettingsDocument []byte
+var themePreviewDocument = qmlasset.MustDecode("ThemePreview.qml", themePreviewDocumentGzip)
 
-//go:embed NetworkSettings.qml
-var networkSettingsDocument []byte
+//go:embed BrowserSettings.qml.gz
+var browserDocumentGzip string
 
-//go:embed ShortcutForm.qml
-var shortcutFormDocument []byte
+var browserDocument = qmlasset.MustDecode("BrowserSettings.qml", browserDocumentGzip)
 
-//go:embed ShortcutGroupForm.qml
-var shortcutGroupFormDocument []byte
+//go:embed CalculatorSettings.qml.gz
+var calculatorSettingsDocumentGzip string
 
-//go:embed ShortcutGroups.qml
-var shortcutGroupsDocument []byte
+var calculatorSettingsDocument = qmlasset.MustDecode("CalculatorSettings.qml", calculatorSettingsDocumentGzip)
 
-//go:embed AliasForm.qml
-var aliasFormDocument []byte
+//go:embed NetworkSettings.qml.gz
+var networkSettingsDocumentGzip string
 
-//go:embed TranslateView.qml
-var translateDocument []byte
+var networkSettingsDocument = qmlasset.MustDecode("NetworkSettings.qml", networkSettingsDocumentGzip)
 
-//go:embed TranslatorSettings.qml
-var translatorSettingsDocument []byte
+//go:embed ShortcutForm.qml.gz
+var shortcutFormDocumentGzip string
 
-//go:embed NotesView.qml
-var notesDocument []byte
+var shortcutFormDocument = qmlasset.MustDecode("ShortcutForm.qml", shortcutFormDocumentGzip)
 
-//go:embed NotesSettings.qml
-var notesSettingsDocument []byte
+//go:embed ShortcutGroupForm.qml.gz
+var shortcutGroupFormDocumentGzip string
 
-//go:embed StorageSettings.qml
-var storageSettingsDocument []byte
+var shortcutGroupFormDocument = qmlasset.MustDecode("ShortcutGroupForm.qml", shortcutGroupFormDocumentGzip)
 
-//go:embed StorageInformation.qml
-var storageInformationDocument []byte
+//go:embed ShortcutGroups.qml.gz
+var shortcutGroupsDocumentGzip string
 
-//go:embed ApplicationPreview.qml
-var applicationPreviewDocument []byte
+var shortcutGroupsDocument = qmlasset.MustDecode("ShortcutGroups.qml", shortcutGroupsDocumentGzip)
 
-//go:embed HotkeyRecovery.qml
-var hotkeyRecoveryDocument []byte
+//go:embed AliasForm.qml.gz
+var aliasFormDocumentGzip string
+
+var aliasFormDocument = qmlasset.MustDecode("AliasForm.qml", aliasFormDocumentGzip)
+
+//go:embed TranslateView.qml.gz
+var translateDocumentGzip string
+
+var translateDocument = qmlasset.MustDecode("TranslateView.qml", translateDocumentGzip)
+
+//go:embed TranslatorSettings.qml.gz
+var translatorSettingsDocumentGzip string
+
+var translatorSettingsDocument = qmlasset.MustDecode("TranslatorSettings.qml", translatorSettingsDocumentGzip)
+
+//go:embed NotesView.qml.gz
+var notesDocumentGzip string
+
+var notesDocument = qmlasset.MustDecode("NotesView.qml", notesDocumentGzip)
+
+//go:embed NotesSettings.qml.gz
+var notesSettingsDocumentGzip string
+
+var notesSettingsDocument = qmlasset.MustDecode("NotesSettings.qml", notesSettingsDocumentGzip)
+
+//go:embed StorageSettings.qml.gz
+var storageSettingsDocumentGzip string
+
+var storageSettingsDocument = qmlasset.MustDecode("StorageSettings.qml", storageSettingsDocumentGzip)
+
+//go:embed StorageInformation.qml.gz
+var storageInformationDocumentGzip string
+
+var storageInformationDocument = qmlasset.MustDecode("StorageInformation.qml", storageInformationDocumentGzip)
+
+//go:embed ApplicationPreview.qml.gz
+var applicationPreviewDocumentGzip string
+
+var applicationPreviewDocument = qmlasset.MustDecode("ApplicationPreview.qml", applicationPreviewDocumentGzip)
+
+//go:embed HotkeyRecovery.qml.gz
+var hotkeyRecoveryDocumentGzip string
+
+var hotkeyRecoveryDocument = qmlasset.MustDecode("HotkeyRecovery.qml", hotkeyRecoveryDocumentGzip)
 
 // productResource registers a component without creating its visual tree.
 // The engine owns the component on both successful and failed installation.

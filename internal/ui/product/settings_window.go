@@ -7,20 +7,29 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
 	"runix/data/licenses"
+	"runix/internal/ui/qmlasset"
 	"runix/internal/ui/settingsnavigation"
 )
 
-//go:embed AboutLicenses.qml
-var aboutLicensesDocument []byte
+//go:embed AboutLicenses.qml.gz
+var aboutLicensesDocumentGzip string
 
-//go:embed SettingsWindow.qml
-var settingsWindowDocument []byte
+var aboutLicensesDocument = qmlasset.MustDecode("AboutLicenses.qml", aboutLicensesDocumentGzip)
 
-//go:embed ShortcutSettings.qml
-var shortcutSettingsDocument []byte
+//go:embed SettingsWindow.qml.gz
+var settingsWindowDocumentGzip string
 
-//go:embed CalculatorInformation.qml
-var calculatorInformationDocument []byte
+var settingsWindowDocument = qmlasset.MustDecode("SettingsWindow.qml", settingsWindowDocumentGzip)
+
+//go:embed ShortcutSettings.qml.gz
+var shortcutSettingsDocumentGzip string
+
+var shortcutSettingsDocument = qmlasset.MustDecode("ShortcutSettings.qml", shortcutSettingsDocumentGzip)
+
+//go:embed CalculatorInformation.qml.gz
+var calculatorInformationDocumentGzip string
+
+var calculatorInformationDocument = qmlasset.MustDecode("CalculatorInformation.qml", calculatorInformationDocumentGzip)
 
 func installSettingsHost(engine *qml.QQmlApplicationEngine) error {
 	components, loadErr := licenses.Load()

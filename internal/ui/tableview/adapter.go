@@ -10,10 +10,13 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
 	"runix/internal/table"
+	"runix/internal/ui/qmlasset"
 )
 
-//go:embed TableView.qml
-var document []byte
+//go:embed TableView.qml.gz
+var documentGzip string
+
+var document = qmlasset.MustDecode("TableView.qml", documentGzip)
 
 const (
 	snapshotRole = int(qt.UserRole) + 1 + iota

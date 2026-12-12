@@ -188,27 +188,34 @@ func (s *persistenceSuite) TestHistorySearchRepairsKeyboardLayoutWithinEligibleR
 func (s *persistenceSuite) TestFailureIsUnsavedAndShutdownIsBounded() {
 	repo := &memoryRepository{base: 300, entries: map[uint64]PersistentEntry{}, block: make(chan struct{})}
 	service := NewPersistent(repo, nil)
-	s.NoError(service.WaitLoaded(context.Background()))
-	id, _ := service.Create(Message{Persistence: Persistent, Severity: Info, Message: "durable"})
+	defer close(repo.block)
+	s.Require().NoError(service.WaitLoaded(context.Background()))
+	id, accepted := service.Create(Message{Persistence: Persistent, Severity: Info, Message: "durable"})
+	s.Require().True(accepted)
 	service.MarkRead(id)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	s.Error(service.Shutdown(ctx))
-	close(repo.block)
-	s.Error(service.Shutdown(context.Background()))
+	s.ErrorIs(service.Shutdown(ctx), context.DeadlineExceeded)
+	s.True(service.Unsaved())
+	s.ErrorIs(service.Shutdown(context.Background()), context.Canceled)
+}
 
+func (s *persistenceSuite) TestWriteFailureSurvivesRepeatedFlushAndShutdown() {
 	failedRepo := &memoryRepository{
 		base: 400, entries: map[uint64]PersistentEntry{}, applyErr: errors.New("write secret"),
 	}
 	failed := NewPersistent(failedRepo, nil)
-	s.NoError(failed.WaitLoaded(context.Background()))
-	failedID, _ := failed.Create(Message{Persistence: Persistent, Severity: Info})
+	s.Require().NoError(failed.WaitLoaded(context.Background()))
+	failedID, accepted := failed.Create(Message{Persistence: Persistent, Severity: Info})
+	s.Require().True(accepted)
 	failed.MarkRead(failedID)
-	s.Error(failed.Flush(context.Background()))
-	s.Error(failed.Flush(context.Background()))
+	s.ErrorIs(failed.Flush(context.Background()), failedRepo.applyErr)
+	s.ErrorIs(failed.Flush(context.Background()), failedRepo.applyErr)
 	s.True(failed.Unsaved())
-	s.Error(failed.Shutdown(context.Background()))
+	s.ErrorIs(failed.Shutdown(context.Background()), failedRepo.applyErr)
+}
 
+func (s *persistenceSuite) TestOpenFailureIsNotAnIntentionalMemoryOnlyService() {
 	openFailure := NewPersistent(nil, errors.New("open secret"))
 	s.True(openFailure.Unsaved())
 	s.NotEmpty(openFailure.Snapshot())

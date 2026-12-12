@@ -17,10 +17,13 @@ import (
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
 	"runix/internal/settingsnavigation"
+	"runix/internal/ui/qmlasset"
 )
 
-//go:embed Lifecycle.qml
-var document []byte
+//go:embed Lifecycle.qml.gz
+var documentGzip string
+
+var document = qmlasset.MustDecode("Lifecycle.qml", documentGzip)
 
 // Adapter owns activation state. Stop on the GUI thread before deleting the engine.
 type Adapter struct {

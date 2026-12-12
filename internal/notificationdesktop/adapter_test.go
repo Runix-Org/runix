@@ -223,90 +223,117 @@ func (suite *desktopSuite) TestPrivateBusDeliverySafeProjectionAndReplacement() 
 	}
 }
 
-func (suite *desktopSuite) TestPrivateBusActionsValidateCapturedRevisionAndClosedIsNotHistory() {
+type actionFixture struct {
+	bus     *privateBus
+	service *notifications.Service
+	adapter *Adapter
+}
+
+func (suite *desktopSuite) actionFixture() actionFixture {
 	t := suite.T()
-	b := startPrivateBus(t, []string{"actions"})
-	s := newHiddenService(t)
-	a := Start(s)
-	t.Cleanup(a.Stop)
-	id, ok := s.Create(notifications.Message{
-		Source: "same", Group: "same", Severity: notifications.Error, Title: "Error", Message: "safe",
-	})
-	if !ok {
-		t.Fatal("create failed")
-	}
-	waitFor(t, func() bool { return len(b.daemon.snapshot()) == 1 })
-	call := b.daemon.snapshot()[0]
-	if call.body != "safe" {
-		t.Fatalf("plain body altered: %q", call.body)
-	}
-	if got := call.hints["urgency"].Value(); got != byte(2) {
-		t.Fatalf("error urgency=%v", got)
-	}
-	entry, _ := s.Get(id)
-	if !s.RegisterActionOwner(id,
-		[]notifications.Action{{ID: "retry", Label: "Retry", Kind: "retry", Enabled: true}},
-		func(string) bool { return true },
-	) {
-		t.Fatal("could not invalidate delivery revision")
-	}
-	other, err := dbus.Connect(b.address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
-	if err = other.Emit(objectPath, iface+".ActionInvoked", uint32(1), "default"); err != nil {
-		t.Fatal(err)
-	}
-	if err = b.conn.Emit(dbus.ObjectPath("/wrong"), iface+".ActionInvoked", uint32(1), "default"); err != nil {
-		t.Fatal(err)
-	}
-	if err = b.conn.Emit(objectPath, iface+".ActionInvoked", int32(1), "default"); err != nil {
-		t.Fatal(err)
-	}
-	emitAction(t, b, 1, "details")
-	emitAction(t, b, 1, "default")
+	t.Helper()
+	bus := startPrivateBus(t, []string{"actions"})
+	service := newHiddenService(t)
+	adapter := Start(service)
+	t.Cleanup(adapter.Stop)
+	return actionFixture{bus, service, adapter}
+}
+
+func (suite *desktopSuite) publish(f actionFixture, message notifications.Message) (notifications.Entry, fakeCall) {
+	suite.T().Helper()
+	before := len(f.bus.daemon.snapshot())
+	id, ok := f.service.Create(message)
+	suite.Require().True(ok)
+	waitFor(suite.T(), func() bool { return len(f.bus.daemon.snapshot()) == before+1 })
+	entry, exists := f.service.Get(id)
+	suite.Require().True(exists)
+	return entry, f.bus.daemon.snapshot()[before]
+}
+
+// A valid signal on the same connection puts an observable boundary after rejected signals.
+func (suite *desktopSuite) expectActivation(f actionFixture, entry notifications.Entry, call fakeCall) {
+	suite.T().Helper()
+	emitAction(suite.T(), f.bus, call.id, "default")
 	select {
-	case got := <-a.Actions():
-		t.Fatalf("accepted stale or hostile action: %#v", got)
-	case <-time.After(80 * time.Millisecond):
-	}
-	updated, ok := s.Create(notifications.Message{
-		Source: "same", Group: "same", Severity: notifications.Error, Title: "Updated", Message: "updated",
-	})
-	if !ok || updated != id {
-		t.Fatalf("failed grouped update: %d %d", updated, id)
-	}
-	waitFor(t, func() bool { return len(b.daemon.snapshot()) == 2 })
-	entry, _ = s.Get(id)
-	emitAction(t, b, 2, "default")
-	select {
-	case got := <-a.Actions():
-		if got.ID != id || got.Revision != entry.ActionRevision {
-			t.Fatalf("wrong activation: %#v", got)
-		}
+	case got, open := <-f.adapter.Actions():
+		suite.Require().True(open, "adapter stopped before activation")
+		suite.Require().Equal(Activation{ID: entry.ID, Revision: entry.ActionRevision}, got)
 	case <-time.After(time.Second):
-		t.Fatal("valid action was not emitted")
+		suite.FailNow("valid action was not emitted")
 	}
-	emitClosed(t, b, 2)
-	emitAction(t, b, 2, "default")
+}
+
+func (suite *desktopSuite) TestPrivateBusActionsValidateCapturedRevisionAndClosedIsNotHistory() {
+	suite.Run("stale revision and grouped replacement", func() {
+		f := suite.actionFixture()
+		message := notifications.Message{
+			Source: "same", Group: "same", Severity: notifications.Error,
+			Title: "Error", Message: "safe",
+		}
+		first, call := suite.publish(f, message)
+		suite.Equal("safe", call.body)
+		suite.Equal(byte(2), call.hints["urgency"].Value())
+		suite.Require().True(f.service.RegisterActionOwner(first.ID,
+			[]notifications.Action{{ID: "retry", Label: "Retry", Kind: "retry", Enabled: true}},
+			func(string) bool { return true },
+		))
+		suite.Require().False(f.service.ValidateAction(first.ID, first.ActionRevision))
+		emitAction(suite.T(), f.bus, call.id, "default")
+		control, next := suite.publish(f, notifications.Message{Severity: notifications.Warning, Title: "Control"})
+		suite.expectActivation(f, control, next)
+		message.Title, message.Message = "Updated", "updated"
+		updated, replacement := suite.publish(f, message)
+		suite.Require().Equal(first.ID, updated.ID)
+		suite.expectActivation(f, updated, replacement)
+		current, exists := f.service.Get(first.ID)
+		suite.Require().True(exists)
+		suite.False(current.Read)
+		suite.Len(f.service.Snapshot(), 2)
+	})
+	suite.Run("closed before activation", func() {
+		f := suite.actionFixture()
+		closed, call := suite.publish(f, notifications.Message{Severity: notifications.Warning, Title: "Close"})
+		emitClosed(suite.T(), f.bus, call.id)
+		emitAction(suite.T(), f.bus, call.id, "default")
+		control, next := suite.publish(f, notifications.Message{Severity: notifications.Warning, Title: "Control"})
+		suite.expectActivation(f, control, next)
+		current, exists := f.service.Get(closed.ID)
+		suite.Require().True(exists)
+		suite.False(current.Read)
+		suite.Len(f.service.Snapshot(), 2)
+	})
+}
+
+func (suite *desktopSuite) TestPrivateBusRejectsHostileSignalsAndDuplicateActivation() {
+	f := suite.actionFixture()
+	_, target := suite.publish(f, notifications.Message{Severity: notifications.Warning, Title: "Target"})
+	other, err := dbus.Connect(f.bus.address)
+	suite.Require().NoError(err)
+	defer other.Close()
+	suite.Require().NoError(other.Emit(objectPath, iface+".ActionInvoked", target.id, "default"))
+	// Route the foreign signal before sending signals from the actual owner.
+	_, err = daemonOwner(suite.T().Context(), other)
+	suite.Require().NoError(err)
+	conn := f.bus.conn
+	suite.Require().NoError(conn.Emit(dbus.ObjectPath("/wrong"), iface+".ActionInvoked", target.id, "default"))
+	suite.Require().NoError(conn.Emit(objectPath, iface+".ActionInvoked", int32(1), "default"))
+	emitAction(suite.T(), f.bus, target.id, "details")
+	control, next := suite.publish(f, notifications.Message{Severity: notifications.Warning, Title: "Control"})
+	suite.expectActivation(f, control, next)
+	emitAction(suite.T(), f.bus, next.id, "default")
+	last, final := suite.publish(f, notifications.Message{Severity: notifications.Warning, Title: "Last"})
+	suite.expectActivation(f, last, final)
+}
+
+func (suite *desktopSuite) TestPrivateBusRejectsActivationAfterServiceClose() {
+	f := suite.actionFixture()
+	live, call := suite.publish(f, notifications.Message{Severity: notifications.Warning, Title: "Live"})
+	suite.Require().True(f.service.ValidateAction(live.ID, live.ActionRevision))
+	f.service.Close()
+	emitAction(suite.T(), f.bus, call.id, "default")
 	select {
-	case got := <-a.Actions():
-		t.Fatalf("closed notification remained actionable: %#v", got)
-	case <-time.After(60 * time.Millisecond):
-	}
-	current, exists := s.Get(id)
-	if !exists || current.Read {
-		t.Fatalf("closed signal altered record: %#v", current)
-	}
-	if len(s.Snapshot()) != 1 {
-		t.Fatal("closed signal removed history")
-	}
-	s.Close()
-	emitAction(t, b, 2, "default")
-	select {
-	case got := <-a.Actions():
-		t.Fatalf("activated removed service record: %#v", got)
+	case got := <-f.adapter.Actions():
+		suite.Failf("activated closed service record", "%#v", got)
 	case <-time.After(60 * time.Millisecond):
 	}
 }
@@ -317,9 +344,10 @@ func (suite *desktopSuite) TestPrivateBusOwnerRestartClearsReplacementMetadata()
 	s := newHiddenService(t)
 	a := Start(s)
 	t.Cleanup(a.Stop)
-	if _, ok := s.Create(notifications.Message{Severity: notifications.Warning, Title: "first", Message: "one"}); !ok {
-		t.Fatal("create failed")
-	}
+	first, ok := s.Create(notifications.Message{
+		Source: "fixture", Group: "save", Severity: notifications.Warning, Title: "first", Message: "one",
+	})
+	suite.Require().True(ok)
 	waitFor(t, func() bool { return len(b.daemon.snapshot()) == 1 })
 	newConn, err := dbus.Connect(b.address)
 	if err != nil {
@@ -333,15 +361,16 @@ func (suite *desktopSuite) TestPrivateBusOwnerRestartClearsReplacementMetadata()
 	if _, err = b.conn.ReleaseName(busName); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = newConn.RequestName(busName, dbus.NameFlagDoNotQueue); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := s.Create(notifications.Message{
-		Severity: notifications.Error, Title: "after restart", Message: "two",
-	}); !ok {
-		t.Fatal("create failed")
-	}
+	reply, err := newConn.RequestName(busName, dbus.NameFlagDoNotQueue)
+	suite.Require().NoError(err)
+	suite.Require().Equal(dbus.RequestNameReplyPrimaryOwner, reply)
+	repeated, ok := s.Create(notifications.Message{
+		Source: "fixture", Group: "save", Severity: notifications.Error, Title: "after restart", Message: "two",
+	})
+	suite.Require().True(ok)
+	suite.Require().Equal(first, repeated, "only the same record would reuse the old daemon ID")
 	waitFor(t, func() bool { return len(newDaemon.snapshot()) == 1 })
+	suite.Equal("after restart", newDaemon.snapshot()[0].title)
 	if got := newDaemon.snapshot()[0].replaces; got != 0 {
 		t.Fatalf("reused daemon ID after owner restart: %d", got)
 	}
@@ -354,6 +383,7 @@ func (suite *desktopSuite) TestPrivateBusStopCancelsBlockedNotify() {
 	t := suite.T()
 	b := startPrivateBus(t, []string{"actions"})
 	block := make(chan struct{})
+	defer close(block)
 	b.daemon.mu.Lock()
 	b.daemon.block = block
 	b.daemon.mu.Unlock()
@@ -371,10 +401,8 @@ func (suite *desktopSuite) TestPrivateBusStopCancelsBlockedNotify() {
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
-		close(block)
 		t.Fatal("Stop did not cancel and join blocked D-Bus call")
 	}
-	close(block)
 	s.Close()
 }
 

@@ -135,6 +135,7 @@ func (s *failureSuite) TestNotifyErrorDoesNotCreateRecursiveHistory() {
 	}, objectPath, iface))
 	service := newHiddenService(s.T())
 	adapter := Start(service)
+	s.T().Cleanup(adapter.Stop)
 	_, ok := service.Create(notifications.Message{Severity: notifications.Error, Title: "Retained failure"})
 	s.Require().True(ok)
 	select {

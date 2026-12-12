@@ -21,10 +21,13 @@ import (
 	"runix/internal/datadb"
 	"runix/internal/notifications"
 	"runix/internal/theme"
+	"runix/internal/ui/qmlasset"
 )
 
-//go:embed Appearance.qml
-var document []byte
+//go:embed Appearance.qml.gz
+var documentGzip string
+
+var document = qmlasset.MustDecode("Appearance.qml", documentGzip)
 
 const (
 	snapshotRole = int(qt.UserRole) + 1
