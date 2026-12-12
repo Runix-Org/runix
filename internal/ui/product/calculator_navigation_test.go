@@ -53,7 +53,7 @@ const calculatorNavigationDriver = `
                 break
             case 3:
                 if (settings.currentScreen.id !== caller || !settings.currentPanel) return
-                const action = settings.contextActions.find(value => value.label === "Show calculator diagnostics")
+                const action = settings.contextActions.find(value => value.label === "Show Calculator Diagnostics")
                 if (!action || !settings.dispatchContextAction(action, action.context)) {
                     fail("diagnostics Action was rejected"); return
                 }

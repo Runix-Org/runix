@@ -34,6 +34,7 @@ Item {
     property bool reducedMotion: false
     readonly property var shownNotification: notificationEntry && notificationAllowed ? notificationEntry : null
     readonly property bool notificationPresented: !!shownNotification && toast.visible && toast.width >= 16
+    readonly property real actionPanelInset: notificationPresented ? height : footerHeight
     readonly property alias notificationControl: toast
     signal notificationOpened()
     signal notificationTriggered(var action)

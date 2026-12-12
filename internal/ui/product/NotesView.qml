@@ -65,44 +65,50 @@ Item {
     readonly property var actions: {
         const ready = !info.busy && !info.trashBusy && !queryPending
         const values = []
-        function action(id, label, enabled, role, destructive) {
-            return {id: id, label: label, enabled: !!enabled, busy: !!info.busy || !!info.trashBusy,
-                role: role || "", destructive: !!destructive, contextKey: root.contextKey}
+        function add(id, label, semantic, enabled, group, destructive) {
+            values.push({id: id, label: label, enabled: !!enabled, busy: !!info.busy || !!info.trashBusy,
+                role: id === "open" ? "primary" : "", destructive: !!destructive, semantic: semantic,
+                shortcut: id === "retry" ? "Ctrl+S" : id === "create" ? "Ctrl+N" : "",
+                group: group || "", contextKey: root.contextKey})
         }
         if (trashMode) {
             if (targetID) {
-                values.push(action("restore", "Restore Note", ready))
-                values.push(action("purge", "Delete Permanently", ready, "", true))
+                add("restore", "Restore Note", "restore", ready)
+                add("purge", "Delete Permanently…", "delete", ready, "Maintenance", true)
             }
-            values.push(action("empty-trash", "Empty Trash", ready && (info.trashRows || []).length > 0, "", true))
-            values.push(action("retry-cleanup", "Retry Search History Cleanup", ready))
+            add("empty-trash", "Empty Trash…", "delete", ready && (info.trashRows || []).length > 0, "Collection", true)
+            add("retry-cleanup", "Retry Search History Cleanup", "refresh", ready, "Maintenance")
             return values
         }
-        if (!editorMode && targetID) values.push(action("open", "Open Note", ready, "primary"))
-        values.push(action("create", "Create Note", ready))
-        values.push(action("recently-deleted", "Recently Deleted", ready))
-        if (targetSaved) {
-            if (!editorMode) values.push(action("delete", "Move to Recently Deleted", ready))
-            values.push(action("duplicate", "Duplicate Note", ready))
-            values.push(action(targetFavorite ? "unpin" : "pin",
-                targetFavorite ? "Unpin from Favorites" : "Pin to Favorites", ready))
-            values.push(action("alias", hasAlias ? "Edit Alias" : "Assign Alias", ready && owner.aliasInfo.known))
-            if (hasAlias) values.push(action("remove-alias", "Remove Alias", ready && owner.aliasInfo.known))
-        }
+        if (!editorMode && targetID) add("open", "Open Note", "open", ready)
         if (editorMode) {
-            values.push(action("mode", editor.item && editor.item.preview ? "Edit" : "Preview", ready))
-            values.push(action("retry", info.state === "save_error" ? "Retry Save" : "Save Now", ready))
-            const imageReady = ready && !info.imageBusy && editor.item && !editor.item.preview
+            const preview = editor.item && editor.item.preview
+            add("mode", preview ? "Edit Note" : "Show Details", preview ? "edit" : "details", ready)
+            add("retry", info.state === "save_error" ? "Retry Save" : "Save Now", "save", ready)
+            const imageReady = ready && !info.imageBusy && editor.item && !preview
                 && !editor.item.sourceEditor.inputMethodComposing
-            values.push(action("add-image", "Add Image", imageReady))
-            values.push(action("paste-image", "Paste Image", imageReady))
-            if (targetSaved) values.push(action("delete", "Move to Recently Deleted", ready))
+            add("add-image", "Add Image…", "create", imageReady)
+            add("paste-image", "Paste Image", "paste", imageReady)
         }
-        if (targetID && !trashMode) {
-            values.push(action("copy-markdown", "Copy as Markdown", ready))
-            values.push(action("copy-plain", "Copy as Plain Text", ready))
+        if (targetID) {
+            add("copy-markdown", "Copy as Markdown", "copy", ready)
+            add("copy-plain", "Copy as Plain Text", "copy", ready)
         }
+        if (targetSaved) {
+            add("duplicate", "Duplicate Note", "copy", ready)
+            add(targetFavorite ? "unpin" : "pin", targetFavorite ? "Remove from Favorites" : "Add to Favorites",
+                targetFavorite ? "unfavorite" : "favorite", ready, "Quick Access")
+            add("alias", hasAlias ? "Edit Alias" : "Assign Alias", "alias", ready && owner.aliasInfo.known, "Quick Access")
+            if (hasAlias) add("remove-alias", "Remove Alias", "removeAlias", ready && owner.aliasInfo.known, "Quick Access")
+            add("delete", "Delete Note…", "delete", ready, "Maintenance", true)
+        }
+        add("create", "Create Note", "create", ready, "Collection")
+        add("recently-deleted", "Open Recently Deleted", "history", ready, "Collection")
         return values
+    }
+    function invoke(id) {
+        const value = owner.contextActions.find(action => action.id === id)
+        return value && owner.dispatchContextAction(value, owner.actionContextKey)
     }
 
     Repeater {
@@ -313,13 +319,13 @@ Item {
         sequence: "Ctrl+S"
         enabled: root.visible && root.editorMode && owner.actionInputAllowed && !owner.actionsPanel.opened
             && !owner.dataEditingPaused
-        onActivated: root.request("retry")
+        onActivated: root.invoke("retry")
     }
     PhysicalShortcut {
         sequence: "Ctrl+N"
         enabled: root.visible && !root.trashMode && owner.actionInputAllowed && !owner.actionsPanel.opened
             && !owner.dataEditingPaused
-        onActivated: root.dispatch("create")
+        onActivated: root.invoke("create")
     }
     ColumnLayout {
         anchors.fill: parent

@@ -93,7 +93,7 @@ func (s *ProviderSuite) TestDescriptionSearchExcludesURLAndMutationPreservesIden
 	s.Equal("reference notes", items[0].Subtitle)
 	s.Equal("runix-shortcut", items[0].IconName)
 	s.Equal("Shortcut", items[0].Type)
-	s.Equal("Open", items[0].PrimaryAction)
+	s.Equal("Open Shortcut", items[0].PrimaryAction)
 	s.Equal([]search.Field{
 		{Kind: search.FieldName, Value: "Reading"},
 		{Kind: search.FieldComment, Value: "reference notes"},

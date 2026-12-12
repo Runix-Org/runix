@@ -54,15 +54,15 @@ ApplicationWindow {
             : [searchInfo.selected_id, searchInfo.generation, searchInfo.applied_generation, searchInfo.loading]])
     readonly property var rawContextActions: {
         if (specimenMode === "gallery" || specimenMode === "languages") return []
-        if (specimenMode === "form") return [{id: "submit", role: "primary", label: "Submit",
+        if (specimenMode === "form") return [{id: "submit", semantic: "save", role: "primary", label: "Submit",
             enabled: !!formItem && !formItem.info.busy, busy: !!formItem && !!formItem.info.busy}]
-        if (specimenMode === "table") return [{id: "open-table", role: "primary", label: "Open record",
+        if (specimenMode === "table") return [{id: "open-table", semantic: "open", role: "primary", label: "Open Record",
             enabled: !!tableInfo.selected_id}]
-        if (specimenMode === "detail") return [{id: "copy-detail-source",
-            label: "Copy technical source", enabled: !!detailSpecimenItem}]
-        if (detailContext) return [{id: "copy-detail", role: "primary", label: "Copy selection",
+        if (specimenMode === "detail") return [{id: "copy-detail-source", semantic: "copy",
+            label: "Copy Technical Source", enabled: !!detailSpecimenItem}]
+        if (detailContext) return [{id: "copy-detail", semantic: "copy", role: "primary", label: "Copy Selection",
             enabled: !!detailItem && detailItem.focusControl.selectedText.length > 0}]
-        return [{id: "open-search", role: "primary", label: "Open record",
+        return [{id: "open-search", semantic: "open", role: "primary", label: "Open Record",
             enabled: !!searchInfo.activation_enabled && !searchInfo.loading}]
     }
     readonly property var searchContext: ({activatePrimary: function(target) {

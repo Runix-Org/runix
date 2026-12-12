@@ -21,13 +21,13 @@ FocusScope {
     readonly property var listControl: listLoader.item
 
     readonly property var contextActions: [
-        {id:"details", role:"primary", label:"Show Details", enabled:!!selectedEntry && actionsAllowed, context:selectedID, revision:actionRevision},
-        {id:"copy-message", label:"Copy Message", enabled:!!selectedEntry && actionsAllowed, context:selectedID, revision:actionRevision},
-        {id:"copy-details", label:"Copy Details", enabled:!!selectedEntry && actionsAllowed, context:selectedID, revision:actionRevision},
-        {id:"read", label:"Mark as Read", enabled:!!selectedEntry && !selectedEntry.read && actionsAllowed, context:selectedID, revision:actionRevision},
-        {id:"read-all", label:"Mark All as Read", enabled:unreadCount > 0 && actionsAllowed, context:0, revision:actionRevision},
-        {id:"delete", label:"Delete Notification", enabled:!!selectedEntry && actionsAllowed, context:selectedID, revision:actionRevision},
-        {id:"clear", label:"Clear Notifications History", enabled:totalCount > 0 && actionsAllowed, context:0, revision:actionRevision}
+        {id:"details", role:"primary", label:"Show Details", semantic:"details", enabled:!!selectedEntry && actionsAllowed, context:selectedID, revision:actionRevision},
+        {id:"copy-message", label:"Copy Message", semantic:"copy", enabled:!!selectedEntry && actionsAllowed, context:selectedID, revision:actionRevision},
+        {id:"copy-details", label:"Copy Details", semantic:"copy", enabled:!!selectedEntry && actionsAllowed, context:selectedID, revision:actionRevision},
+        {id:"read", label:"Mark as Read", semantic:"read", enabled:!!selectedEntry && !selectedEntry.read && actionsAllowed, context:selectedID, revision:actionRevision},
+        {id:"read-all", label:"Mark All as Read", semantic:"read", group:"Collection", enabled:unreadCount > 0 && actionsAllowed, context:0, revision:actionRevision},
+        {id:"delete", label:"Delete Notification…", semantic:"delete", destructive:true, group:"Maintenance", enabled:!!selectedEntry && actionsAllowed, context:selectedID, revision:actionRevision},
+        {id:"clear", label:"Clear Notifications History…", semantic:"delete", destructive:true, group:"Collection", enabled:totalCount > 0 && actionsAllowed, context:0, revision:actionRevision}
     ]
     signal detailsRequested(var entry, var control)
     property var entries: []

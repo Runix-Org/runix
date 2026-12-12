@@ -3,7 +3,6 @@ package datadb
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 )
@@ -40,17 +39,6 @@ const ShortcutsTable = `CREATE TABLE shortcuts (
  browser_id TEXT NOT NULL,
  private INTEGER NOT NULL CHECK(private IN (0,1)),
  group_id TEXT NOT NULL REFERENCES shortcut_groups(id) ON DELETE RESTRICT
-) STRICT`
-
-const legacyShortcutsTable = `CREATE TABLE shortcuts (
- id TEXT PRIMARY KEY NOT NULL,
- revision INTEGER NOT NULL CHECK(revision > 0),
- name TEXT NOT NULL,
- name_key TEXT NOT NULL UNIQUE,
- url TEXT NOT NULL,
- description TEXT NOT NULL,
- browser_id TEXT NOT NULL,
- private INTEGER NOT NULL CHECK(private IN (0,1))
 ) STRICT`
 
 const NotesTable = `CREATE TABLE notes (
@@ -147,7 +135,7 @@ func initialize(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version != 0 && version != 9 && version != 10 && version != 11 {
+	if version != 0 && version != 11 {
 		return fmt.Errorf("unsupported data schema version %d", version)
 	}
 	if version == 0 {
@@ -171,11 +159,10 @@ func initialize(ctx context.Context, db *sql.DB) error {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version != 0 && version != 9 && version != 10 && version != 11 {
+	if version != 0 && version != 11 {
 		return fmt.Errorf("unsupported data schema version %d", version)
 	}
-	switch version {
-	case 0:
+	if version == 0 {
 		var objects int
 		if err = tx.QueryRowContext(ctx,
 			"SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").Scan(&objects); err != nil {
@@ -204,23 +191,6 @@ func initialize(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=11"); err != nil {
-			return err
-		}
-	case 9:
-		if err = validateTable(ctx, tx, "shortcuts", legacyShortcutsTable); err != nil {
-			return err
-		}
-		if err = migrateHotkeyAssignments(ctx, tx); err != nil {
-			return err
-		}
-		if err = migrateShortcutsToGroups(ctx, tx); err != nil {
-			return err
-		}
-	case 10:
-		if err = validateTable(ctx, tx, "shortcuts", legacyShortcutsTable); err != nil {
-			return err
-		}
-		if err = migrateShortcutsToGroups(ctx, tx); err != nil {
 			return err
 		}
 	}
@@ -260,32 +230,6 @@ func insertGeneralGroup(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-func migrateShortcutsToGroups(ctx context.Context, tx *sql.Tx) error {
-	if _, err := tx.ExecContext(ctx, "ALTER TABLE shortcuts RENAME TO shortcuts_legacy"); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, ShortcutGroupsTable); err != nil {
-		return err
-	}
-	if err := insertGeneralGroup(ctx, tx); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, ShortcutsTable); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO shortcuts
-		(id,revision,name,name_key,url,description,browser_id,private,group_id)
-		SELECT id,revision,name,name_key,url,description,browser_id,private,? FROM shortcuts_legacy`,
-		GeneralGroupID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "DROP TABLE shortcuts_legacy"); err != nil {
-		return err
-	}
-	_, err := tx.ExecContext(ctx, "PRAGMA user_version=11")
-	return err
-}
-
 func validateGeneralGroup(ctx context.Context, tx *sql.Tx) error {
 	var count int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM shortcut_groups WHERE
@@ -305,43 +249,6 @@ func validateGeneralGroup(ctx context.Context, tx *sql.Tx) error {
 		return errors.New("data storage must contain exactly one system shortcut group")
 	}
 	return nil
-}
-
-func migrateHotkeyAssignments(ctx context.Context, tx *sql.Tx) error {
-	var value string
-	err := tx.QueryRowContext(ctx,
-		"SELECT value FROM settings WHERE key='hotkey_assignments'").Scan(&value)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var assignments []map[string]json.RawMessage
-	if err = json.Unmarshal([]byte(value), &assignments); err != nil || len(assignments) == 0 {
-		return nil
-	}
-	for _, assignment := range assignments {
-		if assignment == nil {
-			return nil
-		}
-	}
-	changed := false
-	for _, assignment := range assignments {
-		if _, ok := assignment["retry_reason"]; ok {
-			delete(assignment, "retry_reason")
-			changed = true
-		}
-	}
-	if !changed {
-		return nil
-	}
-	updated, err := json.Marshal(assignments)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, "UPDATE settings SET value=? WHERE key='hotkey_assignments'", string(updated))
-	return err
 }
 
 func validateTable(ctx context.Context, tx *sql.Tx, name, expected string) error {

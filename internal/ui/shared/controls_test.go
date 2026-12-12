@@ -408,7 +408,7 @@ Window {
     property string actionContextKey: "one"
     property bool contextualInputAllowed: true
     property var rawContextActions: [
-        {id: "delete", enabled: true, destructive: true},
+        {id: "delete", semantic: "delete", group: "Maintenance", enabled: true, destructive: true},
         {id: "preview", role: "secondary", enabled: true},
         {id: "open", role: "primary", enabled: false, actionRevision: 1}
     ]
@@ -425,7 +425,8 @@ Window {
         onTriggered: {
             if (window.footer.primaryAction.id !== "open" || window.actionHost.invokeRole("primary")
                     || window.performed.length) { window.fail("disabled Primary promoted Delete"); return }
-            if (window.actionHost.actions[2].shortcut !== "Enter"
+            if (window.actionHost.actions[0].shortcut !== "Enter"
+                    || window.actionHost.actions[2].icon !== "runix-icon:trash-2"
                     || window.actionHost.actions[1].shortcut !== "Ctrl+Enter") {
                 window.fail("list hints differ from role bindings"); return
             }
@@ -437,13 +438,13 @@ Window {
                     || window.actionHost.actions[1].shortcut !== "Ctrl+Shift+Enter") {
                 window.fail("form hints differ from role bindings"); return
             }
-            const stale = window.actionHost.actions[2]
+            const stale = window.actionHost.actions[0]
             window.rawContextActions = [
                 {id: "delete", enabled: true, destructive: true},
                 {id: "open", role: "primary", enabled: true, actionRevision: 2}
             ]
             if (window.actionHost.dispatch(stale, "one")
-                    || window.actionHost.dispatch(window.actionHost.actions[1], "old-screen")) {
+                    || window.actionHost.dispatch(window.actionHost.actions[0], "old-screen")) {
                 window.fail("stale captured operation executed"); return
             }
             panel.opened = true

@@ -23,9 +23,9 @@ Item {
     readonly property Item actionFocusControl: selected ? detailText
         : route.object === "licenses" ? licenseFocusControl : categoryFocusControl
     readonly property var contentItem: scroller.contentItem
-    readonly property var contextActions: selected ? [{id: "copy-license-text", label: "Copy license text",
+    readonly property var contextActions: selected ? [{id: "copy-license-text", label: "Copy License Text", semantic: "copy",
         role: "primary", enabled: true, busy: false}]
-        : route.object === "licenses" && listComponent ? [{id: "open-license-details", label: "View details",
+        : route.object === "licenses" && listComponent ? [{id: "open-license-details", label: "Show Details", semantic: "details",
             role: "primary", enabled: true, busy: false}] : []
     readonly property string actionRevision: selected ? selected.id + ":" + selected.text.length
         : listComponent ? listComponent.id : ""

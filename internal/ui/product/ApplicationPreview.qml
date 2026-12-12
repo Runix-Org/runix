@@ -23,12 +23,13 @@ Item {
     }
     readonly property bool operationBusy: !!owner && (!!owner.launchInfo.busy || !!owner.applicationPreviewInfo.busy)
     readonly property var actions: (preview ? [
-        {id: "launch", label: "Launch Application", group: "Application", enabled: !operationBusy, busy: operationBusy},
-        {id: "reveal", label: "Show Desktop File in File Manager", group: "Application",
+        {id: "launch", label: "Launch Application", semantic: "open",
+            enabled: !operationBusy, busy: operationBusy},
+        {id: "reveal", label: "Show Desktop File in File Manager", semantic: "folder",
             enabled: !operationBusy, busy: operationBusy}
     ] : []).concat(rows.map(row => ({id: "copy:" + row.id,
-        label: row.copy_label, group: row.section, enabled: true, busy: false}))).concat(
-            preview ? [{id: "copy:all", label: "Copy All Details", group: "Application Details",
+        label: row.copy_label, semantic: "copy", group: row.section, enabled: true, busy: false}))).concat(
+            preview ? [{id: "copy:all", label: "Copy All Details", semantic: "copy", group: "Copy",
                 enabled: true, busy: false}] : [])
     function field(id) { return fields.find(value => value.id === id) || {value: ""} }
     function requestCopy(id) {

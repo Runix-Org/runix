@@ -145,7 +145,7 @@ ApplicationWindow {
         : currentScreen.type === "notes-trash" ? "Recently Deleted"
         : currentScreen.type === "notifications-history" ? "Notifications History"
         : currentScreen.type === "application-preview" ? "Application Details"
-        : currentScreen.type === "hotkey-recovery" ? "Review shortcuts"
+        : currentScreen.type === "hotkey-recovery" ? "Review Global Hotkeys"
         : currentScreen.type === "applications-search" ? "Search Applications"
         : currentScreen.type === "commands-search" ? "Search Commands"
         : currentScreen.type === "shortcuts-search" ? shortcutGroupID ? shortcutGroupInfo.title || "Shortcuts"
@@ -795,6 +795,11 @@ ApplicationWindow {
         }
     }
     Repeater {
+        id: shortcutCopyBridge
+        model: shortcutCopyState
+        delegate: Item { function send(value) { model.command = JSON.stringify(value) } }
+    }
+    Repeater {
         id: rankingResetBridge
         model: rankingResetState
         delegate: Item {
@@ -979,7 +984,10 @@ ApplicationWindow {
                 && usableFocus(launcher.query)) launcher.query.forceActiveFocus()
     }
     property int actionEpoch: 0
-    property var actionHost: runixActionHostComponent.createObject(contentItem, {host: window})
+    property var actionHost: runixActionHostComponent.createObject(contentItem, {
+        host: window, copyQuery: Qt.binding(() => window.actionSurface === "search" && window.searchContext
+            ? window.searchContext.queryControl : null)
+    })
     readonly property var actionsPanel: actionPanel.item
     readonly property string actionInteraction: notificationFocused || applicationPreviewOpen ? "detail"
         : aliasFormOpen || shortcutFormOpen || shortcutGroupFormOpen || currentScreen.type === "translate"
@@ -1067,12 +1075,43 @@ ApplicationWindow {
         : actionSurface === "shortcut" ? JSON.stringify([onboarding, shortcutInfo.saved, shortcutInfo.candidate,
             shortcutInfo.can_save, shortcutInfo.recording, shortcutInfo.capabilities, shortcutInfo.revision,
             shortcutInfo.backend_generation, shortcutInfo.target_revision, shortcutInfo.pending]) : "")
-    // Stable launchable.Identity encoding of the registered runix/settings command.
-    function isSettingsCommand(info) {
-        return info.selected_provider === "runix" && info.selected_id === "cnVuaXg.c2V0dGluZ3M"
+    readonly property var actionSemantics: ({
+        "create-group": "create", "open-group": "folder", "edit-group": "edit", "delete-group": "delete",
+        "submit-group": "save", "submit-alias": "save", "cancel-alias": "dismiss", submit: "save",
+        "recovery-check": "refresh", "recovery-retry-all": "refresh", "recovery-change": "hotkey",
+        "recovery-skip-session": "dismiss", "recovery-disable": "disable", "recovery-remove": "removeHotkey",
+        copy: "copy", "copy-expression": "copy", "put-answer": "use", "refresh-rates": "refresh",
+        "configure-calculator": "configure", "create-shortcut": "create", "manage-shortcut-groups": "folder",
+        "review-hotkey-recovery": "hotkey", "preview-application": "details", pin: "favorite", unpin: "unfavorite",
+        "edit-alias": "alias", "assign-alias": "alias", "remove-alias": "removeAlias", "reset-ranking": "reset",
+        "configure-settings": "configure", "edit-shortcut": "edit", "delete-shortcut": "delete", "copy-url": "copy",
+        "assign-hotkey": "hotkey", "change-hotkey": "hotkey", "remove-hotkey": "removeHotkey", leave: "dismiss"
+    })
+    readonly property var actionGroups: ({
+        pin: "Quick Access", unpin: "Quick Access", "edit-alias": "Quick Access", "assign-alias": "Quick Access",
+        "remove-alias": "Quick Access", "assign-hotkey": "Quick Access", "change-hotkey": "Quick Access",
+        "remove-hotkey": "Quick Access", "refresh-rates": "Configuration", "configure-calculator": "Configuration",
+        "reset-ranking": "Maintenance", "delete-shortcut": "Maintenance", "delete-group": "Maintenance",
+        "create-group": "Collection", "create-shortcut": "Collection", "manage-shortcut-groups": "Collection",
+        "recovery-retry-all": "Collection", "review-hotkey-recovery": "Runix"
+    })
+    readonly property var actionChords: ({
+        "preview-application": "details", "edit-shortcut": "edit", "edit-group": "edit",
+        "copy-url": "copy", copy: "copy", "copy-expression": "extended"
+    })
+    function primarySemantic(command) {
+        switch (command) {
+        case "notes-create": case "create-shortcut": return "create"
+        case "notes-search": case "applications-search": case "commands-search": case "shortcuts-search": return "search"
+        case "notifications-history": return "history"
+        case "shortcuts-groups-manage": return "folder"
+        default: return "open"
+        }
     }
     function action(id, label, enabled, busy, destructive, role) {
         return {id: id, label: label, enabled: !!enabled, busy: !!busy, destructive: !!destructive,
+                semantic: id === "primary" ? primarySemantic(searchInfo.selected_command) : actionSemantics[id],
+                group: actionGroups[id] || "", chord: actionChords[id] || "",
                 role: role || "", context: actionContextKey,
                 busyLabel: actionSurface !== "search" ? "Working…"
                     : selectedTarget.kind === "calculator" ? "Updating…" : "Opening…"}
@@ -1121,19 +1160,19 @@ ApplicationWindow {
             })
         if (actionSurface === "shortcut-groups" && groupManagementPanel.item) {
             const panel = groupManagementPanel.item
-            const values = [action("create-group", "Create Group",
+            const values = [action("create-group", "Create Shortcut Group",
                 dataEditorsReady && panel.info.status === "ready", false)]
             const target = panel.captureTarget(panel.selectedId)
             if (target) {
-                const open = action("open-group", "Open Group", !launchInfo.busy
+                const open = action("open-group", "Open Shortcut Group", !launchInfo.busy
                     && panel.info.status === "ready", launchInfo.busy, false, "primary")
                 open.groupTarget = target
                 values.unshift(open)
-				const edit = action("edit-group", "Edit Group", dataEditorsReady && panel.info.status === "ready", false)
+				const edit = action("edit-group", "Edit Shortcut Group", dataEditorsReady && panel.info.status === "ready", false)
                 edit.groupTarget = target
                 values.push(edit)
                 if (target.id !== "general") {
-                    const remove = action("delete-group", "Delete Group…", !dataEditingPaused && !dataEditorsBusy
+                    const remove = action("delete-group", "Delete Shortcut Group…", !dataEditingPaused && !dataEditorsBusy
                         && panel.info.status === "ready" && !launchInfo.busy, groupDeletion.busy, true)
                     remove.groupTarget = target
                     values.push(remove)
@@ -1142,7 +1181,7 @@ ApplicationWindow {
             return values
         }
         if (actionSurface === "shortcut-group-form")
-            return [action("submit-group", shortcutGroupFormInfo.editing ? "Save Changes" : "Create Group",
+            return [action("submit-group", shortcutGroupFormInfo.editing ? "Save Changes" : "Create Shortcut Group",
                 !dataEditingPaused && shortcutGroupFormInfo.can_submit && !shortcutGroupFormInfo.busy,
                 shortcutGroupFormInfo.busy, false, "primary")]
         if (actionSurface === "alias-editor")
@@ -1156,44 +1195,46 @@ ApplicationWindow {
         if (actionSurface === "hotkey-recovery" && recoveryPanel.item) {
             const row = recoveryPanel.item.selectedRow
             const values = []
-            if (row) values.push(action("recovery-check", "Retry", !!row.can_retry,
+            const asksSystem = shortcutInfo.capabilities.Ownership === 2
+            if (row) values.push(action("recovery-check", asksSystem ? "Retry…" : "Retry", !!row.can_retry,
                 shortcutInfo.busy, false, "primary"))
             const retryable = recoveryPanel.item.rows.some(value => value.can_retry)
-            values.push(action("recovery-retry-all", "Retry all failed shortcuts", retryable,
+            values.push(action("recovery-retry-all", asksSystem ? "Retry All Failed Hotkeys…" : "Retry All Failed Hotkeys", retryable,
                 shortcutInfo.busy))
             if (row) {
                 values.push(action("recovery-change", "Change Hotkey", true, shortcutInfo.busy))
-                values.push(action("recovery-skip-session", "Skip for this session", !row.skipped, shortcutInfo.busy))
+                values.push(action("recovery-skip-session", "Skip for This Session", !row.skipped, shortcutInfo.busy))
                 values.push(action("recovery-disable", "Disable", true, shortcutInfo.busy))
-                values.push(action("recovery-remove", "Remove Hotkey…", true, shortcutInfo.busy, true))
+                values.push(action("recovery-remove", "Remove Hotkey", true, shortcutInfo.busy))
             }
             return values
         }
         if (actionSurface === "search") {
+            const collectionActions = shortcutCollection
+                ? [action("create-shortcut", "Create Shortcut", shortcutCreationAllowed, false),
+                    action("manage-shortcut-groups", "Manage Shortcut Groups", !launchInfo.busy, launchInfo.busy)] : []
+            if ((shortcutInfo.recovery_rows || []).length || shortcutInfo.repair_required)
+                collectionActions.push(action("review-hotkey-recovery", "Review Global Hotkeys", true, false))
             if (selectedTarget.kind === "calculator" && calculatorInfo.visible) {
                 const eligible = calculatorInfo.copyable && calculatorContext && !searchInfo.loading
                     && calculatorInfo.input_revision === searchContext.calculatorInputRevision
-                const values = calculatorInfo.copyable ? [action("copy", "Copy answer", eligible, false, false, "primary"),
-                    action("copy-expression", "Copy expression and answer", eligible),
-                    action("put-answer", "Put answer in search", eligible)] : []
-                if (calculatorInfo.currency) values.push(action("refresh-rates", "Update exchange rates",
+                const values = calculatorInfo.copyable ? [action("copy", "Copy Answer", eligible, false, false, "primary"),
+                    action("copy-expression", "Copy Expression and Answer", eligible),
+                    action("put-answer", "Use Answer in Search", eligible, false, false, "secondary")] : []
+                if (calculatorInfo.currency) values.push(action("refresh-rates", "Update Exchange Rates",
                     !calculatorInfo.refresh_busy, !!calculatorInfo.refresh_busy))
-                values.push(action("configure-calculator", "Configure", true))
-                return values
+                values.push(action("configure-calculator", "Configure Calculator", true))
+                return values.concat(collectionActions)
             }
-            const collectionActions = shortcutCollection
-                ? [action("create-shortcut", "Create shortcut", shortcutCreationAllowed, false),
-					action("manage-shortcut-groups", "Manage Shortcut Groups", !launchInfo.busy, launchInfo.busy)] : []
-            if (!searchInfo.selected_id) return (shortcutInfo.recovery_rows || []).length || shortcutInfo.repair_required
-                ? collectionActions.concat([action("review-hotkey-recovery", "Review shortcuts", true, false)]) : collectionActions
+            if (!searchInfo.selected_id) return collectionActions
             const ready = searchInfo.activation_enabled && !searchInfo.loading
-            const values = [action("primary", searchInfo.primary_action || "Open item",
+            const values = [action("primary", searchInfo.primary_action || "Open Item",
                 ready, launchInfo.busy, false, "primary")]
             if (searchInfo.selected_provider === "desktop")
-                values.push(action("preview-application", "Preview", ready, launchInfo.busy))
+                values.push(action("preview-application", "Show Details", ready, launchInfo.busy))
             if (["desktop", "shortcut", "runix", "note"].indexOf(searchInfo.selected_provider) >= 0) {
                 const pin = action(searchInfo.selected_pinned ? "unpin" : "pin",
-                    searchInfo.selected_pinned ? "Unpin from Favorites" : "Pin to Favorites",
+                    searchInfo.selected_pinned ? "Remove from Favorites" : "Add to Favorites",
                     ready && favoriteInfo.known && !shortcutDeletion.busy && !aliasInfo.pending,
                     favoriteInfo.pending || aliasInfo.pending || launchInfo.busy)
                 pin.busyLabel = "Saving…"
@@ -1202,36 +1243,33 @@ ApplicationWindow {
                     const hasAlias = !!((aliasInfo.aliases || {})[searchInfo.selected_id])
                     values.push(action(hasAlias ? "edit-alias" : "assign-alias",
                         hasAlias ? "Edit Alias" : "Assign Alias", ready, false))
-                    if (hasAlias) values.push(action("remove-alias", "Remove Alias", ready, false, true))
+                    if (hasAlias) values.push(action("remove-alias", "Remove Alias", ready, false))
                 }
-                const reset = action("reset-ranking", "Reset Ranking",
+                const reset = action("reset-ranking", "Reset Ranking…",
                     ready && rankingResetInfo.known && !rankingResetInfo.pending,
-                    rankingResetInfo.pending, true)
+                    rankingResetInfo.pending)
                 reset.busyLabel = "Resetting…"
                 values.push(reset)
             }
-            if (isSettingsCommand(searchInfo))
-                values.push(action("configure-settings", "Configure", ready, launchInfo.busy))
+            if (searchInfo.selected_command === "settings")
+                values.push(action("configure-settings", "Configure General", ready, launchInfo.busy))
             if (searchInfo.selected_provider === "shortcut") {
-                values.push(action("edit-shortcut", "Edit shortcut", ready && !aliasInfo.pending,
+                values.push(action("copy-url", "Copy URL", ready, launchInfo.busy || shortcutDeletion.busy))
+                values.push(action("edit-shortcut", "Edit Shortcut", ready && !aliasInfo.pending,
                     launchInfo.busy || shortcutDeletion.busy || aliasInfo.pending))
-                values.push(action("delete-shortcut", "Delete shortcut…", ready && !aliasInfo.pending,
+                values.push(action("delete-shortcut", "Delete Shortcut…", ready && !aliasInfo.pending,
                     launchInfo.busy || shortcutDeletion.busy || aliasInfo.pending, true))
             }
-            if ((shortcutInfo.recovery_rows || []).length || shortcutInfo.repair_required)
-                values.push(action("review-hotkey-recovery", "Review shortcuts", true, false))
             const choice = (shortcutInfo.choices || []).find(value => value.identity === searchInfo.selected_id)
             if (choice && (choice.available || choice.assigned)) {
                 const available = ready && !shortcutInfo.busy && !shortcutInfo.recording && !rootHotkeyCaller
                 const hotkey = action(choice.assigned ? "change-hotkey" : "assign-hotkey",
                     choice.assigned ? "Change Hotkey" : "Assign Hotkey", available, false)
                 hotkey.commandChoice = choice
-                hotkey.group = "Configuration"
                 values.push(hotkey)
                 if (choice.assigned) {
-                    const remove = action("remove-hotkey", "Remove Hotkey", available, false, true)
+                    const remove = action("remove-hotkey", "Remove Hotkey", available, false)
                     remove.commandChoice = choice
-                    remove.group = "Configuration"
                     values.push(remove)
                 }
             }
@@ -1240,7 +1278,7 @@ ApplicationWindow {
         if (actionSurface === "shortcut" && shortcutContext) {
             const info = shortcutInfo, ready = !info.busy && !info.recording
             const values = onboardingShortcut.item ? onboardingShortcut.item.contextActions.slice() : []
-            values.push(action("leave", "Not now", ready, false))
+            values.push(action("leave", "Not Now", ready, false))
             return values
         }
         return [] // Browser settings commit immediately; there is no Submit transaction.
@@ -1305,7 +1343,7 @@ ApplicationWindow {
             return !searchPresentationPending && openHotkeyRecovery()
         if (actionSurface === "search" && searchPresentationPending) return false
         if (actionSurface === "search" && current.id === "configure-settings") {
-            if (onboarding || !searchContext || !isSettingsCommand(searchInfo)
+            if (onboarding || !searchContext || searchInfo.selected_command !== "settings"
                     || searchInfo.loading || !searchInfo.activation_enabled) return false
             return requestSettingsRoute("general")
         } else if (actionSurface === "search" && selectedTarget.kind === "calculator") {
@@ -1323,6 +1361,10 @@ ApplicationWindow {
                 const list = resultsItem()
                 if (!list) return false
                 list.activateCaptured({id: searchInfo.selected_id, generation: searchInfo.applied_generation})
+            } else if (current.id === "copy-url") {
+                const bridge = shortcutCopyBridge.itemAt(0)
+                if (!bridge || searchInfo.selected_provider !== "shortcut") return false
+                bridge.send({id: searchInfo.selected_id, generation: searchInfo.applied_generation})
             } else if (current.id === "preview-application") {
                 return openApplicationPreview()
             } else if (current.id === "pin" || current.id === "unpin") {
@@ -1332,6 +1374,7 @@ ApplicationWindow {
             } else if (current.id === "reset-ranking") {
                 const bridge = rankingResetBridge.itemAt(0)
                 if (!bridge) return false
+                prepareConfirmation(window)
                 bridge.send({id: searchInfo.selected_id, generation: searchInfo.applied_generation,
                     operation: rankingResetInfo.operation})
             } else if (current.id === "edit-alias" || current.id === "assign-alias" || current.id === "remove-alias") {
@@ -2045,7 +2088,7 @@ ApplicationWindow {
                             Loader {
                                 sourceComponent: runixButtonComponent
                                 onLoaded: {
-                                    item.text = "Review shortcuts"
+                                    item.text = "Review Global Hotkeys"
                                     item.clicked.connect(function() { window.openHotkeyRecovery() })
                                 }
                             }
@@ -2183,7 +2226,8 @@ ApplicationWindow {
                 })
                 item.actionsAvailable = Qt.binding(function() {
                     return window.actionSurface === "search" && window.searchPresentationPending
-                        ? window.searchFooterActions.length > 0 : window.contextActions.length > 0
+                        ? window.searchFooterActions.length > 0 || window.contextActions.some(value => !!value.notificationAction)
+                        : window.contextActions.length > 0
                 })
                 item.allowed = Qt.binding(function() { return window.actionInputAllowed && !window.onboarding })
                 item.toggleAllowed = Qt.binding(function() { return window.contextualInputAllowed && !window.onboarding })
@@ -2206,7 +2250,7 @@ ApplicationWindow {
             item.fallbackFocus = Qt.binding(function() {
                 return window.transientFallbackFocus
             })
-            item.bottomInset = Qt.binding(function() { return contextFooter.height + 16 })
+            item.bottomInset = Qt.binding(() => contextFooter.item?.actionPanelInset ?? 0)
             item.host = window.actionHost
         }
     }

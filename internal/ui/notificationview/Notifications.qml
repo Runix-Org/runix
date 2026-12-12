@@ -31,22 +31,26 @@ Item {
     function actionsFor(entry, details) {
         if (!entry) return []
         const values = []
-        function add(id, label, enabled) {
+        function add(id, label, enabled, semantic, group) {
             if (enabled) values.push({id: id, label: label, enabled: true, busy: false,
+                semantic: semantic, group: group || "",
                 context: entry.id, revision: entry.action_revision})
         }
-        add("details", "Show Details", !details && !entry.missing)
-        add("copy-message", "Copy Message", !entry.missing)
-        add("copy-details", "Copy Details", !entry.missing)
-        add("dismiss", "Dismiss Toast", !!currentEntry && currentEntry.id === entry.id)
-        add("read", "Mark as Read", !entry.read && !entry.missing)
+        add("details", "Show Details", !details && !entry.missing, "details", "")
         for (const source of entry.actions || []) {
+            const semantic = ({"review-shortcuts": "hotkey", "cancel-rates": "dismiss",
+                "retry-rates": "refresh"})[source.id] || "open"
             if (source.enabled) values.push({id: "source:" + source.id, label: source.label,
                 enabled: true, busy: !!source.busy, destructive: !!source.destructive,
+                semantic: semantic, group: "Notifications",
                 context: entry.id, revision: entry.action_revision, sourceActionID: source.id})
         }
-        add("history", "Open Notifications History", historyAvailable)
-        if (details) add("close", "Close", true)
+        add("copy-message", "Copy Message", !entry.missing, "copy", "")
+        add("copy-details", "Copy Details", !entry.missing, "copy", "")
+        add("read", "Mark as Read", !entry.read && !entry.missing, "read", "")
+        add("dismiss", "Dismiss Toast", !!currentEntry && currentEntry.id === entry.id, "dismiss", "")
+        add("history", "Open Notifications History", historyAvailable, "history", "")
+        if (details) add("close", "Close", true, "back", "")
         return values
     }
     readonly property var contextActions: actionsFor(expanded, true)

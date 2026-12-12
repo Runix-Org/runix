@@ -877,11 +877,11 @@ ApplicationWindow {
                         networkSettings.item ? networkSettings.item.actionRevision : "",
                         shortcutSettings.item ? shortcutSettings.item.actionRevision : ""])
                     readonly property var contextActions: (languageInfo.restart_required ? [
-                        {id: "settings-content-language-restart", label: "Restart",
+                        { id: "settings-content-language-restart", label: "Restart", semantic: "restart", group: "Configuration",
                             enabled: !languageInfo.pending, busy: !!languageInfo.pending}] : []).concat(
-                        formattingInfo.restart_required ? [{id: "settings-formatting-locale-restart", label: "Restart",
+                        formattingInfo.restart_required ? [{ id: "settings-formatting-locale-restart", label: "Restart", semantic: "restart", group: "Configuration",
                             enabled: !formattingInfo.pending, busy: !!formattingInfo.pending}] : []).concat([
-                        {id: "reset-launcher-layout", label: "Reset launcher layout", enabled: true, busy: false}]).concat(
+                        {id: "reset-launcher-layout", label: "Reset Launcher Layout", semantic: "reset", group: "Runix", enabled: true, busy: false}]).concat(
                         networkSettings.item ? networkSettings.item.contextActions : []).concat(
                         shortcutSettings.item ? shortcutSettings.item.contextActions : [])
                     function dispatchAction(id) {
@@ -1539,7 +1539,7 @@ ApplicationWindow {
             item.contextKey = Qt.binding(function() { return settings.actionContextKey })
             item.allowed = Qt.binding(function() { return settings.contextualInputAllowed })
             item.fallbackFocus = Qt.binding(function() { return settings.actionFocusControl })
-            item.bottomInset = contextFooter.height + 16
+            item.bottomInset = Qt.binding(() => contextFooter.item?.actionPanelInset ?? 0)
             item.host = settings.actionHost
         }
     }

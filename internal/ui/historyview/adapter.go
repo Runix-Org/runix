@@ -346,10 +346,7 @@ func (a *Adapter) dispatch(c command) {
 		}
 	case "delete":
 		if entry, ok := a.current(c); ok {
-			a.state.Busy = true
-			a.publish()
-			a.workers.Add(1)
-			go a.delete(entry.ID)
+			a.confirmDelete(entry.ID)
 		}
 	case "clear":
 		a.confirmClear()
@@ -358,29 +355,6 @@ func (a *Adapter) dispatch(c command) {
 			a.copy(c.Op, entry)
 		}
 	}
-}
-
-func (a *Adapter) delete(id uint64) {
-	defer a.workers.Done()
-	err := a.service.DeleteHistory(context.Background(), id)
-	if err != nil {
-		a.service.Create(notifications.Message{
-			Source: "notifications-history", Severity: notifications.Error,
-			Title: "Could not delete notification", Message: "Notification history could not be changed. Try again.",
-			Persistence: notifications.Session,
-		})
-	}
-	mainthread.Start(func() {
-		if a.stopped {
-			return
-		}
-		a.state.Busy = false
-		if err != nil {
-			a.state.Warning = "This notification could not be deleted. Try again."
-		}
-		a.publish()
-		a.refreshAsync()
-	})
 }
 
 func (a *Adapter) current(c command) (notifications.Entry, bool) {
@@ -417,7 +391,11 @@ func (a *Adapter) setInteraction(active bool) {
 	}
 }
 
-func (a *Adapter) confirmClear() {
+func (a *Adapter) confirmClear() { a.confirmHistoryChange(0) }
+
+func (a *Adapter) confirmDelete(id uint64) { a.confirmHistoryChange(id) }
+
+func (a *Adapter) confirmHistoryChange(id uint64) {
 	if a.stopped || !a.interactionActive || !a.inputAllowed ||
 		a.confirmations == nil || a.cancel != nil || a.state.Busy {
 		return
@@ -426,10 +404,16 @@ func (a *Adapter) confirmClear() {
 	owner := a.owner
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
+	title, message, confirmLabel := "Clear Notifications History",
+		"Remove all notifications from history? This action cannot be undone.", "Clear History"
+	if id != 0 {
+		title, message, confirmLabel = "Delete Notification",
+			"Remove this notification from history? This action cannot be undone.", "Delete Notification"
+	}
 	ticket, err := a.confirmations.Submit(ctx, confirmation.Request{
-		Kind: confirmation.Destructive, Title: "Clear Notifications History",
-		Message:      "Remove all notifications from history? This action cannot be undone.",
-		ConfirmLabel: "Clear History", CancelLabel: "Cancel",
+		Kind: confirmation.Destructive, Title: title,
+		Message:      message,
+		ConfirmLabel: confirmLabel, CancelLabel: "Cancel",
 		Icon: confirmation.DeleteIcon, Source: fmt.Sprintf("notifications-history-%d-%d", a.instance, owner),
 		InitialAction: confirmation.CancelAction,
 	})
@@ -463,11 +447,16 @@ func (a *Adapter) confirmClear() {
 			a.workers.Add(1)
 			go func() {
 				defer a.workers.Done()
-				err := a.service.ClearHistory(context.Background())
+				var err error
+				if id == 0 {
+					err = a.service.ClearHistory(context.Background())
+				} else {
+					err = a.service.DeleteHistory(context.Background(), id)
+				}
 				if err != nil {
 					a.service.Create(notifications.Message{
 						Source: "notifications-history", Severity: notifications.Error,
-						Title:       "Could not clear notification history",
+						Title:       "Could not change notification history",
 						Message:     "Notification history could not be changed. Confirm again to retry.",
 						Persistence: notifications.Session,
 					})
@@ -478,7 +467,7 @@ func (a *Adapter) confirmClear() {
 					}
 					a.state.Busy = false
 					if err != nil {
-						a.state.Warning = "History could not be cleared. Confirm again to retry."
+						a.state.Warning = "History could not be changed. Confirm again to retry."
 					} else if a.service.Unsaved() {
 						a.state.Warning = "Some earlier notification history changes could not be saved."
 					} else {

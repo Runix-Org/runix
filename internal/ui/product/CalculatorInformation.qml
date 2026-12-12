@@ -8,7 +8,7 @@ Item {
     property string mode: "sources"
     signal request(string action, var interval)
     readonly property var contextActions: mode === "diagnostics" ? [
-        ({id: "probe", label: "Check again", enabled: !calculatorInfo.busy && !calculatorInfo.refresh_busy,
+        ({id: "probe", label: "Check Again", semantic: "check", enabled: !calculatorInfo.busy && !calculatorInfo.refresh_busy,
             busy: !!calculatorInfo.probing, destructive: false})
     ] : []
     readonly property string actionRevision: JSON.stringify([mode, calculatorInfo.revision,

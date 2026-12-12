@@ -99,7 +99,7 @@ func (a *rankingResetAdapter) set(command rankingResetCommand) bool {
 		return false
 	}
 	if command.Action == "reset-all" {
-		return a.confirmGlobal(command.Operation, command.ID)
+		return a.confirmReset(command.Operation, launchable.Identity{}, command.ID, "")
 	}
 	if command.Action != "" || command.ID == "" {
 		return false
@@ -108,22 +108,18 @@ func (a *rankingResetAdapter) set(command rankingResetCommand) bool {
 	if !ok {
 		return false
 	}
-	_, target, ok := a.catalog().Lookup(command.ID)
+	record, target, ok := a.catalog().Lookup(command.ID)
 	if !ok || target.Generation != displayed.CatalogGeneration ||
 		target.Identity.ProviderID != "desktop" && target.Identity.ProviderID != "shortcut" &&
 			target.Identity.ProviderID != "runix" && target.Identity.ProviderID != "note" {
 		return false
 	}
-	_, err := a.history.ResetRanking(target.Identity)
-	if err != nil {
-		a.notifyFailure(err)
-		return false
-	}
-	a.refresh()
-	return true
+	return a.confirmReset(command.Operation, target.Identity, command.ID, record.Title)
 }
 
-func (a *rankingResetAdapter) confirmGlobal(operation uint64, selectedID string) bool {
+func (a *rankingResetAdapter) confirmReset(
+	operation uint64, identity launchable.Identity, selectedID, title string,
+) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	snapshot := a.history.RankingReset()
@@ -131,10 +127,13 @@ func (a *rankingResetAdapter) confirmGlobal(operation uint64, selectedID string)
 		return false
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	message := "This clears learned search ranking for all items."
+	if identity.Valid() {
+		message = "This clears learned search ranking for “" + title + "”."
+	}
+	message += " Favorites, aliases and launch history will remain."
 	ticket, err := a.confirmations.Submit(ctx, confirmation.Request{
-		Kind: confirmation.Destructive, Title: "Reset search ranking?",
-		Message: "This clears learned search ranking for all items. " +
-			"Favorites, aliases and launch history will remain.",
+		Kind: confirmation.Destructive, Title: "Reset search ranking?", Message: message,
 		ConfirmLabel: "Reset ranking", CancelLabel: "Cancel", Icon: confirmation.DeleteIcon,
 		Source: "search-ranking-reset", InitialAction: confirmation.CancelAction,
 	})
@@ -157,7 +156,7 @@ func (a *rankingResetAdapter) confirmGlobal(operation uint64, selectedID string)
 			a.mu.Lock()
 			a.preserveID = selectedID
 			a.mu.Unlock()
-			if _, resetErr := a.history.ResetRanking(launchable.Identity{}); resetErr != nil {
+			if _, resetErr := a.history.ResetRanking(identity); resetErr != nil {
 				a.mu.Lock()
 				a.preserveID = ""
 				a.mu.Unlock()

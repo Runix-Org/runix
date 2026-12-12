@@ -77,7 +77,12 @@ protected:
             event->accept();
             return true;
         }
-        if (focus) {
+        // TextInput reserves Copy even with an empty selection. Only a host's
+        // explicit query binding may handle that case instead of the editor.
+        const bool queryCopy = physical == Qt::Key_C && key->modifiers() == Qt::ControlModifier
+            && focus && match->property("unselectedQuery").value<QObject *>() == focus
+            && focus->property("selectionStart") == focus->property("selectionEnd");
+        if (focus && !queryCopy) {
             QKeyEvent reserve(QEvent::ShortcutOverride, key->key(), key->modifiers(),
                               key->nativeScanCode(), key->nativeVirtualKey(), key->nativeModifiers(),
                               key->text(), key->isAutoRepeat(), key->count());

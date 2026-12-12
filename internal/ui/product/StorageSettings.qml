@@ -10,12 +10,12 @@ ScrollView {
     readonly property bool dataEditorsBusy: !!Window.window && !!Window.window.dataEditorsBusy
     readonly property Item actionFocusControl: root
     readonly property var contextActions: [
-        ({id: "optimize", label: "Optimize storage…", enabled: !!info.ready && !info.busy && !(info.status && info.status.Pending) && !dataEditorsBusy, busy: !!info.busy && info.operation === "optimize", destructive: false}),
-        ({id: "details", label: "View storage details", enabled: true, busy: false, destructive: false}),
-        ({id: "refresh", label: "Refresh statistics", enabled: !!info.ready && !info.busy, busy: !!info.busy && info.operation === "refresh", destructive: false}),
-        ({id: "collect", label: "Clean unused images", group: "Maintenance", enabled: !!info.ready && !info.busy && !(info.status && info.status.Pending), busy: !!info.busy && info.operation === "collect", destructive: false}),
-        ({id: "compact", label: "Compact database…", group: "Maintenance", enabled: !!info.ready && !info.busy && !(info.status && info.status.Pending) && !dataEditorsBusy, busy: !!info.busy && info.operation === "compact", destructive: false}),
-        ({id: "diagnostics", label: "Show storage diagnostics", enabled: true, busy: false, destructive: false})
+        ({id: "optimize", label: "Optimize Storage…", semantic: "suggest", group: "Maintenance", enabled: !!info.ready && !info.busy && !(info.status && info.status.Pending) && !dataEditorsBusy, busy: !!info.busy && info.operation === "optimize", destructive: false}),
+        ({id: "details", label: "View Storage Details", semantic: "details", enabled: true, busy: false, destructive: false}),
+        ({id: "refresh", label: "Refresh Statistics", semantic: "refresh", enabled: !!info.ready && !info.busy, busy: !!info.busy && info.operation === "refresh", destructive: false}),
+        ({id: "collect", label: "Clean Unused Images", semantic: "suggest", group: "Maintenance", enabled: !!info.ready && !info.busy && !(info.status && info.status.Pending), busy: !!info.busy && info.operation === "collect", destructive: false}),
+        ({id: "compact", label: "Compact Database…", semantic: "suggest", group: "Maintenance", enabled: !!info.ready && !info.busy && !(info.status && info.status.Pending) && !dataEditorsBusy, busy: !!info.busy && info.operation === "compact", destructive: false}),
+        ({id: "diagnostics", label: "Show Storage Diagnostics", semantic: "details", enabled: true, busy: false, destructive: false})
     ]
 	readonly property string actionRevision: JSON.stringify([info.busy, info.operation, info.ready,
 	    !!(info.status && info.status.Pending), dataEditorsBusy])

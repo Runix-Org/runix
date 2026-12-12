@@ -50,11 +50,11 @@ ScrollView {
     readonly property var inspection: ({editor_open: editorOpen, dirty: dirty,
         activate: activateOnSave, field_errors: info.field_errors || ({})})
     readonly property var contextActions: editorOpen ? [
-	    {id: "save", label: "Submit", role: "primary", enabled: canSubmit, busy: info.busy},
-	    {id: "test-connection", label: "Test connection", enabled: !info.busy && !info.secret_busy
-	        && !!endpointDraft().host, busy: info.busy}
-	] : [{id: "check", label: "Check secret storage", enabled: !info.secret_busy && !info.busy,
-	    busy: !!info.secret_busy || !!info.busy}]
+	    {id: "save", label: "Submit", semantic: "save", role: "primary", enabled: canSubmit, busy: info.busy},
+	    {id: "test-connection", label: "Test Connection", semantic: "check", group: "Configuration",
+            enabled: !info.busy && !info.secret_busy && !!endpointDraft().host, busy: info.busy}
+	] : [{id: "check", label: "Check Secret Storage", semantic: "check", group: "Configuration",
+        enabled: !info.secret_busy && !info.busy, busy: !!info.secret_busy || !!info.busy}]
     function send(payload) {
         const owner = commands.itemAt(0)
         if (owner) owner.send(payload)

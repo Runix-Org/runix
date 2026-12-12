@@ -109,12 +109,12 @@ QImage *orientImage(QImage *source, int transformation) {
     const QTransform rotate90 = QTransform().rotate(90);
     switch (transformation) {
     case 0: oriented = *source; break;
-    case 1: oriented = source->mirrored(true, false); break;
-    case 2: oriented = source->mirrored(false, true); break;
+    case 1: oriented = source->flipped(Qt::Horizontal); break;
+    case 2: oriented = source->flipped(Qt::Vertical); break;
     case 3: oriented = source->transformed(QTransform().rotate(180)); break;
     case 4: oriented = source->transformed(rotate90); break;
-    case 5: oriented = source->mirrored(true, false).transformed(rotate90); break;
-    case 6: oriented = source->mirrored(false, true).transformed(rotate90); break;
+    case 5: oriented = source->flipped(Qt::Horizontal).transformed(rotate90); break;
+    case 6: oriented = source->flipped(Qt::Vertical).transformed(rotate90); break;
     case 7: oriented = source->transformed(QTransform().rotate(270)); break;
     default: delete source; return nullptr;
     }

@@ -12,13 +12,48 @@ Item {
     property Item actionsPanel: host ? host.actionsPanel : null
     readonly property var actions: compose(rawContextActions)
 
+    readonly property var icons: ({
+        open: "external-link", details: "info", edit: "pencil", copy: "copy", create: "plus",
+        favorite: "star", unfavorite: "star-off", alias: "tag", removeAlias: "minus",
+        hotkey: "keyboard", removeHotkey: "keyboard-off", reset: "rotate-ccw", configure: "settings",
+        refresh: "refresh-cw", delete: "trash-2", move: "folder", read: "check", dismiss: "x",
+        history: "history", save: "save", pin: "pin", unpin: "pin-off", swap: "arrow-left-right",
+        search: "search", disable: "ban", folder: "folder", play: "play", back: "chevron-left",
+        clear: "eraser", check: "check", language: "languages", export: "upload", import: "download",
+        link: "link", use: "arrow-right", restore: "rotate-ccw", restart: "refresh-cw",
+        paste: "clipboard-paste", compare: "table-2", suggest: "wrench"
+    })
+    readonly property var groups: ["", "Quick Access", "Configuration", "Maintenance", "Collection", "Runix", "Notifications"]
+    readonly property var chords: ({details: "Alt+Enter", edit: "Alt+E", copy: "Ctrl+C", extended: "Ctrl+Shift+C"})
+    // Only the owning search field may yield native Copy, never an arbitrary editor.
+    property Item copyQuery: null
+
     function compose(values) {
         if (!Array.isArray(values)) return []
-        return values.map(function(value) {
-            const descriptor = Object.assign({visible: true, role: ""}, value, {context: actionContextKey})
+        const order = groups.slice()
+        const sections = new Map()
+        const result = []
+        for (const value of values) {
+            const descriptor = Object.assign({visible: true, role: "", group: ""}, value, {context: actionContextKey})
+            if (descriptor.role === "primary") descriptor.group = ""
+            if (!descriptor.icon) descriptor.icon = "runix-icon:" + (icons[descriptor.semantic] || "arrow-right")
             if (descriptor.role) descriptor.shortcut = binding(descriptor.role).hint
-            return descriptor
-        })
+            else if (descriptor.chord) descriptor.shortcut = chords[descriptor.chord]
+            if (descriptor.role === "primary") {
+                result.push(descriptor)
+                continue
+            }
+            const group = descriptor.group || ""
+            if (!sections.has(group)) {
+                if (!order.includes(group)) order.splice(order.indexOf("Maintenance"), 0, group)
+                sections.set(group, [])
+            }
+            sections.get(group).push(descriptor)
+        }
+        for (const group of order) {
+            if (sections.has(group)) result.push(...sections.get(group))
+        }
+        return result
     }
 
     function binding(role) {
@@ -53,6 +88,17 @@ Item {
     function invokeRole(role) {
         const action = actions.find(function(value) { return value.visible && value.role === role })
         return action ? dispatch(action, actionContextKey) : false
+    }
+
+    function boundAction(chord) {
+        if (!keyboardHost() || actionsPanel && actionsPanel.opened) return null
+        if (chord === "copy" && (!copyQuery || !copyQuery.activeFocus
+                || copyQuery.selectionStart !== copyQuery.selectionEnd)) return null
+        return actions.find(value => value.chord === chord && value.visible && value.enabled && !value.busy)
+    }
+    function invokeChord(chord) {
+        const value = boundAction(chord)
+        return value ? dispatch(value, actionContextKey) : false
     }
 
     function keyboardHost() {
@@ -97,6 +143,28 @@ Item {
         autoRepeat: false
         enabled: root.keyboardHost() && !(root.actionsPanel && root.actionsPanel.opened)
         onActivated: root.invokeRole("secondary")
+    }
+    Shortcut {
+        sequences: [root.chords.details, "Alt+Return"]
+        autoRepeat: false
+        enabled: !!root.boundAction("details")
+        onActivated: root.invokeChord("details")
+    }
+    PhysicalShortcut {
+        sequence: root.chords.edit
+        enabled: !!root.boundAction("edit")
+        onActivated: root.invokeChord("edit")
+    }
+    PhysicalShortcut {
+        sequence: root.chords.copy
+        readonly property Item unselectedQuery: root.copyQuery
+        enabled: !!root.boundAction("copy")
+        onActivated: root.invokeChord("copy")
+    }
+    PhysicalShortcut {
+        sequence: root.chords.extended
+        enabled: !!root.boundAction("extended")
+        onActivated: root.invokeChord("extended")
     }
     PhysicalShortcut {
         sequence: root.binding("actions").sequences[0]

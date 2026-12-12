@@ -8,12 +8,12 @@ Item {
     property string mode: "details"
     signal request(string action)
     readonly property var contextActions: mode === "diagnostics" ? [
-        ({id: "copy-diagnostics", label: "Copy diagnostics", enabled: !!info.diagnostics,
+        ({id: "copy-diagnostics", label: "Copy Diagnostics", semantic: "copy", enabled: !!info.diagnostics,
             busy: false, destructive: false}),
-        ({id: "refresh", label: "Refresh statistics", enabled: !!info.ready && !info.busy,
+        ({id: "refresh", label: "Refresh Statistics", semantic: "refresh", enabled: !!info.ready && !info.busy,
             busy: !!info.busy && info.operation === "refresh", destructive: false})
     ] : [
-        ({id: "refresh", label: "Refresh statistics", enabled: !!info.ready && !info.busy,
+        ({id: "refresh", label: "Refresh Statistics", semantic: "refresh", enabled: !!info.ready && !info.busy,
             busy: !!info.busy && info.operation === "refresh", destructive: false})
     ]
     Repeater {

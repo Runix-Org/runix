@@ -421,6 +421,8 @@ func Run(args []string, options Options) error {
 	favorites := installFavorites(engine, history, results, registry.Catalog)
 	aliases := installAliases(engine, history, results, registry.Catalog, iconSource)
 	life.adapters.add(aliases.stop)
+	shortcutCopy := installShortcutCopy(engine, shortcutProvider, results, registry.Catalog, notificationService)
+	life.adapters.add(shortcutCopy.stop)
 	delivery.favorites, delivery.aliases = favorites, aliases
 	aliases.editingPaused = func() bool { return maintenanceHost.paused }
 	favorites.editingPaused = aliases.editingPaused

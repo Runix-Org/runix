@@ -32,7 +32,7 @@ func (s *hotkeyRecoveryNotificationsSuite) TestStartupProblemsPublishOneTypedRev
 	s.Equal(notifications.Warning, entries[0].Severity)
 	s.Contains(entries[0].Message, "2 saved shortcut assignments need attention")
 	s.Equal([]notifications.Action{{
-		ID: "review-shortcuts", Label: "Review shortcuts", Kind: "route",
+		ID: "review-shortcuts", Label: "Review Global Hotkeys", Kind: "route",
 		Section: hotkeyRecoveryRoute, Enabled: true,
 	}}, entries[0].Actions)
 }

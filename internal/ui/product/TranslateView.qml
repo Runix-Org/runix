@@ -52,15 +52,16 @@ Item {
         || !!sourcePickerLoader.item && sourcePickerLoader.item.opened
         || !!comparisonPickerLoader.item && comparisonPickerLoader.item.opened
         || !!targetPickerLoader.item && targetPickerLoader.item.opened
-    readonly property var actions: {
-        const values = info.actions || []
-        return values.map(function(value) {
-            return {id: value.id, label: value.label, enabled: !!value.enabled, busy: !!value.busy,
-                destructive: value.id === "clear", shortcut: value.shortcut || "", context: root.contextKey,
-                role: !comparisonMode && value.id === "primary" ? "primary" : "",
-                contextKey: root.contextKey}
-        })
-    }
+    readonly property var semantics: ({primary: "play", copy: "copy", "copy-source": "copy", "paste-source": "paste",
+        "change-provider": "configure", "change-source": "language", "change-target": "language",
+        swap: "swap", clear: "clear", compare: "compare", "default-provider": "check", "open-settings": "configure"})
+    readonly property var actions: (info.actions || []).map(function(value) {
+        const configuration = ["change-provider", "default-provider", "open-settings"].includes(value.id)
+        return {id: value.id, label: value.label, enabled: !!value.enabled, busy: !!value.busy,
+            semantic: semantics[value.id], group: configuration ? "Configuration" : value.id === "clear" ? "Maintenance" : "",
+            shortcut: value.shortcut || "", context: root.contextKey,
+            role: !comparisonMode && value.id === "primary" ? "primary" : "", contextKey: root.contextKey}
+    })
     readonly property string contextKey: String(info.contextKey || "")
     readonly property Item focusControl: comparisonMode ? comparisonScroll : sourceEditor.item
     readonly property bool sourceCopyFeedbackVisible: sourceCopyTimer.running
@@ -543,7 +544,7 @@ Item {
                         item.KeyNavigation.backtab = Qt.binding(() => providerPickerLoader.item)
                     }
                     objectName: "translate-source-language"
-                    title: "Source language"
+                    title: "Source Language"
                     actionId: "change-source"
                     bridge: choiceSourceBridge
                     currentId: root.info.sourceChoice || "auto"
@@ -564,7 +565,7 @@ Item {
                 Picker {
                     id: targetPickerLoader
                     objectName: "translate-target-language"
-                    title: "Target language"
+                    title: "Target Language"
                     actionId: "change-target"
                     bridge: choiceTargetBridge
                     currentId: root.info.targetChoice || "automatic"
@@ -754,7 +755,7 @@ Item {
             item.snapshot = Qt.binding(() => root.choiceSnapshot(comparisonChoiceBridge))
             item.currentId = ""
             item.contextKey = Qt.binding(() => root.contextKey)
-            item.title = "Add comparison provider"
+            item.title = "Add Comparison Provider"
             item.fallbackFocus = sourceEditor.item
         }
     }

@@ -34,20 +34,23 @@ ScrollView {
         || ["conflict", "denied", "revoked", "mismatch", "unconfirmed",
             "unsupported", "unavailable", "error"].includes(registrationState)
     readonly property var contextActions: {
-        const values = [{id: "record", label: systemManaged ? "Record preference" : saved ? "Change shortcut" : "Assign shortcut",
+        const values = [{id: "record", semantic: "hotkey",
+            label: systemManaged ? "Record Preference" : saved ? "Change Hotkey" : "Assign Hotkey",
             enabled: canRegister && !!capabilities.Keyboard}]
         if (systemManaged) {
-            if (info.external_dialog) return [{id: "cancel", label: "Cancel request", enabled: true}]
-            values.push({id: "assign", label: "Ask system to assign", enabled: canRegister})
+            if (info.external_dialog) return [{id: "cancel", label: "Cancel Request", semantic: "dismiss", enabled: true}]
+            values.push({id: "assign", label: "Ask System to Assign…", semantic: "hotkey", enabled: canRegister})
             if (capabilities.ExternalConfigure)
-                values.push({id: "configure", label: "Configure all system shortcuts", enabled: canRegister})
+                values.push({id: "configure", label: "Configure All System Hotkeys…", semantic: "configure", enabled: canRegister})
         }
         if (saved) {
-            values.push({id: "remove", label: "Remove", enabled: ready && !info.repair_required, destructive: true})
-            values.push({id: saved.enabled ? "disable" : "enable", label: saved.enabled ? "Disable" : "Enable",
+            values.push({id: "remove", label: "Remove Hotkey", semantic: "removeHotkey",
+                enabled: ready && !info.repair_required})
+            values.push({id: saved.enabled ? "disable" : "enable", label: saved.enabled ? "Disable Hotkey" : "Enable Hotkey",
+                semantic: saved.enabled ? "disable" : "check",
                 enabled: saved.enabled ? ready && !info.repair_required : canRegister})
         }
-        values.push({id: "check", label: "Retry", enabled: canRegister && !!info.check_again})
+        values.push({id: "check", label: "Retry", semantic: "refresh", enabled: canRegister && !!info.check_again})
         return values
     }
     readonly property string actionRevision: JSON.stringify([info.selected_target, info.assignments, info.targets,

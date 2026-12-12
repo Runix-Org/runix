@@ -4,13 +4,74 @@ func (s *settingsWindowSuite) TestAssignHotkeyUsesCurrentSupportedChoiceWithoutE
 	s.runSettingsWindow(hotkeyActionsDriver)
 }
 
-func (s *settingsWindowSuite) TestRootHotkeyRemovalRequiresCurrentConfirmation() {
-	s.runSettingsWindow(hotkeyRemovalDriver)
-}
-
 func (s *settingsWindowSuite) TestRootHotkeyAccessoriesFollowSelectionAndLiveEvidence() {
 	s.runSettingsWindow(rootHotkeyAccessoriesDriver)
 }
+
+func (s *settingsWindowSuite) TestRootHotkeyRemovalIsImmediateAndRejectsStaleTarget() {
+	s.runSettingsWindow(hotkeyRemovalDriver)
+}
+
+const hotkeyRemovalDriver = `
+    Timer {
+        interval: 20; running: true; repeat: true
+        property int ticks: 0
+        property int stage: 0
+        property var captured: null
+        function fail(message) {
+            running = false
+            console.error("Hotkey removal regression: " + message)
+            Qt.exit(81)
+        }
+        function removeAction() { return window.contextActions.find(value => value.id === "remove-hotkey") }
+        onTriggered: {
+            if (++ticks > 400) { fail("timed out"); return }
+            if (!window.shortcutStartupResolved || !window.searchContext || window.searchInfo.loading) return
+            if (stage === 0) {
+                if (window.shortcutInfo.busy) return
+                window.searchContext.submitQuery("translate")
+                stage++; return
+            }
+            if (!window.searchInfo.selected_id || window.searchInfo.selected_provider !== "runix"
+                    || window.shortcutInfo.busy) return
+            if (stage === 1) {
+                if (!removeAction()) return
+                const actions = window.contextActions.filter(value => value.group === "Quick Access"
+                    && value.id.endsWith("-hotkey"))
+                if (actions.length !== 2 || actions[0].id !== "change-hotkey" || actions[1].id !== "remove-hotkey") {
+                    fail("unexpected Quick Access hotkeys: " + actions.map(value => value.id).join()); return
+                }
+                captured = removeAction()
+                if (!window.dispatchContextAction(captured, window.actionContextKey)) {
+                    fail("remove rejected"); return
+                }
+                stage++; return
+            }
+            if (stage === 2) {
+                if (window.confirmationActive) { fail("removal requested confirmation"); return }
+                if (window.shortcutInfo.busy || window.rootHotkeyCaller) return
+                if ((window.shortcutInfo.assignments || []).some(value => value.item_id === "translate")) {
+                    fail("immediate removal did not clear the current assignment"); return
+                }
+                if (!(window.shortcutInfo.assignments || []).some(value => value.action === "toggle")
+                        || !window.contextActions.some(value => value.id === "assign-hotkey")) {
+                    fail("removal affected another assignment"); return
+                }
+                window.searchContext.submitQuery("settings")
+                stage++; return
+            }
+            if (stage === 3) {
+                if (!window.searchInfo.selected_id || window.searchInfo.selected_provider !== "runix") return
+                if (window.dispatchContextAction(captured, captured.context)) {
+                    fail("stale removal accepted on another selection"); return
+                }
+                running = false
+                Qt.quit()
+            }
+        }
+    }
+}
+`
 
 const rootHotkeyAccessoriesDriver = `
     Timer {
@@ -149,8 +210,8 @@ const hotkeyActionsDriver = `
                 }
                 identity = choice.identity
                 const captured = window.contextActions.find(value => value.id === "assign-hotkey")
-                if (!captured || !captured.enabled || captured.group !== "Configuration") {
-                    fail("Assign Hotkey not offered in Configuration"); return
+                if (!captured || !captured.enabled || captured.group !== "Quick Access") {
+                    fail("Assign Hotkey not offered in Quick Access"); return
                 }
                 const stale = Object.assign({}, captured, {commandChoice: Object.assign({}, captured.commandChoice,
                     {identity: "stale-identity"})})
@@ -180,101 +241,6 @@ const hotkeyActionsDriver = `
                 if (window.searchInfo.query !== "settings" || window.searchInfo.selected_id !== identity
                         || window.settingsWindow.visible || window.shortcutInfo.saved) {
                     fail("cancel did not preserve caller and intent"); return
-                }
-                running = false
-                Qt.quit(); break
-            }
-        }
-    }
-}
-`
-
-const hotkeyRemovalDriver = `
-    Timer {
-        interval: 20; running: true; repeat: true
-        property int ticks: 0
-        property int stage: 0
-        property var captured: null
-        function fail(message) {
-            running = false
-            console.error("Hotkey removal regression at stage " + stage + ": " + message)
-            Qt.exit(81)
-        }
-        function removeAction() { return window.contextActions.find(value => value.id === "remove-hotkey") }
-        onTriggered: {
-            if (++ticks > 400) { fail("timed out"); return }
-            if (!window.shortcutStartupResolved || !window.searchContext || window.searchInfo.loading) return
-            switch (stage) {
-            case 0:
-                if (window.shortcutInfo.busy) return
-                window.searchContext.submitQuery("translate")
-                stage++; break
-            case 1:
-                if (window.shortcutInfo.busy || !removeAction()) return
-                const actions = window.contextActions.filter(value => value.group === "Configuration")
-                if (actions.length !== 2 || actions[0].id !== "change-hotkey" || actions[1].id !== "remove-hotkey") {
-                    fail("inactive assignment lacks ordered Change/Remove"); return
-                }
-                captured = removeAction()
-                if (!window.dispatchContextAction(captured, window.actionContextKey)) {
-                    fail("remove rejected"); return
-                }
-                stage++; break
-            case 2:
-                if (!window.confirmationActive || !confirmationDialog.item.cancelControl.activeFocus) return
-                if (!(window.shortcutInfo.assignments || []).some(value => value.item_id === "translate")) {
-                    fail("removed before confirmation"); return
-                }
-                confirmationDialog.item.cancelControl.clicked()
-                stage++; break
-            case 3:
-                if (window.confirmationActive || window.shortcutInfo.busy || window.rootHotkeyCaller) return
-                if (!(window.shortcutInfo.assignments || []).some(value => value.item_id === "translate")) {
-                    fail("cancel removed intent"); return
-                }
-                window.searchContext.submitQuery("settings")
-                stage++; break
-            case 4:
-                if (!window.searchInfo.selected_id || window.searchInfo.selected_provider !== "runix") return
-                if (window.dispatchContextAction(captured, captured.context)) {
-                    fail("stale removal accepted on another selection"); return
-                }
-                window.searchContext.submitQuery("translate")
-                stage++; break
-            case 5:
-                if (window.shortcutInfo.busy || !removeAction()) return
-                if (!window.dispatchContextAction(removeAction(), window.actionContextKey)) {
-                    fail("second remove rejected"); return
-                }
-                stage++; break
-            case 6:
-                if (!window.confirmationActive || !confirmationDialog.item.cancelControl.activeFocus) return
-                window.searchContext.submitQuery("settings")
-                stage++; break
-            case 7:
-                if (window.confirmationActive || window.shortcutInfo.busy || window.rootHotkeyCaller) return
-                if (!(window.shortcutInfo.assignments || []).some(value => value.item_id === "translate")) {
-                    fail("stale confirmation removed intent"); return
-                }
-                window.searchContext.submitQuery("translate")
-                stage++; break
-            case 8:
-                if (window.shortcutInfo.busy || !removeAction()) return
-                if (!window.dispatchContextAction(removeAction(), window.actionContextKey)) {
-                    fail("final remove rejected"); return
-                }
-                stage++; break
-            case 9:
-                if (!window.confirmationActive || !confirmationDialog.item.cancelControl.activeFocus) return
-                confirmationDialog.item.confirmControl.clicked()
-                stage++; break
-            case 10:
-                if (window.confirmationActive || window.shortcutInfo.busy || window.rootHotkeyCaller) return
-                if ((window.shortcutInfo.assignments || []).some(value => value.item_id === "translate")
-                        || !(window.shortcutInfo.assignments || []).some(value => value.action === "toggle")
-                        || !window.contextActions.some(value => value.id === "assign-hotkey")
-                        || window.searchInfo.query !== "translate" || window.settingsWindow.visible) {
-                    fail("confirmed removal affected other intent or lost caller"); return
                 }
                 running = false
                 Qt.quit(); break

@@ -52,22 +52,6 @@ func (s *storeSuite) raw(path string) *sql.DB {
 	return db
 }
 
-func (s *storeSuite) makeLegacyShortcuts(db *sql.DB) {
-	ctx := context.Background()
-	_, err := db.ExecContext(ctx, `ALTER TABLE shortcuts RENAME TO shortcuts_grouped`)
-	s.Require().NoError(err)
-	_, err = db.ExecContext(ctx, legacyShortcutsTable)
-	s.Require().NoError(err)
-	_, err = db.ExecContext(ctx, `INSERT INTO shortcuts
-		(id,revision,name,name_key,url,description,browser_id,private)
-		SELECT id,revision,name,name_key,url,description,browser_id,private FROM shortcuts_grouped`)
-	s.Require().NoError(err)
-	_, err = db.ExecContext(ctx, "DROP TABLE shortcuts_grouped")
-	s.Require().NoError(err)
-	_, err = db.ExecContext(ctx, "DROP TABLE shortcut_groups")
-	s.Require().NoError(err)
-}
-
 func (s *storeSuite) TestFreshReopenSchemaPragmasAndIntegrity() {
 	store := s.open()
 	ctx := context.Background()
@@ -146,54 +130,6 @@ func (s *storeSuite) TestFreshReopenSchemaPragmasAndIntegrity() {
 	s.Require().NoError(store.Close(ctx))
 }
 
-func (s *storeSuite) TestSchemaTenMigrationRollsBackOnLaterValidationFailure() {
-	ctx := context.Background()
-	store := s.open()
-	s.Require().NoError(store.Close(ctx))
-	db := s.raw(s.target())
-	s.makeLegacyShortcuts(db)
-	_, err := db.ExecContext(ctx, "DROP TABLE settings")
-	s.Require().NoError(err)
-	_, err = db.ExecContext(ctx, "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT) STRICT")
-	s.Require().NoError(err)
-	_, err = db.ExecContext(ctx, "PRAGMA user_version=10")
-	s.Require().NoError(err)
-	s.Require().NoError(db.Close())
-	_, err = Open(ctx, s.env)
-	s.Error(err)
-	db = s.raw(s.target())
-	var version int
-	s.Require().NoError(db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-	s.Equal(10, version)
-	tx, err := db.BeginTx(ctx, nil)
-	s.Require().NoError(err)
-	s.Require().NoError(validateTable(ctx, tx, "shortcuts", legacyShortcutsTable))
-	s.Require().NoError(tx.Rollback())
-}
-
-func (s *storeSuite) TestLegacyShortcutSchemaRejectedBeforeMigration() {
-	ctx := context.Background()
-	store := s.open()
-	s.Require().NoError(store.Close(ctx))
-	db := s.raw(s.target())
-	s.makeLegacyShortcuts(db)
-	_, err := db.ExecContext(ctx, "ALTER TABLE shortcuts ADD COLUMN unexpected TEXT")
-	s.Require().NoError(err)
-	_, err = db.ExecContext(ctx, "PRAGMA user_version=10")
-	s.Require().NoError(err)
-	s.Require().NoError(db.Close())
-	_, err = Open(ctx, s.env)
-	s.Error(err)
-	db = s.raw(s.target())
-	var version int
-	s.Require().NoError(db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-	s.Equal(10, version)
-	var groups int
-	s.Require().NoError(db.QueryRowContext(ctx,
-		"SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='shortcut_groups'").Scan(&groups))
-	s.Zero(groups)
-}
-
 func (s *storeSuite) TestShortcutGroupForeignKeyAndBooleanConstraints() {
 	store := s.open()
 	ctx := context.Background()
@@ -216,15 +152,7 @@ func (s *storeSuite) TestShortcutGroupForeignKeyAndBooleanConstraints() {
 	s.Require().NoError(store.Close(ctx))
 }
 
-func (s *storeSuite) TestSchemaTenMigrationPreservesShortcutAndUnrelatedData() {
-	s.checkGroupMigrationPreservesContent(10)
-}
-
-func (s *storeSuite) TestSchemaNineGroupMigrationPreservesContent() {
-	s.checkGroupMigrationPreservesContent(9)
-}
-
-func (s *storeSuite) checkGroupMigrationPreservesContent(legacyVersion int) {
+func (s *storeSuite) TestReopenPreservesShortcutAndUnrelatedData() {
 	ctx := context.Background()
 	statePath := filepath.Join(s.root, "state.sqlite")
 	state := s.raw(statePath)
@@ -276,13 +204,8 @@ func (s *storeSuite) checkGroupMigrationPreservesContent(legacyVersion int) {
 		return writeErr
 	}))
 	s.Require().NoError(store.Close(ctx))
-	db := s.raw(s.target())
-	s.makeLegacyShortcuts(db)
-	_, err = db.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", legacyVersion))
-	s.Require().NoError(err)
-	s.Require().NoError(db.Close())
-	migrated := s.open()
-	s.Require().NoError(migrated.Read(ctx, func(tx *sql.Tx) error {
+	reopened := s.open()
+	s.Require().NoError(reopened.Read(ctx, func(tx *sql.Tx) error {
 		var revision, private, version int
 		var mediaPayload []byte
 		var name, url, description, browser, group, note, setting, favorite string
@@ -349,77 +272,10 @@ func (s *storeSuite) checkGroupMigrationPreservesContent(legacyVersion int) {
 		}
 		return nil
 	}))
-	s.Require().NoError(migrated.Close(ctx))
-	reopened := s.open()
 	s.Require().NoError(reopened.Close(ctx))
 	stateAfter, err := os.ReadFile(statePath)
 	s.Require().NoError(err)
-	s.Equal(stateBefore, stateAfter, "DATA migration leaves STATE bytes unchanged")
-}
-
-func (s *storeSuite) TestSchemaNineMigrationRemovesRetryReasonAndPreservesMalformedAssignments() {
-	ctx := context.Background()
-	store := s.open()
-	s.Require().NoError(store.Close(ctx))
-	db := s.raw(s.target())
-	for key, value := range map[string]string{
-		"hotkey_assignments": `[{"id":"one","action":"toggle","enabled":true,` +
-			`"retry_reason":"cancelled","preferred":{"key":"A"}},` +
-			`{"id":"two","action":"open","enabled":false,"retry_reason":"revoked"}]`,
-		"unrelated": `{"keep":true}`,
-	} {
-		_, err := db.ExecContext(ctx, "INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", key, value)
-		s.Require().NoError(err)
-	}
-	s.makeLegacyShortcuts(db)
-	_, err := db.ExecContext(ctx, "PRAGMA user_version=9")
-	s.Require().NoError(err)
-	s.Require().NoError(db.Close())
-
-	migrated := s.open()
-	s.Require().NoError(migrated.Read(ctx, func(tx *sql.Tx) error {
-		var assignments, unrelated string
-		if err := tx.QueryRowContext(ctx,
-			"SELECT value FROM settings WHERE key='hotkey_assignments'").Scan(&assignments); err != nil {
-			return err
-		}
-		if err := tx.QueryRowContext(ctx,
-			"SELECT value FROM settings WHERE key='unrelated'").Scan(&unrelated); err != nil {
-			return err
-		}
-		s.JSONEq(`[{"id":"one","action":"toggle","enabled":true,"preferred":{"key":"A"}},`+
-			`{"id":"two","action":"open","enabled":false}]`, assignments)
-		s.JSONEq(`{"keep":true}`, unrelated)
-		return nil
-	}))
-	s.Require().NoError(migrated.Close(ctx))
-	reopened := s.open()
-	s.Require().NoError(reopened.Close(ctx))
-}
-
-func (s *storeSuite) TestSchemaNineMigrationLeavesMalformedAssignmentsIntact() {
-	ctx := context.Background()
-	store := s.open()
-	s.Require().NoError(store.Close(ctx))
-	db := s.raw(s.target())
-	malformed := `[{"id":"one","retry_reason":"cancelled"},null]`
-	_, err := db.ExecContext(ctx, "INSERT INTO settings(key,value) VALUES('hotkey_assignments',?)", malformed)
-	s.Require().NoError(err)
-	s.makeLegacyShortcuts(db)
-	_, err = db.ExecContext(ctx, "PRAGMA user_version=9")
-	s.Require().NoError(err)
-	s.Require().NoError(db.Close())
-	migrated := s.open()
-	s.Require().NoError(migrated.Read(ctx, func(tx *sql.Tx) error {
-		var got string
-		if err := tx.QueryRowContext(ctx,
-			"SELECT value FROM settings WHERE key='hotkey_assignments'").Scan(&got); err != nil {
-			return err
-		}
-		s.Equal(malformed, got)
-		return nil
-	}))
-	s.Require().NoError(migrated.Close(ctx))
+	s.Equal(stateBefore, stateAfter, "DATA reopen leaves STATE bytes unchanged")
 }
 
 func (s *storeSuite) TestCallbackRollbackSharedWritesCancellationAndCloseAdmission() {
@@ -478,21 +334,30 @@ func (s *storeSuite) TestCallbackRollbackSharedWritesCancellationAndCloseAdmissi
 }
 
 func (s *storeSuite) TestRejectUnsupportedAndCorruptDatabase() {
-	path := s.target()
-	s.Require().NoError(os.MkdirAll(filepath.Dir(path), 0o700))
-	db := s.raw(path)
-	_, err := db.ExecContext(s.T().Context(), "PRAGMA user_version=99")
-	s.Require().NoError(err)
-	_, err = Open(context.Background(), s.env)
-	s.Error(err)
-	_ = db.Close()
-	_ = os.Remove(path)
-	db = s.raw(path)
-	_, err = db.ExecContext(s.T().Context(), "CREATE TABLE wrong(x)")
-	s.Require().NoError(err)
-	_ = db.Close()
-	_, err = Open(context.Background(), s.env)
-	s.Error(err)
+	ctx := s.T().Context()
+	for _, version := range []int{0, 9, 10, 11, 99} {
+		s.Run(fmt.Sprintf("version-%d", version), func() {
+			env := Environment{DataHome: s.T().TempDir()}
+			path, err := env.Path()
+			s.Require().NoError(err)
+			s.Require().NoError(os.MkdirAll(filepath.Dir(path), 0o700))
+			db := s.raw(path)
+			_, err = db.ExecContext(ctx, fmt.Sprintf("CREATE TABLE wrong(x); PRAGMA user_version=%d", version))
+			s.Require().NoError(err)
+			s.Require().NoError(db.Close())
+			before, err := os.ReadFile(path)
+			s.Require().NoError(err)
+			_, err = Open(ctx, env)
+			if version == 0 || version == 11 {
+				s.Require().Error(err)
+			} else {
+				s.Require().ErrorContains(err, fmt.Sprintf("unsupported data schema version %d", version))
+			}
+			after, err := os.ReadFile(path)
+			s.Require().NoError(err)
+			s.Equal(before, after)
+		})
+	}
 }
 
 func (s *storeSuite) TestRejectSymlinkAndReadOnlyTarget() {

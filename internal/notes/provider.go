@@ -101,7 +101,7 @@ func (p *Provider) Refresh() error {
 	items := make([]launchable.Item, 0, len(values))
 	for _, value := range values {
 		items = append(items, launchable.Item{
-			ID: value.ID, Title: value.Title, IconName: "runix-note", Type: "Note", PrimaryAction: "Open",
+			ID: value.ID, Title: value.Title, IconName: "runix-note", Type: "Note", PrimaryAction: "Open Note",
 			Fields: []search.Field{{Kind: search.FieldName, Value: value.Title}},
 		})
 	}
@@ -116,7 +116,7 @@ func (p *Provider) itemsLocked() []launchable.Item {
 	items := make([]launchable.Item, 0, len(p.current))
 	for _, value := range p.current {
 		items = append(items, launchable.Item{
-			ID: value.ID, Title: value.Title, IconName: "runix-note", Type: "Note", PrimaryAction: "Open",
+			ID: value.ID, Title: value.Title, IconName: "runix-note", Type: "Note", PrimaryAction: "Open Note",
 			Fields: []search.Field{{Kind: search.FieldName, Value: value.Title}},
 		})
 	}

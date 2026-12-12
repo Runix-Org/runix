@@ -52,6 +52,7 @@ type snapshot struct {
 	SelectedIndex     int          `json:"selected_index"`
 	SelectedID        string       `json:"selected_id"`
 	SelectedProvider  string       `json:"selected_provider"`
+	SelectedCommand   string       `json:"selected_command"`
 	SelectedPinned    bool         `json:"selected_pinned"`
 	SelectedLabel     string       `json:"selected_label"`
 	PrimaryAction     string       `json:"primary_action"`
@@ -305,6 +306,7 @@ func (a *Adapter) selectRow(index int) {
 	a.value.SelectedLabel = ""
 	a.value.PrimaryAction = ""
 	a.value.SelectedProvider = ""
+	a.value.SelectedCommand = ""
 	a.value.SelectedPinned = false
 	if index >= 0 {
 		a.value.SelectedID = a.records[index].ID
@@ -313,6 +315,9 @@ func (a *Adapter) selectRow(index int) {
 		a.value.SelectedPinned = a.records[index].Pinned
 		if identity, err := launchable.ParseIdentity(a.records[index].ID); err == nil {
 			a.value.SelectedProvider = identity.ProviderID
+			if identity.ProviderID == "runix" {
+				a.value.SelectedCommand = identity.ItemID
+			}
 		}
 	}
 	if a.selected != nil {

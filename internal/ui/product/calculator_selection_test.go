@@ -58,7 +58,7 @@ const calculatorSelectionDriver = `
             if (!loader.visible || !card.visible || card.implicitHeight !== 176
                     || JSON.stringify(layout) !== JSON.stringify(retainedLayout)
                     || !card.selected || !["1+1:2", "1+11:12"].includes(pair.join(":"))
-                    || footer.primaryControl.text !== "Copy answer" || !footer.actionsControl.visible
+                    || footer.primaryControl.text !== captured.label || !footer.actionsControl.visible
                     || results.item.inspect().empty_state) {
                 fail("replacement changed card geometry, selection, expression/answer pair or footer"); return false
             }
@@ -234,8 +234,31 @@ const calculatorSelectionDriver = `
                 if (window.calculatorInfo.answer !== "12") { fail("replacement answer missing"); return }
                 window.afterAnimating.disconnect(checkRetainedPresentation)
                 retainedLayout = null
+                running = false
+                const query = window.searchContext.queryControl
+                query.forceActiveFocus()
+                const input = Qt.createQmlObject('import QtTest; TestEvent {}', query)
+                const probe = Qt.createQmlObject('import QtQuick; TextInput {}', window.contentItem)
+                query.select(0, 1)
+                input.keyClick(Qt.Key_C, Qt.ControlModifier, 0)
+                probe.paste()
+                if (probe.text !== "1") { fail("selection lost native Copy"); return }
+                query.deselect()
+                input.keyClick(Qt.Key_C, Qt.ControlModifier, 0)
+                probe.clear(); probe.paste()
+                if (probe.text !== "12") { fail("context Copy did not copy answer"); return }
+                input.keyClick(Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier, 0)
+                probe.clear(); probe.paste()
+                if (probe.text !== "1+11 = 12") { fail("extended Copy did not copy expression"); return }
+                input.keyClick(Qt.Key_Return, Qt.ControlModifier, 0)
+                input.destroy(); probe.destroy()
+                running = true
+                stage = 12
+                break
+            case 12:
+                if (window.searchInfo.query !== "12") return
                 window.searchContext.submitQuery("zzzzzzzzzz")
-                stage++
+                stage = 11
                 break
             case 11:
                 if (window.calculatorInfo.status === "loading" || window.searchInfo.loading) return

@@ -14,11 +14,11 @@ ScrollView {
     readonly property var intervalLabels: ["Off", "Every hour", "Every 2 hours", "Every 6 hours",
         "Every 12 hours", "Every 24 hours"]
     readonly property var contextActions: [
-        ({id: "refresh-rates", label: "Update exchange rates", enabled: !!calculatorInfo.available
+        ({id: "refresh-rates", label: "Update Exchange Rates", semantic: "refresh", enabled: !!calculatorInfo.available
             && !!calculatorInfo.policy_ready && !calculatorInfo.busy && !calculatorInfo.refresh_busy,
             busy: !!calculatorInfo.refresh_busy, destructive: false}),
-        ({id: "view-sources", label: "View exchange rate sources", enabled: true, busy: false, destructive: false}),
-        ({id: "show-diagnostics", label: "Show calculator diagnostics", enabled: true, busy: false, destructive: false})
+        ({id: "view-sources", label: "View Exchange Rate Sources", semantic: "details", enabled: true, busy: false, destructive: false}),
+        ({id: "show-diagnostics", label: "Show Calculator Diagnostics", semantic: "details", enabled: true, busy: false, destructive: false})
     ]
     readonly property string actionRevision: JSON.stringify([calculatorInfo.revision, calculatorInfo.busy,
         calculatorInfo.refresh_busy])

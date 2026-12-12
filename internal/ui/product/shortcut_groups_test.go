@@ -141,6 +141,16 @@ const shortcutGroupsDriver = `
                 if (shortcutGroupID !== "GROUP_ID_FIXTURE" || searchInfo.count !== 1) {
                     fail("Open Group bypassed its scoped command destination"); return
                 }
+                const copy = contextActions.find(action => action.id === "copy-url")
+                if (!copy || !dispatchContextAction(copy, copy.context)) {
+                    fail("member Copy URL rejected"); return
+                }
+                const clipboard = Qt.createQmlObject('import QtQuick; TextInput {}', window.contentItem)
+                clipboard.paste()
+                if (clipboard.text !== "https://example.invalid/member" || launchInfo.busy) {
+                    fail("Copy URL did not copy the original URL without opening it"); return
+                }
+                clipboard.destroy()
                 requestScreenExit(currentScreen.id)
                 stage++; break
             case 4:

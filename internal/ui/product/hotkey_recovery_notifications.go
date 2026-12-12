@@ -50,7 +50,7 @@ func (n *hotkeyRecoveryNotifications) observe(snapshot hotkeysettings.UISnapshot
 		Source: "hotkeys", Severity: notifications.Warning,
 		Title: title, Message: text, Group: "registration-recovery",
 		Actions: []notifications.Action{{
-			ID: "review-shortcuts", Label: "Review shortcuts", Kind: "route",
+			ID: "review-shortcuts", Label: "Review Global Hotkeys", Kind: "route",
 			Section: hotkeyRecoveryRoute, Enabled: true,
 		}},
 	})

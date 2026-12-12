@@ -111,6 +111,7 @@ Item {
         return { opened: opened, query: searchText, selectedIndex: selectedIndex, context: Qt.md5(capturedContext),
             x: geometry.x, y: geometry.y, width: panel.width, height: panel.height,
             rows: visibleActions.map(a => ({ id: a.id, label: a.label, shortcut: a.shortcut || "",
+                group: a.group || "", icon: a.icon || "runix-icon:arrow-right",
                 enabled: !!a.enabled, busy: !!a.busy, destructive: !!a.destructive })) }
     }
     onContextKeyChanged: if (opened && contextKey !== capturedContext) close(allowed)
@@ -129,22 +130,23 @@ Item {
         objectName: "context-actions-panel"
         z: 11
         visible: root.opened
-        width: Math.max(0, Math.min(360, root.width - 16))
-        height: Math.min(320, Math.max(0, root.height - 16 - root.bottomInset),
-            16 + searchField.height + 6 + Math.max(36, root.visibleActions.reduce(function(total, action, index) {
+        width: Math.min(360, root.width)
+        implicitHeight: 2 * content.anchors.margins + searchField.height + content.spacing
+            + Math.max(36, root.visibleActions.reduce(function(total, action, index) {
                 const group = String(action.group || "")
                 return total + 36 + (group && (index === 0 || root.visibleActions[index - 1].group !== group) ? 24 : 0)
-            }, 0)))
+            }, 0))
+        height: Math.min(implicitHeight, Math.max(0, root.height - root.bottomInset - 8))
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.rightMargin: 8
-        anchors.bottomMargin: root.bottomInset + 8
+        anchors.bottomMargin: root.bottomInset
         color: runixControlStyle.popup
         border.color: runixControlStyle.popupBorder
         border.width: 1
         Accessible.role: Accessible.Pane
         MouseArea { anchors.fill: parent; z: 0; onPressed: mouse => { mouse.accepted = true } }
         Column {
+            id: content
             anchors.fill: parent
             anchors.margins: 8
             spacing: 6
@@ -191,6 +193,8 @@ Item {
                 model: root.visibleActions
                 width: parent.width
                 height: Math.max(0, parent.height - searchField.height - parent.spacing)
+                interactive: contentHeight > height
+                boundsBehavior: Flickable.StopAtBounds
                 clip: true
                 activeFocusOnTab: true
                 Accessible.role: Accessible.List
@@ -225,8 +229,8 @@ Item {
                     required property int index
                     required property var modelData
                     property string group: String(modelData.group || "")
-                    readonly property bool startsGroup: group.length > 0
-                        && (index === 0 || root.visibleActions[index - 1].group !== group)
+                    readonly property bool startsGroup: group.length > 0 && index >= 0
+                        && (index === 0 || root.visibleActions[index - 1]?.group !== group)
                     width: listView.width
                     height: 36 + (startsGroup ? 24 : 0)
                     Accessible.role: Accessible.Button
@@ -237,6 +241,7 @@ Item {
                         x: 10; y: 0; height: 24
                         visible: row.startsGroup
                         text: row.group
+                        verticalAlignment: Text.AlignVCenter
                         color: runixControlStyle.secondary
                         font.pixelSize: 11
                         textFormat: Text.PlainText
@@ -255,11 +260,10 @@ Item {
                         Loader {
                             id: actionIcon
                             anchors.verticalCenter: parent.verticalCenter
-                            visible: !!row.modelData.icon
                             width: 18; height: 18
                             sourceComponent: runixIconComponent
                             onLoaded: {
-                                item.source = Qt.binding(() => String(row.modelData.icon || ""))
+                                item.source = Qt.binding(() => row.modelData.icon || "runix-icon:arrow-right")
                                 item.size = 18
                                 item.color = Qt.binding(() => !root.eligible(row.modelData) ? runixControlStyle.disabled
                                     : row.modelData.destructive ? runixControlStyle.errorIcon : runixControlStyle.icon)
@@ -291,6 +295,7 @@ Item {
                     MouseArea {
                         id: mouse
                         anchors.fill: parent
+                        anchors.topMargin: row.startsGroup ? 24 : 0
                         enabled: root.eligible(row.modelData)
                         hoverEnabled: true
                         onClicked: root.invoke(row.modelData)

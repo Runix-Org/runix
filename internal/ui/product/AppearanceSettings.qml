@@ -38,11 +38,11 @@ ScrollView {
         + (appearance.preferences.mode === "system" ? "System mode" : "Explicit mode")
     readonly property var scaleChoices: Array.from({length: 26}, (_, index) => 75 + index * 5)
     readonly property var contextActions: themesOpen ? [
-        {id: "settings-theme-save", label: "Save", role: "primary",
+        {id: "settings-theme-save", label: "Save", semantic: "save", role: "primary",
             enabled: dirty && !appearance.mutationBusy, busy: preferenceOperation > 0}
     ] : problemsOpen ? [] : [
-        {id: "settings-scale-restart", label: "Restart", enabled: !!scaleInfo.restart_required && !scaleInfo.busy,
-            busy: scaleInfo.busy}
+        {id: "settings-scale-restart", label: "Restart", semantic: "restart", group: "Configuration",
+            enabled: !!scaleInfo.restart_required && !scaleInfo.busy, busy: scaleInfo.busy}
     ]
     function inspect() {
         return {scale: scaleInfo, tray_color: trayColorInfo, problems: appearance.problems,

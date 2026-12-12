@@ -509,7 +509,7 @@ func installShortcuts(ctx context.Context, app *qt.QApplication, engine *qml.QQm
 						}
 					}
 				case "remove":
-					snapshot = removeShortcut(request.ctx, controller, decisions, command, request.title, func() bool {
+					snapshot = removeShortcut(request.ctx, controller, command, func() bool {
 						return a.sourceCurrent(command.Target, request.sourceGeneration, true)
 					})
 				default:
@@ -1042,60 +1042,21 @@ func (a *shortcutAdapter) confirmRecording() bool {
 }
 
 func removeShortcut(ctx context.Context, controller *hotkeysettings.Controller,
-	decisions *confirmation.Service, command hotkeysettings.UICommand, itemTitle string, sourceCurrent func() bool,
+	command hotkeysettings.UICommand, sourceCurrent func() bool,
 ) hotkeysettings.UISnapshot {
-	target := command.Target
 	selectCommand := command
 	selectCommand.Action = "select"
 	snapshot := controller.Run(ctx, selectCommand)
-	if snapshot.Error != "" || !sameHotkeyTarget(snapshot.SelectedTarget, target) {
+	if snapshot.Error != "" || !sameHotkeyTarget(snapshot.SelectedTarget, command.Target) {
 		return snapshot
 	}
 	command.ExpectedRevision, command.ExpectedGeneration = snapshot.Revision, snapshot.BackendGeneration
 	command.ExpectedTargetRevision = snapshot.TargetRevision
-	if itemTitle == "" {
-		itemTitle = "Show or hide runix"
-		if target.Action != "toggle" {
-			itemTitle = target.ItemID
-		}
-	}
-	chord, found := "Not set", false
-	for _, assignment := range snapshot.Assignments {
-		if sameHotkeyTarget(assignment, target) {
-			chord, found = assignment.Label(), true
-			break
-		}
-	}
-	if !found || !sourceCurrent() {
+	if !sourceCurrent() {
 		snapshot.Error, snapshot.ErrorEvent = "This shortcut changed. Select the item again.", true
 		return snapshot
 	}
-	title := "Remove Hotkey?"
-	message := "Remove " + chord + " for " + itemTitle + "? The item and its other preferences will stay unchanged."
-	if target.Action == "toggle" {
-		message += " You can still open runix from a terminal or application menu."
-	}
-	ticket, err := decisions.Submit(ctx, confirmation.Request{
-		Kind: confirmation.Destructive, Title: title, Message: message,
-		ConfirmLabel: "Remove", CancelLabel: "Cancel", Icon: confirmation.DeleteIcon, Source: "hotkey-assignment",
-	})
-	if err != nil {
-		snapshot.Error, snapshot.ErrorEvent = "Could not confirm shortcut removal: "+err.Error(), true
-		return snapshot
-	}
-	select {
-	case outcome := <-ticket.Result:
-		if outcome == confirmation.Confirmed && ctx.Err() == nil {
-			if !sourceCurrent() {
-				snapshot.Error = "This item changed. Select it again before removing its shortcut."
-				snapshot.ErrorEvent = true
-				return snapshot
-			}
-			return controller.Run(ctx, command)
-		}
-	case <-ctx.Done():
-	}
-	return snapshot
+	return controller.Run(ctx, command)
 }
 
 func recordedCombination(symbol uint32, key qt.Key, modifiers qt.KeyboardModifier) (waylandhotkey.Combination, string) {

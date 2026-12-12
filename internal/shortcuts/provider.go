@@ -141,7 +141,7 @@ func (p *Provider) publishLocked(diagnostics []launchable.Diagnostic) {
 		}
 		projected = append(projected, launchable.Item{
 			ID: item.ID, Title: item.Name, Subtitle: item.Description,
-			IconName: "runix-shortcut", Type: "Shortcut", PrimaryAction: "Open", Fields: fields,
+			IconName: "runix-shortcut", Type: "Shortcut", PrimaryAction: "Open Shortcut", Fields: fields,
 			GroupID: item.GroupID, HideInRoot: !group.ShowInRoot, HideInSearch: !group.IncludeInSearch,
 		})
 	}

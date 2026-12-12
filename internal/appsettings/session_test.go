@@ -43,32 +43,7 @@ func (s *sessionSuite) seedData() {
 	s.Require().NoError(preferences.NewDatabase(data).Update(func(values map[string]json.RawMessage) error {
 		values["interface_scale_percent"] = json.RawMessage("150")
 		values["hotkey_assignments"] = json.RawMessage(`[{"id":"runix:toggle","action":"toggle",` +
-			`"enabled":true,"activation":"press","retry_reason":"cancelled"}]`)
-		return nil
-	}))
-	s.Require().NoError(data.Write(ctx, func(tx *sql.Tx) error {
-		for _, statement := range []string{
-			`ALTER TABLE shortcuts RENAME TO grouped_shortcuts`,
-			`CREATE TABLE shortcuts (
- id TEXT PRIMARY KEY NOT NULL,
- revision INTEGER NOT NULL CHECK(revision > 0),
- name TEXT NOT NULL,
- name_key TEXT NOT NULL UNIQUE,
- url TEXT NOT NULL,
- description TEXT NOT NULL,
- browser_id TEXT NOT NULL,
- private INTEGER NOT NULL CHECK(private IN (0,1))
-) STRICT`,
-			`INSERT INTO shortcuts SELECT id,revision,name,name_key,url,description,browser_id,private
-			 FROM grouped_shortcuts`,
-			`DROP TABLE grouped_shortcuts`,
-			`DROP TABLE shortcut_groups`,
-			`PRAGMA user_version=9`,
-		} {
-			if _, writeErr := tx.ExecContext(ctx, statement); writeErr != nil {
-				return writeErr
-			}
-		}
+			`"enabled":true,"activation":"press"}]`)
 		return nil
 	}))
 	s.Require().NoError(data.Close(ctx))

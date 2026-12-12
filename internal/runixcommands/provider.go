@@ -101,7 +101,7 @@ func commandSnapshot(groups []shortcuts.Group, generation uint64) (*launchable.S
 		title := group.Name + " Shortcuts"
 		items = append(items, launchable.Item{
 			ID: shortcuts.GroupCommandID(group.ID), Title: title, IconName: "runix-shortcut-group-" + group.Icon,
-			Type: "Command", PrimaryAction: "Open",
+			Type: "Command", PrimaryAction: "Open Shortcut Group",
 			Fields: []search.Field{
 				{Kind: search.FieldName, Value: title},
 				{Kind: search.FieldKeyword, Value: "shortcuts"},
@@ -115,7 +115,7 @@ func commandSnapshot(groups []shortcuts.Group, generation uint64) (*launchable.S
 func staticCommandItems() []launchable.Item {
 	return []launchable.Item{{
 		ID: "settings", Title: "Settings", Subtitle: "runix settings", IconName: "runix-settings",
-		Type: "Command", PrimaryAction: "Open settings",
+		Type: "Command", PrimaryAction: "Open Settings",
 		Fields: []search.Field{
 			{Kind: search.FieldName, Value: "Settings"},
 			{Kind: search.FieldKeyword, Value: "Preferences"},
@@ -123,11 +123,11 @@ func staticCommandItems() []launchable.Item {
 		},
 	}, {
 		ID: "create-shortcut", Title: "Create shortcut", IconName: "runix-shortcut",
-		Type: "Command", PrimaryAction: "Create shortcut",
+		Type: "Command", PrimaryAction: "Create Shortcut",
 		Fields: []search.Field{{Kind: search.FieldName, Value: "Create shortcut"}},
 	}, {
 		ID: "notifications-history", Title: "Notifications History", IconName: "runix-notifications",
-		Type: "Command", PrimaryAction: "Open history",
+		Type: "Command", PrimaryAction: "Open Notifications History",
 		Fields: []search.Field{{Kind: search.FieldName, Value: "Notifications History"}},
 	}, {
 		ID: "translate", Title: "Translate", Subtitle: "Translate text", IconName: "runix-translate",
@@ -191,7 +191,7 @@ func staticCommandItems() []launchable.Item {
 		},
 	}, {
 		ID: "shortcuts-groups-manage", Title: "Manage Shortcut Groups", IconName: "folder",
-		Type: "Command", PrimaryAction: "Open groups",
+		Type: "Command", PrimaryAction: "Manage Shortcut Groups",
 		Fields: []search.Field{
 			{Kind: search.FieldName, Value: "Manage Shortcut Groups"},
 			{Kind: search.FieldKeyword, Value: "shortcut groups"},

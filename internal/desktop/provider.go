@@ -92,7 +92,7 @@ func (p *Provider) install(snapshot *Snapshot, invalidated []string) error {
 		icon := fallback(entry.Icon.Selected, entry.Icon.Base)
 		item := launchable.Item{
 			ID: app.Source.ID, Title: name, Subtitle: subtitle,
-			Type: "Application", PrimaryAction: "Open application",
+			Type: "Application", PrimaryAction: "Open Application",
 		}
 		if filepath.IsAbs(icon) && !strings.ContainsRune(icon, '\x00') {
 			item.IconPath = icon

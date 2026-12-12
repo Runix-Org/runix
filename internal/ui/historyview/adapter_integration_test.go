@@ -94,6 +94,7 @@ ApplicationWindow {
     property int detailClicks: 0
     property double detailID: 0
     property int scrollTicks: 0
+    property double deletionID: 0
     property var screen: null
     Connections {
         target: window.screen
@@ -194,12 +195,36 @@ ApplicationWindow {
 			case 13:
 				if (window.screen.info.loading || window.screen.info.pending
 						|| window.screen.info.entries.length !== 2) return
+				window.deletionID = window.screen.selectedID
+				if (!window.screen.dispatchAction("delete")) {
+					window.finish("single delete did not dispatch"); return
+				}
+				window.stage = 14
+				break
+			case 14:
+				if (window.screen.info.busy) return
+				if (window.screen.info.total_count !== 2) {
+					window.finish("cancelled single delete removed history"); return
+				}
+				if (!window.screen.dispatchAction("delete")) {
+					window.finish("confirmed single delete did not dispatch"); return
+				}
+				window.stage = 15
+				break
+			case 15:
+				if (window.screen.info.busy || window.screen.info.total_count === 2) return
+				if (window.screen.info.total_count !== 1) {
+					window.finish("confirmed delete changed the wrong number of notifications"); return
+				}
+				if (window.screen.entries.some(entry => entry.id === window.deletionID)) {
+					window.finish("confirmed delete removed a different notification"); return
+				}
 				if (!window.screen.dispatchAction("clear")) { window.finish("initial clear did not dispatch"); return }
 				window.stage = 1
 				break
             case 1:
                 if (window.screen.info.busy) return
-                if (window.screen.info.total_count !== 2) { window.finish("cancelled clear removed history"); return }
+                if (window.screen.info.total_count !== 1) { window.finish("cancelled clear removed history"); return }
                 if (!window.screen.dispatchAction("clear")) { window.finish("fresh clear did not dispatch"); return }
                 window.stage = 2
                 break
@@ -210,7 +235,7 @@ ApplicationWindow {
                 break
             case 3:
                 if (window.screen.info.busy) return
-                if (window.screen.info.total_count !== 2) { window.finish("hidden route removed history"); return }
+                if (window.screen.info.total_count !== 1) { window.finish("hidden route removed history"); return }
                 window.screen.interactionActive = true
                 if (!window.screen.dispatchAction("clear")) { ` +
 		`window.finish("post-hide clear did not dispatch"); return }
@@ -247,16 +272,26 @@ ApplicationWindow {
 		if !shown {
 			return
 		}
+		stage := root.Property("stage").ToInt()
+		confirmLabel := "Clear History"
+		if stage == 14 || stage == 15 {
+			confirmLabel = "Delete Notification"
+		}
 		if request.Kind != confirmation.Destructive || request.InitialAction != confirmation.CancelAction ||
-			request.ConfirmLabel != "Clear History" {
+			request.ConfirmLabel != confirmLabel {
 			root.SetProperty("outcome", qt.NewQVariant14("confirmation request contract mismatch"))
 			qt.QCoreApplication_Quit()
 			return
 		}
 		// Exercise a later write failure without replacing the already-loaded history.
-		stage := root.Property("stage").ToInt()
-		if stage == 1 {
+		if stage == 1 || stage == 14 {
 			if presenter.Resolve(request.ID, confirmation.Cancelled) {
+				decisions++
+			}
+			return
+		}
+		if stage == 15 {
+			if presenter.Resolve(request.ID, confirmation.Confirmed) {
 				decisions++
 			}
 			return
@@ -288,6 +323,6 @@ ApplicationWindow {
 	timer.Stop()
 	timer.Delete()
 	s.Equal("ok", root.Property("outcome").ToString())
-	s.Equal(2, decisions, "one cancel and one fresh confirmation")
+	s.Equal(4, decisions, "cancel and confirm each of Delete and Clear")
 	s.Empty(service.Snapshot())
 }

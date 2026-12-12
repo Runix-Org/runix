@@ -163,7 +163,7 @@ func (s *ProviderSuite) TestLiveGroupCommandsAndRetirement() {
 		}
 	}
 	s.Equal("General Shortcuts", item.Title)
-	s.Equal("Open", item.PrimaryAction)
+	s.Equal("Open Shortcut Group", item.PrimaryAction)
 	s.Equal("runix-shortcut-group-folder", item.IconName)
 	result, err := provider.Execute(context.Background(), groupID, generalUpdate.Snapshot.Generation())
 	s.Require().NoError(err)
